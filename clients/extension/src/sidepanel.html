@@ -105,6 +105,10 @@
     .voice-reply { padding-left: 12px; border-left: 2px solid var(--brand); }
     .voice-reply .turn-header { flex-wrap: wrap; }
     .voice-reply [role="status"] { margin-left: 0; }
+    .voice-whisper { display: grid; gap: 6px; margin-top: 8px; padding: 9px 11px; border: 1px dashed var(--pending); border-left: 3px solid var(--pending); border-radius: var(--radius); background: var(--pending-bg); color: var(--foreground); overflow-wrap: anywhere; }
+    .voice-whisper .turn-time { margin-left: 0; color: var(--pending); font-size: 11px; font-weight: 650; letter-spacing: .01em; }
+    .voice-whisper p.turn-copy { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--foreground); }
+    .voice-whisper blockquote.turn-copy { margin: 0; padding: 5px 8px; border-left: 2px solid color-mix(in srgb, var(--pending) 65%, transparent); border-radius: 0 var(--radius-small) var(--radius-small) 0; background: color-mix(in srgb, var(--surface) 75%, transparent); color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }
     .turn-draft { margin-top: 7px; padding-left: 9px; border-left: 2px solid var(--control-line); }
     .draft-label { display: block; margin-bottom: 3px; color: var(--muted-foreground); font-size: 9px; text-transform: uppercase; }
     #latestBtn { position: sticky; bottom: 4px; display: block; margin: 0 auto; width: auto; min-height: 34px; padding: 0 12px; border-radius: 20px; background: var(--surface); border-color: var(--control-line); box-shadow: 0 3px 12px #0002; color: var(--brand); font-size: 11px; }
@@ -232,6 +236,7 @@
     <div class="transcript-meta"><span id="transcriptStatus">Choose a Bot meeting to view its transcript.</span><span id="updatedAt"></span></div>
     <footer class="footer">
       <button id="openTerminal" class="btn primary" type="button" disabled>Open MeetTina ↗</button>
+      <button id="otrBtn" class="btn" type="button" hidden aria-pressed="false" title="Cắt ghi Off-the-Record ở tầng RAM">Off-the-Record</button>
       <span id="voiceActivity" hidden></span>
     </footer>
   </main>

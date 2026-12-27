@@ -93,6 +93,34 @@ export async function readBotVoiceSources(config: BotConnection, meetingId: numb
   return voiceSources(await read(config, `/meetings/${meetingId}/voice-assistant/sources/${encodeURIComponent(requestId)}`, signal));
 }
 
+export async function readBotOffTheRecord(
+  config: BotConnection,
+  meetingId: number,
+  signal?: AbortSignal,
+): Promise<{ active: boolean; receipts: Array<{ redaction_id: string; marker: string }> }> {
+  const body = await read(config, `/meetings/${meetingId}/off-the-record`, signal);
+  return {
+    active: Boolean(body?.active),
+    receipts: Array.isArray(body?.receipts) ? body.receipts : [],
+  };
+}
+
+export async function setBotOffTheRecord(
+  config: BotConnection,
+  meetingId: number,
+  body: { active?: boolean; scrub_last_seconds?: number; trigger?: 'button' | 'voice' },
+  signal?: AbortSignal,
+): Promise<{ active: boolean; receipts: Array<{ redaction_id: string; marker: string }> }> {
+  const timeout = AbortSignal.timeout(7000);
+  const res = await botFetch(config, `/meetings/${meetingId}/off-the-record`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trigger: 'button', ...body }),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  return readResponse(res);
+}
+
 /** Read the post-meeting report for the selected run, including older Flow annotations. */
 export async function readBotRecap(config: BotConnection, meeting: BotMeeting, signal?: AbortSignal): Promise<string> {
   const row = await read(config, `/meetings/${meeting.id}`, signal);
@@ -315,14 +343,25 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
   };
   const refreshVoice = async () => {
     voiceInFlight = true;
+    const hadVoice = voiceStatus !== undefined || replies.length > 0;
+    let shouldNotify = false;
     try {
       const voice = await read(config, `/meetings/${meeting.id}/voice-assistant`, request.signal);
-      replies = voiceReplies(voice.replies);
-      voiceStatus = voice;
-    } catch { replies = []; voiceStatus = null; /* Voice permissions/outages never block the transcript feed. */ }
-    finally {
+      if (voice && typeof voice === 'object' && ('replies' in voice || 'runtime' in voice || 'policy' in voice || 'off_the_record' in voice)) {
+        replies = voiceReplies(voice.replies);
+        voiceStatus = voice;
+        shouldNotify = true;
+      }
+    } catch {
+      replies = [];
+      voiceStatus = null;
+      shouldNotify = hadVoice || meeting.platform === 'google_meet';
+      /* Voice permissions/outages never block the transcript feed. */
+    } finally {
       voiceInFlight = false;
-      if (!request.signal.aborted && snapshot) update(snapshot.rows, snapshot.status, replies, voiceStatus, snapshot.meta);
+      if (shouldNotify && !request.signal.aborted && snapshot) {
+        update(snapshot.rows, snapshot.status, replies, voiceStatus, snapshot.meta);
+      }
     }
   };
   const poll = async () => {
@@ -347,7 +386,7 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
       retry = isLive ? liveDelay(normalized) : 1500;
       if (!request.signal.aborted) {
         update(rows, snapshot.status, replies, voiceStatus, snapshot.meta);
-        if (meeting.platform === 'google_meet' && !voiceInFlight && !fastLifecycleStatuses.has(normalized)) {
+        if ((meeting.platform === 'google_meet' || meeting.platform === 'teams') && !voiceInFlight && !fastLifecycleStatuses.has(normalized)) {
           void refreshVoice();
         }
       }

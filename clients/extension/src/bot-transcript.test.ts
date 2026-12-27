@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { botBase, botMeetingFromPostResponse, botSegments, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, stopBotMeeting, watchBotTranscript } from './bot-transcript';
 import { meetAvatarUrl, readMeetAvatars } from './meet-avatars';
 import { notesPreview, recapGroups, recapText } from './meet-notes';
-import { voiceReplies, voiceReplyTime, voiceSources } from './voice-replies';
+import { voiceReplies, voiceReplyTime, voiceSources, type VoiceReply } from './voice-replies';
 
 const botGatewayUrl = 'http://127.0.0.1:28056';
 const config = { botGatewayUrl, account: { id: '7', email: 'fixture@example.test', key: 'a'.repeat(43),
@@ -170,6 +170,57 @@ console.log('Bot transcript: scoped history/drafts/edits, reconnect, denied acce
     assert.throws(()=>voiceReplies([{...item,links:[{url,title:'bad'}]}]));
 }
 
+// Private Whisper payloads are preserved when valid and rejected when malformed.
+{
+  const validWhisper = {
+    audience_mode: 'external' as const,
+    note: 'Đã chủ động giữ kín không đọc ra loa phòng họp (1 đoạn từ private/cost-sheet-x.md).',
+    withheld_count: 1,
+    withheld_sources: [
+      {
+        kind: 'document' as const,
+        path: 'private/cost-sheet-x.md',
+        quote: 'Giá vốn nội bộ 115 triệu VND, biên lợi nhuận 42%.',
+        withheld_reason: 'explicit_private_document',
+      },
+    ],
+    public_sources: [
+      {
+        kind: 'document' as const,
+        path: 'public/proposal-x.md',
+        quote: 'Tiến độ hạng mục X đạt 80%, báo giá 200 triệu VND.',
+      },
+    ],
+    leak_audit: { clean: true, checked_private_sources: 1, firewall_blocked: false, blocked_reasons: [] },
+  };
+  const baseReply = {
+    request_id: '11111111-2222-4333-8444-555555555555',
+    text: 'Hạng mục X đạt tiến độ 80%, chi phí theo đề xuất là 200 triệu VND.',
+    state: 'completed',
+    created_at_ms: 1766700000000,
+  };
+  const parsed = voiceReplies([{ ...baseReply, whisper: validWhisper }]);
+  assert.deepEqual(parsed[0].whisper, validWhisper);
+  const internalWhisper = { ...validWhisper, audience_mode: 'internal' as const, withheld_count: 0, withheld_sources: [] };
+  assert.deepEqual(voiceReplies([{ ...baseReply, whisper: internalWhisper }])[0].whisper, internalWhisper);
+  assert.equal(voiceReplies([{ ...baseReply, whisper: null }])[0].whisper, undefined);
+  for (const malformed of [
+    'not-an-object',
+    [],
+    { ...validWhisper, audience_mode: 'public' },
+    { ...validWhisper, note: 'x'.repeat(801) },
+    { ...validWhisper, note: 123 },
+    { ...validWhisper, withheld_count: -1 },
+    { ...validWhisper, withheld_count: '1' },
+    { ...validWhisper, withheld_sources: 'private.md' },
+    { ...validWhisper, public_sources: null },
+    { ...validWhisper, leak_audit: null },
+    { ...validWhisper, leak_audit: { clean: 'yes' } },
+  ]) {
+    assert.throws(() => voiceReplies([{ ...baseReply, whisper: malformed }]), /Unsupported private whisper/);
+  }
+}
+
 // Voice evidence rejects unsafe source identities and preserves literal quotations.
 {
   const { voiceSources } = await import('./voice-replies');
@@ -327,5 +378,58 @@ console.log('Bot transcript: scoped history/drafts/edits, reconnect, denied acce
     assert.equal(updates.some(u => u.status === 'failed' && u.summary === 'Host denied entry to the meeting.'), true,
       'join_failure_summary must be forwarded from transcript poll metadata');
     stop();
+  } finally { globalThis.fetch = originalFetch; }
+}
+
+// Microsoft Teams live meetings also poll /voice-assistant for Private Whisper replies & live OTR state
+{
+  const originalFetch = globalThis.fetch;
+  const teamsWhisperReply = {
+    request_id: '22222222-3333-4444-8555-666666666666',
+    text: 'Báo giá đề xuất là 200 triệu VND.',
+    state: 'completed',
+    created_at_ms: 1766700000000,
+    whisper: {
+      audience_mode: 'external',
+      note: 'Đã giữ kín giá vốn từ docs/internal/cost-sheet.md.',
+      withheld_count: 1,
+      withheld_sources: [{ kind: 'document', path: 'docs/internal/cost-sheet.md', quote: 'Giá vốn 115 triệu VND.' }],
+      public_sources: [],
+      leak_audit: { clean: true, checked_private_sources: 1, firewall_blocked: false, blocked_reasons: [] },
+    },
+  };
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.endsWith('/meetings/91/voice-assistant')) {
+      return Response.json({
+        replies: [teamsWhisperReply],
+        off_the_record: { active: true, receipts: [] },
+        runtime: { state: 'LISTENING', session_active: true, heartbeat_fresh: true },
+      });
+    }
+    return Response.json({
+      id: 91,
+      platform: 'teams',
+      native_meeting_id: 'teams-live-91',
+      status: 'active',
+      start_time: '2026-12-26T09:00:00Z',
+      segments: [{ segment_id: 't1', text: 'Xin chào Teams', start: 1, end: 3, completed: true, speaker: 'Nam' }],
+    });
+  }) as typeof fetch;
+
+  let latestReplies: VoiceReply[] | undefined;
+  let latestVoice: any;
+  try {
+    const stop = watchBotTranscript(
+      config,
+      { id: 91, platform: 'teams', nativeMeetingId: 'teams-live-91', title: 'Teams Sync', status: 'active', startMs: Date.parse('2026-12-26T09:00:00Z'), shared: false },
+      (_rows, _status, r, v) => { latestReplies = r; latestVoice = v; },
+      () => {},
+    );
+    await new Promise(resolve => setTimeout(resolve, 40));
+    stop();
+    assert.equal(latestReplies?.length, 1, 'Teams must receive Private Whisper voice replies');
+    assert.equal(latestReplies?.[0].whisper?.withheld_count, 1);
+    assert.equal(latestVoice?.off_the_record?.active, true, 'Teams must sync live OTR state');
   } finally { globalThis.fetch = originalFetch; }
 }
