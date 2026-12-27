@@ -92,13 +92,15 @@ export type TeamsTranscriber = Pick<
   | 'recordRosterName'
   | 'recordRosterCoverage'
   | 'dispose'
-> & Partial<Pick<TeamsCsrcGmeetPipeline, 'requestEndpoint' | 'activeParticipant'>>;
+> & Partial<Pick<TeamsCsrcGmeetPipeline, 'requestEndpoint' | 'activeParticipant' | 'discardBuffers'>>;
 export type TeamsTranscriberFactory = (options: TeamsCsrcGmeetPipelineOptions) => TeamsTranscriber;
 
 /** The Pipeline port extended with the capture entry the bridge pumps frames into. The
  *  orchestrator only sees start/stop; the capture bridge holds the BotPipeline to feedAudio. */
 export interface BotPipeline extends Pipeline {
   requestEndpoint?(channel: number, endMs: number | null): void;
+  /** Zero and discard any buffered PCM / pending ASR work without flushing (Off-the-Record). */
+  discardBuffers?(): void;
   /** Stable participant key for the currently sole-active speaker on a mixed transport lane. */
   activeParticipant?(): string | undefined;
   /** One gmeet capture.v1 frame: CHANNEL index + glow NAME (undefined ⇒ no single glow now). */
@@ -270,6 +272,7 @@ function createGmeetBotPipeline(
     sink: laneSink(sink, onError), config,onError,onsetGapMs,onTimelineEvent:event=>{if(event.kind!=="overflow")console.log("[audio-timeline]",JSON.stringify(event));} });
   return {
     requestEndpoint: (channel, endMs) => lane.requestEndpoint(channel, endMs),
+    discardBuffers: () => lane.discardBuffers?.(),
     async start() { /* lane is lazy — begins on the first fed frame */ },
     async stop() {
       try { await lane.dispose(); }
@@ -322,6 +325,7 @@ function createTeamsBotPipeline(
   return {
     requestEndpoint: (channel, endMs) => transcriber.requestEndpoint?.(channel, endMs),
     activeParticipant: () => transcriber.activeParticipant?.(),
+    discardBuffers: () => transcriber.discardBuffers?.(),
     async start() { /* lane is ready synchronously and begins on its first routed frame */ },
     async stop() {
       try { await transcriber.dispose(); }
@@ -516,6 +520,13 @@ function createMixedBotPipeline(
   };
 
   return {
+    discardBuffers() {
+      for (const ev of startupEvents) {
+        if (ev.kind === 'audio' && ev.pcm.length > 0) ev.pcm.fill(0);
+      }
+      startupEvents.length = 0;
+      startupAudioSamples = 0;
+    },
     async start() { await ensure(); },
     async stop() {
       stopped = true;

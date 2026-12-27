@@ -74,6 +74,8 @@ export interface GmeetPipeline {
   feedAudio(channel: number, glowName: string | undefined, pcm: Float32Array, tsMs: number, participantId?:string|null,startSample?:number):void;
   /** null cancels a pending endpoint when VAD reports resumed speech. */
   requestEndpoint(channel: number, endMs: number | null): void;
+  /** Zero and discard all buffered PCM and abort in-flight ASR without flushing (Off-the-Record). */
+  discardBuffers?(): void;
   flush(): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -346,6 +348,17 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       if(voiced)st.lastSpeechMs=captureMs+frame.samples.length/timeline.sampleRate*1000;
       opts.onStreamAudio?.(st.key,pcm,tsMs);
       mgr.feedAudio(st.key, pcm, tsMs);
+    },
+    discardBuffers: () => {
+      for (const active of activeInflight.values()) {
+        active.abort.abort();
+        active.cancel();
+      }
+      activeInflight.clear();
+      endpoints.clear();
+      lastHypotheses.clear();
+      chan.clear();
+      mgr.clearBuffers();
     },
     flush: async () => { for (const st of chan.values()) await mgr.flushSpeaker(st.key, true); await settle(); },
     dispose: async () => {

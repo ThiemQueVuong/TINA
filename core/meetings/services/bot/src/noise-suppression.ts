@@ -98,6 +98,23 @@ export class NoiseSuppressor {
     for(const item of frames){try{item.deliver(item.frame.pcm);}catch{console.error('[bot] audio delivery failed');}}
     this.finish?.();this.finish=undefined;
   }
+  /** Immediately zero-fill and drop all in-flight audio frames without delivering them (used by Off-the-Record). */
+  discardPending(){
+    this.retryAt=0;
+    this.generation++;
+    this.worker?.close();
+    this.worker=undefined;
+    clearInterval(this.timer);
+    this.timer=undefined;
+    for(const item of this.pending.values()){
+      if(item.frame.pcm.length>0)item.frame.pcm.fill(0);
+    }
+    this.pending.clear();
+    this.channelOrder.clear();
+    this.mode(this.enabled?'starting':'off');
+    this.finish?.();
+    this.finish=undefined;
+  }
   setEnabled(enabled:boolean){
     if(enabled===this.enabled)return;
     this.enabled=enabled;

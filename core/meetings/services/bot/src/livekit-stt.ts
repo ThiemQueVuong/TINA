@@ -131,5 +131,7 @@ export class LiveKitStt {
       this.report('http_fallback');return undefined;
     }finally{clearTimeout(windowTimer);signal.removeEventListener('abort',abort);}
   };
+  /** Immediately abort in-flight STT windows and close the stream without backoff (used by Off-the-Record). */
+  discard(){this.fail();this.retryAt=0;}
   close(){this.closed=true;this.fail();}
 }

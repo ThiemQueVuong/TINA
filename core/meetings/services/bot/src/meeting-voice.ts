@@ -13,6 +13,7 @@ import {NoiseSuppressor,type NoiseFrame} from './noise-suppression.js';
 import { TurnShadow, TURN_FALLBACK_MIN_SILENCE_MS } from './turn-shadow.js';
 import { VadShadow } from './vad-shadow.js';
 import type { PreparedSpeech, SpeechTiming } from './tts-playback.js';
+import type { OffTheRecordReceipt } from './off-the-record.js';
 
 const FOLLOW_UP_MS = 5_000;
 const FOLLOW_UP_SPEECH_BUDGET_MS = 20_000;
@@ -42,10 +43,19 @@ export interface VoiceDiagnostic {
   heard_prefix?: string; heard_at_ms?: number; channel?: number; source_start_ms?: number;
 }
 export interface VoiceConfig { enabled: boolean; ready: boolean; revision: number; wake_variants?: string[]; noise_suppression?:boolean; speech_profile?:string|null; progress?:unknown; unavailable_reason?: 'tts_unavailable' | 'sources_unavailable' | 'livekit_unavailable' | null; engine?:'tina'|'livekit'; agent_url?:string|null }
+export interface OffTheRecordSyncPayload {
+  active: boolean;
+  redaction_id?: string | null;
+  started_at_ms?: number | null;
+  expires_at_ms?: number | null;
+  trigger?: string | null;
+  receipt?: OffTheRecordReceipt | null;
+}
 export interface VoiceApi {
   config(signal: AbortSignal): Promise<VoiceConfig>;
   answer(question: string, requestId: string, revision: number, signal: AbortSignal, speakerKey?: string): Promise<{ text: string; evidence_available?: boolean; clarification?: boolean; reason?:string; answer_kind?:string }>;
   state(state: VoiceState, requestId?: string, diagnostic?: VoiceDiagnostic, audio?: AudioSnapshot, kws?: KwsStatus): Promise<void>;
+  reportOffTheRecord?(payload: OffTheRecordSyncPayload): Promise<void>;
   speechService?(text?:string): {baseUrl:string;token:string;revision:number;requestId:string} | undefined;
   cancelTurn?(requestId:string): Promise<void> | void;
   speechProfile?():string|undefined;
@@ -303,6 +313,13 @@ export function voiceApi(url: string, token: string, fetchImpl = globalThis.fetc
       await call('/state','POST',{state,request_id:requestId,
         ...(diagnostic?{diagnostic}:{}),...(audio?{audio}:{}),...(kws?{kws}:{})});
     },
+    reportOffTheRecord: async (payload) => {
+      try {
+        await call('/off-the-record', 'POST', payload, undefined, undefined, url.replace(/\/$/, ''));
+      } catch {
+        /* best-effort sync; in-process RAM gate and tombstone remain authoritative */
+      }
+    },
     // A fixed acknowledgment must not queue behind the Agents session's in-flight LLM task.
     speechService: text => !isFixedVoiceNotice(text) && agent && currentId ? {...agent,requestId:currentId} : undefined,
     cancelTurn,
@@ -315,6 +332,8 @@ export class MeetingVoice {
   private vadShadow?:VadShadow;
   private ns:NoiseSuppressor;
   processAudio(frame:NoiseFrame,deliver:(pcm:Float32Array)=>void){this.ns.feed(frame,deliver);}
+  /** Drop pending frames inside the local noise suppressor without delivering (Off-the-Record). */
+  discardPending(): void { this.ns.discardPending(); }
   private audio = new AudioDiagnostics();
   asrDiagnostic(event: AsrDiagnostic) { if (!this.closed) this.audio.asr(event); }
   private worker?: VoiceWorker;
