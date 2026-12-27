@@ -11,7 +11,7 @@ dependencies = [
     "jsonschema>=4,<5",
     "referencing>=0.30,<0.40",
     "PyYAML>=6,<7",
-    "redis>=5,<6",
+    "redis>=5,<9",
     # The control plane and worker sidecar both load S3-backed workspaces.
     "boto3>=1.39,<2",
     # llm/ completion adapters (openai-compat + anthropic) speak raw HTTP; the worker image installs
