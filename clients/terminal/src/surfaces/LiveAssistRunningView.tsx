@@ -1,19 +1,31 @@
 "use client";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronRight,
   CircleDot,
+  Copy,
+  Download,
   FileText,
   Globe,
+  HelpCircle,
+  KanbanSquare,
   Lightbulb,
+  Link2,
+  List,
+  Layers,
   MessageSquare,
   Pencil,
   Play,
   Plus,
   Search,
+  Sparkles,
+  SquareCheck,
+  X,
 } from "lucide-react";
 import { Select, type SelectOption } from "../ui-kit/Select";
 import { LiveMeetingState } from "./LiveMeetingState";
@@ -22,7 +34,6 @@ import {
   type LiveLookupEntry,
   type WebLookupPreviewState,
 } from "../web/LiveLookupTray";
-import dialogStyles from "./meetingToolDialogs.module.css";
 import styles from "./liveAssistRunningView.module.css";
 import {
   getSuggestionKind,
@@ -43,6 +54,82 @@ const itemStatuses: Record<string, string[]> = {
   conclusion: ["proposed", "tentative", "agreed", "contested", "unresolved", "deferred", "superseded"],
   decision: ["proposed", "tentative", "agreed", "contested", "unresolved", "deferred", "superseded"],
 };
+
+export type LiveAssistTypeCategory = "all" | "decisions" | "tasks" | "questions" | "suggestions" | "claims";
+
+type ProposalEntry = NonNullable<LiveMeetingStateSnapshot["proposals"]>[number];
+type LinkEntry = NonNullable<LiveMeetingStateSnapshot["links"]>[number];
+
+interface ItemRelationPill {
+  key: string;
+  targetId: string;
+  label: string;
+  targetText: string;
+  tone: "warn" | "done" | "neutral";
+}
+
+export interface PromoteTaskPayload {
+  assignee?: string;
+  due?: string;
+  segmentId?: string;
+}
+
+const TYPE_CATEGORY_ORDER: ReadonlyArray<{
+  id: Exclude<LiveAssistTypeCategory, "all">;
+  label: string;
+  bucketTitle: string;
+}> = [
+  { id: "decisions", label: "Decisions", bucketTitle: "Decisions & conclusions" },
+  { id: "tasks", label: "Tasks", bucketTitle: "Tasks & commitments" },
+  { id: "questions", label: "Questions", bucketTitle: "Questions" },
+  { id: "suggestions", label: "Suggestions", bucketTitle: "Suggestions" },
+  { id: "claims", label: "Claims", bucketTitle: "Claims & context" },
+];
+
+export function itemTypeCategory(type: string): Exclude<LiveAssistTypeCategory, "all"> {
+  if (type === "decision" || type === "conclusion" || type === "agreement") return "decisions";
+  if (type === "task" || type === "commitment") return "tasks";
+  if (type === "question") return "questions";
+  if (type === "suggestion") return "suggestions";
+  return "claims";
+}
+
+export function normalizeTaskTextKey(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+function extractTaskMeta(item: LiveMeetingItem): PromoteTaskPayload {
+  const details = item.details || {};
+  const rawAssignee = details.assignees_text ?? details.owner;
+  const assignee = Array.isArray(rawAssignee)
+    ? rawAssignee.map((v) => String(v).trim()).find(Boolean)
+    : typeof rawAssignee === "string" && rawAssignee.trim()
+      ? rawAssignee.trim()
+      : undefined;
+  const rawDue = details.deadline_date ?? details.deadline_text ?? details.due;
+  const due = Array.isArray(rawDue)
+    ? rawDue.map((v) => String(v).trim()).find(Boolean)
+    : typeof rawDue === "string" && rawDue.trim()
+      ? rawDue.trim()
+      : undefined;
+  const segmentId = item.evidence?.find((ev) => Boolean(ev.segment_id))?.segment_id;
+  return {
+    ...(assignee ? { assignee } : {}),
+    ...(due ? { due } : {}),
+    ...(segmentId ? { segmentId } : {}),
+  };
+}
+
+function relationLabel(kind: string, direction: "out" | "in"): { label: string; tone: "warn" | "done" | "neutral" } {
+  const k = kind.toLowerCase();
+  if (k === "contradicts") return { label: direction === "out" ? "Contradicts" : "Contradicted by", tone: "warn" };
+  if (k === "answers") return { label: direction === "out" ? "Answers" : "Answered by", tone: "done" };
+  if (k === "supports") return { label: direction === "out" ? "Supports" : "Supported by", tone: "done" };
+  if (k === "clarifies") return { label: direction === "out" ? "Clarifies" : "Clarified by", tone: "neutral" };
+  if (k === "depends_on") return { label: direction === "out" ? "Depends on" : "Blocks", tone: "warn" };
+  if (k === "tests") return { label: direction === "out" ? "Tests" : "Tested by", tone: "neutral" };
+  return { label: "Related", tone: "neutral" };
+}
 
 function withCurrentStatusOption(
   options: ReadonlyArray<SelectOption>,
@@ -97,11 +184,28 @@ function shortEvidenceLabel(evidence: NonNullable<LiveMeetingItem["evidence"]>[n
   return "Transcript";
 }
 
+function ItemTypeIcon({ type }: { type: string }) {
+  const tone = itemTypeTone(type);
+  if (type === "decision" || type === "conclusion" || type === "agreement") {
+    return <CheckCircle2 size={14} strokeWidth={1.8} aria-hidden="true" className={styles.stateItemIcon} data-tone={tone} />;
+  }
+  if (type === "task" || type === "commitment") {
+    return <SquareCheck size={14} strokeWidth={1.8} aria-hidden="true" className={styles.stateItemIcon} data-tone={tone} />;
+  }
+  if (type === "question") {
+    return <HelpCircle size={14} strokeWidth={1.8} aria-hidden="true" className={styles.stateItemIcon} data-tone={tone} />;
+  }
+  if (type === "suggestion") {
+    return <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" className={styles.stateItemIcon} data-tone="suggestion" />;
+  }
+  return <CircleDot size={13} strokeWidth={1.7} aria-hidden="true" className={styles.stateItemIcon} data-tone={tone} />;
+}
+
 function itemTypeTone(type: string): "claim" | "question" | "task" | "conclusion" | "neutral" {
-  if (type === "claim") return "claim";
+  if (type === "claim" || type === "correction" || type === "answer") return "claim";
   if (type === "question") return "question";
-  if (type === "task") return "task";
-  if (type === "conclusion" || type === "decision") return "conclusion";
+  if (type === "task" || type === "commitment") return "task";
+  if (type === "conclusion" || type === "decision" || type === "agreement") return "conclusion";
   return "neutral";
 }
 
@@ -186,6 +290,114 @@ function evidenceStableKey(evidence: NonNullable<LiveMeetingItem["evidence"]>[nu
   return `src:${evidence.speaker_name || ""}:${evidence.start_ms ?? ""}:${evidence.quote.slice(0, 32)}:${index}`;
 }
 
+function describeProposalChanges(
+  proposal: ProposalEntry,
+  currentItem?: { text?: string; status?: string; type?: string },
+): { changes: string[]; showText: boolean } {
+  const changes: string[] = [];
+  if (proposal.patch.withdrawn === true) {
+    changes.push("Withdraw item");
+  }
+  if (proposal.patch.type && proposal.patch.type !== currentItem?.type) {
+    changes.push(`Type → ${titleCaseWord(proposal.patch.type)}`);
+  }
+  if (proposal.patch.status && proposal.patch.status !== currentItem?.status) {
+    changes.push(`Status → ${titleCaseWord(proposal.patch.status)}`);
+  }
+  if (proposal.patch.details) {
+    for (const [key, value] of filterDisplayDetails(proposal.patch.details)) {
+      changes.push(`${titleCaseWord(key)}: ${value}`);
+    }
+  }
+  const proposedText = (proposal.patch.text || "").trim();
+  const currentText = (currentItem?.text || "").trim();
+  const textChanged = Boolean(proposedText && proposedText !== currentText);
+  return {
+    changes,
+    showText: Boolean(proposedText) && (textChanged || changes.length === 0),
+  };
+}
+
+function ProposalCallout({
+  proposals,
+  currentItem,
+  busy,
+  canVote,
+  label,
+  onVote,
+}: {
+  proposals: ProposalEntry[];
+  currentItem?: { text?: string; status?: string; type?: string };
+  busy: boolean;
+  canVote: boolean;
+  label?: string;
+  onVote: (proposalId: string, approve: boolean) => void;
+}) {
+  if (!proposals.length) return null;
+  return (
+    <div className={styles.proposalList} role="region" aria-label={label || "Pending AI update proposals"}>
+      {proposals.map((proposal) => {
+        const { changes, showText } = describeProposalChanges(proposal, currentItem);
+        const heading =
+          proposal.item_id === "summary-current"
+            ? "Proposed discussion summary update"
+            : proposal.item_id === "summary-meeting"
+              ? "Proposed meeting summary update"
+              : proposal.item_id === "goal"
+                ? "Proposed meeting goal update"
+                : "Proposed AI update";
+        return (
+          <div key={proposal.id} className={styles.proposalCallout}>
+            <div className={styles.proposalCopy}>
+              <span className={styles.proposalHeading}>
+                <AlertTriangle size={12} strokeWidth={2} aria-hidden="true" />
+                <span>{heading}</span>
+              </span>
+              {changes.length > 0 && (
+                <div className={styles.proposalDiffRow}>
+                  {changes.map((change) => (
+                    <span key={change} className={styles.proposalDiffChip}>
+                      {change}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {showText && <p className={styles.proposalText}>{proposal.patch.text}</p>}
+              {proposal.roster_changed && (
+                <p className={styles.proposalNote} role="status">
+                  Voting authorization changed; removed participants no longer count.
+                </p>
+              )}
+            </div>
+            {canVote && (
+              <div className={styles.proposalActions}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onVote(proposal.id, true)}
+                  className={`${styles.proposalBtn} ${styles.proposalBtnApprove}`}
+                >
+                  <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                  <span>Approve</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onVote(proposal.id, false)}
+                  className={styles.proposalBtn}
+                >
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>Reject</span>
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function EvidencePreview({
   item,
   onJumpToSource,
@@ -259,8 +471,10 @@ function EvidencePreview({
               </a>
             ) : (
               <span className={styles.citedSourceMeta}>
-                {active.speaker_name || "Transcript source"}
-                {formatEvidenceTimestamp(validStartMs) ? ` · ${formatEvidenceTimestamp(validStartMs)}` : ""}
+                <span>{active.speaker_name || "Transcript source"}</span>
+                {formatEvidenceTimestamp(validStartMs) && (
+                  <span className={styles.citedSourceTime}>{formatEvidenceTimestamp(validStartMs)}</span>
+                )}
               </span>
             )}
             {activeCanJump && (
@@ -290,29 +504,52 @@ function StateItem({
   item,
   busy,
   readonly,
+  canVote,
   researchAvailable,
   meetingsOnly,
+  proposals,
+  relations,
+  highlighted,
+  onTasksBoard,
+  boardTaskKey,
+  promotingToBoard,
+  anyPromotingToBoard,
   onAction,
+  onPromoteTaskToBoard,
+  onOpenBoardTask,
   onLookupInternal,
   onOpenWebLookup,
   onAskSuggestion,
   onJumpToSource,
+  onFocusItem,
   registerWebLookupTrigger,
 }: {
   item: LiveMeetingItem;
   busy: boolean;
   readonly: boolean;
+  canVote: boolean;
   researchAvailable: boolean;
   meetingsOnly: boolean;
+  proposals: ProposalEntry[];
+  relations: ItemRelationPill[];
+  highlighted: boolean;
+  onTasksBoard: boolean;
+  boardTaskKey?: string | null;
+  promotingToBoard: boolean;
+  anyPromotingToBoard: boolean;
   onAction: (action: string, payload: unknown) => Promise<boolean>;
+  onPromoteTaskToBoard?: (item: LiveMeetingItem, meta: PromoteTaskPayload) => Promise<boolean>;
+  onOpenBoardTask?: (taskKey?: string) => void;
   onLookupInternal?: (item: LiveMeetingItem) => void;
   onOpenWebLookup?: (item: LiveMeetingItem) => void;
   onAskSuggestion?: (item: LiveMeetingItem, kind: "stall" | "angle") => void;
   onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
+  onFocusItem?: (itemId: string) => void;
   registerWebLookupTrigger?: (itemId: string, node: HTMLButtonElement | null) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.text);
+  const [showAllRelations, setShowAllRelations] = useState(false);
   useEffect(() => {
     if (!editing) setText(item.text);
   }, [item.text, editing]);
@@ -331,22 +568,49 @@ function StateItem({
     : undefined;
   const visibleDetails = filterDisplayDetails(item.details);
   const suggestionKind = getSuggestionKind(item);
+  const isDismissed = item.status === "withdrawn" || item.status === "cancelled";
+  const dismissTargetStatus =
+    !readonly && !item.stale && !isDismissed
+      ? item.type === "question" && item.status !== "answered"
+        ? "withdrawn"
+        : item.type === "task" && item.status !== "completed"
+          ? "cancelled"
+          : null
+      : null;
   const showInternalLookup =
     !meetingsOnly &&
     !item.stale &&
+    !isDismissed &&
     Boolean(onLookupInternal) &&
     ((item.type === "question" && item.status === "open") || suggestionKind === "research");
   const showWebLookup =
     !meetingsOnly &&
     !item.stale &&
+    !isDismissed &&
     researchAvailable &&
     Boolean(onOpenWebLookup) &&
     suggestionKind === "research";
   const showStallAction =
-    !meetingsOnly && !item.stale && Boolean(onAskSuggestion) && suggestionKind === "stall";
+    !meetingsOnly && !item.stale && !isDismissed && Boolean(onAskSuggestion) && suggestionKind === "stall";
   const showAngleAction =
-    !meetingsOnly && !item.stale && Boolean(onAskSuggestion) && suggestionKind === "angle";
-  const hasQuickActions = showInternalLookup || showWebLookup || showStallAction || showAngleAction;
+    !meetingsOnly && !item.stale && !isDismissed && Boolean(onAskSuggestion) && suggestionKind === "angle";
+  const showMarkAnswered =
+    !readonly && !item.stale && item.type === "question" && item.status === "open";
+  const showPromoteTask =
+    !meetingsOnly &&
+    !item.stale &&
+    (item.type === "task" || item.type === "commitment") &&
+    (onTasksBoard ? Boolean(onPromoteTaskToBoard || onOpenBoardTask) : !isDismissed && Boolean(onPromoteTaskToBoard));
+  const hasQuickActions =
+    showInternalLookup ||
+    showWebLookup ||
+    showStallAction ||
+    showAngleAction ||
+    showMarkAnswered ||
+    showPromoteTask;
+
+  const visibleRelations = showAllRelations ? relations : relations.slice(0, 3);
+  const hiddenRelationsCount = Math.max(0, relations.length - visibleRelations.length);
 
   const cancel = () => {
     setText(item.text);
@@ -370,27 +634,39 @@ function StateItem({
   };
 
   return (
-    <article className={styles.stateItem}>
+    <article
+      className={styles.stateItem}
+      data-item-id={item.id}
+      data-highlighted={highlighted ? "true" : undefined}
+      data-dismissed={isDismissed ? "true" : undefined}
+    >
       <div className={styles.stateItemRow}>
-        <CircleDot size={14} strokeWidth={1.7} aria-hidden="true" className={styles.stateItemIcon} />
+        <ItemTypeIcon type={item.type} />
         <div className={styles.stateItemBody}>
           <div className={styles.stateItemBadges}>
             <span className={styles.typeBadge} data-tone={itemTypeTone(item.type)}>
               {titleCaseWord(item.type)}
             </span>
-            <span className={styles.statusBadge} data-tone={itemStatusTone(item.status)}>
-              {titleCaseWord(item.status)}
-            </span>
+            {!statusOptions && item.status && item.status !== "proposed" && (
+              <span className={styles.statusBadge} data-tone={itemStatusTone(item.status)}>
+                {titleCaseWord(item.status)}
+              </span>
+            )}
+            {item.provisional && !item.stale && (
+              <span className={styles.groundBadge} data-tone="draft">
+                <span>Draft</span>
+              </span>
+            )}
             {item.stale && (
               <span className={styles.groundBadge} data-tone="stale">
                 <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
                 <span>Stale source</span>
               </span>
             )}
-            {!item.provisional && !item.stale && (
-              <span className={styles.groundBadge} data-tone="grounded">
-                <CheckCircle2 size={10.5} strokeWidth={2} aria-hidden="true" />
-                <span>Grounded</span>
+            {proposals.length > 0 && (
+              <span className={styles.groundBadge} data-tone="stale">
+                <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
+                <span>Approval needed</span>
               </span>
             )}
           </div>
@@ -435,9 +711,44 @@ function StateItem({
               ))}
             </div>
           )}
+          {visibleRelations.length > 0 && (
+            <div className={styles.relationRow} role="group" aria-label="Related meeting items">
+              {visibleRelations.map((rel) => (
+                <button
+                  key={rel.key}
+                  type="button"
+                  className={styles.relationPill}
+                  data-tone={rel.tone}
+                  title={`${rel.label}: ${rel.targetText}`}
+                  onClick={() => onFocusItem?.(rel.targetId)}
+                >
+                  <Link2 size={10.5} strokeWidth={1.9} aria-hidden="true" className={styles.relationIcon} />
+                  <span className={styles.relationKind}>{rel.label}</span>
+                  <span className={styles.relationTarget}>{rel.targetText}</span>
+                  <ArrowUpRight size={10.5} strokeWidth={1.9} aria-hidden="true" className={styles.relationJumpIcon} />
+                </button>
+              ))}
+              {hiddenRelationsCount > 0 && (
+                <button
+                  type="button"
+                  className={styles.relationMoreBtn}
+                  onClick={() => setShowAllRelations(true)}
+                >
+                  +{hiddenRelationsCount} more
+                </button>
+              )}
+            </div>
+          )}
+          <ProposalCallout
+            proposals={proposals}
+            currentItem={{ text: item.text, status: item.status, type: item.type }}
+            busy={busy}
+            canVote={canVote}
+            onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
+          />
           <EvidencePreview item={item} onJumpToSource={onJumpToSource} />
           {hasQuickActions && (
-            <div className={styles.stateItemQuickActions} role="group" aria-label="Quick read-only actions">
+            <div className={styles.stateItemQuickActions} role="group" aria-label="Quick actions">
               {showInternalLookup && (
                 <button
                   type="button"
@@ -461,6 +772,49 @@ function StateItem({
                   <span>Web Lookup</span>
                 </button>
               )}
+              {showMarkAnswered && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void onAction("edit", {
+                      id: item.id,
+                      expected_revision: item.revision,
+                      patch: { status: "answered" },
+                    })
+                  }
+                  className={`${styles.quickActionChip} ${styles.quickActionChipAccent}`}
+                >
+                  <CheckCircle2 size={11} strokeWidth={1.9} aria-hidden="true" />
+                  <span>Mark answered</span>
+                </button>
+              )}
+              {showPromoteTask &&
+                (onTasksBoard ? (
+                  <button
+                    type="button"
+                    disabled={!onOpenBoardTask}
+                    title={onOpenBoardTask ? "Open task on Tasks Board" : "Already on Tasks Board"}
+                    onClick={() => onOpenBoardTask?.(boardTaskKey ?? undefined)}
+                    className={`${styles.quickActionChip} ${styles.quickActionChipDone} ${
+                      onOpenBoardTask ? styles.quickActionChipDoneInteractive : ""
+                    }`}
+                  >
+                    <Check size={11} strokeWidth={2.2} aria-hidden="true" />
+                    <span>On Tasks Board</span>
+                    {onOpenBoardTask && <ArrowUpRight size={11} strokeWidth={1.9} aria-hidden="true" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || anyPromotingToBoard}
+                    onClick={() => void onPromoteTaskToBoard?.(item, extractTaskMeta(item))}
+                    className={`${styles.quickActionChip} ${styles.quickActionChipAccent}`}
+                  >
+                    <KanbanSquare size={11} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{promotingToBoard ? "Adding…" : "Add to Tasks Board"}</span>
+                  </button>
+                ))}
               {showStallAction && (
                 <button
                   type="button"
@@ -513,6 +867,24 @@ function StateItem({
               <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
             </button>
           )}
+          {!editing && dismissTargetStatus && (
+            <button
+              type="button"
+              aria-label={`Dismiss ${item.type}`}
+              title={dismissTargetStatus === "withdrawn" ? "Dismiss question" : "Cancel task"}
+              disabled={busy}
+              onClick={() =>
+                void onAction("edit", {
+                  id: item.id,
+                  expected_revision: item.revision,
+                  patch: { status: dismissTargetStatus },
+                })
+              }
+              className={`${styles.iconBtn} ${styles.iconBtnDanger}`}
+            >
+              <X size={13} strokeWidth={1.85} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
     </article>
@@ -533,6 +905,13 @@ export function LiveAssistRunningView({
   meetingsOnly = false,
   lookupEntries = [],
   webLookupPreview = null,
+  boardTaskTexts,
+  boardTaskSourceIds,
+  boardTaskKeysByText,
+  boardTaskKeysBySourceId,
+  onOpenBoardTask,
+  onPromoteTaskToBoard,
+  onPromoteTasksBatchDone,
   onLookupInternal,
   onOpenWebLookup,
   onConfirmWebLookup,
@@ -557,6 +936,17 @@ export function LiveAssistRunningView({
   meetingsOnly?: boolean;
   lookupEntries?: LiveLookupEntry[];
   webLookupPreview?: WebLookupPreviewState | null;
+  boardTaskTexts?: ReadonlySet<string>;
+  boardTaskSourceIds?: ReadonlySet<string>;
+  boardTaskKeysByText?: ReadonlyMap<string, string>;
+  boardTaskKeysBySourceId?: ReadonlyMap<string, string>;
+  onOpenBoardTask?: (taskKey?: string) => void;
+  onPromoteTaskToBoard?: (
+    item: LiveMeetingItem,
+    meta: PromoteTaskPayload,
+    opts?: { silent?: boolean },
+  ) => Promise<boolean>;
+  onPromoteTasksBatchDone?: (addedCount: number, totalCount: number) => void;
   onLookupInternal?: (item: LiveMeetingItem) => void;
   onOpenWebLookup?: (item: LiveMeetingItem) => void;
   onConfirmWebLookup?: (query: string) => void;
@@ -569,6 +959,7 @@ export function LiveAssistRunningView({
   onClearLookups?: () => void;
 }) {
   const idPrefix = useId();
+  const rootRef = useRef<HTMLElement>(null);
   const effectiveDraft: PlannedLiveAssistDraft = state.readonly
     ? { goal: null, agendaItems: [], agendaEdits: [] }
     : pendingDraft;
@@ -577,10 +968,22 @@ export function LiveAssistRunningView({
   const [addingAgenda, setAddingAgenda] = useState(false);
   const [agendaText, setAgendaText] = useState("");
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<"all" | "review" | "open">("all");
+  const [typeFilter, setTypeFilter] = useState<LiveAssistTypeCategory>("all");
+  const [otherLayout, setOtherLayout] = useState<"grouped" | "timeline">("grouped");
+  const [claimsExpanded, setClaimsExpanded] = useState<boolean | null>(null);
+  const [summarySlot, setSummarySlot] = useState<"meeting" | "current">("meeting");
+  const [summaryOpen, setSummaryOpen] = useState(true);
+  const [summaryCopied, setSummaryCopied] = useState(false);
+  const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
+  const [promotingItemId, setPromotingItemId] = useState<string | null>(null);
+  const [batchPromoteProgress, setBatchPromoteProgress] = useState<{ done: number; total: number } | null>(null);
+  const [localPromotedIds, setLocalPromotedIds] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(Date.now());
   const [openAgendas, setOpenAgendas] = useState<Record<string, boolean>>({});
   const autoExpandedActiveRef = useRef<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const summaryCopyTimerRef = useRef<number | null>(null);
   const webLookupTriggersRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const prevWebPreviewItemIdRef = useRef<string | null>(null);
 
@@ -598,6 +1001,17 @@ export function LiveAssistRunningView({
     }
   }, [webLookupPreview?.itemId]);
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      if (summaryCopyTimerRef.current !== null) {
+        window.clearTimeout(summaryCopyTimerRef.current);
+      }
+    };
+  }, []);
+
   const pendingAgendaEdits = new Map(effectiveDraft.agendaEdits.map((item) => [item.id, item.text]));
   const items = (state.items || []).map((item) =>
     pendingAgendaEdits.has(item.id) ? { ...item, text: pendingAgendaEdits.get(item.id)! } : item,
@@ -606,6 +1020,67 @@ export function LiveAssistRunningView({
   const agendas = items.filter((item) => item.type === "agenda");
   const activeAgenda = agendas.find((item) => item.status === "in_progress");
   const openQuestion = items.find((item) => item.type === "question" && item.status === "open" && !item.stale);
+  const canVote = !state.readonly && state.enabled;
+
+  // Proposals grouped by target item id (+ summary slots)
+  const proposalsByItemId = useMemo(() => {
+    const map = new Map<string, ProposalEntry[]>();
+    for (const proposal of state.proposals || []) {
+      const list = map.get(proposal.item_id) || [];
+      list.push(proposal);
+      map.set(proposal.item_id, list);
+    }
+    return map;
+  }, [state.proposals]);
+
+  const summaryProposals = useMemo(
+    () => [
+      ...(proposalsByItemId.get("summary-meeting") || []),
+      ...(proposalsByItemId.get("summary-current") || []),
+    ],
+    [proposalsByItemId],
+  );
+  const goalProposals = useMemo(() => proposalsByItemId.get("goal") || [], [proposalsByItemId]);
+
+  // Reasoned relationships indexed by item id (outgoing + incoming)
+  const relationsByItemId = useMemo(() => {
+    const map = new Map<string, ItemRelationPill[]>();
+    const links: LinkEntry[] = state.links || [];
+    const seen = new Set<string>();
+    const addRel = (ownerId: string, rel: ItemRelationPill) => {
+      const dedupe = `${ownerId}:${rel.targetId}:${rel.label}`;
+      if (seen.has(dedupe)) return;
+      seen.add(dedupe);
+      const list = map.get(ownerId) || [];
+      list.push(rel);
+      map.set(ownerId, list);
+    };
+    for (const link of links) {
+      if (!link.from || !link.to || link.from === link.to) continue;
+      const outMeta = relationLabel(link.kind, "out");
+      const inMeta = relationLabel(link.kind, "in");
+      if (link.to_text?.trim()) {
+        addRel(link.from, {
+          key: `out:${link.from}:${link.to}:${link.kind}`,
+          targetId: link.to,
+          label: outMeta.label,
+          targetText: link.to_text.trim(),
+          tone: outMeta.tone,
+        });
+      }
+      if (link.from_text?.trim()) {
+        addRel(link.to, {
+          key: `in:${link.to}:${link.from}:${link.kind}`,
+          targetId: link.from,
+          label: inMeta.label,
+          targetText: link.from_text.trim(),
+          tone: inMeta.tone,
+        });
+      }
+    }
+    return map;
+  }, [state.links]);
+
   // Count from one consistent base set of displayable non-agenda, non-nested-topic items so
   // reviewCount and openCount can never exceed allCount and always match rendered cards.
   const displayItems = items.filter(
@@ -614,13 +1089,45 @@ export function LiveAssistRunningView({
       (item.type !== "topic" || (!linkedAgendaIds(item, itemById).length && Array.isArray(item.details?.agenda_ids))),
   );
   const allCount = displayItems.length;
-  const reviewCount = displayItems.filter((item) => needsReview(item, state)).length;
+  const agendaReviewCount = agendas.filter((agenda) => needsReview(agenda, state)).length;
+  const reviewCount =
+    displayItems.filter((item) => needsReview(item, state)).length +
+    agendaReviewCount +
+    summaryProposals.length +
+    goalProposals.length;
   const openCount = displayItems.filter(isOpenItem).length;
   const filterSegments: ReadonlyArray<{ id: "all" | "review" | "open"; label: string; count: number; warn?: boolean }> = [
     { id: "all", label: "All", count: allCount },
     { id: "review", label: "Needs review", count: reviewCount, warn: reviewCount > 0 },
     { id: "open", label: "Open", count: openCount },
   ];
+
+  // Category counts for type filter pills
+  const categoryCounts = useMemo(() => {
+    const counts: Record<Exclude<LiveAssistTypeCategory, "all">, number> = {
+      decisions: 0,
+      tasks: 0,
+      questions: 0,
+      suggestions: 0,
+      claims: 0,
+    };
+    for (const item of displayItems) {
+      if (item.type === "topic") continue;
+      counts[itemTypeCategory(item.type)] += 1;
+    }
+    return counts;
+  }, [displayItems]);
+
+  const typedCategoryTotal = Object.values(categoryCounts).reduce((sum, count) => sum + count, 0);
+  const activeCategoryDefs = TYPE_CATEGORY_ORDER.filter((cat) => categoryCounts[cat.id] > 0);
+  const showTypeFilters = activeCategoryDefs.length >= 2;
+
+  useEffect(() => {
+    if (typeFilter !== "all" && categoryCounts[typeFilter] === 0) {
+      setTypeFilter("all");
+    }
+  }, [categoryCounts, typeFilter]);
+
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
   // Default-expand newly active agenda once without collapsing it if the user changes its status.
@@ -632,19 +1139,29 @@ export function LiveAssistRunningView({
     }
   }, [activeAgenda?.id]);
 
-  const itemMatchesFilter = (item: LiveMeetingItem) =>
-    filter === "all" || (filter === "review" && needsReview(item, state)) || (filter === "open" && isOpenItem(item));
+  const itemMatchesFilter = (item: LiveMeetingItem) => {
+    const statusOk =
+      filter === "all" || (filter === "review" && needsReview(item, state)) || (filter === "open" && isOpenItem(item));
+    if (!statusOk) return false;
+    if (typeFilter === "all") return true;
+    return item.type !== "topic" && itemTypeCategory(item.type) === typeFilter;
+  };
 
   const visibleAgendas = agendas.filter((agenda) => {
     const linked = items.filter((item) => item.type !== "agenda" && linkedAgendaIds(item, itemById).includes(agenda.id));
     const hasReview = [agenda, ...linked].some((item) => needsReview(item, state));
     const hasOpen = linked.some(isOpenItem) || !["completed", "deferred"].includes(agenda.status);
-    const matchesFilter = filter === "all" || (filter === "review" && hasReview) || (filter === "open" && hasOpen);
+    const hasTypeMatch =
+      typeFilter === "all" || linked.some((item) => item.type !== "topic" && itemTypeCategory(item.type) === typeFilter);
+    const matchesFilter =
+      hasTypeMatch &&
+      (filter === "all" || (filter === "review" && hasReview) || (filter === "open" && hasOpen));
     return (
       matchesFilter &&
       (!normalizedQuery || itemMatchesText(agenda, normalizedQuery) || linked.some((item) => itemMatchesText(item, normalizedQuery)))
     );
   });
+
   const unlinkedItems = items
     .filter(
       (item) =>
@@ -653,6 +1170,55 @@ export function LiveAssistRunningView({
         (item.type !== "topic" || Array.isArray(item.details?.agenda_ids)),
     )
     .filter((item) => itemMatchesFilter(item) && itemMatchesText(item, normalizedQuery));
+
+  // Smart priority buckets for Other meeting items
+  const groupedUnlinked = useMemo(() => {
+    const buckets: Record<Exclude<LiveAssistTypeCategory, "all">, LiveMeetingItem[]> = {
+      decisions: [],
+      tasks: [],
+      questions: [],
+      suggestions: [],
+      claims: [],
+    };
+    for (const item of unlinkedItems) {
+      buckets[itemTypeCategory(item.type)].push(item);
+    }
+    return buckets;
+  }, [unlinkedItems]);
+
+  const nonClaimCount =
+    groupedUnlinked.decisions.length +
+    groupedUnlinked.tasks.length +
+    groupedUnlinked.questions.length +
+    groupedUnlinked.suggestions.length;
+  const distinctUnlinkedBuckets = TYPE_CATEGORY_ORDER.filter((cat) => groupedUnlinked[cat.id].length > 0).length;
+  const useGroupedBuckets = otherLayout === "grouped" && typeFilter === "all" && distinctUnlinkedBuckets >= 2;
+  const defaultClaimsOpen =
+    normalizedQuery.length > 0 ||
+    filter !== "all" ||
+    nonClaimCount === 0 ||
+    groupedUnlinked.claims.length < 3;
+  const isClaimsOpen = claimsExpanded ?? defaultClaimsOpen;
+
+  // Inline Live Summary Band data
+  const meetingSummary = (state.summaries?.meeting || "").trim();
+  const currentSummary = (state.summaries?.current || "").trim();
+  const hasBothSummaries = Boolean(meetingSummary && currentSummary && meetingSummary !== currentSummary);
+  const activeSummarySlot: "meeting" | "current" =
+    summarySlot === "current" && currentSummary
+      ? "current"
+      : meetingSummary
+        ? "meeting"
+        : "current";
+  const activeSummaryText = activeSummarySlot === "current" ? currentSummary : meetingSummary;
+  const showSummaryBand = Boolean(meetingSummary || currentSummary || summaryProposals.length > 0);
+  const summaryBodyId = `${idPrefix}-summary-body`;
+
+  useEffect(() => {
+    if (filter === "review" && summaryProposals.length > 0) {
+      setSummaryOpen(true);
+    }
+  }, [filter, summaryProposals.length]);
 
   useEffect(() => {
     if (!goalEditing) setGoal(effectiveDraft.goal ?? state.goal?.text ?? "");
@@ -707,78 +1273,443 @@ export function LiveAssistRunningView({
     setOpenAgendas((prev) => ({ ...prev, [agendaId]: !currentlyOpen }));
   };
 
+  const hasControlledBoardTracking =
+    boardTaskSourceIds !== undefined ||
+    boardTaskTexts !== undefined ||
+    boardTaskKeysBySourceId !== undefined ||
+    boardTaskKeysByText !== undefined;
+
+  const resolveBoardTaskKey = (item: LiveMeetingItem): string | null => {
+    const bySource = boardTaskKeysBySourceId?.get(`live-assist:${item.id}`);
+    if (bySource) return bySource;
+    const byText = boardTaskKeysByText?.get(normalizeTaskTextKey(item.text));
+    if (byText) return byText;
+    return null;
+  };
+
+  const isItemOnTasksBoard = (item: LiveMeetingItem): boolean => {
+    if (hasControlledBoardTracking) {
+      return Boolean(
+        resolveBoardTaskKey(item) ||
+          boardTaskSourceIds?.has(`live-assist:${item.id}`) ||
+          boardTaskTexts?.has(normalizeTaskTextKey(item.text)),
+      );
+    }
+    return Boolean(localPromotedIds[item.id]);
+  };
+
+  const isEligibleToPromote = (item: LiveMeetingItem): boolean =>
+    !meetingsOnly &&
+    !item.stale &&
+    (item.type === "task" || item.type === "commitment") &&
+    item.status !== "cancelled" &&
+    item.status !== "withdrawn" &&
+    !isItemOnTasksBoard(item);
+
+  const handlePromoteTask = async (item: LiveMeetingItem, meta: PromoteTaskPayload): Promise<boolean> => {
+    if (!onPromoteTaskToBoard || promotingItemId !== null || batchPromoteProgress !== null) return false;
+    setPromotingItemId(item.id);
+    try {
+      const ok = await onPromoteTaskToBoard(item, meta);
+      if (ok && !hasControlledBoardTracking) {
+        setLocalPromotedIds((prev) => ({ ...prev, [item.id]: true }));
+      }
+      return ok;
+    } finally {
+      setPromotingItemId((cur) => (cur === item.id ? null : cur));
+    }
+  };
+
+  const handlePromoteBatch = async (targets: LiveMeetingItem[]) => {
+    if (!onPromoteTaskToBoard || promotingItemId !== null || batchPromoteProgress !== null || !targets.length) return;
+    let added = 0;
+    setBatchPromoteProgress({ done: 0, total: targets.length });
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const target = targets[i];
+        setPromotingItemId(target.id);
+        const ok = await onPromoteTaskToBoard(target, extractTaskMeta(target), { silent: true });
+        if (ok) {
+          added += 1;
+          if (!hasControlledBoardTracking) {
+            setLocalPromotedIds((prev) => ({ ...prev, [target.id]: true }));
+          }
+        }
+        setBatchPromoteProgress({ done: i + 1, total: targets.length });
+      }
+    } finally {
+      setPromotingItemId(null);
+      setBatchPromoteProgress(null);
+      onPromoteTasksBatchDone?.(added, targets.length);
+    }
+  };
+
+  const handleFocusRelatedItem = (targetId: string) => {
+    const targetItem = itemById.get(targetId);
+    if (!targetItem) return;
+    // Clear active filters if they would hide the target item
+    if (targetItem.type === "agenda" ? filter !== "all" || typeFilter !== "all" : !itemMatchesFilter(targetItem)) {
+      setFilter("all");
+      setTypeFilter("all");
+    }
+    if (normalizedQuery && !itemMatchesText(targetItem, normalizedQuery)) {
+      setQuery("");
+    }
+    // Expand target agenda, parent agenda, or Claims bucket if needed
+    if (targetItem.type === "agenda") {
+      setOpenAgendas((prev) => ({ ...prev, [targetItem.id]: true }));
+    } else {
+      const parentAgendas = linkedAgendaIds(targetItem, itemById);
+      if (parentAgendas.length > 0) {
+        setOpenAgendas((prev) => {
+          const next = { ...prev };
+          for (const aid of parentAgendas) next[aid] = true;
+          return next;
+        });
+      } else if (itemTypeCategory(targetItem.type) === "claims") {
+        setClaimsExpanded(true);
+      }
+    }
+    setHighlightedItemId(targetId);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedItemId((cur) => (cur === targetId ? null : cur));
+    }, 2000);
+    window.requestAnimationFrame(() => {
+      const node = Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-item-id]") ?? []).find(
+        (el) => el.dataset.itemId === targetId,
+      );
+      if (node && typeof node.scrollIntoView === "function") {
+        const reduced =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+      }
+    });
+  };
+
+  const canMarkLookupAnswered = (itemId?: string): boolean => {
+    if (!itemId || state.readonly) return false;
+    const target = itemById.get(itemId);
+    return Boolean(target && !target.stale && target.type === "question" && target.status === "open");
+  };
+
+  const handleMarkLookupAnswered = (entry: LiveLookupEntry) => {
+    if (!entry.itemId || state.readonly || busy) return;
+    const target = itemById.get(entry.itemId);
+    if (!target || target.stale || target.type !== "question" || target.status !== "open") return;
+    void onAction("edit", {
+      id: target.id,
+      expected_revision: target.revision,
+      patch: { status: "answered" },
+    });
+  };
+
+  const renderStateItem = (item: LiveMeetingItem) => (
+    <StateItem
+      key={item.id}
+      item={item}
+      busy={busy}
+      readonly={state.readonly}
+      canVote={canVote}
+      researchAvailable={state.research_available === true}
+      meetingsOnly={meetingsOnly}
+      proposals={proposalsByItemId.get(item.id) || []}
+      relations={relationsByItemId.get(item.id) || []}
+      highlighted={highlightedItemId === item.id}
+      onTasksBoard={isItemOnTasksBoard(item)}
+      boardTaskKey={resolveBoardTaskKey(item)}
+      promotingToBoard={promotingItemId === item.id}
+      anyPromotingToBoard={promotingItemId !== null || batchPromoteProgress !== null}
+      onAction={onAction}
+      onPromoteTaskToBoard={onPromoteTaskToBoard ? handlePromoteTask : undefined}
+      onOpenBoardTask={!meetingsOnly ? onOpenBoardTask : undefined}
+      onLookupInternal={onLookupInternal}
+      onOpenWebLookup={onOpenWebLookup}
+      onAskSuggestion={onAskSuggestion}
+      onJumpToSource={onJumpToSource}
+      onFocusItem={handleFocusRelatedItem}
+      registerWebLookupTrigger={registerWebLookupTrigger}
+    />
+  );
+
+  const visibleAgendaUnpromotedTasks = (() => {
+    const seenIds = new Set<string>();
+    const out: LiveMeetingItem[] = [];
+    for (const agenda of visibleAgendas) {
+      const agendaSelfMatched = !normalizedQuery || itemMatchesText(agenda, normalizedQuery);
+      for (const item of items) {
+        if (
+          seenIds.has(item.id) ||
+          item.type === "agenda" ||
+          item.type === "topic" ||
+          !linkedAgendaIds(item, itemById).includes(agenda.id) ||
+          !(agendaSelfMatched || itemMatchesText(item, normalizedQuery)) ||
+          !itemMatchesFilter(item) ||
+          !isEligibleToPromote(item)
+        ) {
+          continue;
+        }
+        seenIds.add(item.id);
+        out.push(item);
+      }
+    }
+    return out;
+  })();
+  const unpromotedBucketTasks = groupedUnlinked.tasks.filter(isEligibleToPromote);
+  const unpromotedUnlinkedTasks = unlinkedItems.filter(isEligibleToPromote);
+  const anyPromoteBusy = busy || promotingItemId !== null || batchPromoteProgress !== null;
+
   const pendingCount =
     (effectiveDraft.goal !== null ? 1 : 0) + effectiveDraft.agendaItems.length + effectiveDraft.agendaEdits.length;
+  const exportUrl = `/api/transcripts/by-id/${encodeURIComponent(meetingId)}/state/export`;
+  const showLiveFocusStrip = !state.readonly && Boolean(activeAgenda || openQuestion);
+  const syncLabel = state.readonly
+    ? state.final && state.final !== "complete"
+      ? "Finalizing snapshot…"
+      : "Final snapshot"
+    : relativeSyncTime(syncedAt, now);
+
+  const handleCopySummary = () => {
+    if (!activeSummaryText) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(activeSummaryText).catch(() => undefined);
+    }
+    setSummaryCopied(true);
+    if (summaryCopyTimerRef.current !== null) window.clearTimeout(summaryCopyTimerRef.current);
+    summaryCopyTimerRef.current = window.setTimeout(() => {
+      setSummaryCopied(false);
+      summaryCopyTimerRef.current = null;
+    }, 1800);
+  };
 
   return (
-    <section aria-label={`Live Assist for ${meetingTitle}`} className={embedded ? styles.rootEmbedded : styles.root}>
+    <section
+      ref={rootRef}
+      aria-label={`Live Assist for ${meetingTitle}`}
+      className={embedded ? styles.rootEmbedded : styles.root}
+    >
       <div className={styles.inner}>
-        <div className={styles.goalRow}>
-          <strong className={styles.goalLabel}>Meeting goal</strong>
-          {goalEditing && !state.readonly ? (
-            <form className={styles.inlineForm} onSubmit={(event) => void saveGoal(event)}>
-              <input
-                autoFocus
-                aria-label="Meeting goal text"
-                value={goal}
-                maxLength={2000}
+        <div className={styles.topBar}>
+          <div className={styles.goalCluster}>
+            {goalEditing && !state.readonly ? (
+              <form className={styles.inlineForm} onSubmit={(event) => void saveGoal(event)}>
+                <strong className={styles.goalLabel}>Goal</strong>
+                <input
+                  autoFocus
+                  aria-label="Meeting goal text"
+                  placeholder="What should this meeting decide?"
+                  value={goal}
+                  maxLength={2000}
+                  disabled={busy}
+                  onChange={(event) => setGoal(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancelGoal();
+                    }
+                  }}
+                  className={styles.textInput}
+                />
+                <button type="submit" disabled={busy} className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}>
+                  Save
+                </button>
+                <button type="button" disabled={busy} onClick={cancelGoal} className={styles.actionBtn}>
+                  Cancel
+                </button>
+              </form>
+            ) : goal ? (
+              <>
+                <strong className={styles.goalLabel}>Goal</strong>
+                <span className={styles.goalText}>{goal}</span>
+                {!state.readonly && (
+                  <button
+                    type="button"
+                    aria-label="Edit meeting goal"
+                    title="Edit goal"
+                    disabled={busy}
+                    onClick={() => setGoalEditing(true)}
+                    className={styles.iconBtn}
+                  >
+                    <Pencil size={12.5} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            ) : !state.readonly ? (
+              <button
+                type="button"
+                aria-label="Set meeting goal"
                 disabled={busy}
-                onChange={(event) => setGoal(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    cancelGoal();
-                  }
-                }}
-                className={styles.textInput}
-              />
-              <button type="submit" disabled={busy} className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}>
-                Save
+                onClick={() => setGoalEditing(true)}
+                className={styles.subtleActionBtn}
+              >
+                <Plus size={12.5} strokeWidth={1.9} aria-hidden="true" />
+                <span>Set goal</span>
               </button>
-              <button type="button" disabled={busy} onClick={cancelGoal} className={styles.actionBtn}>
-                Cancel
-              </button>
-            </form>
-          ) : (
-            <span className={`${styles.goalText} ${goal ? "" : styles.goalEmpty}`}>{goal || "No goal set"}</span>
-          )}
-          {!goalEditing && !state.readonly && (
-            <button
-              type="button"
-              aria-label="Edit meeting goal"
-              title="Edit goal"
-              disabled={busy}
-              onClick={() => setGoalEditing(true)}
-              className={styles.iconBtn}
-            >
-              <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+            ) : (
+              <span className={styles.readonlyTitle}>Live Assist notes</span>
+            )}
+          </div>
 
-        <div className={styles.statusStrip}>
-          <div className={styles.statusCell}>
-            <span className={styles.statusAccent}>Current: </span>
-            <span>{activeAgenda?.text || "No agenda item in progress"}</span>
+          <div className={styles.topBarActions}>
+            <span className={styles.syncStamp}>{syncLabel}</span>
+            {!state.readonly && (
+              <button
+                type="button"
+                className={styles.compactHeaderBtn}
+                disabled={busy}
+                onClick={() => setAddingAgenda((value) => !value)}
+              >
+                <Plus size={12.5} strokeWidth={1.9} aria-hidden="true" />
+                <span>Agenda</span>
+              </button>
+            )}
+            <a
+              href={exportUrl}
+              download={`meeting-${meetingId}-live-assist.md`}
+              className={styles.compactHeaderBtn}
+              aria-label="Export Markdown"
+              title="Export Live Assist state as Markdown"
+            >
+              <Download size={12.5} strokeWidth={1.85} aria-hidden="true" />
+              <span>Export</span>
+            </a>
+            <LiveMeetingState
+              meetingId={meetingId}
+              meetingTitle={meetingTitle}
+              onSourceJump={onJumpToSource ? (segmentId) => onJumpToSource({ segmentId }) : undefined}
+              advanced={!state.readonly}
+              label={state.readonly ? "Meeting snapshot" : undefined}
+              compact
+            />
           </div>
-          <div className={styles.statusCell}>
-            <span className={styles.statusWarn}>Quick check: </span>
-            <span>{openQuestion?.text || "No open questions"}</span>
-          </div>
-          <span className={styles.syncStamp}>
-            {state.readonly
-              ? state.final && state.final !== "complete"
-                ? "Finalizing snapshot…"
-                : "Final snapshot"
-              : relativeSyncTime(syncedAt, now)}
-          </span>
         </div>
+        <ProposalCallout
+          proposals={goalProposals}
+          currentItem={{ text: state.goal?.text }}
+          busy={busy}
+          canVote={canVote}
+          label="Pending meeting goal proposals"
+          onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
+        />
+
+        {showLiveFocusStrip && (
+          <div className={styles.statusStrip} data-single={Boolean(activeAgenda) !== Boolean(openQuestion) ? "true" : undefined}>
+            {activeAgenda && (
+              <button
+                type="button"
+                className={styles.statusCellBtn}
+                onClick={() => handleFocusRelatedItem(activeAgenda.id)}
+              >
+                <span className={styles.statusAccent}>Current:</span>{" "}
+                <span className={styles.statusValue}>{activeAgenda.text}</span>
+              </button>
+            )}
+            {openQuestion && (
+              <button
+                type="button"
+                className={styles.statusCellBtn}
+                onClick={() => handleFocusRelatedItem(openQuestion.id)}
+              >
+                <span className={styles.statusWarn}>Quick check:</span>{" "}
+                <span className={styles.statusValue}>{openQuestion.text}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {showSummaryBand && (
+          <section className={styles.summaryBand} aria-label="Live meeting summary">
+            <div className={styles.summaryHead}>
+              <button
+                type="button"
+                className={styles.summaryToggleBtn}
+                aria-expanded={summaryOpen}
+                aria-controls={summaryBodyId}
+                onClick={() => setSummaryOpen((open) => !open)}
+              >
+                <ChevronRight
+                  size={13}
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                  className={`${styles.agendaChevron} ${summaryOpen ? styles.agendaChevronOpen : ""}`}
+                />
+                <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" className={styles.summaryIcon} />
+                <span className={styles.summaryTitle}>
+                  {activeSummarySlot === "current"
+                    ? "Current discussion"
+                    : state.readonly
+                      ? "Meeting summary"
+                      : "Meeting so far"}
+                </span>
+              </button>
+              {state.summaries?.stale && (
+                <span className={styles.summaryStaleTag}>Updating from new speech</span>
+              )}
+              <div className={styles.headSpacer} />
+              {summaryOpen && activeSummaryText && (
+                <button
+                  type="button"
+                  className={styles.summaryCopyBtn}
+                  onClick={handleCopySummary}
+                  aria-label={summaryCopied ? "Summary copied" : "Copy summary"}
+                >
+                  {summaryCopied ? (
+                    <Check size={11.5} strokeWidth={2.2} aria-hidden="true" />
+                  ) : (
+                    <Copy size={11.5} strokeWidth={1.85} aria-hidden="true" />
+                  )}
+                  <span>{summaryCopied ? "Copied" : "Copy"}</span>
+                </button>
+              )}
+              {hasBothSummaries && summaryOpen && (
+                <div className={styles.summaryTabs} role="group" aria-label="Summary view">
+                  <button
+                    type="button"
+                    className={styles.summaryTabBtn}
+                    data-active={activeSummarySlot === "meeting" ? "true" : undefined}
+                    aria-pressed={activeSummarySlot === "meeting"}
+                    onClick={() => setSummarySlot("meeting")}
+                  >
+                    {state.readonly ? "Summary" : "So far"}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.summaryTabBtn}
+                    data-active={activeSummarySlot === "current" ? "true" : undefined}
+                    aria-pressed={activeSummarySlot === "current"}
+                    onClick={() => setSummarySlot("current")}
+                  >
+                    Current topic
+                  </button>
+                </div>
+              )}
+            </div>
+            {summaryOpen && (
+              <div id={summaryBodyId} className={styles.summaryBody}>
+                {activeSummaryText && <p className={styles.summaryText}>{activeSummaryText}</p>}
+                <ProposalCallout
+                  proposals={summaryProposals}
+                  currentItem={{ text: activeSummaryText }}
+                  busy={busy}
+                  canVote={canVote}
+                  label="Pending summary proposals"
+                  onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
+                />
+              </div>
+            )}
+          </section>
+        )}
 
         <LiveLookupTray
           entries={lookupEntries}
           webPreview={webLookupPreview}
           meetingsOnly={meetingsOnly}
           researchAvailable={state.research_available === true}
+          canMarkAnswered={canMarkLookupAnswered}
+          markAnsweredDisabled={busy}
+          onMarkAnswered={handleMarkLookupAnswered}
           onConfirmWebLookup={onConfirmWebLookup}
           onCancelWebLookup={onCancelWebLookup}
           onJumpToSource={onJumpToSource}
@@ -810,71 +1741,6 @@ export function LiveAssistRunningView({
             </button>
           </div>
         )}
-
-        <div className={styles.agendaHead}>
-          <h2 className={styles.agendaTitle}>Agenda</h2>
-          <span className={styles.metaMuted}>
-            {agendas.length} {agendas.length === 1 ? "item" : "items"}
-          </span>
-          <span className={reviewCount ? styles.metaWarn : styles.metaMuted}>
-            {reviewCount ? `${reviewCount} needs review` : "Agenda items grouped by topic"}
-          </span>
-          <div className={styles.headSpacer} />
-          <div className={styles.headActions}>
-            {!state.readonly && (
-              <button
-                type="button"
-                className={dialogStyles.trigger}
-                disabled={busy}
-                onClick={() => setAddingAgenda((value) => !value)}
-              >
-                <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
-                <span>Add agenda item</span>
-              </button>
-            )}
-            <LiveMeetingState
-              meetingId={meetingId}
-              meetingTitle={meetingTitle}
-              onSourceJump={onJumpToSource ? (segmentId) => onJumpToSource({ segmentId }) : undefined}
-              advanced={!state.readonly}
-              label={state.readonly ? "Meeting snapshot" : undefined}
-            />
-          </div>
-        </div>
-
-        <div className={styles.filterRow}>
-          <div className={styles.searchWrap}>
-            <Search size={14} strokeWidth={1.8} className={styles.searchIcon} aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search agenda and notes"
-              placeholder="Search agenda and notes"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              className={styles.searchInput}
-            />
-          </div>
-          <div className={styles.segmentedControl} role="group" aria-label="Filter meeting items">
-            {filterSegments.map((seg) => {
-              const active = filter === seg.id;
-              return (
-                <button
-                  key={seg.id}
-                  type="button"
-                  className={styles.segmentBtn}
-                  data-active={active ? "true" : undefined}
-                  aria-pressed={active}
-                  onClick={() => setFilter(seg.id)}
-                >
-                  <span>{seg.label}</span>
-                  <span className={`${styles.segmentCount} ${seg.warn ? styles.segmentCountWarn : ""}`}>
-                    {seg.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {addingAgenda && !state.readonly && (
           <form onSubmit={(event) => void addAgenda(event)} className={styles.addForm}>
@@ -916,15 +1782,110 @@ export function LiveAssistRunningView({
           </form>
         )}
 
-        {visibleAgendas.length === 0 && unlinkedItems.length === 0 && (
+        <div className={styles.filterRow}>
+          <div className={styles.searchWrap}>
+            <Search size={14} strokeWidth={1.8} className={styles.searchIcon} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search agenda and notes"
+              placeholder="Search agenda and notes"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              className={styles.searchInput}
+            />
+          </div>
+          <div className={styles.segmentedControl} role="group" aria-label="Filter meeting items">
+            {filterSegments.map((seg) => {
+              const active = filter === seg.id;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  className={styles.segmentBtn}
+                  data-active={active ? "true" : undefined}
+                  aria-pressed={active}
+                  onClick={() => setFilter(seg.id)}
+                >
+                  <span>{seg.label}</span>
+                  <span className={`${styles.segmentCount} ${seg.warn ? styles.segmentCountWarn : ""}`}>
+                    {seg.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {showTypeFilters && (
+          <div className={styles.typeFilterRow} role="group" aria-label="Filter by item type">
+            <button
+              type="button"
+              className={styles.typeFilterBtn}
+              data-active={typeFilter === "all" ? "true" : undefined}
+              aria-pressed={typeFilter === "all"}
+              onClick={() => setTypeFilter("all")}
+            >
+              <span>All types</span>
+              <span className={styles.typeFilterCount}>{typedCategoryTotal}</span>
+            </button>
+            {activeCategoryDefs.map((cat) => {
+              const active = typeFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={styles.typeFilterBtn}
+                  data-tone={cat.id}
+                  data-active={active ? "true" : undefined}
+                  aria-pressed={active}
+                  onClick={() => setTypeFilter(cat.id)}
+                >
+                  <span>{cat.label}</span>
+                  <span className={styles.typeFilterCount}>{categoryCounts[cat.id]}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {visibleAgendas.length > 0 && (
+          <div className={styles.sectionSubhead}>
+            <h2 className={styles.sectionTitle}>Agenda</h2>
+            <span className={styles.bucketCount}>{visibleAgendas.length}</span>
+            {onPromoteTaskToBoard && visibleAgendaUnpromotedTasks.length >= 2 && (
+              <>
+                <div className={styles.headSpacer} />
+                <button
+                  type="button"
+                  disabled={anyPromoteBusy}
+                  onClick={() => void handlePromoteBatch(visibleAgendaUnpromotedTasks)}
+                  className={styles.batchPromoteBtn}
+                >
+                  <KanbanSquare size={11.5} strokeWidth={1.85} aria-hidden="true" />
+                  <span>
+                    {batchPromoteProgress
+                      ? `Adding ${batchPromoteProgress.done}/${batchPromoteProgress.total}…`
+                      : `Add all tasks (${visibleAgendaUnpromotedTasks.length})`}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {visibleAgendas.length === 0 &&
+          unlinkedItems.length === 0 &&
+          !(filter === "review" && (summaryProposals.length > 0 || goalProposals.length > 0)) && (
           <p className={styles.emptyState}>
-            {agendas.length || normalizedQuery || filter !== "all"
+            {agendas.length || normalizedQuery || filter !== "all" || typeFilter !== "all"
               ? "No meeting items match these filters."
               : "Agenda items will appear here as the meeting progresses."}
           </p>
         )}
         {visibleAgendas.map((agenda, index) => {
           const allLinked = items.filter((item) => item.type !== "agenda" && linkedAgendaIds(item, itemById).includes(agenda.id));
+          const agendaProposals = proposalsByItemId.get(agenda.id) || [];
+          const agendaHasReview = needsReview(agenda, state) || allLinked.some((item) => needsReview(item, state));
           const agendaSelfMatched = !normalizedQuery || itemMatchesText(agenda, normalizedQuery);
           const filteredLinked = allLinked.filter((item) => {
             const textOk = agendaSelfMatched || itemMatchesText(item, normalizedQuery);
@@ -934,19 +1895,25 @@ export function LiveAssistRunningView({
           });
           const topics = filteredLinked.filter((item) => {
             if (item.type !== "topic") return false;
-            if (filter === "all" && (!normalizedQuery || itemMatchesText(item, normalizedQuery))) return true;
+            if (filter === "all" && typeFilter === "all" && (!normalizedQuery || itemMatchesText(item, normalizedQuery))) return true;
             return filteredLinked.some((child) => child.type !== "topic" && topicFor(child, itemById) === item.id);
           });
           const directItems = filteredLinked.filter(
             (item) => item.type !== "topic" && !topics.some((topic) => topicFor(item, itemById) === topic.id),
           );
           const hasQueryChildMatch = Boolean(normalizedQuery) && allLinked.some((item) => itemMatchesText(item, normalizedQuery));
-          const isOpen = openAgendas[agenda.id] ?? (agenda.id === activeAgenda?.id || hasQueryChildMatch);
+          const isOpen =
+            openAgendas[agenda.id] ??
+            (agenda.id === activeAgenda?.id || hasQueryChildMatch || (filter === "review" && agendaHasReview));
           const panelId = `${idPrefix}-agenda-${index}`;
 
           return (
             <div key={agenda.id} className={styles.agendaGroup}>
-              <div className={styles.agendaHeader}>
+              <div
+                className={styles.agendaHeader}
+                data-item-id={agenda.id}
+                data-highlighted={highlightedItemId === agenda.id ? "true" : undefined}
+              >
                 <button
                   type="button"
                   className={styles.agendaToggleBtn}
@@ -964,11 +1931,17 @@ export function LiveAssistRunningView({
                     {index + 1}. {agenda.text}
                   </span>
                 </button>
-                <span
-                  className={`${styles.statusPill} ${agenda.status === "in_progress" ? styles.statusPillActive : ""}`}
-                >
-                  {titleCaseWord(agenda.status)}
-                </span>
+                {!agenda.human && (
+                  <span className={styles.inferredPill} title="Auto-detected from meeting discussion">
+                    Auto
+                  </span>
+                )}
+                {agendaProposals.length > 0 && (
+                  <span className={styles.groundBadge} data-tone="stale">
+                    <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
+                    <span>Approval needed</span>
+                  </span>
+                )}
                 <Select
                   ariaLabel={`Agenda status for ${agenda.text}`}
                   size="sm"
@@ -984,46 +1957,29 @@ export function LiveAssistRunningView({
               </div>
               {isOpen && (
                 <div id={panelId} className={styles.agendaBody}>
+                  <ProposalCallout
+                    proposals={agendaProposals}
+                    currentItem={{ text: agenda.text, status: agenda.status, type: agenda.type }}
+                    busy={busy}
+                    canVote={canVote}
+                    onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
+                  />
                   {topics.map((topic) => {
                     const topicItems = filteredLinked.filter((item) => item.type !== "topic" && topicFor(item, itemById) === topic.id);
                     return (
                       <div key={topic.id} className={styles.topicGroup}>
-                        <div className={styles.topicTitle}>{topic.text}</div>
-                        {topicItems.map((item) => (
-                          <StateItem
-                            key={item.id}
-                            item={item}
-                            busy={busy}
-                            readonly={state.readonly}
-                            researchAvailable={state.research_available === true}
-                            meetingsOnly={meetingsOnly}
-                            onAction={onAction}
-                            onLookupInternal={onLookupInternal}
-                            onOpenWebLookup={onOpenWebLookup}
-                            onAskSuggestion={onAskSuggestion}
-                            onJumpToSource={onJumpToSource}
-                            registerWebLookupTrigger={registerWebLookupTrigger}
-                          />
-                        ))}
+                        <div
+                          className={styles.topicTitle}
+                          data-item-id={topic.id}
+                          data-highlighted={highlightedItemId === topic.id ? "true" : undefined}
+                        >
+                          {topic.text}
+                        </div>
+                        {topicItems.map(renderStateItem)}
                       </div>
                     );
                   })}
-                  {directItems.map((item) => (
-                    <StateItem
-                      key={item.id}
-                      item={item}
-                      busy={busy}
-                      readonly={state.readonly}
-                      researchAvailable={state.research_available === true}
-                      meetingsOnly={meetingsOnly}
-                      onAction={onAction}
-                      onLookupInternal={onLookupInternal}
-                      onOpenWebLookup={onOpenWebLookup}
-                      onAskSuggestion={onAskSuggestion}
-                      onJumpToSource={onJumpToSource}
-                      registerWebLookupTrigger={registerWebLookupTrigger}
-                    />
-                  ))}
+                  {directItems.map(renderStateItem)}
                   {topics.length === 0 && directItems.length === 0 && (
                     <p className={styles.emptyAgendaNote}>
                       {allLinked.length > 0 ? "No discussion items match these filters." : "No discussion items yet."}
@@ -1037,23 +1993,123 @@ export function LiveAssistRunningView({
 
         {unlinkedItems.length > 0 && (
           <section className={styles.otherSection}>
-            <h3 className={styles.otherTitle}>Other meeting items ({unlinkedItems.length})</h3>
-            {unlinkedItems.map((item) => (
-              <StateItem
-                key={item.id}
-                item={item}
-                busy={busy}
-                readonly={state.readonly}
-                researchAvailable={state.research_available === true}
-                meetingsOnly={meetingsOnly}
-                onAction={onAction}
-                onLookupInternal={onLookupInternal}
-                onOpenWebLookup={onOpenWebLookup}
-                onAskSuggestion={onAskSuggestion}
-                onJumpToSource={onJumpToSource}
-                registerWebLookupTrigger={registerWebLookupTrigger}
-              />
-            ))}
+            <div className={styles.otherHead}>
+              <h3 className={styles.otherTitle}>
+                {agendas.length > 0
+                  ? `Other meeting items (${unlinkedItems.length})`
+                  : `Meeting items (${unlinkedItems.length})`}
+              </h3>
+              <div className={styles.otherHeadActions}>
+                {!useGroupedBuckets && onPromoteTaskToBoard && unpromotedUnlinkedTasks.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={anyPromoteBusy}
+                    onClick={() => void handlePromoteBatch(unpromotedUnlinkedTasks)}
+                    className={styles.batchPromoteBtn}
+                  >
+                    <KanbanSquare size={11.5} strokeWidth={1.85} aria-hidden="true" />
+                    <span>
+                      {batchPromoteProgress
+                        ? `Adding ${batchPromoteProgress.done}/${batchPromoteProgress.total}…`
+                        : `Add all tasks (${unpromotedUnlinkedTasks.length})`}
+                    </span>
+                  </button>
+                )}
+                {typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
+                  <div className={styles.viewModeSwitch} role="group" aria-label="Items layout">
+                    <button
+                      type="button"
+                      className={styles.viewModeBtn}
+                      data-active={otherLayout === "grouped" ? "true" : undefined}
+                      aria-pressed={otherLayout === "grouped"}
+                      onClick={() => setOtherLayout("grouped")}
+                    >
+                      <Layers size={11.5} strokeWidth={1.8} aria-hidden="true" />
+                      <span>Grouped</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.viewModeBtn}
+                      data-active={otherLayout === "timeline" ? "true" : undefined}
+                      aria-pressed={otherLayout === "timeline"}
+                      onClick={() => setOtherLayout("timeline")}
+                    >
+                      <List size={11.5} strokeWidth={1.8} aria-hidden="true" />
+                      <span>Timeline</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {useGroupedBuckets ? (
+              <div className={styles.bucketStack}>
+                {TYPE_CATEGORY_ORDER.map((cat) => {
+                  const bucketItems = groupedUnlinked[cat.id];
+                  if (!bucketItems.length) return null;
+                  if (cat.id === "claims") {
+                    const claimsPanelId = `${idPrefix}-claims-bucket`;
+                    return (
+                      <div key={cat.id} className={styles.itemBucket}>
+                        <button
+                          type="button"
+                          className={styles.bucketToggleBtn}
+                          aria-expanded={isClaimsOpen}
+                          aria-controls={claimsPanelId}
+                          onClick={() => setClaimsExpanded(!isClaimsOpen)}
+                        >
+                          <ChevronRight
+                            size={13}
+                            strokeWidth={1.9}
+                            aria-hidden="true"
+                            className={`${styles.agendaChevron} ${isClaimsOpen ? styles.agendaChevronOpen : ""}`}
+                          />
+                          <span className={styles.bucketTitle}>{cat.bucketTitle}</span>
+                          <span className={styles.bucketCount}>{bucketItems.length}</span>
+                          {!isClaimsOpen && (
+                            <span className={styles.bucketHint}>Show claims</span>
+                          )}
+                        </button>
+                        {isClaimsOpen && (
+                          <div id={claimsPanelId} className={styles.bucketItems}>
+                            {bucketItems.map(renderStateItem)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={cat.id} className={styles.itemBucket}>
+                      <div className={styles.bucketHead}>
+                        <span className={styles.bucketTitle}>{cat.bucketTitle}</span>
+                        <span className={styles.bucketCount}>{bucketItems.length}</span>
+                        {cat.id === "tasks" && onPromoteTaskToBoard && unpromotedBucketTasks.length >= 2 && (
+                          <>
+                            <div className={styles.headSpacer} />
+                            <button
+                              type="button"
+                              disabled={anyPromoteBusy}
+                              onClick={() => void handlePromoteBatch(unpromotedBucketTasks)}
+                              className={styles.batchPromoteBtn}
+                            >
+                              <KanbanSquare size={11.5} strokeWidth={1.85} aria-hidden="true" />
+                              <span>
+                                {batchPromoteProgress
+                                  ? `Adding ${batchPromoteProgress.done}/${batchPromoteProgress.total}…`
+                                  : `Add all tasks (${unpromotedBucketTasks.length})`}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      <div className={styles.bucketItems}>{bucketItems.map(renderStateItem)}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              unlinkedItems.map(renderStateItem)
+            )}
           </section>
         )}
       </div>

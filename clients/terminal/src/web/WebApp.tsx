@@ -320,6 +320,20 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     }
   }, [meetOnly]);
 
+  const openTasksBoardTask = useCallback((taskKey?: string) => {
+    if (meetOnly) return;
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams({ nav: "tasks" });
+      if (taskKey) sp.set("task", taskKey);
+      try { window.history.pushState({}, "", `/?${sp.toString()}`); } catch { /* noop */ }
+    }
+    setPendingMeetingSeek(null);
+    setActiveMeetingId(null);
+    setSidebarCollapsed(AUTO_COLLAPSE_SIDEBAR_VIEWS.has("tasks"));
+    setAccountMenu(null);
+    setView("tasks");
+  }, [meetOnly]);
+
   const liveMeetings = useMemo(() => meetings.filter((m) => meetingPhase(m) === "live"), [meetings]);
 
   const navigate = useCallback((next: Exclude<WebNavView, "meeting">) => {
@@ -605,6 +619,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 pendingSeek={pendingMeetingSeek?.meetingId === activeMeetingId ? pendingMeetingSeek : null}
                 onConsumePendingSeek={() => setPendingMeetingSeek(null)}
                 onOpenKnowledgeDoc={openKnowledgeDoc}
+                onOpenTasksBoardTask={openTasksBoardTask}
                 onBack={() => navigate("meetings")}
                 onOpenMeeting={openMeeting}
                 onOpenMobileNav={() => setMobileNavOpen((v) => !v)}

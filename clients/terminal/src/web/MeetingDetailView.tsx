@@ -53,7 +53,7 @@ import {
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import type { ChapterRailItem } from "./lucian/LucianChapterRail";
-import { LiveAssistRunningView } from "../surfaces/LiveAssistRunningView";
+import { LiveAssistRunningView, normalizeTaskTextKey, type PromoteTaskPayload } from "../surfaces/LiveAssistRunningView";
 import { MeetingMemory } from "../surfaces/MeetingMemory";
 import { SpeakerRegistry } from "../surfaces/SpeakerRegistry";
 import { platformApiSlug, stripPlatformTitlePrefix } from "../surfaces/meetingId";
@@ -131,6 +131,7 @@ import { canSetMeetingWorkspace, MeetingWorkspaceDialog } from "./MeetingWorkspa
 import { terminalMeetingPath } from "../app/meetingRoute";
 import { meetingDurationMins } from "./meetingsFilter";
 import { formatMeetingNotesFilename, serializeMeetingNotesExport } from "./meetingNotesExport";
+import { makeTaskKey } from "./tasksViewHelpers";
 import type { WebUser } from "./useWebIdentity";
 import type { CaptureModalMode } from "./TopBar";
 import styles from "./meetingDetail.module.css";
@@ -804,6 +805,7 @@ export function MeetingDetailView({
   pendingSeek = null,
   onConsumePendingSeek,
   onOpenKnowledgeDoc,
+  onOpenTasksBoardTask,
   onBack,
   onOpenMeeting,
   onOpenMobileNav,
@@ -821,6 +823,7 @@ export function MeetingDetailView({
   pendingSeek?: OpenMeetingDetail | null;
   onConsumePendingSeek?: () => void;
   onOpenKnowledgeDoc?: (docPath: string, wsSlug?: string) => void;
+  onOpenTasksBoardTask?: (taskKey?: string) => void;
   onBack: () => void;
   onOpenMeeting?: (meetingId: string) => void;
   onOpenMobileNav?: () => void;
@@ -1540,6 +1543,85 @@ export function MeetingDetailView({
   });
   const liveAssistWritable = Boolean(liveAssistState?.configured && !liveAssistState.readonly);
   const actionItemsReadOnly = Boolean(workspaceTasksReadOnly && !liveAssistWritable);
+
+  const boardTaskIndex = useMemo(() => {
+    const wsSlug = m?.workspace_id?.trim() || undefined;
+    const texts = new Set<string>();
+    const sourceIds = new Set<string>();
+    const keysByText = new Map<string, string>();
+    const keysBySourceId = new Map<string, string>();
+    for (const task of workspaceTasks) {
+      const taskKey = makeTaskKey(wsSlug, task.path);
+      if (task.title?.trim()) {
+        const norm = normalizeTaskTextKey(task.title);
+        texts.add(norm);
+        if (!keysByText.has(norm)) keysByText.set(norm, taskKey);
+      }
+      if (task.sourceActionId?.trim()) {
+        const sid = task.sourceActionId.trim();
+        sourceIds.add(sid);
+        if (!keysBySourceId.has(sid)) keysBySourceId.set(sid, taskKey);
+      }
+    }
+    return { texts, sourceIds, keysByText, keysBySourceId };
+  }, [m?.workspace_id, workspaceTasks]);
+
+  const handleOpenLiveAssistBoardTask = useCallback(
+    (taskKey?: string) => {
+      if (meetingsOnly) return;
+      if (onOpenTasksBoardTask) {
+        onOpenTasksBoardTask(taskKey);
+        return;
+      }
+      if (typeof window !== "undefined") {
+        const sp = new URLSearchParams({ nav: "tasks" });
+        if (taskKey) sp.set("task", taskKey);
+        window.location.assign(`/?${sp.toString()}`);
+      }
+    },
+    [meetingsOnly, onOpenTasksBoardTask],
+  );
+
+  const handlePromoteLiveAssistTaskToBoard = useCallback(
+    async (
+      item: LiveMeetingItem,
+      meta: PromoteTaskPayload,
+      opts?: { silent?: boolean },
+    ): Promise<boolean> => {
+      if (meetingsOnly || !workspaceTasksEnabled || workspaceTasksReadOnly) return false;
+      const cleanText = item.text.trim();
+      if (!cleanText) return false;
+      const created = await createWorkspaceTask(cleanText, {
+        assignee: meta.assignee,
+        due: meta.due,
+        segmentId: meta.segmentId,
+        sourceActionId: `live-assist:${item.id}`,
+      });
+      if (created) {
+        if (!opts?.silent) {
+          emitWebToast({ message: "Added to Tasks Board", tone: "success" });
+        }
+        return true;
+      }
+      return false;
+    },
+    [createWorkspaceTask, meetingsOnly, workspaceTasksEnabled, workspaceTasksReadOnly],
+  );
+
+  const handlePromoteTasksBatchDone = useCallback((added: number, total: number) => {
+    if (added <= 0) return;
+    if (added === total) {
+      emitWebToast({
+        message: `Added ${added} ${added === 1 ? "task" : "tasks"} to Tasks Board`,
+        tone: "success",
+      });
+      return;
+    }
+    emitWebToast({
+      message: `Added ${added} of ${total} tasks to Tasks Board`,
+      tone: "info",
+    });
+  }, []);
 
   // Merge durable transcript lines with live SSE segments by segment_id (preserving draft -> final)
   const allLines: TranscriptLine[] = useMemo(
@@ -4004,6 +4086,17 @@ export function MeetingDetailView({
                     meetingsOnly={meetingsOnly}
                     lookupEntries={lookupEntries}
                     webLookupPreview={webLookupPreview}
+                    boardTaskTexts={boardTaskIndex.texts}
+                    boardTaskSourceIds={boardTaskIndex.sourceIds}
+                    boardTaskKeysByText={boardTaskIndex.keysByText}
+                    boardTaskKeysBySourceId={boardTaskIndex.keysBySourceId}
+                    onOpenBoardTask={!meetingsOnly ? handleOpenLiveAssistBoardTask : undefined}
+                    onPromoteTaskToBoard={
+                      !meetingsOnly && workspaceTasksEnabled && !workspaceTasksReadOnly
+                        ? handlePromoteLiveAssistTaskToBoard
+                        : undefined
+                    }
+                    onPromoteTasksBatchDone={handlePromoteTasksBatchDone}
                     onLookupInternal={handleLookupInternal}
                     onOpenWebLookup={handleOpenWebLookup}
                     onConfirmWebLookup={handleConfirmWebLookup}

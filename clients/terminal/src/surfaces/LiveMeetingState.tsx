@@ -8,8 +8,8 @@ import styles from './meetingToolDialogs.module.css';
 const statuses: Record<string, string[]> = { question: ['open', 'answered', 'deferred', 'withdrawn'], agenda: ['pending', 'in_progress', 'completed', 'deferred', 'uncertain'], task: ['proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'], conclusion: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'] };
 const statusText = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ');
 
-export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label }: {
-  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string;
+export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label, compact = false }: {
+  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string; compact?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -366,9 +366,19 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   </>;
 
   return <>
-    <button type="button" className={styles.trigger} aria-haspopup="dialog" onClick={() => {
-      setOpened(true);
-    }}><DialogIcon size={16} aria-hidden="true" />{title}</button>
+    <button
+      type="button"
+      className={compact ? `${styles.trigger} ${styles.triggerCompact}` : styles.trigger}
+      aria-haspopup="dialog"
+      aria-label={compact ? title : undefined}
+      title={compact ? title : undefined}
+      onClick={() => {
+        setOpened(true);
+      }}
+    >
+      <DialogIcon size={compact ? 14 : 16} aria-hidden="true" />
+      {!compact && title}
+    </button>
     <dialog ref={dialog} onClose={() => { setOpened(false); resetTransientUi(); }} aria-labelledby={titleId} className={`${styles.dialog} ${advanced ? styles.advanced : ''}`}>
       {opened && <>
       <header className={styles.header}>

@@ -59,7 +59,19 @@ export interface LiveMeetingStateSnapshot {
   summaries?: { current: string; meeting: string; stale?: boolean; current_revision?: number; meeting_revision?: number; manual_fields?: string[]; current_provenance?: { origin?: string; model?: string }; meeting_provenance?: { origin?: string; model?: string } };
   final?: string;
   freshness?: Record<string, { status: string; error?: string; covered: number }>;
-  proposals?: Array<{ id: string; item_id: string; patch: { text: string }; status: string; roster_changed?: boolean }>;
+  proposals?: Array<{
+    id: string;
+    item_id: string;
+    patch: {
+      text?: string;
+      status?: string;
+      type?: string;
+      withdrawn?: boolean;
+      details?: Record<string, string | string[]>;
+    };
+    status: string;
+    roster_changed?: boolean;
+  }>;
   activity?: Array<{ sequence: number; actor: string; kind: string; target_text?: string; status?: string; before?: { text?: string }; after?: { text?: string }; authorization_changed?: boolean; redacted?: boolean }>;
   wiki?: string;
 }

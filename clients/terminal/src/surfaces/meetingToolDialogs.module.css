@@ -17,6 +17,8 @@
 }
 
 .trigger svg { flex: none; color: var(--t3); }
+.triggerCompact { width: 28px; min-height: 28px; height: 28px; padding: 0; }
+.triggerCompact svg { color: currentColor; }
 .trigger:hover:not(:disabled), .button:hover:not(:disabled) { border-color: var(--accent); background: var(--accentbg); color: var(--t1); }
 .trigger:disabled, .button:disabled { opacity: .55; cursor: not-allowed; }
 .trigger:focus-visible, .dialog :is(button, a, summary, input, select, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

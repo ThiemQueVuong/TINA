@@ -298,3 +298,155 @@ def test_reason_worker_accepts_document_citations_without_fabricated_speakers(mo
     output = run(Stream(), MEETING_STATE_PREFIX + json.dumps(value), completion=Completion())
     assert not output.get('error')
     assert 'speaker_name' not in output['output']['patches'][0]['evidence'][0]
+
+
+def test_language_detection_and_vietnamese_prompt_directive(monkeypatch):
+    from worker.live_assist import detect_meeting_language, language_directive
+    monkeypatch.setenv('TINA_OWNER', '7')
+
+    vi_segments = [
+        {'segment_id': 's1', 'revision': 0, 'speaker_revision': 0, 'speaker_name': 'Minh',
+         'start_ms': 1000, 'text': 'Mình chốt lịch release thứ Năm nhé, Nam kiểm tra lại script rollback.'},
+    ]
+    en_segments = [
+        {'segment_id': 's1', 'revision': 0, 'speaker_revision': 0, 'speaker_name': 'Alex',
+         'start_ms': 1000, 'text': 'Should we test the rollback script before the Thursday release?'},
+    ]
+    doc_only = [
+        {'document_id': 'd' * 64, 'sha256': 'a' * 64, 'path': 'wiki/en.md', 'text': 'The team should verify retries.'},
+    ]
+
+    assert detect_meeting_language(vi_segments) == 'vi'
+    assert detect_meeting_language(en_segments) == 'en'
+    assert detect_meeting_language(doc_only, {'previous': vi_segments}) == 'vi'
+    assert detect_meeting_language([]) == 'auto'
+    assert 'natural, concise Vietnamese' in language_directive('vi')
+    assert 'Do NOT translate Vietnamese speech into English' in language_directive('vi')
+
+    seen = {}
+    class Completion:
+        name = 'fake'
+        def complete(self, prompt, *, system, model):
+            seen['prompt'] = prompt
+            seen['system'] = system
+            return CompletionResult(text=json.dumps({
+                'items': [
+                    {
+                        'key': 'k1',
+                        'type': 'claim',
+                        'text': 'Anh ơi!',
+                        'evidence': [{'segment_id': 's1', 'revision': 0, 'speaker_revision': 0,
+                                      'speaker_name': 'Minh', 'start_ms': 1000, 'quote': 'Mình chốt lịch release'}],
+                    },
+                    {
+                        'key': 'k2',
+                        'type': 'task',
+                        'text': 'Kiểm tra lại script rollback',
+                        'details': {'assignees_text': ['Nam'], 'agenda_ids': []},
+                        'evidence': [{'segment_id': 's1', 'revision': 0, 'speaker_revision': 0,
+                                      'speaker_name': 'Minh', 'start_ms': 1000, 'quote': 'Nam kiểm tra lại script rollback.'}],
+                    },
+                ],
+                'links': [
+                    {
+                        'from': 'k1', 'to': 'k2', 'rationale': 'phatic',
+                        'evidence': [{'segment_id': 's1', 'revision': 0, 'speaker_revision': 0,
+                                      'speaker_name': 'Minh', 'start_ms': 1000, 'quote': 'Mình chốt lịch release'}],
+                    },
+                ],
+                'explicit_transition': False,
+            }), model=model)
+
+    vi_job = dict(job(), segments=vi_segments)
+    result = run(Stream(), MEETING_STATE_PREFIX + json.dumps(vi_job), completion=Completion())
+    assert not result.get('error')
+    assert 'This meeting is spoken in Vietnamese' in seen['prompt']
+    assert 'Signal & Noise Filter' in seen['prompt']
+    assert 'predominant spoken language' in seen['system']
+    # Pure phatic filler claim ("Anh ơi!") and its dangling link are pruned cleanly; real Vietnamese task stays.
+    assert [i['text'] for i in result['output']['items']] == ['Kiểm tra lại script rollback']
+    assert result['output']['links'] == []
+    assert result['provenance']['prompt_version'] == '4'
+
+
+def test_reason_worker_injects_vietnamese_directive_and_auto_agenda_rules(monkeypatch):
+    monkeypatch.setenv('TINA_OWNER', '7')
+    vi_job = dict(
+        job(text='Chốt kế hoạch triển khai tuần này và phân công kiểm thử.'),
+        role='reason',
+        context={'agenda': [], 'items': [], 'summaries': {'current': '', 'meeting': ''}},
+    )
+    seen = {}
+    class Completion:
+        name = 'fake'
+        def complete(self, prompt, *, system, model):
+            seen['prompt'] = prompt
+            return CompletionResult(
+                text=json.dumps({
+                    'patches': [],
+                    'summaries': {
+                        'current': 'Đang chốt kế hoạch triển khai tuần này.',
+                        'meeting': 'Nhóm đang chốt kế hoạch triển khai và phân công kiểm thử.',
+                    },
+                }),
+                model=model,
+            )
+    result = run(Stream(), MEETING_STATE_PREFIX + json.dumps(vi_job), completion=Completion())
+    assert not result.get('error')
+    assert 'This meeting is spoken in Vietnamese' in seen['prompt']
+    assert 'promote up to 3–5' in seen['prompt']
+    assert 'Actively withdraw' in seen['prompt']
+    assert result['output']['summaries']['meeting'].startswith('Nhóm đang chốt')
+
+
+def test_detect_language_preserves_vietnamese_on_short_english_tech_batch():
+    from worker.live_assist import detect_meeting_language, FAST
+
+    # Short English/technical utterance during an ongoing Vietnamese meeting must stay 'vi'.
+    short_tech = [{'segment_id': 's2', 'text': 'OK, deploy Redis with the new config before Friday.'}]
+    vi_summary_ctx = {
+        'summaries': {
+            'meeting': 'Nhóm đang chốt lịch triển khai Redis trên staging và kiểm thử rollback.',
+            'current': 'Thảo luận cấu hình Redis mới.',
+        },
+        'items': [],
+    }
+    assert detect_meeting_language(short_tech, vi_summary_ctx) == 'vi'
+
+    # Doc-only segments should also fall back to context.summaries.
+    doc_only = [{'document_id': 'd' * 64, 'sha256': 'a' * 64, 'text': 'Redis configuration guide.'}]
+    assert detect_meeting_language(doc_only, vi_summary_ctx) == 'vi'
+
+    # Genuine English meeting with a single Vietnamese proper name stays 'en'.
+    en_segments = [{'segment_id': 's3', 'text': 'We should test the deployment pipeline with the team tomorrow.'}]
+    en_ctx = {'items': [{'text': 'Ask Nguyễn to review the PR'}]}
+    assert detect_meeting_language(en_segments, en_ctx) == 'en'
+
+    # FAST prompt must not instruct extraction to emit duplicate agenda items when host agenda is empty.
+    assert 'rather than emitting "agenda" items during' in FAST
+
+
+def test_prune_phatic_fast_output_handles_keyless_items_and_orphan_question_id():
+    from worker.live_assist import _prune_phatic_fast_output
+
+    raw = {
+        'items': [
+            {'type': 'claim', 'text': 'Alo!', 'evidence': []},
+            {'key': 'q0', 'type': 'question', 'text': 'Mọi người nghe rõ không?', 'evidence': []},
+            {
+                'key': 't1',
+                'type': 'task',
+                'text': 'Chạy kiểm thử rollback trên staging',
+                'details': {'question_id': 'q0', 'agenda_ids': []},
+                'evidence': [],
+            },
+        ],
+        'links': [{'from': 't1', 'to': 'q0', 'rationale': 'reply', 'evidence': []}],
+        'explicit_transition': False,
+    }
+    pruned = _prune_phatic_fast_output(raw)
+    assert [i['text'] for i in pruned['items']] == ['Chạy kiểm thử rollback trên staging']
+    assert 'question_id' not in pruned['items'][0]['details']
+    assert pruned['links'] == []
+    # Original input details dict was not mutated in place.
+    assert raw['items'][2]['details']['question_id'] == 'q0'

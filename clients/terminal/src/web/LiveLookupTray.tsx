@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   BookOpen,
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   Globe,
@@ -223,6 +224,9 @@ export function LiveLookupTray({
   webPreview,
   meetingsOnly = false,
   researchAvailable = true,
+  canMarkAnswered,
+  markAnsweredDisabled = false,
+  onMarkAnswered,
   onConfirmWebLookup,
   onCancelWebLookup,
   onJumpToSource,
@@ -235,6 +239,9 @@ export function LiveLookupTray({
   webPreview?: WebLookupPreviewState | null;
   meetingsOnly?: boolean;
   researchAvailable?: boolean;
+  canMarkAnswered?: (itemId?: string) => boolean;
+  markAnsweredDisabled?: boolean;
+  onMarkAnswered?: (entry: LiveLookupEntry) => void;
   onConfirmWebLookup?: (query: string) => void;
   onCancelWebLookup?: () => void;
   onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
@@ -487,6 +494,17 @@ export function LiveLookupTray({
                       <button type="button" onClick={() => onSendToChat(entry)} className={styles.lookupChipBtn}>
                         <MessageSquarePlus size={11} strokeWidth={1.8} aria-hidden="true" />
                         <span>Send to chat</span>
+                      </button>
+                    )}
+                    {onMarkAnswered && canMarkAnswered?.(entry.itemId) && (
+                      <button
+                        type="button"
+                        disabled={markAnsweredDisabled}
+                        onClick={() => onMarkAnswered(entry)}
+                        className={`${styles.lookupChipBtn} ${styles.lookupChipBtnAccent}`}
+                      >
+                        <CheckCircle2 size={11} strokeWidth={1.9} aria-hidden="true" />
+                        <span>Mark answered</span>
                       </button>
                     )}
                   </div>
