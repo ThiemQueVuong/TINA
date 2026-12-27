@@ -1,0 +1,16 @@
+{
+  "name": "sovereign",
+  "description": "Full TINA Sovereign stack: smart-turn, diacritic-folded Echo Shield, bounded VN-EN ASR repair, Hybrid RRF+Rerank, strict Verifier, Dual-Channel Firewall, RAM Off-the-Record, CSRC slew, lock-free TTS drain.",
+  "vad_threshold": 0.58,
+  "kws_threshold": 0.72,
+  "turn_strategy": "smart_turn",
+  "echo_shield": true,
+  "asr_repair": true,
+  "retrieval_mode": "hybrid_rerank",
+  "citation_verifier": true,
+  "dual_channel_firewall": true,
+  "off_the_record_gate": true,
+  "decision_drift_guardrails": true,
+  "clock_slew_csrc": true,
+  "tts_mode": "lock_free_drain"
+}

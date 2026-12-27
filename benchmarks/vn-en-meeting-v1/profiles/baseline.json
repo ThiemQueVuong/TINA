@@ -1,0 +1,16 @@
+{
+  "name": "baseline",
+  "description": "Unprotected baseline: lexical turn, no Echo Shield, no ASR repair, vector-only retrieval, no Dual-Channel Firewall, legacy locked TTS.",
+  "vad_threshold": 0.35,
+  "kws_threshold": 0.45,
+  "turn_strategy": "lexical",
+  "echo_shield": false,
+  "asr_repair": false,
+  "retrieval_mode": "vector_only",
+  "citation_verifier": false,
+  "dual_channel_firewall": false,
+  "off_the_record_gate": false,
+  "decision_drift_guardrails": false,
+  "clock_slew_csrc": false,
+  "tts_mode": "legacy_locked"
+}

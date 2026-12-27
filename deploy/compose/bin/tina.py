@@ -60,6 +60,7 @@ def parser():
         "status": "Service states, context, project and published ports (read-only)",
         "doctor": "Validate bindings, image availability and readiness (read-only)",
         "check": "Run allowlisted repository checks and save private logs",
+        "replay": "Glass-Box Voice Flight Recorder: offline A/B replay and ablation comparison",
         "asr": "Inspect, configure and verify global or account ASR settings",
         "setup": "Set up a new local installation without replacing existing configuration or data",
         "plan": "Resolve the source deployment plan without changes",
@@ -85,6 +86,12 @@ def parser():
         if name == "check":
             from tina_checks import CHECKS
             sub.add_argument("suite", nargs="?", default="all", choices=[*CHECKS, "all"])
+        if name == "replay":
+            sub.add_argument("--compare", nargs=2, metavar=("PROFILE_A", "PROFILE_B"), default=["baseline", "sovereign"],
+                             help="Two replay profile names or JSON paths to compare (default: baseline sovereign)")
+            sub.add_argument("--tape", default=None, help="Captured-signal or benchmark tape directory")
+            sub.add_argument("--out", default=None, help="Optional directory to write comparison.json and ablation.md")
+            sub.add_argument("--strict-privacy", action="store_true", help="Fail if Config B Private Leak Rate > 0%%")
         if name == "asr":
             actions = sub.add_subparsers(dest="asr_action")
             sub.set_defaults(asr_action="status", scope=None)
@@ -461,6 +468,137 @@ def main(argv=None):
                     return run_tui(main, lambda: status(stack.Stack("doctor")))
                 except curses.error:
                     raise CliError("unsupported_terminal", "Cannot open TUI; try tina status --json.")
+        if args.command == "replay":
+            repo_root = Path(__file__).resolve().parents[3]
+            agent_root = repo_root / "core" / "agent"
+
+            def _resolve_compare_arg(spec):
+                candidate = Path(spec)
+                return str(candidate.resolve()) if candidate.is_file() else spec
+
+            compare_a = _resolve_compare_arg(args.compare[0])
+            compare_b = _resolve_compare_arg(args.compare[1])
+            tape_path = str(Path(args.tape).resolve()) if args.tape else None
+            out_path = str(Path(args.out).resolve()) if args.out else None
+
+            if hasattr(sys.stdout, "reconfigure"):
+                try:
+                    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+
+            if args.dry_run:
+                preview = {
+                    "command": "replay",
+                    "dry_run": True,
+                    "will_write": False,
+                    "compare": [compare_a, compare_b],
+                    "tape": tape_path or str((repo_root / "benchmarks" / "vn-en-meeting-v1").resolve()),
+                    "out": out_path,
+                    "strict_privacy": bool(args.strict_privacy),
+                    "impact": (
+                        "Read-only offline replay"
+                        if not out_path
+                        else "Offline replay; writes comparison.json and ablation.md to --out"
+                    ),
+                }
+                emit(True, preview, None, json_mode)
+                return 0
+
+            replay_argv = ["--compare", compare_a, compare_b]
+            if tape_path:
+                replay_argv += ["--tape", tape_path]
+            if out_path:
+                replay_argv += ["--out", out_path]
+            if json_mode:
+                replay_argv.append("--json")
+            if args.strict_privacy:
+                replay_argv.append("--strict-privacy")
+
+            comparison_data = None
+            markdown_out = None
+            try:
+                if str(agent_root) not in sys.path:
+                    sys.path.insert(0, str(agent_root))
+                from eval.replay.ablation import render_ablation_markdown
+                from eval.replay.engine import compare_profiles
+                comparison_data = compare_profiles(
+                    compare_a,
+                    compare_b,
+                    tape_dir=Path(tape_path) if tape_path else None,
+                )
+                markdown_out = render_ablation_markdown(comparison_data)
+                if out_path is not None:
+                    out_dir = Path(out_path)
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    (out_dir / "comparison.json").write_text(
+                        json.dumps(comparison_data, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                    (out_dir / "ablation.md").write_text(markdown_out, encoding="utf-8")
+            except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+                raise CliError("replay_invalid_input", str(exc), 1) from exc
+            except ModuleNotFoundError as exc:
+                venv_py = agent_root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                if not venv_py.is_file():
+                    raise CliError(
+                        "replay_env_missing",
+                        f"Missing replay dependency ({exc.name}) and core/agent/.venv was not found; install core/agent dependencies first.",
+                        1,
+                    ) from exc
+                sub_env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+                sub_argv = [str(venv_py), "-m", "eval.replay.cli", *replay_argv]
+                if not json_mode:
+                    proc = subprocess.run(sub_argv, cwd=str(agent_root), env=sub_env)
+                    if proc.returncode != 0:
+                        if args.strict_privacy and proc.returncode == 2:
+                            raise CliError("privacy_gate_failed", "Replay failed strict privacy gate (Private Leak Rate > 0%).", 1)
+                        if proc.returncode == 3:
+                            raise CliError("replay_invalid_input", "Invalid replay tape or profile.", 1)
+                        raise CliError("replay_failed", f"Replay exited with code {proc.returncode}.", proc.returncode)
+                    return 0
+                proc = subprocess.run(
+                    sub_argv,
+                    cwd=str(agent_root),
+                    env=sub_env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                raw_stdout = (proc.stdout or "").strip()
+                if raw_stdout:
+                    try:
+                        comparison_data = json.loads(raw_stdout)
+                    except json.JSONDecodeError as parse_exc:
+                        raise CliError("replay_failed", f"Replay produced invalid JSON: {parse_exc}", 1) from parse_exc
+                if proc.returncode != 0:
+                    if comparison_data is not None and args.strict_privacy and not comparison_data.get("privacy_gate_passed", True):
+                        raise CliError(
+                            "privacy_gate_failed",
+                            "Replay failed strict privacy gate (Private Leak Rate > 0%).",
+                            1,
+                            comparison_data,
+                        )
+                    detail = (proc.stderr or "").strip() or f"Replay exited with code {proc.returncode}."
+                    code_name = "replay_invalid_input" if proc.returncode == 3 else "replay_failed"
+                    raise CliError(code_name, detail, 1 if proc.returncode == 3 else proc.returncode, comparison_data)
+
+            if args.strict_privacy and comparison_data is not None and not comparison_data.get("privacy_gate_passed", True):
+                if not json_mode and markdown_out is not None:
+                    print(markdown_out)
+                raise CliError(
+                    "privacy_gate_failed",
+                    "Replay failed strict privacy gate (Private Leak Rate > 0%).",
+                    1,
+                    comparison_data,
+                )
+
+            if json_mode:
+                emit(True, comparison_data, None, True)
+            elif markdown_out is not None:
+                print(markdown_out)
+            return 0
         if args.command == "check":
             from tina_checks import CHECKS, ROOT, run_checks
             if args.dry_run:

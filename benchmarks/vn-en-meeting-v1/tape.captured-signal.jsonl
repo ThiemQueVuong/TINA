@@ -1,0 +1,31 @@
+{"type":"captured_signal_header","v":1,"platform":"teams","native_meeting_id":"vn-en-meeting-v1","language":"vi","lane":"mixed","sample_rate":16000,"started_at":"2026-12-12T09:00:00.000Z"}
+{"type":"hint","t":1797066000000,"name":"Nam","csrc":1001,"isEnd":false,"lane":"mixed"}
+{"type":"csrc","t":1797066000040,"csrc":1001,"speaker":"Nam","audio_level_dbov":-24,"clock_drift_ms":2.1,"slew_ms":-2.0}
+{"seq":0,"ts":1797066000000,"speakerIndex":0,"speakerName":"Nam","csrc":1001,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.052,"clock_drift_ms":2.1,"slew_ms":-2.0,"lane":"mixed"}
+{"seq":1,"ts":1797066000200,"speakerIndex":0,"speakerName":"Nam","csrc":1001,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.064,"clock_drift_ms":6.4,"slew_ms":-6.0,"lane":"mixed"}
+{"seq":2,"ts":1797066000400,"speakerIndex":0,"speakerName":"Nam","csrc":1001,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.058,"clock_drift_ms":11.8,"slew_ms":-11.5,"lane":"mixed"}
+{"type":"hint","t":1797066001200,"name":"Nam","csrc":1001,"isEnd":true,"lane":"mixed"}
+{"type":"hint","t":1797066060000,"name":"Lan","csrc":1002,"isEnd":false,"lane":"mixed"}
+{"type":"csrc","t":1797066060050,"csrc":1002,"speaker":"Lan","audio_level_dbov":-21,"clock_drift_ms":4.5,"slew_ms":-4.5}
+{"seq":3,"ts":1797066060000,"speakerIndex":1,"speakerName":"Lan","csrc":1002,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.071,"clock_drift_ms":4.5,"slew_ms":-4.5,"lane":"mixed"}
+{"seq":4,"ts":1797066060200,"speakerIndex":1,"speakerName":"Lan","csrc":1002,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.068,"clock_drift_ms":9.2,"slew_ms":-9.0,"lane":"mixed"}
+{"type":"hint","t":1797066061400,"name":"Lan","csrc":1002,"isEnd":true,"lane":"mixed"}
+{"type":"hint","t":1797066120000,"name":"Anh A","csrc":1003,"isEnd":false,"lane":"mixed"}
+{"type":"csrc","t":1797066120060,"csrc":1003,"speaker":"Anh A","audio_level_dbov":-19,"clock_drift_ms":18.4,"slew_ms":-18.0}
+{"seq":5,"ts":1797066120000,"speakerIndex":2,"speakerName":"Anh A","csrc":1003,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.083,"clock_drift_ms":18.4,"slew_ms":-18.0,"lane":"mixed"}
+{"seq":6,"ts":1797066120200,"speakerIndex":2,"speakerName":"Anh A","csrc":1003,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.079,"clock_drift_ms":14.1,"slew_ms":-14.0,"lane":"mixed"}
+{"type":"hint","t":1797066121600,"name":"Anh A","csrc":1003,"isEnd":true,"lane":"mixed"}
+{"type":"hint","t":1797066240000,"name":"Huy","csrc":1004,"isEnd":false,"lane":"mixed"}
+{"type":"csrc","t":1797066240040,"csrc":1004,"speaker":"Huy","audio_level_dbov":-23,"clock_drift_ms":-6.2,"slew_ms":6.0}
+{"seq":7,"ts":1797066240000,"speakerIndex":3,"speakerName":"Huy","csrc":1004,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.061,"clock_drift_ms":-6.2,"slew_ms":6.0,"lane":"mixed"}
+{"seq":8,"ts":1797066240200,"speakerIndex":3,"speakerName":"Huy","csrc":1004,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.059,"clock_drift_ms":-3.8,"slew_ms":3.8,"lane":"mixed"}
+{"type":"hint","t":1797066241500,"name":"Huy","csrc":1004,"isEnd":true,"lane":"mixed"}
+{"type":"hint","t":1797066360000,"name":"Nam","csrc":1001,"isEnd":false,"lane":"mixed"}
+{"type":"csrc","t":1797066360030,"csrc":1001,"speaker":"Nam","audio_level_dbov":-20,"clock_drift_ms":15.7,"slew_ms":-15.5}
+{"seq":9,"ts":1797066360000,"speakerIndex":0,"speakerName":"Nam","csrc":1001,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.074,"clock_drift_ms":15.7,"slew_ms":-15.5,"lane":"mixed"}
+{"type":"hint","t":1797066361200,"name":"Nam","csrc":1001,"isEnd":true,"lane":"mixed"}
+{"type":"hint","t":1797066598000,"name":"Minh","csrc":1005,"isEnd":false,"lane":"mixed"}
+{"type":"csrc","t":1797066598050,"csrc":1005,"speaker":"Minh","audio_level_dbov":-22,"clock_drift_ms":8.9,"slew_ms":-8.8}
+{"seq":10,"ts":1797066598000,"speakerIndex":4,"speakerName":"Minh","csrc":1005,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.066,"clock_drift_ms":8.9,"slew_ms":-8.8,"lane":"mixed"}
+{"seq":11,"ts":1797066600000,"speakerIndex":4,"speakerName":"Minh","csrc":1005,"pcm":"zcxMPc3MTD3NzEw9","pcm_len":3200,"rms":0.062,"clock_drift_ms":5.1,"slew_ms":-5.0,"lane":"mixed"}
+{"type":"hint","t":1797066600000,"name":"Minh","csrc":1005,"isEnd":true,"lane":"mixed"}
