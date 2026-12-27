@@ -3,9 +3,9 @@ import json
 import math
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .meeting_knowledge import digest, validate_answer
 from .voice_lexical import terms, lexical_rankings, weighted_rrf
@@ -329,7 +329,10 @@ def voice_failure(reason, *, kind='meeting'):
     return {'text': FAILURES[reason], 'sources': [], 'answer_kind': kind, 'reason': reason}
 
 
-_VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
+try:
+    _VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
+except ZoneInfoNotFoundError:
+    _VN_TZ = timezone(timedelta(hours=7))
 _VN_WEEKDAYS = ('thứ Hai', 'thứ Ba', 'thứ Tư', 'thứ Năm', 'thứ Sáu', 'thứ Bảy', 'Chủ Nhật')
 
 
