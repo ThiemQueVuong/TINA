@@ -17,9 +17,9 @@
     "test": "tsx src/endpoints.test.ts && tsx src/extension-session.test.ts && tsx src/bot-transcript.test.ts && tsx src/capture-liveness.test.ts && node src/bot-retry.test.mjs && node src/session-lifecycle.test.mjs && node src/panel-state.test.mjs && tsx src/audio-clock.test.ts && tsx src/pcm-replay.test.ts && tsx src/translation.test.ts && tsx src/meet-panel-state.test.ts && tsx src/subtitle-bar.test.ts && tsx src/bot-action-controls.test.ts && tsx src/voice-activity-view.test.ts && tsx src/meet-toolbar-controls.test.ts && tsx src/meet-ask.test.ts"
   },
   "devDependencies": {
-    "@types/chrome": "^0.0.287",
-    "esbuild": "^0.25.0",
-    "tsx": "^4.19.0",
+    "@types/chrome": "^0.3.10",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
     "typescript": "^5.6.0"
   }
 }
