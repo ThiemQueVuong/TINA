@@ -366,6 +366,7 @@ export function wrapTranscribeWithTap<T extends TranscribeFn>(
   transcribe: T,
   sessionPath: string,
   log: (m: string) => void = (m) => console.log(`[bot] stt-tap: ${m}`),
+  shouldSuppress?: () => boolean,
 ): T {
   const path = sessionPath.replace(/\.captured-signal\.jsonl$/, '.stt.jsonl');
   let faults = 0;
@@ -377,11 +378,15 @@ export function wrapTranscribeWithTap<T extends TranscribeFn>(
     const t0 = Date.now();
     try {
       const res = await transcribe(pcm, prompt, ...rest);
-      write({ at: new Date(t0).toISOString(), ms: Date.now() - t0, pcm_len: pcm.length, prompt_len: prompt?.length ?? 0, ok: true, text: res.text, language: res.language, duration: res.duration, segments: res.segments.length });
+      if (!shouldSuppress?.()) {
+        write({ at: new Date(t0).toISOString(), ms: Date.now() - t0, pcm_len: pcm.length, prompt_len: prompt?.length ?? 0, ok: true, text: res.text, language: res.language, duration: res.duration, segments: res.segments.length });
+      }
       return res;
     } catch (e) {
       const x = e as { kind?: string; status?: number; message?: string };
-      write({ at: new Date(t0).toISOString(), ms: Date.now() - t0, pcm_len: pcm.length, prompt_len: prompt?.length ?? 0, ok: false, kind: x?.kind ?? 'unknown', status: x?.status, error: x?.message });
+      if (!shouldSuppress?.()) {
+        write({ at: new Date(t0).toISOString(), ms: Date.now() - t0, pcm_len: pcm.length, prompt_len: prompt?.length ?? 0, ok: false, kind: x?.kind ?? 'unknown', status: x?.status, error: x?.message });
+      }
       throw e;
     }
   }) as T;

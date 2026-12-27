@@ -63,6 +63,8 @@ __all__ = [
     "construct_meeting_url",
     "apply_join_passcode",
     "resolve_teams_base_host",
+    "build_meeting_bot_spec",
+    "resolve_summon_bot_context",
     "DuplicateMeeting",
     "MeetingStopped",
     "LOBBY_BUDGET_MS",
@@ -413,6 +415,195 @@ async def _terminalize_as_stopped(
     except Exception as e:  # noqa: BLE001 — reconcile backstops; never mask the stop verdict
         log_event("bot_spawn_stop_terminalize_failed", audience="system", level="error",
                   span="bots.create", meeting_id=str(meeting_id), fields={"error": str(e)})
+
+
+async def resolve_summon_bot_context(
+    user_id: int,
+    platform: str,
+    *,
+    transcribe_enabled: bool = True,
+) -> dict[str, Any]:
+    """Resolve STT credentials, audio-bridge eligibility, capture-signal flag, and default bot name
+    for summoning a live voice bot onto an existing meeting.
+
+    Mirrors ``request_bot`` step 1b (Settings override > env fallback) while degrading gracefully
+    when STT or LiveKit audio-bridge env vars are unset in offline unit tests.
+    """
+    transcription_service_url = os.getenv("TRANSCRIPTION_SERVICE_URL") or None
+    transcription_service_token = os.getenv("TRANSCRIPTION_SERVICE_TOKEN") or None
+    transcription_model = os.getenv("TRANSCRIPTION_MODEL") or None
+    bot_context = await _fetch_bot_context(user_id)
+    configured = _transcription_from_context(bot_context)
+    if configured.get("url"):
+        transcription_service_url = configured["url"]
+        transcription_service_token = configured.get("token") or None
+        transcription_model = configured.get("model") or None
+    capture_signal_enabled = False if platform == "discord" else _capture_signal_from_context(bot_context)
+    default_bot_name = _bot_name_from_context(bot_context) or os.getenv("DEFAULT_BOT_NAME") or None
+
+    audio_bridge = False
+    if (
+        platform in ("google_meet", "teams")
+        and transcribe_enabled
+        and transcription_service_url
+        and env_flag("TINA_LIVEKIT_AUDIO", False)
+        and os.environ.get("LIVEKIT_AGENT_URL", "").strip()
+    ):
+        try:
+            from ..lifecycle.audio import issue_audio_capability
+
+            issue_audio_capability(
+                0, "preflight", transcription_service_url, transcription_service_token, transcription_model
+            )
+            audio_bridge = True
+        except ValueError:
+            audio_bridge = False
+
+    return {
+        "transcription_service_url": transcription_service_url,
+        "transcription_service_token": transcription_service_token,
+        "transcription_model": transcription_model,
+        "capture_signal_enabled": capture_signal_enabled,
+        "audio_bridge": audio_bridge,
+        "bot_name": default_bot_name,
+    }
+
+
+def build_meeting_bot_spec(
+    *,
+    meeting_id: int,
+    user_id: int,
+    platform: str,
+    native_meeting_id: str,
+    join_url: Optional[str],
+    connection_id: str,
+    bot_name: str,
+    passcode: Optional[str] = None,
+    language: Optional[str] = None,
+    task: Optional[str] = None,
+    transcription_tier: str = "realtime",
+    transcribe_enabled: bool = True,
+    transcription_service_url: Optional[str] = None,
+    transcription_service_token: Optional[str] = None,
+    transcription_model: Optional[str] = None,
+    audio_bridge: bool = False,
+    voice_agent_enabled: bool = False,
+    voice_assistant_capable: bool = False,
+    recording_enabled: bool = False,
+    capture_signal_enabled: Optional[bool] = None,
+    authenticated: bool = False,
+    userdata_s3_path: Optional[str] = None,
+    auth_s3: Optional[dict[str, Optional[str]]] = None,
+    automatic_leave: Optional[dict] = None,
+    redis_url: Optional[str] = None,
+    meeting_api_url: Optional[str] = None,
+    internal_secret: Optional[str] = None,
+    token_secret: Optional[str] = None,
+) -> dict:
+    """Build the full ``runtime.v1`` ``WorkloadSpec`` (``invocation.v1`` + voice/audio/TTS env)
+    shared by ``POST /bots`` (``request_bot``) and ``POST /meetings/{id}/summon-voice``."""
+    is_discord = platform == "discord"
+    resolved_redis_url = redis_url or os.getenv("REDIS_URL", "redis://redis:6379/0")
+    resolved_api_url = (meeting_api_url or os.getenv("MEETING_API_URL", "http://meeting-api:8080")).rstrip("/")
+    resolved_secret = internal_secret if internal_secret is not None else os.getenv("INTERNAL_API_SECRET")
+    token_ttl_seconds = int(os.getenv("MEETING_TOKEN_TTL_SECONDS") or 18000)
+    token = mint_meeting_token(
+        meeting_id, user_id, platform, native_meeting_id, secret=token_secret, ttl_seconds=token_ttl_seconds
+    )
+
+    resolved_stt_url = transcription_service_url
+    resolved_stt_token = transcription_service_token
+    audio_env: dict[str, str] = {}
+    if audio_bridge:
+        agent_url = os.environ.get("LIVEKIT_AGENT_URL", "").rstrip("/")
+        if agent_url:
+            from ..lifecycle.audio import issue_audio_capability
+
+            audio_token = issue_audio_capability(
+                meeting_id, connection_id, resolved_stt_url, resolved_stt_token, transcription_model
+            )
+            resolved_stt_url = f"{agent_url}/audio/{meeting_id}/{connection_id}"
+            resolved_stt_token = audio_token
+            audio_env = {
+                "TINA_AUDIO_BRIDGE_URL": resolved_stt_url,
+                "TINA_AUDIO_BRIDGE_TOKEN": audio_token,
+                "TINA_LIVEKIT_VAD_SHADOW": "1" if env_flag("TINA_LIVEKIT_VAD_SHADOW", False) else "0",
+            }
+
+    s3 = auth_s3 or {}
+    invocation = build_invocation(
+        meeting_id=meeting_id,
+        platform=platform,
+        meeting_url=join_url,
+        bot_name=bot_name,
+        passcode=passcode,
+        token=token,
+        native_meeting_id=native_meeting_id,
+        connection_id=connection_id,
+        language=language,
+        task=task,
+        transcription_tier=transcription_tier,
+        redis_url=resolved_redis_url,
+        meeting_api_callback_url=f"{resolved_api_url}/bots/internal/callback/lifecycle",
+        internal_secret=resolved_secret,
+        transcribe_enabled=transcribe_enabled,
+        transcription_service_url=resolved_stt_url,
+        transcription_service_token=resolved_stt_token,
+        transcription_model=transcription_model,
+        voice_agent_enabled=voice_agent_enabled or None,
+        recording_enabled=recording_enabled,
+        capture_modes=(["audio", "video"] if recording_enabled else None),
+        capture_signal_enabled=None if is_discord else capture_signal_enabled,
+        recording_upload_url=None if is_discord else f"{resolved_api_url}/internal/recordings/upload",
+        authenticated=True if authenticated else None,
+        userdata_s3_path=userdata_s3_path,
+        s3_endpoint=s3.get("s3_endpoint"),
+        s3_bucket=s3.get("s3_bucket"),
+        s3_access_key=s3.get("s3_access_key"),
+        s3_secret_key=s3.get("s3_secret_key"),
+        automatic_leave=(
+            automatic_leave
+            if (is_discord or automatic_leave)
+            else {"waitingRoomTimeout": lobby_budget_ms()}
+        ),
+    )
+
+    tts_env = dict(audio_env)
+    if voice_agent_enabled:
+        tts_url = os.getenv("TTS_SERVICE_URL", "").strip()
+        tts_token = os.getenv("TTS_API_TOKEN", "").strip()
+        if tts_url:
+            tts_env["TTS_SERVICE_URL"] = tts_url
+        if tts_token:
+            tts_env["TTS_API_TOKEN"] = tts_token
+    if voice_assistant_capable:
+        from ..lifecycle.voice import voice_token
+
+        tts_env.update(
+            TINA_VOICE_URL=f"{resolved_api_url}/bots/voice/{meeting_id}/{connection_id}",
+            TINA_VOICE_TOKEN=voice_token(token_secret, meeting_id, connection_id),
+            TINA_VOICE_MODEL_DIR="/models/meeting-voice",
+            TINA_VOICE_TURN_SHADOW="1" if env_flag("TINA_VOICE_TURN_SHADOW", True) else "0",
+            TINA_VOICE_TURN_CONTROL="1" if env_flag("TINA_VOICE_TURN_CONTROL", False) else "0",
+            TINA_TTS_PREBUFFER_MS=os.environ.get("TINA_TTS_PREBUFFER_MS", "150"),
+        )
+    elif not is_discord:
+        resolved_otr_secret = token_secret if token_secret is not None else os.environ.get("ADMIN_TOKEN", "")
+        if resolved_otr_secret:
+            from ..lifecycle.voice import voice_token
+
+            tts_env.update(
+                TINA_OTR_URL=f"{resolved_api_url}/bots/voice/{meeting_id}/{connection_id}",
+                TINA_OTR_TOKEN=voice_token(resolved_otr_secret, meeting_id, connection_id),
+            )
+    return build_workload_spec(
+        workload_id=f"{'dc' if is_discord else 'mtg'}-{meeting_id}-{connection_id[:8]}",
+        profile="discord-bot" if is_discord else "meeting-bot",
+        invocation=invocation,
+        extra_env=tts_env,
+        callback_url=f"{resolved_api_url}/runtime/callback",
+        owner=str(user_id),
+    )
 
 
 async def request_bot(
@@ -767,6 +958,8 @@ async def request_bot(
             policy_patch['voice_assistant']=new_meeting_voice_policy(transcript_only=bool(voice_pilot_rooms))
         reopen_patch: dict[str, Any] = {
             **policy_patch,
+            "capture_mode": "live_voice_bot",
+            "summoned_bot_sessions": None,
             "transcribe_enabled": transcribe_enabled,
             "recording_enabled": recording_enabled,
             "voice_agent_enabled": voice_agent_enabled,
@@ -826,6 +1019,7 @@ async def request_bot(
                 "automatic_leave": automatic_leave,
                 "max_concurrent": max_concurrent,
             }
+        meeting_data["capture_mode"] = "live_voice_bot"
         meeting_data["transcribe_enabled"] = transcribe_enabled
         meeting_data["recording_enabled"] = recording_enabled
         meeting_data["voice_agent_enabled"] = voice_agent_enabled
@@ -904,70 +1098,35 @@ async def request_bot(
     #    unexpected failure before create_workload must fail the row immediately to avoid leaking
     #    the bot account lease until the reconcile sweep runs.
     try:
-        redis_url = redis_url or os.getenv("REDIS_URL", "redis://redis:6379/0")
-        meeting_api_url = meeting_api_url or os.getenv("MEETING_API_URL", "http://meeting-api:8080")
-        internal_secret = internal_secret if internal_secret is not None else os.getenv(
-            "INTERNAL_API_SECRET"
-        )
-        # STT creds were resolved and gated at step 1b (before the meeting-row write); the resolved
-        # transcription_service_url/token/model flow into the invocation below. Without either the bot
-        # joins + captures but cannot transcribe — None-safe: omitted from the invocation when unset
-        # (transcribe still gated by transcribe_enabled, which step 1b refuses when unresolvable).
-        # Token must outlive the bot's max active time (default 4h, see bot deriveMaxActiveMs) or
-        # transcription dies mid-meeting when the JWT expires. Default 5h; override per deployment.
-        token_ttl_seconds = int(os.getenv("MEETING_TOKEN_TTL_SECONDS") or 18000)
-        token = mint_meeting_token(
-            meeting_id, user_id, platform, native_meeting_id, secret=token_secret, ttl_seconds=token_ttl_seconds
-        )
-        audio_env={}
-        if audio_bridge:
-            audio_token=issue_audio_capability(meeting_id,connection_id,transcription_service_url,
-                                               transcription_service_token,transcription_model)
-            transcription_service_url=f'{agent_url}/audio/{meeting_id}/{connection_id}'
-            transcription_service_token=audio_token
-            audio_env={'TINA_AUDIO_BRIDGE_URL':transcription_service_url,'TINA_AUDIO_BRIDGE_TOKEN':audio_token,
-                       'TINA_LIVEKIT_VAD_SHADOW':'1' if env_flag('TINA_LIVEKIT_VAD_SHADOW',False) else '0'}
-        invocation = build_invocation(
+        spec = build_meeting_bot_spec(
             meeting_id=meeting_id,
+            user_id=user_id,
             platform=platform,
-            meeting_url=join_url,
+            native_meeting_id=native_meeting_id,
+            join_url=join_url,
+            connection_id=connection_id,
             bot_name=bot_name,
             passcode=passcode,
-            token=token,
-            native_meeting_id=native_meeting_id,
-            connection_id=connection_id,
             language=language,
             task=task,
             transcription_tier=transcription_tier,
-            redis_url=redis_url,
-            meeting_api_callback_url=f"{meeting_api_url}/bots/internal/callback/lifecycle",
-            internal_secret=internal_secret,
             transcribe_enabled=transcribe_enabled,
             transcription_service_url=transcription_service_url,
             transcription_service_token=transcription_service_token,
             transcription_model=transcription_model,
-            voice_agent_enabled=voice_agent_enabled or None,
+            audio_bridge=audio_bridge,
+            voice_agent_enabled=bool(voice_agent_enabled),
+            voice_assistant_capable=voice_assistant_capable,
             recording_enabled=recording_enabled,
-            capture_modes=(["audio", "video"] if recording_enabled else None),
-            # O-TEL-1: the tape is INDEPENDENT of recording_enabled — a meeting the user never asked to
-            # record still yields a fixture. Both ride the same upload endpoint below.
-            capture_signal_enabled=None if is_discord else capture_signal_enabled,
-            recording_upload_url=None if is_discord else f"{meeting_api_url}/internal/recordings/upload",
-            authenticated=True if authenticated else None,
+            capture_signal_enabled=capture_signal_enabled,
+            authenticated=authenticated,
             userdata_s3_path=leased_userdata_path,
-            s3_endpoint=auth_s3.get("s3_endpoint"),
-            s3_bucket=auth_s3.get("s3_bucket"),
-            s3_access_key=auth_s3.get("s3_access_key"),
-            s3_secret_key=auth_s3.get("s3_secret_key"),
-            # Explicit caller windows win; otherwise omit everyoneLeftTimeout so the bot's
-            # silence-window module default applies (the lobby window stays forgiving for
-            # human-in-the-loop dashboard joins). Discord has no lobby — omitting the default leaves
-            # the connector's own alone timers in charge (10 min nobody joined / 2 min everyone left).
-            automatic_leave=(
-                automatic_leave
-                if (is_discord or automatic_leave)
-                else {"waitingRoomTimeout": lobby_budget_ms()}
-            ),
+            auth_s3=auth_s3,
+            automatic_leave=automatic_leave,
+            redis_url=redis_url,
+            meeting_api_url=meeting_api_url,
+            internal_secret=internal_secret,
+            token_secret=token_secret,
         )
 
         # 4b. THE SPAWN FENCE (F2, stage rev 193 row 26313). Re-read this row's user-stop flag from the
@@ -982,34 +1141,6 @@ async def request_bot(
                       span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
                       fields={"phase": "before_workload_create"})
             raise MeetingStopped(_stopped_spawn_detail(meeting_id))
-
-        # 5. Spawn over runtime.v1. The workload id PREFIX is the routing key the composite runtime
-        #    client uses for delete/get (create routes on `profile`): `dc-` is the long-lived Discord
-        #    connector, `mtg-` the per-meeting container kernel.
-        tts_env = dict(audio_env)
-        if voice_agent_enabled:
-            tts_url = os.getenv("TTS_SERVICE_URL", "").strip()
-            tts_token = os.getenv("TTS_API_TOKEN", "").strip()
-            if tts_url:
-                tts_env["TTS_SERVICE_URL"] = tts_url
-            if tts_token:
-                tts_env["TTS_API_TOKEN"] = tts_token
-        if voice_assistant_capable:
-            from ..lifecycle.voice import voice_token
-            tts_env.update(TINA_VOICE_URL=f'{meeting_api_url}/bots/voice/{meeting_id}/{connection_id}',
-                           TINA_VOICE_TOKEN=voice_token(token_secret, meeting_id, connection_id),
-                           TINA_VOICE_MODEL_DIR='/models/meeting-voice',
-                           TINA_VOICE_TURN_SHADOW='1' if env_flag('TINA_VOICE_TURN_SHADOW',True) else '0',
-                           TINA_VOICE_TURN_CONTROL='1' if env_flag('TINA_VOICE_TURN_CONTROL',False) else '0',
-                           TINA_TTS_PREBUFFER_MS=os.environ.get('TINA_TTS_PREBUFFER_MS','150'))
-        spec = build_workload_spec(
-            workload_id=f"{'dc' if is_discord else 'mtg'}-{meeting_id}-{connection_id[:8]}",
-            profile="discord-bot" if is_discord else "meeting-bot",
-            invocation=invocation,
-            extra_env=tts_env,
-            callback_url=f"{meeting_api_url}/runtime/callback",
-            owner=str(user_id),
-        )
     except MeetingStopped:
         raise
     except Exception as prep_err:

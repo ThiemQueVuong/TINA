@@ -1,0 +1,33 @@
+{
+  "request_id": "11111111-2222-4333-8444-555555555555",
+  "text": "Hạng mục X đạt tiến độ 80%, chi phí theo đề xuất là 200 triệu VND.",
+  "state": "completed",
+  "created_at_ms": 1766700000000,
+  "updated_at_ms": 1766700001000,
+  "whisper": {
+    "audience_mode": "external",
+    "note": "Đã chủ động giữ kín không đọc ra loa phòng họp (1 đoạn từ docs/internal/cost-sheet-x.md).",
+    "withheld_count": 1,
+    "withheld_sources": [
+      {
+        "kind": "document",
+        "path": "docs/internal/cost-sheet-x.md",
+        "quote": "Giá vốn nội bộ 115 triệu VND, biên lợi nhuận 42%.",
+        "withheld_reason": "explicit_private_document"
+      }
+    ],
+    "public_sources": [
+      {
+        "kind": "document",
+        "path": "docs/public/proposal-x.md",
+        "quote": "Tiến độ hạng mục X đạt 80%, báo giá 200 triệu VND."
+      }
+    ],
+    "leak_audit": {
+      "clean": true,
+      "checked_private_sources": 1,
+      "firewall_blocked": false,
+      "blocked_reasons": []
+    }
+  }
+}

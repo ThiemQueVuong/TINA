@@ -456,6 +456,52 @@
     },
     {
       "method": "GET",
+      "path": "/meetings/{meeting_id}/voice-assistant/whisper/{request_id}",
+      "scopes": [
+        "bot",
+        "tx"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/meetings/{meeting_id}/off-the-record",
+      "scopes": [
+        "bot",
+        "tx"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/meetings/{meeting_id}/off-the-record",
+      "scopes": [
+        "bot",
+        "tx"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/meetings/{meeting_id}/capture-mode",
+      "scopes": [
+        "bot",
+        "tx"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/meetings/{meeting_id}/summon-voice",
+      "scopes": [
+        "bot"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/meetings/{meeting_id}/dismiss-voice",
+      "scopes": [
+        "bot"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/meetings/{meeting_id}/voice-assistant/sources/{request_id}",
       "scopes": [
         "bot",

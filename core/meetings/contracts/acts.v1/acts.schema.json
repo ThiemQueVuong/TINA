@@ -5,7 +5,7 @@
   "description": "Control-plane → bot command bus over redis pub/sub (channel `bot_commands:meeting:{meeting_id}`). One JSON message per command, discriminated by `action`. Unknown actions are ignored.",
   "$defs": {
     "ActAction": {
-      "enum": ["leave", "reconfigure", "speak", "speak_audio", "speak_stop", "chat_send", "chat_read", "screen_show", "screen_stop", "avatar_set", "avatar_reset"]
+      "enum": ["leave", "reconfigure", "speak", "speak_audio", "speak_stop", "chat_send", "chat_read", "screen_show", "screen_stop", "avatar_set", "avatar_reset", "off_the_record"]
     },
     "Leave": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "const": "leave" } } },
     "Reconfigure": {
@@ -21,6 +21,18 @@
     "ScreenStop": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "const": "screen_stop" } } },
     "AvatarSet": { "type": "object", "additionalProperties": false, "required": ["action", "url"], "properties": { "action": { "const": "avatar_set" }, "url": { "type": "string" } } },
     "AvatarReset": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "const": "avatar_reset" } } },
+    "OffTheRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "active"],
+      "properties": {
+        "action": { "const": "off_the_record" },
+        "active": { "type": "boolean" },
+        "redaction_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "max_duration_ms": { "type": "integer", "minimum": 10000, "maximum": 1800000 }
+      }
+    },
     "Act": {
       "description": "Any one command.",
       "oneOf": [
@@ -28,7 +40,8 @@
         { "$ref": "#/$defs/Speak" }, { "$ref": "#/$defs/SpeakAudio" }, { "$ref": "#/$defs/SpeakStop" },
         { "$ref": "#/$defs/ChatSend" }, { "$ref": "#/$defs/ChatRead" },
         { "$ref": "#/$defs/ScreenShow" }, { "$ref": "#/$defs/ScreenStop" },
-        { "$ref": "#/$defs/AvatarSet" }, { "$ref": "#/$defs/AvatarReset" }
+        { "$ref": "#/$defs/AvatarSet" }, { "$ref": "#/$defs/AvatarReset" },
+        { "$ref": "#/$defs/OffTheRecord" }
       ]
     }
   }

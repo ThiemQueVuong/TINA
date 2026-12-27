@@ -62,7 +62,13 @@ import { listWorkspaceTree } from "../surfaces/workspaceApi";
 import type { ChatSource, ChatUsage, ToolStepRecord } from "../surfaces/chatStream";
 import { useResumableChatStream } from "./useResumableChatStream";
 import { VoiceReplySources } from "../surfaces/VoiceReplySources";
+import { DecisionDriftPanel, type DecisionDriftAlert } from "../surfaces/DecisionDriftPanel";
 import type { MeetingWikiCitation } from "../surfaces/meetingWikiSource";
+import {
+  MeetingSovereignControls,
+  MeetingVoiceWhisperCard,
+  type VoiceWhisper,
+} from "./MeetingSovereignControls";
 import { CitedAnswerBlock, CitedSourceDialog } from "./CitedAnswerBlock";
 import {
   MAX_CITED_EXTRA_MEETINGS,
@@ -108,6 +114,7 @@ export interface MeetingVoiceReply {
   source_count?: number;
   answer_kind?: string;
   links?: Array<{ url: string; title: string }>;
+  whisper?: VoiceWhisper | null;
 }
 
 const VOICE_STATE_LABEL: Record<string, string> = {
@@ -472,6 +479,7 @@ export function MeetingSidePanel({
   processedNotes,
   voiceReplies,
   voiceSnapshot,
+  onVoiceMutated,
   meetingStartMs,
   isLive,
   language,
@@ -515,6 +523,7 @@ export function MeetingSidePanel({
   processedNotes: ProcessedNoteDTO[];
   voiceReplies: MeetingVoiceReply[];
   voiceSnapshot?: unknown;
+  onVoiceMutated?: () => void;
   meetingStartMs?: number;
   isLive: boolean;
   language: TranscriptLanguage;
@@ -583,6 +592,9 @@ export function MeetingSidePanel({
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [tinaOnly, setTinaOnly] = useState(false);
   const [openSourceReplyId, setOpenSourceReplyId] = useState<string | null>(null);
+  const [driftAlerts, setDriftAlerts] = useState<DecisionDriftAlert[]>([]);
+  const [driftPanelEngaged, setDriftPanelEngaged] = useState(false);
+  const [knowledgeSegmentCount, setKnowledgeSegmentCount] = useState(0);
   const [showLatest, setShowLatest] = useState(false);
   const [followPlayback, setFollowPlayback] = useState(true);
   const [highlightedKeys, setHighlightedKeys] = useState<Record<string, boolean>>({});
@@ -792,6 +804,9 @@ export function MeetingSidePanel({
     setLinkedDocs([]);
     setSelectedLinkedDocs([]);
     setSavedCitedAnswers([]);
+    setDriftAlerts([]);
+    setDriftPanelEngaged(false);
+    setKnowledgeSegmentCount(0);
     setKnowledgeVerified(false);
     setKnowledgeError("");
     setShowSavedCited(false);
@@ -1031,6 +1046,9 @@ export function MeetingSidePanel({
         setLinkedDocs(snapshot.documents);
         setSelectedLinkedDocs((cur) => cur.filter((p) => snapshot.documents.some((d) => d.path === p)));
         setSavedCitedAnswers(snapshot.answers);
+        setDriftAlerts(snapshot.drift_alerts);
+        if (snapshot.drift_alerts.length > 0) setDriftPanelEngaged(true);
+        setKnowledgeSegmentCount(snapshot.segment_count);
         setKnowledgeVerified(true);
         setKnowledgeError(snapshot.linkedAnswerError ?? "");
         const byId = new Map(snapshot.answers.map((a) => [a.id, a]));
@@ -2178,6 +2196,16 @@ export function MeetingSidePanel({
                   chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
                 }}
               >
+                {isNumericMeetingId(meetingId) && (driftAlerts.length > 0 || driftPanelEngaged) && (
+                  <DecisionDriftPanel
+                    key={`side-drift-${meetingId}`}
+                    meetingId={meetingId}
+                    slug={meeting?.workspace_id ?? null}
+                    segmentCount={knowledgeSegmentCount}
+                    initialAlerts={driftAlerts}
+                    onResolved={() => void loadKnowledgeSnapshot()}
+                  />
+                )}
                 {pinnedAnswer && (
                   <div className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                     <div className={styles.bubbleHead}>
@@ -2883,6 +2911,17 @@ export function MeetingSidePanel({
               </div>
             )}
 
+            {isNumericMeetingId(meetingId) && (isLive || (Boolean(voiceSnapshot) && typeof voiceSnapshot === "object")) && (
+              <MeetingSovereignControls
+                meetingId={meetingId}
+                voiceSnapshot={voiceSnapshot}
+                isLive={isLive}
+                isVoiceCapablePlatform={isVoiceCapablePlatform}
+                meetingsOnly={meetingsOnly}
+                onVoiceMutated={onVoiceMutated}
+              />
+            )}
+
             <div className={styles.transcriptMetaRow}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 {voiceReplies.length > 0 && !smartFilter && (
@@ -3130,6 +3169,8 @@ export function MeetingSidePanel({
                             ))}
                           </div>
                         )}
+
+                        {reply.whisper && <MeetingVoiceWhisperCard whisper={reply.whisper} />}
 
                         {(reply.source_count || playbackWarning) && (
                           <div className={styles.voiceReplyFooter}>

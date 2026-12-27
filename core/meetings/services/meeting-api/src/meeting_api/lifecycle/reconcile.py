@@ -453,6 +453,106 @@ async def reconcile_stale_nonterminal_sweep(
     return reconciled
 
 
+async def reconcile_dismissed_workloads_sweep(
+    repo: Any,
+    runtime: Optional[Any],
+    *,
+    grace_s: float,
+    log: Any,
+    now_ms: Optional[int] = None,
+) -> int:
+    """Reap orphaned bots dismissed via ``POST /meetings/{id}/dismiss-voice`` past ``grace_s``.
+
+    Unlike ``reconcile_stale_stopping_sweep``, this NEVER advances the meeting's lifecycle status
+    (the continuing Bot-Free meeting stays active). Once a dismissed workload is confirmed exited
+    or torn down, it is removed from ``dismissed_bot_workloads`` and — if no active bot or other
+    dismissed workload remains on the row — ``auth_userdata_path`` is released back to the pool.
+    """
+    if repo is None or runtime is None or not hasattr(repo, "list_dismissed_workloads"):
+        return 0
+    try:
+        candidates = await repo.list_dismissed_workloads()
+    except Exception:
+        log.exception("dismissed-reconcile: list_dismissed_workloads failed")
+        return 0
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    grace_ms = max(0, int(grace_s * 1000))
+    reaped = 0
+    for meeting_id, active_bot_container_id, entries in candidates:
+        reaped_ids: set[str] = set()
+        drop_invalid = False
+        for entry in entries:
+            wid = str(entry.get("workload_id") or "").strip()
+            if not wid:
+                drop_invalid = True
+                continue
+            dismissed_at = entry.get("dismissed_at_ms")
+            elapsed_ms = (
+                current_ms - int(dismissed_at)
+                if isinstance(dismissed_at, (int, float))
+                else grace_ms
+            )
+            if elapsed_ms < grace_ms:
+                continue
+            probe, _info = await _probe_bot_workload(runtime, wid, log=log)
+            if probe == "gone":
+                reaped_ids.add(wid)
+                reaped += 1
+                continue
+            if probe == "untracked":
+                # Graceful leave already finished and the kernel dropped the exited workload.
+                reaped_ids.add(wid)
+                reaped += 1
+                continue
+            if probe == "alive" or not hasattr(runtime, "get_workload"):
+                try:
+                    await runtime.delete_workload(wid)
+                    reaped_ids.add(wid)
+                    reaped += 1
+                    log.info(
+                        "dismissed-reconcile: deleted orphaned dismissed workload %s for meeting %s",
+                        wid, meeting_id,
+                    )
+                except WorkloadUnknown:
+                    reaped_ids.add(wid)
+                    reaped += 1
+                except Exception as e:  # noqa: BLE001 — retry on next tick
+                    log.warning(
+                        "dismissed-reconcile: failed to delete workload %s for meeting %s: %s",
+                        wid, meeting_id, e,
+                    )
+        if (reaped_ids or drop_invalid) and hasattr(repo, "merge_meeting_data"):
+            # Re-read the row before persisting so a concurrent summon/dismiss never gets clobbered.
+            fresh = await repo.get_meeting(meeting_id) if hasattr(repo, "get_meeting") else None
+            fresh_entries = (
+                ((fresh.get("data") or {}).get("dismissed_bot_workloads") or [])
+                if isinstance(fresh, dict)
+                else entries
+            )
+            fresh_active_bot = (
+                fresh.get("bot_container_id") if isinstance(fresh, dict) else active_bot_container_id
+            )
+            remaining = [
+                e for e in fresh_entries
+                if isinstance(e, dict)
+                and str(e.get("workload_id") or "").strip()
+                and str(e.get("workload_id") or "").strip() not in reaped_ids
+            ]
+            patch: dict[str, Any] = {
+                "dismissed_bot_workloads": remaining if remaining else None,
+            }
+            if not remaining and not fresh_active_bot:
+                patch["auth_userdata_path"] = None
+            try:
+                await repo.merge_meeting_data(meeting_id, patch)
+            except Exception:
+                log.exception(
+                    "dismissed-reconcile: failed to update dismissed_bot_workloads for meeting %s",
+                    meeting_id,
+                )
+    return reaped
+
+
 def _log_orphan_kill_failed(meeting_id, workload_id, err, *, unconfirmed: bool = False) -> None:
     try:
         from ..obs import log_event

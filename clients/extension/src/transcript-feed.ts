@@ -49,7 +49,7 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const translations = new Map<string, { box: HTMLSpanElement; badge: HTMLSpanElement; body: HTMLSpanElement }>();
   const originals = new Map<string, HTMLSpanElement>();
-  const replyRows = new Map<string, { row: HTMLElement; time: HTMLTimeElement; state: HTMLElement; copy: HTMLElement; note: HTMLElement; sources:HTMLElement }>();
+  const replyRows = new Map<string, { row: HTMLElement; time: HTMLTimeElement; state: HTMLElement; copy: HTMLElement; note: HTMLElement; sources:HTMLElement; whisper: HTMLElement }>();
   let following = true;
   let displayed: Segment[] = [];
   let highlighted: HTMLSpanElement | undefined;
@@ -333,8 +333,9 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
           const state = element('span', 'turn-time'); state.setAttribute('role', 'status');
           const time = element('time', 'turn-time'), copy = element('p', 'turn-copy'), note = element('p', 'turn-time');
           const sources=element('div','voice-sources');
-          header.append(name, state, time); row.append(header, copy, sources, note);
-          item = { row, state, time, copy, note, sources }; replyRows.set(reply.request_id, item);
+          const whisper=element('aside','voice-whisper'); whisper.setAttribute('aria-label','Thẻ nhắc kín riêng tư');
+          header.append(name, state, time); row.append(header, copy, sources, whisper, note);
+          item = { row, state, time, copy, note, sources, whisper }; replyRows.set(reply.request_id, item);
         }
         const partial=reply.state==='stopped'&&reply.played_text!==undefined;
         text(item.state, replyLabel[reply.state]+(reply.answer_kind==='web'?' · Web':reply.answer_kind==='general'?' · Kiến thức chung':reply.answer_kind==='assistant'?' · Trợ lý':'')); text(item.copy, partial ? reply.played_text||'Chưa có câu nào được phát trọn vẹn.' : reply.text);
@@ -343,6 +344,26 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
           item.sources.replaceChildren(...(reply.links||[]).map(link=>{const a=element('a','voice-source');a.href=link.url;a.target='_blank';a.rel='noopener noreferrer';text(a,link.title);a.style.marginRight='10px';return a;}));
           if (reply.source_count && evidence) item.sources.append(sourceDetails(reply));
           item.sources.dataset.links=signature;
+        }
+        const whisperSig = JSON.stringify(reply.whisper ?? null);
+        if (item.whisper.dataset.whisper !== whisperSig) {
+          item.whisper.replaceChildren();
+          if (reply.whisper) {
+            const badge = element('div', 'turn-time');
+            text(badge, `🔒 Private Whisper · ${reply.whisper.audience_mode === 'external' ? 'Tường lửa khách hàng' : 'Nội bộ'} · Giữ kín ${reply.whisper.withheld_count} nguồn`);
+            const summary = element('p', 'turn-copy');
+            text(summary, reply.whisper.note);
+            item.whisper.append(badge, summary);
+            for (const src of reply.whisper.withheld_sources.slice(0, 3)) {
+              const quote = element('blockquote', 'turn-copy');
+              text(quote, `${src.path || src.speaker_name || 'Nội bộ'}: ${src.quote}`);
+              item.whisper.append(quote);
+            }
+            item.whisper.hidden = false;
+          } else {
+            item.whisper.hidden = true;
+          }
+          item.whisper.dataset.whisper = whisperSig;
         }
         const timestamp = voiceReplyTime(reply);
         const date = new Date(timestamp); item.time.dateTime = date.toISOString();

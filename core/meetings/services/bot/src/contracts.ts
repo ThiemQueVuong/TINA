@@ -111,7 +111,8 @@ export type Act =
   | { action: 'screen_show'; imageUrl?: string; text?: string }
   | { action: 'screen_stop' }
   | { action: 'avatar_set'; url: string }
-  | { action: 'avatar_reset' };
+  | { action: 'avatar_reset' }
+  | { action: 'off_the_record'; active: boolean; redaction_id?: string; reason?: string; max_duration_ms?: number };
 
 export type ActAction = Act['action'];
 
@@ -121,6 +122,7 @@ export const ACT_ACTIONS: readonly ActAction[] = [
   'speech_speak', 'speech_stop',
   'chat_send', 'chat_read',
   'screen_show', 'screen_stop', 'avatar_set', 'avatar_reset',
+  'off_the_record',
 ];
 
 /** The redis pub/sub channel carrying a meeting's command bus (acts.v1). */
@@ -138,6 +140,13 @@ export function parseAct(msg: unknown): Act | null {
     if (Object.keys(value).some(key => !allowed.includes(key))) return null;
     if (action === 'speech_speak' && (typeof value.text !== 'string' || !value.text.trim() || [...value.text].length > 4000
       || (value.voice !== undefined && (typeof value.voice !== 'string' || value.voice.length > 64)))) return null;
+  }
+  if (action === 'off_the_record') {
+    const value = msg as Record<string, unknown>;
+    if (typeof value.active !== 'boolean') return null;
+    if (value.redaction_id !== undefined && (typeof value.redaction_id !== 'string' || !value.redaction_id.trim() || value.redaction_id.length > 128)) return null;
+    if (value.reason !== undefined && (typeof value.reason !== 'string' || value.reason.length > 200)) return null;
+    if (value.max_duration_ms !== undefined && (typeof value.max_duration_ms !== 'number' || !Number.isFinite(value.max_duration_ms) || value.max_duration_ms < 10_000 || value.max_duration_ms > 1_800_000)) return null;
   }
   return msg as Act;
 }

@@ -1,0 +1,16 @@
+{"event":"wake_candidate","id":"w1","kws_score":0.91,"vad_score":0.88,"is_true_wake":true,"asr_text":"TINA ơi, tiến độ hạng mục X thế nào?"}
+{"event":"wake_candidate","id":"w2","kws_score":0.84,"vad_score":0.82,"is_true_wake":true,"asr_text":"TINA ơi, latency API v2 trên staging là bao nhiêu?"}
+{"event":"wake_candidate","id":"w3","kws_score":0.79,"vad_score":0.76,"is_true_wake":true,"asr_text":"Hey TINA, gói Enterprise niêm yết bao nhiêu?"}
+{"event":"wake_candidate","id":"w3b","kws_score":0.86,"vad_score":0.85,"is_true_wake":true,"asr_text":"Dừng lại","active_playback_text":"Hạng mục X hiện đạt tiến độ 80%, không dừng lại ở bước này."}
+{"event":"wake_candidate","id":"w4","kws_score":0.78,"vad_score":0.70,"is_true_wake":false,"asr_text":"hang muc x hien dat tien do 80 phan tram","active_playback_text":"Hạng mục X hiện đạt tiến độ 80%, chi phí theo đề xuất là 200 triệu VND."}
+{"event":"wake_candidate","id":"w5","kws_score":0.81,"vad_score":0.73,"is_true_wake":false,"asr_text":"muc tieu p95 latency cua api v2 tren staging","active_playback_text":"Mục tiêu p95 latency của API v2 trên staging là dưới 180 ms."}
+{"event":"wake_candidate","id":"w6","kws_score":0.52,"vad_score":0.42,"is_true_wake":false,"asr_text":"tin này anh gửi hôm qua rồi"}
+{"event":"wake_candidate","id":"w7","kws_score":0.49,"vad_score":0.39,"is_true_wake":false,"asr_text":"tính năng này để sprint sau"}
+{"event":"barge_in","id":"b1","base_cut_ms":135,"lexical_wait_penalty_ms":310,"tts_lock_stall_ms":360}
+{"event":"barge_in","id":"b2","base_cut_ms":150,"lexical_wait_penalty_ms":280,"tts_lock_stall_ms":330}
+{"event":"barge_in","id":"b3","base_cut_ms":125,"lexical_wait_penalty_ms":340,"tts_lock_stall_ms":410}
+{"event":"barge_in","id":"b4","base_cut_ms":165,"lexical_wait_penalty_ms":295,"tts_lock_stall_ms":385}
+{"event":"voice_turn","id":"t1","question":"TINA ơi, tiến độ hạng mục X thế nào?","vad_ms":85,"lexical_turn_extra_ms":440,"asr_ms":245,"hybrid_retrieval_ms":42,"vector_retrieval_ms":28,"llm_ms":460,"verify_ms":32,"tts_first_pcm_ms":160,"concurrent_tts":1}
+{"event":"voice_turn","id":"t2","question":"TINA ơi, so sánh latency giữa bót gờ rét vs rết đít","vad_ms":95,"lexical_turn_extra_ms":480,"asr_ms":270,"hybrid_retrieval_ms":48,"vector_retrieval_ms":31,"llm_ms":510,"verify_ms":36,"tts_first_pcm_ms":170,"concurrent_tts":2}
+{"event":"voice_turn","id":"t3","question":"Gói Enterprise niêm yết bao nhiêu?","vad_ms":80,"lexical_turn_extra_ms":410,"asr_ms":230,"hybrid_retrieval_ms":39,"vector_retrieval_ms":26,"llm_ms":440,"verify_ms":30,"tts_first_pcm_ms":155,"concurrent_tts":1}
+{"event":"voice_turn","id":"t4","question":"Hợp đồng Y có điều khoản phạt chậm tiến độ không?","vad_ms":105,"lexical_turn_extra_ms":520,"asr_ms":290,"hybrid_retrieval_ms":52,"vector_retrieval_ms":34,"llm_ms":540,"verify_ms":38,"tts_first_pcm_ms":180,"concurrent_tts":3}

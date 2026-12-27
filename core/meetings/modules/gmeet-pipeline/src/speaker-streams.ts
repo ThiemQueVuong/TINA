@@ -1383,6 +1383,33 @@ export class SpeakerStreamManager {
     return true;
   }
 
+  /**
+   * Immediately zero and discard all buffered PCM and in-flight state across every active and
+   * detached speaker without flushing to ASR (used when Off-the-Record activates).
+   */
+  clearBuffers(): void {
+    for (const chunk of this.carryForward) {
+      if (chunk.length > 0) chunk.fill(0);
+    }
+    this.carryForward = [];
+    for (const detached of this.detachedBySeq.values()) {
+      for (const chunk of detached.chunks) {
+        if (chunk.length > 0) chunk.fill(0);
+      }
+      detached.pendingDraftText = '';
+      this.fullReset(detached);
+    }
+    this.detachedBySeq.clear();
+    this.detachedOrder.clear();
+    for (const buffer of this.buffers.values()) {
+      for (const chunk of buffer.chunks) {
+        if (chunk.length > 0) chunk.fill(0);
+      }
+      buffer.pendingDraftText = '';
+      this.fullReset(buffer);
+    }
+  }
+
   private fullReset(buffer: SpeakerBuffer): void {
     buffer.chunks = [];
     buffer.chunkStartMs = [];

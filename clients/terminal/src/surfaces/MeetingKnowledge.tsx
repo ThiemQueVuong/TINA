@@ -4,6 +4,7 @@ import { wikiAnswerIdFromSearch } from '../app/meetingRoute';
 import { invalidateDocLinkCaches, useOpenEntity } from '../ui-kit/docLinks';
 import { MeetingFactReviews, type FactItem } from './MeetingFactReviews';
 import { MeetingVoiceDrafts } from './MeetingVoiceDrafts';
+import { DecisionDriftPanel, type DecisionDriftAlert } from './DecisionDriftPanel';
 import { meetingSourceClock as clock, meetingWikiReference, useMeetingWikiSource, type MeetingWikiCitation as Source } from './meetingWikiSource';
 
 interface Answer {
@@ -11,7 +12,8 @@ interface Answer {
   sources: Source[]; stale: boolean; saved_path: string | null;
   coverage: { selected: number; available: number; bounded: boolean };
 }
-interface Knowledge { documents: Array<{ path: string; title: string }>; answers: Answer[]; segment_count: number; facts?: FactItem[] }
+interface Knowledge { documents: Array<{ path: string; title: string }>; answers: Answer[]; segment_count: number; facts?: FactItem[]; drift_alerts?: DecisionDriftAlert[] }
+const EMPTY_DRIFT_ALERTS: DecisionDriftAlert[] = [];
 const button = { background: 'var(--panel2)', color: 'var(--t1)', border: '1px solid var(--line2)', borderRadius: 6, padding: '5px 9px', cursor: 'pointer', fontSize: 12 } as const;
 export function MeetingWikiSourceStatus({ path, slug, content }: { path: string; slug?: string; content?: string }) {
   const { meeting, answer } = meetingWikiReference(path, content);
@@ -162,6 +164,13 @@ export function MeetingKnowledge({ meetingId }: { meetingId: string }) {
     {error && <p role="alert">{error} <button style={button} onClick={() => void load()}>Tải lại</button></p>}
     <MeetingFactReviews meetingId={meetingId} items={data?.facts || []} verified={verified} onRefresh={load} />
     <MeetingVoiceDrafts key={meetingId} meetingId={meetingId} />
+    <DecisionDriftPanel
+      key={`drift-${meetingId}`}
+      meetingId={meetingId}
+      segmentCount={data?.segment_count ?? 0}
+      initialAlerts={Array.isArray(data?.drift_alerts) ? data.drift_alerts : EMPTY_DRIFT_ALERTS}
+      onResolved={load}
+    />
     {!!data?.answers.length && <details open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
       <summary>Câu trả lời và bản nháp Wiki ({data.answers.length})</summary>
       <div style={{ maxHeight: '42vh', overflow: 'auto' }}>{data.answers.map(answer => <article key={answer.id} id={`meeting-answer-${answer.id}`} style={{ padding: '10px 0', borderTop: '1px solid var(--line)', overflowWrap: 'anywhere' }}>

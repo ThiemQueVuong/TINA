@@ -6,8 +6,8 @@ document and image relationships come from semantic extraction. Eleven potential
 sensitive files were excluded. Two WAV files were not transcribed because
 `faster-whisper` is not installed.
 
-- `graph.json`: queryable symbols and relationships.
-- `graph.html`: interactive view aggregated to 1,611 community nodes for this
+- `graph.json` (local-only, gitignored): queryable symbols and relationships.
+- `graph.html` (local-only, gitignored): interactive view aggregated to community nodes for this
   large graph; its integrity-pinned vis-network dependency loads from the unpkg CDN.
 - `GRAPH_REPORT.md`: community summaries, inferred connections, and coverage limits.
 - `.graphify_build.json`: preserves the full-corpus scope for updates.
@@ -15,7 +15,7 @@ sensitive files were excluded. Two WAV files were not transcribed because
 - `.graphify_labels.pending.json`: deterministic fallback names for unlabeled communities.
 - `cost.json`: token totals are incomplete because semantic extraction agent usage was not exposed.
 
-Caches, manifests, analysis intermediates, and machine-specific paths stay local.
+Generated `graph.json`, `graph.html`, caches, manifests, analysis intermediates, and machine-specific paths stay local to avoid GitHub large-file limits and Git history bloat. Run `graphify update .` on a fresh checkout to rebuild `graph.json` and `graph.html` locally.
 
 ## Regenerate from the repository root
 

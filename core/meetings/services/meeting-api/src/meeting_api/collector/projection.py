@@ -91,6 +91,13 @@ LIST_OMIT_KEYS = frozenset({
     "chat_messages",
     "error_details",
     "last_error",
+    "voice_assistant",
+    "off_the_record_receipts",
+    "capture_handoffs",
+    "dismissed_bot_sessions",
+    "dismissed_bot_workloads",
+    "summoned_bot_sessions",
+    "handoff_watermark_ms",
 })
 
 CALENDAR_SOURCE_LIST_KEYS = frozenset({
@@ -153,6 +160,15 @@ OWNER_ONLY_KEYS = frozenset({
     # learns who ELSE the owner shared with, which is other people's material, not theirs.
     "transcript_viewers",
     "recordings",  # Shared recording readers use the independently authorized recordings routes.
+    # Owner-only voice policy (may list private_documents paths), off-the-record redaction receipts
+    # (carry audit metadata/reasons), and capture handoff records (carry workload/session ids).
+    "voice_assistant",
+    "off_the_record_receipts",
+    "capture_handoffs",
+    "dismissed_bot_sessions",
+    "dismissed_bot_workloads",
+    "summoned_bot_sessions",
+    "handoff_watermark_ms",
 })
 
 # What a NON-OWNER's response drops explicitly: both tiers. Kept as one name because that is the

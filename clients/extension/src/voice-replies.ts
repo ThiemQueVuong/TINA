@@ -1,6 +1,27 @@
 /** Client view of core meeting-voice.v1; never converted into ASR transcript segments. */
+export interface WhisperSource {
+  kind: 'transcript' | 'document' | 'calculation' | 'meeting_state';
+  quote: string;
+  path?: string;
+  paragraph?: number;
+  segment_id?: string;
+  speaker_name?: string;
+  start_ms?: number;
+  end_ms?: number;
+  meeting_id?: number;
+  withheld_reason?: string;
+}
+export interface VoiceWhisper {
+  audience_mode: 'internal' | 'external';
+  note: string;
+  withheld_count: number;
+  withheld_sources: WhisperSource[];
+  public_sources: WhisperSource[];
+  leak_audit: { clean: boolean; checked_private_sources: number; firewall_blocked: boolean; blocked_reasons: string[] };
+}
 export interface VoiceReply { request_id: string; text: string; played_text?:string; state: string; created_at_ms: number;
-  started_at_ms?: number; source_count?:number;answer_kind?:'meeting'|'general'|'web'|'assistant';links?:Array<{url:string;title:string}> }
+  started_at_ms?: number; source_count?:number;answer_kind?:'meeting'|'general'|'web'|'assistant';links?:Array<{url:string;title:string}>;
+  whisper?: VoiceWhisper }
 export const replyLabel: Record<string, string> = { queued: 'Đang chuẩn bị đọc', started: 'Đang đọc', completed: 'Đã đọc', stopped: 'Đã dừng', failed: 'Phát thất bại', unconfirmed: 'Chưa xác nhận phát xong' };
 export const voiceReplyTime = (reply: VoiceReply): number => reply.started_at_ms ?? reply.created_at_ms;
 
@@ -24,11 +45,24 @@ export function voiceReplies(value: unknown): VoiceReply[] {
     })))throw new Error('Unsupported public sources.');
     if(item.source_count!=null&&(!Number.isSafeInteger(item.source_count)||item.source_count<0||item.source_count>32))throw new Error('Unsupported source count.');
     const started = item.started_at_ms;
+    let whisper: VoiceWhisper | undefined;
+    if (item.whisper != null) {
+      if (typeof item.whisper !== 'object' || Array.isArray(item.whisper)
+          || !['internal', 'external'].includes(item.whisper.audience_mode)
+          || typeof item.whisper.note !== 'string' || item.whisper.note.length > 800
+          || !Number.isSafeInteger(item.whisper.withheld_count) || item.whisper.withheld_count < 0
+          || !Array.isArray(item.whisper.withheld_sources) || !Array.isArray(item.whisper.public_sources)
+          || !item.whisper.leak_audit || typeof item.whisper.leak_audit.clean !== 'boolean') {
+        throw new Error('Unsupported private whisper.');
+      }
+      whisper = item.whisper as VoiceWhisper;
+    }
     rows.set(item.request_id, { request_id: item.request_id, text: item.text, state: item.state, created_at_ms: item.created_at_ms,
       ...(Number.isSafeInteger(started) && started >= 0 && started <= 8.64e15 ? { started_at_ms: started } : {}),
       ...(item.source_count==null?{}:{source_count:item.source_count}),
       ...(item.played_text==null?{}:{played_text:item.played_text}),
-      ...(item.answer_kind==null?{}:{answer_kind:item.answer_kind}),...(item.links==null?{}:{links:item.links}) });
+      ...(item.answer_kind==null?{}:{answer_kind:item.answer_kind}),...(item.links==null?{}:{links:item.links}),
+      ...(whisper ? { whisper } : {}) });
   }
   return [...rows.values()].sort((a, b) => voiceReplyTime(a) - voiceReplyTime(b));
 }

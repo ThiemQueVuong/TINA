@@ -1,4 +1,5 @@
 "use client";
+import { applyLiveTranscriptRedaction } from "./meetingLive";
 /** useGatewayWS — ONE shared WebSocket to the gateway `/ws`, carrying user-scoped meeting-status frames.
  *
  *  The gateway resolves the user_id from the api_key at connect (Track ①) and auto-subscribes the socket
@@ -97,6 +98,37 @@ function connect() {
         revisions.set(key, revision.revision);
         window.dispatchEvent(new CustomEvent('tina:transcript-corrected', { detail: revision }));
         return;
+      }
+      if (data && typeof data === "object") {
+        const ev = data as Record<string, unknown>;
+        if (ev.type === "transcript.redacted" && Number.isSafeInteger(ev.meeting_id) && Number(ev.meeting_id) >= 1) {
+          const mid = String(ev.meeting_id);
+          const segIds = Array.isArray(ev.segment_ids)
+            ? ev.segment_ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+            : [];
+          const marker = typeof ev.marker === "string" ? ev.marker : "";
+          if (segIds.length > 0 && marker) {
+            applyLiveTranscriptRedaction(mid, segIds, marker);
+          }
+          window.dispatchEvent(
+            new CustomEvent("tina:transcript-corrected", {
+              detail: { meetingId: mid, segmentId: "redacted", redactionId: ev.redaction_id },
+            }),
+          );
+          window.dispatchEvent(new CustomEvent("tina:voice-refresh", { detail: { meetingId: mid } }));
+          return;
+        }
+        if (ev.type === "capture.handoff" && Number.isSafeInteger(ev.meeting_id) && Number(ev.meeting_id) >= 1) {
+          window.dispatchEvent(
+            new CustomEvent("tina:voice-refresh", {
+              detail: {
+                meetingId: String(ev.meeting_id),
+                captureMode: typeof ev.to_mode === "string" ? ev.to_mode : undefined,
+              },
+            }),
+          );
+          return;
+        }
       }
       const f = parseFrame(data);
       if (f) listeners.forEach((fn) => fn(f));

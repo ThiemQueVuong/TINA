@@ -32,6 +32,8 @@ export interface RecordingTap {
   stop(): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
+  /** Mute/unmute audio into the continuous MediaRecorder without freezing WebM cluster timecodes. */
+  setMuted?(muted: boolean): Promise<void>;
 }
 
 /** Options a host passes to a lane recording tap. */
@@ -227,6 +229,14 @@ export class MediaRecorderChunker implements RecordingTap {
 
   async pause(): Promise<void> { await this.setPaused(true); }
   async resume(): Promise<void> { await this.setPaused(false); }
+  /** Request an immediate dataavailable flush of the currently open cluster while recording. */
+  requestFlush(): void {
+    const recorder = this.recorder;
+    if (!recorder || recorder.state !== 'recording') return;
+    try {
+      if (typeof recorder.requestData === 'function') recorder.requestData();
+    } catch { /* best-effort */ }
+  }
   private async setPaused(paused: boolean): Promise<void> {
     const recorder = this.recorder;
     if (!recorder || recorder.state === 'inactive' || recorder.state === (paused ? 'paused' : 'recording')) return;
@@ -399,7 +409,7 @@ async function buildCombinedStream(
   rescanMs = 2000,
   fallbackStreams: MediaStream[] = [],
   fallbackRescanMs = 250,
-): Promise<{ stream: MediaStream; close: () => Promise<void> }> {
+): Promise<{ stream: MediaStream; setMuted: (muted: boolean) => void; close: () => Promise<void> }> {
   if (mediaElements.length === 0 && fallbackStreams.length === 0) {
     throw new Error("[record-chunker] no media elements to combine");
   }
@@ -409,6 +419,31 @@ async function buildCombinedStream(
     await ctx.resume().catch(() => { /* best-effort */ });
   }
   const dest = ctx.createMediaStreamDestination();
+  // Insert a master GainNode before `dest` so Off-the-Record can zero audio without pausing
+  // MediaRecorder (preserving linear WebM Cluster timecodes for post-OTR seek & audio clips).
+  let gateGain: GainNode | null = null;
+  let keepaliveOsc: OscillatorNode | null = null;
+  let keepaliveGain: GainNode | null = null;
+  try {
+    if (typeof ctx.createGain === "function") {
+      gateGain = ctx.createGain();
+      gateGain.gain.value = 1;
+      gateGain.connect(dest);
+      if (typeof ctx.createOscillator === "function") {
+        keepaliveOsc = ctx.createOscillator();
+        keepaliveGain = ctx.createGain();
+        keepaliveGain.gain.value = 0;
+        keepaliveOsc.connect(keepaliveGain);
+        keepaliveGain.connect(dest);
+        keepaliveOsc.start();
+      }
+    }
+  } catch {
+    gateGain = null;
+    keepaliveOsc = null;
+    keepaliveGain = null;
+  }
+  const sinkNode: AudioNode = gateGain ?? dest;
   const connectedStreamIds = new Set<string>();
   const connectedSources = new Map<string, MediaStreamAudioSourceNode>();
   let connectedSeq = 0;
@@ -426,7 +461,7 @@ async function buildCombinedStream(
       const streamId = s.id || `anon-${connectedSeq}`;
       if (connectedStreamIds.has(streamId)) return false;
       const src = ctx.createMediaStreamSource(s);
-      src.connect(dest);
+      src.connect(sinkNode);
       connectedStreamIds.add(streamId);
       connectedSources.set(streamId, src);
       connectedSeq++;
@@ -550,6 +585,19 @@ async function buildCombinedStream(
 
   return {
     stream: dest.stream,
+    setMuted: (muted: boolean) => {
+      if (gateGain) {
+        try {
+          gateGain.gain.setValueAtTime(muted ? 0 : 1, ctx.currentTime);
+        } catch {
+          gateGain.gain.value = muted ? 0 : 1;
+        }
+      } else {
+        for (const track of dest.stream.getAudioTracks()) {
+          track.enabled = !muted;
+        }
+      }
+    },
     close: async () => {
       closed = true;
       if (unsubscribeMediaChange) {
@@ -559,6 +607,10 @@ async function buildCombinedStream(
       if (rescanTimer !== null) { clearInterval(rescanTimer); rescanTimer = null; }
       rescanIntervalMs = null;
       disconnectAllSources();
+      try { keepaliveOsc?.stop(); } catch { /* ignore */ }
+      try { keepaliveOsc?.disconnect(); } catch { /* ignore */ }
+      try { keepaliveGain?.disconnect(); } catch { /* ignore */ }
+      try { gateGain?.disconnect(); } catch { /* ignore */ }
       dest.stream.getTracks().forEach(t => t.stop());
       await ctx.close();
     },
@@ -592,6 +644,8 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
   let cancelled = false;
   let starting: Promise<void> | null = null;
   let closeCombined: (() => Promise<void>) | undefined;
+  let applyMute: ((muted: boolean) => void) | undefined;
+  let mutedState = false;
   return {
     async start(): Promise<void> {
       if (starting) return starting;
@@ -613,8 +667,17 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
             opts.fallbackRescanMs ?? 250,
           );
           stream = combined.stream;
+          applyMute = combined.setMuted;
           closeCombined = combined.close;
+        } else {
+          const directStream = stream;
+          applyMute = (muted: boolean) => {
+            for (const track of directStream.getAudioTracks()) {
+              track.enabled = !muted;
+            }
+          };
         }
+        if (mutedState) applyMute?.(true);
         if (cancelled) return;
         chunker = new MediaRecorderChunker({
           stream,
@@ -628,10 +691,18 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
     },
     async pause(): Promise<void> { await starting; await chunker?.pause(); },
     async resume(): Promise<void> { await starting; await chunker?.resume(); },
+    async setMuted(muted: boolean): Promise<void> {
+      mutedState = muted;
+      await starting;
+      applyMute?.(muted);
+      // Seal & flush the open pre-OTR cluster immediately while OTR is active so the RAM gate
+      // zeroes/drops any contaminated tail while keeping MediaRecorder WebM timecodes linear.
+      if (muted) chunker?.requestFlush();
+    },
     async stop(): Promise<void> {
       cancelled = true;
       try { await starting; await chunker?.stop(); }
-      finally { chunker = null; await closeCombined?.(); closeCombined = undefined; }
+      finally { chunker = null; applyMute = undefined; await closeCombined?.(); closeCombined = undefined; }
     },
   };
 }

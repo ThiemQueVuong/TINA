@@ -1219,7 +1219,47 @@
   background: var(--ux-line);
 }
 
+/* ── Private Whisper card (Pillar 1 Dual-Channel Firewall — shared by meet-panel & sidepanel) ──── */
+.voice-whisper {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 9px 11px;
+  border: 1px dashed var(--pending, #b45309);
+  border-left: 3px solid var(--pending, #b45309);
+  border-radius: var(--radius-control, 10px);
+  background: var(--pending-bg, color-mix(in srgb, var(--pending, #b45309) 10%, var(--ux-surface, transparent)));
+  color: var(--ux-ink, var(--foreground));
+  overflow-wrap: anywhere;
+}
+.voice-whisper .turn-time {
+  margin-left: 0;
+  color: var(--pending, #b45309);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+.voice-whisper p.turn-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ux-ink, var(--foreground));
+}
+.voice-whisper blockquote.turn-copy {
+  margin: 0;
+  padding: 5px 8px;
+  border-left: 2px solid color-mix(in srgb, var(--pending, #b45309) 65%, transparent);
+  border-radius: 0 var(--radius-small, 6px) var(--radius-small, 6px) 0;
+  background: color-mix(in srgb, var(--ux-surface, var(--surface)) 75%, transparent);
+  color: var(--ux-ink-2, var(--muted-foreground));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 @media (forced-colors: active) {
+  .voice-whisper {
+    border: 1px dashed CanvasText;
+  }
   .u416 .u416-tl,
   .u438-b,
   .u003-btn,

@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "include_transcript": true,
+  "audience_mode": "external",
+  "whisper_enabled": true,
+  "documents": ["docs/public/proposal-x.md"],
+  "private_documents": ["docs/internal/cost-sheet-x.md"],
+  "revision": 2,
+  "wake_variants": [],
+  "noise_suppression": true
+}

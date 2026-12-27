@@ -3,7 +3,7 @@ import { createTranscriptFeed } from './transcript-feed';
 import { detectMeeting, type MeetingRef } from './meeting';
 import {
   botFetch, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, watchBotTranscript, readBotVoiceSources,
-  type BotConnection, type BotMeeting, type BotTranscriptHandle,
+  readBotOffTheRecord, setBotOffTheRecord, type BotConnection, type BotMeeting, type BotTranscriptHandle,
 } from './bot-transcript';
 import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, sessionCommand, storedAccount } from './extension-session';
 import type { TranscriptSegment } from './transcript-rendering';
@@ -33,6 +33,26 @@ const feed = createTranscriptFeed($('feed'), $('transcriptTurns'), $('latestBtn'
 let config = { ...defaults };
 let meetings: BotMeeting[] = [];
 let selected: BotMeeting | null = null;
+let otrActive = false;
+let otrBusyMeetingId: number | null = null;
+let otrMutationSeq = 0;
+let otrGraceUntilMs = 0;
+let otrBanner: { meetingId: number; text: string; untilMs: number } | null = null;
+let otrPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function isOtrBusy(): boolean {
+  return otrBusyMeetingId !== null && selected !== null && otrBusyMeetingId === selected.id;
+}
+
+function renderOtrButton(status?: string): void {
+  const btn = document.getElementById('otrBtn') as HTMLButtonElement | null;
+  if (!btn) return;
+  const liveOwned = Boolean(selected && !selected.shared && !TERMINAL_MEETING_STATUSES.has((status || selected.status || '').toLowerCase()));
+  btn.hidden = !liveOwned;
+  btn.disabled = isOtrBusy() || !liveOwned;
+  btn.setAttribute('aria-pressed', String(otrActive));
+  btn.textContent = otrActive ? 'OTR: Đang tắt ghi' : 'Off-the-Record';
+}
 let segments: TranscriptSegment[] = [];
 let replies: VoiceReply[] = [];
 let stopWatching: BotTranscriptHandle = noopBotTranscriptHandle();
@@ -333,7 +353,11 @@ function renderTranscript(status?: string): void {
   feed.render(segments, 'Draft', language, translation?.groups ?? [], translationError || translation?.status === 'paused', replies);
   renderTranslationControls();
   if (selected && !hasText) $('emptyStateText').textContent = 'Waiting for transcript text…';
-  $('transcriptStatus').textContent = status || (selected ? selected.status === 'active' ? 'Live transcript' : 'Saved transcript' : 'Choose a Bot meeting to view its transcript.');
+  const activeBanner = otrBanner && selected && otrBanner.meetingId === selected.id && Date.now() < otrBanner.untilMs
+    ? otrBanner.text
+    : null;
+  if (otrBanner && Date.now() >= otrBanner.untilMs) otrBanner = null;
+  $('transcriptStatus').textContent = activeBanner || status || (selected ? selected.status === 'active' ? 'Live transcript' : 'Saved transcript' : 'Choose a Bot meeting to view its transcript.');
   $('updatedAt').textContent = hasText ? `Updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : '';
 }
 
@@ -367,6 +391,11 @@ function stopCurrentWatch(clear = false): number {
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} }); translation = null; translationError = false;
   lastConfirmedDigest = '';
   stopWatching(); stopWatching = noopBotTranscriptHandle(); voiceActivityView.reset();
+  if (otrPollTimer) { clearInterval(otrPollTimer); otrPollTimer = null; }
+  otrActive = false;
+  otrGraceUntilMs = 0;
+  otrBanner = null;
+  renderOtrButton();
   if (clear) clearTranscript();
   return scope;
 }
@@ -400,20 +429,42 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
       lastConfirmedDigest = liveDigest;
       stopTranslation.nudge();
     }
-    if (meeting.platform === 'google_meet') {
+    if (meeting.platform === 'google_meet' || meeting.platform === 'teams') {
       voiceActivityView.update(activity, ['completed','failed','stopped','ended','past'].includes(status));
     }
+    const otrSnap = (activity && typeof activity === 'object') ? (activity as { off_the_record?: { active?: boolean } }).off_the_record : undefined;
+    if (otrSnap && typeof otrSnap.active === 'boolean' && Date.now() >= otrGraceUntilMs && !isOtrBusy()) {
+      otrActive = otrSnap.active;
+    }
+    renderOtrButton(status);
     renderTranscript(status === 'active' ? 'Live transcript' : 'Saved transcript');
     setStatus('Connected', 'ready');
   };
   const onError = (message: string, denied: boolean) => {
     if (token !== scope) return;
-    if (meeting.platform === 'google_meet') voiceActivityView.update(null);
+    if (meeting.platform === 'google_meet' || meeting.platform === 'teams') voiceActivityView.update(null);
     if (denied) { segments = []; clearTranscript(); }
     setStatus(denied ? 'Access unavailable' : 'Reconnecting…', denied ? 'error' : 'loading');
     $('transcriptStatus').textContent = message;
   };
   stopWatching = watchBotTranscript({ ...config }, meeting, onUpdate, onError);
+  if (!meeting.shared && meeting.platform !== 'google_meet' && meeting.platform !== 'teams'
+      && !TERMINAL_MEETING_STATUSES.has(meeting.status.toLowerCase())) {
+    const pollOtr = () => {
+      if (token !== scope || !selected || currentKey(selected) !== currentKey(meeting) || isOtrBusy()) return;
+      if (Date.now() < otrGraceUntilMs) return;
+      void readBotOffTheRecord({ ...config }, meeting.id)
+        .then((res) => {
+          if (token === scope && selected && currentKey(selected) === currentKey(meeting) && Date.now() >= otrGraceUntilMs && !isOtrBusy()) {
+            otrActive = Boolean(res.active);
+            renderOtrButton();
+          }
+        })
+        .catch(() => { /* best-effort OTR hydration for non-voice platforms */ });
+    };
+    pollOtr();
+    otrPollTimer = setInterval(pollOtr, 4000);
+  }
   startTranslation();
 }
 
@@ -624,6 +675,45 @@ function bindSettings(): void {
   $('meetingSelect').addEventListener('change', selectMeeting);
   $('refreshBtn').addEventListener('click', () => void refreshMeetings(true));
   $('openTerminal').addEventListener('click', openTerminal);
+  document.getElementById('otrBtn')?.addEventListener('click', () => {
+    if (!selected || selected.shared || isOtrBusy()) return;
+    const target = selected;
+    const seq = ++otrMutationSeq;
+    otrBusyMeetingId = target.id;
+    otrGraceUntilMs = Date.now() + 3000;
+    renderOtrButton();
+    void setBotOffTheRecord({ ...config }, target.id, { active: !otrActive, trigger: 'button' })
+      .then((res) => {
+        if (selected && selected.id === target.id && seq === otrMutationSeq) {
+          otrActive = Boolean(res.active);
+          otrGraceUntilMs = Date.now() + 2500;
+          otrBanner = {
+            meetingId: target.id,
+            text: otrActive
+              ? 'Off-the-Record đang bật (cắt ghi ở RAM).'
+              : 'Đã tắt Off-the-Record · tiếp tục ghi.',
+            untilMs: Date.now() + 4000,
+          };
+          renderTranscript();
+          stopWatching.nudge();
+        }
+      })
+      .catch((err) => {
+        if (selected && selected.id === target.id && seq === otrMutationSeq) {
+          otrGraceUntilMs = 0;
+          otrBanner = {
+            meetingId: target.id,
+            text: err instanceof Error ? err.message : 'Không bật/tắt được Off-the-Record.',
+            untilMs: Date.now() + 5000,
+          };
+          renderTranscript();
+        }
+      })
+      .finally(() => {
+        if (otrBusyMeetingId === target.id) otrBusyMeetingId = null;
+        renderOtrButton();
+      });
+  });
   $('sendBotBtn').addEventListener('click', () => {
     if (sendBotState?.phase === 'retrying') void cancelBotRetry();
     else void sendBotToActiveMeeting();

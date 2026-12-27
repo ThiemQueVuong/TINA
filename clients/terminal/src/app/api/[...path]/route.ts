@@ -165,9 +165,14 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
       return new Response(upstream.body, { status: upstream.status, headers: mediaHeaders });
     }
 
+    const upstreamCacheControl = upstream.headers.get("cache-control");
+    const responseCacheControl =
+      upstreamCacheControl && upstreamCacheControl.toLowerCase().includes("no-store")
+        ? upstreamCacheControl
+        : "no-cache";
     return new Response(await upstream.text(), {
       status: upstream.status,
-      headers: { "Content-Type": contentType || "application/json", "Cache-Control": "no-cache" },
+      headers: { "Content-Type": contentType || "application/json", "Cache-Control": responseCacheControl },
     });
   } catch (err) {
     cleanupAbort();

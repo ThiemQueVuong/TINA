@@ -314,6 +314,19 @@ def create_app(
     if transcript_store is None:
         transcript_store = _collector_fakes().InMemoryTranscriptStore()
     app.include_router(build_voice_settings_router(playback_redis, repo=meeting_repo, store=transcript_store))
+    from .lifecycle.off_the_record import build_off_the_record_router
+    app.include_router(build_off_the_record_router(meeting_repo, playback_redis, command_publisher, store=transcript_store))
+    from .lifecycle.capture_handoff import build_capture_handoff_router
+    app.include_router(
+        build_capture_handoff_router(
+            meeting_repo,
+            runtime,
+            playback_redis,
+            command_publisher,
+            store=transcript_store,
+            service_authority=service_authority,
+        )
+    )
     if recording_repo is None:
         recording_repo = _recordings_fakes().InMemoryRecordingRepo()
     from .collector.refinement import BotRefiner
@@ -491,27 +504,158 @@ def _mount_lifecycle(
         connection_id = body.get("connection_id")
         if connection_id:
             existing = sink.store.get(connection_id)
-            # A TERMINAL event also re-reads the row, even for a record this process already
-            # advanced. The user-stop flag is written to the DB by the stop path and NEVER through
-            # this FSM, so an in-process record that has seen `joining` has no way to know a DELETE
-            # landed — and it is exactly at the terminal edge that the difference is written down
-            # (F3, stage rev 193 row 26313: terminal recorded `join_failure` with
-            # `stop_requested=true` on the row). One extra read per meeting, at its last event.
             terminal_event = body.get("status") in ("completed", "failed")
-            if (
-                existing is None
-                or existing.status is None
-                or (terminal_event and not existing.stop_requested)
-            ):
-                try:
-                    persisted = await meeting_repo.get_lifecycle_state_by_session(
-                        session_uid=connection_id
+            persisted = None
+            # Always consult persisted session state before advancing: lifecycle callbacks fire
+            # only a few times per meeting, so checking `dismissed_bot_sessions` across every
+            # valid lifecycle.v1 status (`joining`, `awaiting_admission`, `active`, `needs_help`,
+            # `completed`, `failed`) guarantees a dismissed bot cannot mutate or close a
+            # continuing Bot-Free meeting. Rehydration itself remains strictly gated below so a
+            # lagging DB read never regresses a live in-process FSM record.
+            try:
+                persisted = await meeting_repo.get_lifecycle_state_by_session(
+                    session_uid=connection_id
+                )
+            except Exception as e:  # noqa: BLE001 — rehydration is best-effort
+                persisted = None
+                log_event("lifecycle_rehydrate_failed", audience="system", level="warning",
+                          span="lifecycle.callback", fields={"error": str(e)})
+            if persisted:
+                dismissed_sessions = (persisted.get("data") or {}).get("dismissed_bot_sessions") or []
+                if isinstance(dismissed_sessions, list) and connection_id in dismissed_sessions:
+                    # Bot was intentionally dismissed back to Bot-Free via POST /dismiss-voice.
+                    # Acknowledge cleanly without mutating or terminalizing the continuing meeting row.
+                    log_event(
+                        "dismissed_bot_lifecycle_ignored",
+                        audience="system",
+                        span="lifecycle.callback",
+                        meeting_id=connection_id,
+                        fields={
+                            "bot_status": body.get("status"),
+                            "meeting_status": persisted.get("status"),
+                            "capture_mode": (persisted.get("data") or {}).get("capture_mode"),
+                        },
                     )
-                except Exception as e:  # noqa: BLE001 — rehydration is best-effort
-                    persisted = None
-                    log_event("lifecycle_rehydrate_failed", audience="system", level="warning",
-                              span="lifecycle.callback", fields={"error": str(e)})
-                if persisted:
+                    return (
+                        200,
+                        {
+                            "status": "accepted",
+                            "connection_id": connection_id,
+                            "bot_dismissed": True,
+                            "meeting_status": persisted.get("status"),
+                        },
+                    )
+                persisted_data = persisted.get("data") or {}
+                summoned_map = persisted_data.get("summoned_bot_sessions") or {}
+                summoned_return_mode = (
+                    summoned_map.get(connection_id) if isinstance(summoned_map, dict) else None
+                )
+                if (
+                    summoned_return_mode
+                    and persisted.get("status") == "active"
+                    and not persisted_data.get("stop_requested")
+                ):
+                    bot_status = body.get("status")
+                    if bot_status in ("joining", "awaiting_admission", "active"):
+                        log_event(
+                            "summoned_bot_lifecycle_accepted",
+                            audience="system",
+                            span="lifecycle.callback",
+                            meeting_id=connection_id,
+                            fields={"bot_status": bot_status, "meeting_status": "active"},
+                        )
+                        return (
+                            200,
+                            {
+                                "status": "accepted",
+                                "connection_id": connection_id,
+                                "summoned_bot": True,
+                                "meeting_status": "active",
+                            },
+                        )
+                    if bot_status in ("failed", "completed"):
+                        mid = persisted.get("meeting_id")
+                        dismissed_next = list(persisted_data.get("dismissed_bot_sessions") or [])
+                        if connection_id not in dismissed_next:
+                            dismissed_next.append(connection_id)
+                        remaining_summoned = {
+                            k: v for k, v in summoned_map.items() if k != connection_id
+                        }
+                        fallback_patch = {
+                            "capture_mode": summoned_return_mode,
+                            "dismissed_bot_sessions": dismissed_next[-20:],
+                            "summoned_bot_sessions": remaining_summoned or None,
+                            "auth_userdata_path": None,
+                        }
+                        if mid is not None:
+                            try:
+                                await meeting_repo.merge_meeting_data(mid, fallback_patch)
+                                await meeting_repo.set_bot_container(
+                                    meeting_id=mid, bot_container_id=None
+                                )
+                            except Exception as fb_err:  # noqa: BLE001
+                                log_event(
+                                    "summoned_bot_fallback_failed",
+                                    audience="system",
+                                    level="warning",
+                                    span="lifecycle.callback",
+                                    meeting_id=str(mid),
+                                    fields={"error": str(fb_err), "bot_status": bot_status},
+                                )
+                            if redis is not None:
+                                try:
+                                    import json as _json
+
+                                    await redis.delete(
+                                        f"meeting:capture:{mid}:owner",
+                                        f"meeting:voice:{mid}:state",
+                                        f"meeting:voice:{mid}:progress",
+                                        f"meeting:voice:{mid}:lock",
+                                    )
+                                    fallback_event = _json.dumps(
+                                        {
+                                            "type": "capture.handoff",
+                                            "meeting_id": mid,
+                                            "from_mode": "live_voice_bot",
+                                            "to_mode": summoned_return_mode,
+                                            "yield_local_capture": False,
+                                            "reason": f"summoned_bot_{bot_status}",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                    await redis.publish(
+                                        f"tc:meeting:{mid}:mutable", fallback_event
+                                    )
+                                    if persisted.get("user_id") is not None:
+                                        await redis.publish(
+                                            f"u:{persisted['user_id']}:meetings", fallback_event
+                                        )
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        log_event(
+                            "summoned_bot_fallback_to_bot_free",
+                            audience="system",
+                            span="lifecycle.callback",
+                            meeting_id=str(mid or connection_id),
+                            fields={
+                                "bot_status": bot_status,
+                                "return_mode": summoned_return_mode,
+                            },
+                        )
+                        return (
+                            200,
+                            {
+                                "status": "accepted",
+                                "connection_id": connection_id,
+                                "summoned_bot_fallback": summoned_return_mode,
+                                "meeting_status": "active",
+                            },
+                        )
+                if (
+                    existing is None
+                    or existing.status is None
+                    or (terminal_event and not existing.stop_requested)
+                ):
                     sink.store.rehydrate(
                         connection_id,
                         persisted.get("status"),

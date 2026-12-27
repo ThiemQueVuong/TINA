@@ -2028,6 +2028,40 @@ export async function startRecording(page: Page, inv: Invocation, recording: Bot
   };
 }
 
+/** Pause the page-side MediaRecorder cleanly (e.g. Off-the-Record) so WebM container framing stays valid. */
+export async function pauseRecording(page: Page): Promise<void> {
+  await evaluateMainWorld(page, async () => {
+    const w = (globalThis as any) as Record<string, any>;
+    try { await w.__tinaRecordingTap?.pause?.(); } catch { /* best-effort */ }
+  }).catch(() => { /* page not live */ });
+}
+
+/** Resume the page-side MediaRecorder after an Off-the-Record pause. */
+export async function resumeRecording(page: Page): Promise<void> {
+  await evaluateMainWorld(page, async () => {
+    const w = (globalThis as any) as Record<string, any>;
+    try { await w.__tinaRecordingTap?.resume?.(); } catch { /* best-effort */ }
+  }).catch(() => { /* page not live */ });
+}
+
+/** Mute/unmute recording tap via GainNode (keeping WebM timecodes linear) with pause/resume fallback. */
+export async function setRecordingMuted(page: Page, muted: boolean): Promise<void> {
+  await evaluateMainWorld(page, async (m: boolean) => {
+    const w = (globalThis as any) as Record<string, any>;
+    try {
+      const tap = w.__tinaRecordingTap;
+      if (!tap) return;
+      if (typeof tap.setMuted === 'function') {
+        await tap.setMuted(m);
+      } else if (m) {
+        await tap.pause?.();
+      } else {
+        await tap.resume?.();
+      }
+    } catch { /* best-effort */ }
+  }, muted).catch(() => { /* page not live */ });
+}
+
 /**
  * The SPEAK path — inject TTS audio into the bot's mic.  // L4 (O6/VM): live-validated.
  *

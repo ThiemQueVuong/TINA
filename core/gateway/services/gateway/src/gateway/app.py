@@ -245,13 +245,13 @@ _AUTHORITY_HEADER_EXACT = frozenset({"x-admin-api-key", "x-gateway-verified"})
 
 _EXTENSION_ROUTES = {
     "GET": re.compile(
-        r"/(?:meetings(?:/[1-9]\d*(?:/voice-assistant(?:/sources/[^/]+)?)?)?"
+        r"/(?:meetings(?:/[1-9]\d*(?:/(?:voice-assistant(?:/(?:sources|whisper)/[^/]+)?|off-the-record|capture-mode))?)?"
         r"|transcripts/by-id/[1-9]\d*(?:/processed-notes|/speakers)?"
-        r"|agent/(?:meeting-translations/[1-9]\d*(?:/stream)?|workspace/meeting-knowledge/[1-9]\d*))"
+        r"|agent/(?:meeting-translations/[1-9]\d*(?:/stream)?|workspace/(?:meeting-knowledge/[1-9]\d*|decisions(?:/[^/]+/history)?)))"
     ),
     "POST": re.compile(
-        r"/(?:bots|agent/(?:meeting-translations/[1-9]\d*|workspace/meeting-knowledge/[1-9]\d*"
-        r"/(?:ask|facts/review|answers/[a-f0-9]{32}/apply)))"
+        r"/(?:bots|meetings/[1-9]\d*/(?:off-the-record|summon-voice|dismiss-voice)|agent/(?:meeting-translations/[1-9]\d*|workspace/(?:meeting-knowledge/[1-9]\d*"
+        r"/(?:ask|facts/review|answers/[a-f0-9]{32}/apply|detect-drift)|decisions(?:/[^/]+/resolve-drift)?)))"
     ),
     "DELETE": re.compile(r"/bots/(?:google_meet|teams|zoom)/[^/]+(?:/speak)?"),
 }
@@ -562,7 +562,7 @@ def create_app(
         # MCP transport's session binding, and a forward that eats them breaks the handshake.
         passthrough = {
             k: resp_headers[k]
-            for k in ("content-range", "accept-ranges", "content-disposition", "x-voice-audio-cache") + _MCP_HEADERS
+            for k in ("content-range", "accept-ranges", "content-disposition", "x-voice-audio-cache", "cache-control") + _MCP_HEADERS
             if k in resp_headers
         }
         return Response(
@@ -810,6 +810,33 @@ def create_app(
     @app.get('/meetings/{meeting_id}/voice-assistant')
     async def voice_assistant_state(meeting_id: int, request: Request):
         return await _forward('GET', _meeting(f'/meetings/{meeting_id}/voice-assistant'), request)
+
+    @app.get('/meetings/{meeting_id}/voice-assistant/whisper/{request_id}')
+    async def voice_assistant_whisper(meeting_id: int, request_id: str, request: Request):
+        segment, error = _path_segment(request_id)
+        if error is not None or segment is None:
+            return error
+        return await _forward('GET', _meeting(f'/meetings/{meeting_id}/voice-assistant/whisper/{segment}'), request)
+
+    @app.get('/meetings/{meeting_id}/off-the-record')
+    @app.post('/meetings/{meeting_id}/off-the-record')
+    async def meeting_off_the_record(meeting_id: int, request: Request):
+        return await _forward(request.method, _meeting(f'/meetings/{meeting_id}/off-the-record'), request)
+
+    @app.get('/meetings/{meeting_id}/capture-mode')
+    async def meeting_capture_mode(meeting_id: int, request: Request):
+        return await _forward('GET', _meeting(f'/meetings/{meeting_id}/capture-mode'), request)
+
+    @app.post('/meetings/{meeting_id}/summon-voice')
+    async def meeting_summon_voice(meeting_id: int, request: Request):
+        # Bot workload spawn + profile lease can exceed the 30s buffered gateway timeout.
+        return await _forward_stream_verbatim(
+            'POST', _meeting(f'/meetings/{meeting_id}/summon-voice'), request, read_timeout=120.0
+        )
+
+    @app.post('/meetings/{meeting_id}/dismiss-voice')
+    async def meeting_dismiss_voice(meeting_id: int, request: Request):
+        return await _forward('POST', _meeting(f'/meetings/{meeting_id}/dismiss-voice'), request)
 
     @app.get('/meetings/{meeting_id}/voice-assistant/sources/{request_id}')
     async def voice_assistant_sources(meeting_id: int, request_id: str, request: Request):

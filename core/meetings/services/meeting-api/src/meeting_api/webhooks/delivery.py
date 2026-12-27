@@ -45,6 +45,15 @@ _INTERNAL_DATA_KEYS = frozenset({
     # Internal rating input. Consumers receive only the privacy-safe, frozen
     # `service_provenance` projection assembled at terminal finalization.
     "transcription_provider",
+    # Owner-only voice policy/replies, off-the-record receipts, and capture handoff internals.
+    "voice_replies",
+    "voice_assistant",
+    "off_the_record_receipts",
+    "capture_handoffs",
+    "dismissed_bot_sessions",
+    "dismissed_bot_workloads",
+    "summoned_bot_sessions",
+    "handoff_watermark_ms",
 })
 
 

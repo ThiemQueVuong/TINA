@@ -93,7 +93,7 @@ describe("Tết Nguyên Đán Đinh Mùi 2027 UI Theme, Con Lân Mascot & Sideba
 
     // Reopen popover while Tết is active to test inline effects toggle & Settings shortcut
     fireEvent.click(screen.getByRole("button", { name: /Themes \(Tết\)/i }));
-    const effectsToggle = screen.getByRole("switch", { name: /Bật tắt hiệu ứng hoa rơi/i });
+    const effectsToggle = screen.getByRole("menuitemcheckbox", { name: /Bật tắt hiệu ứng hoa rơi/i });
     fireEvent.click(effectsToggle);
     expect(document.documentElement.getAttribute("data-tet-effects")).toBe("off");
 

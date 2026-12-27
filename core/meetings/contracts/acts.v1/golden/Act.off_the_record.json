@@ -1,0 +1,5 @@
+{
+  "action": "off_the_record",
+  "active": true,
+  "max_duration_ms": 300000
+}

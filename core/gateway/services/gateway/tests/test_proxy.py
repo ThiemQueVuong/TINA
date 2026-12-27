@@ -702,6 +702,23 @@ def test_long_voice_routes_relay_audio_cache_header_via_stream_leg():
     assert r3.status_code == 200
 
 
+def test_buffered_forward_preserves_cache_control_no_store_on_whisper_and_voice_json():
+    """Owner-only Private Whisper JSON must keep Cache-Control: no-store through the buffered _forward path."""
+    downstream = FakeDownstream(
+        status_code=200,
+        body={"policy": {"whisper_enabled": True}, "replies": [{"whisper": {"note": "secret margin"}}]},
+        extra_headers={"cache-control": "no-store"},
+    )
+    client, _ = _client(downstream=downstream)
+    r_voice = client.get("/meetings/1/voice-assistant", headers=AUTH)
+    assert r_voice.status_code == 200
+    assert r_voice.headers.get("cache-control") == "no-store"
+
+    r_whisper = client.get("/meetings/1/voice-assistant/whisper/req-1", headers=AUTH)
+    assert r_whisper.status_code == 200
+    assert r_whisper.headers.get("cache-control") == "no-store"
+
+
 @pytest.mark.asyncio
 async def test_authorize_subscribe_forwards_x_user_workspaces():
     from gateway.adapters import AdminApiAuthorizer

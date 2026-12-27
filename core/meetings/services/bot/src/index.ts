@@ -27,7 +27,7 @@ import { loadInvocation, InvocationError, speakerStreamConfigFromEnv, type Invoc
 import type { Act, LifecycleEvent, TranscriptSegment } from './contracts.js';
 import { createOrchestrator } from './orchestrator.js';
 import { createHttpLifecycleSink } from './adapters/lifecycle-http.js';
-import { MeetingVoice, voiceApi, voiceAsrReady, nativeCombinedVoiceWorker, nativeTurnWorker } from './meeting-voice.js';
+import { MeetingVoice, voiceApi, voiceAsrReady, nativeCombinedVoiceWorker, nativeTurnWorker, type OffTheRecordSyncPayload } from './meeting-voice.js';
 import { NoiseSuppressor, livekitNoiseFactory } from './noise-suppression.js';
 import { LiveKitStt } from './livekit-stt.js';
 import { livekitVadFactory } from './vad-shadow.js';
@@ -40,10 +40,11 @@ import { createBrowserJoinDriver } from './join-driver.js';
 import { createJoinTracer, uploadJoinTrace, type JoinTracer } from './join-trace.js';
 import { createBotPipeline, createLiveFaultReporter, createLivePipeline, createTranscribe, serr, warmAsrBackend, type BotPipeline } from './pipeline.js';
 import { createBotRecordingSink } from './recording.js';
+import { OffTheRecordGate, detectOffTheRecordCommand } from './off-the-record.js';
 import { createCaptureSignalRecorder, startBotLogSidecar, wrapTranscribeWithTap, wrapTranscriptWithSnapshot, type CaptureSignalRecorder } from './telemetry.js';
 import { uploadSignalTapes } from './signal-upload.js';
 import { createSttFaultReporter, isExpectedTeardownAudioClosedFault } from './stt-faults.js';
-import { launchBrowser, shouldPersistAuthSession, startCaptureBridge, startRecording, restartMixedCapture, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
+import { launchBrowser, shouldPersistAuthSession, startCaptureBridge, startRecording, setRecordingMuted, restartMixedCapture, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
 import { createRemoteAudioActivityTap, createSilenceAlonenessSource, resolveAloneSilenceWindowMs } from './aloneness.js';
 import { installSignalHandlers } from './signals.js';
 import type {
@@ -199,7 +200,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   let pipeline: Pipeline;
   let botPipeline: BotPipeline | null = null;
   let acts: ActsSource = liveActs;
-  const recording = inv.recordingEnabled ? createBotRecordingSink({ inv, log: (m) => console.log(`[bot] ${m}`) }) : undefined;
+  const rawRecording = inv.recordingEnabled ? createBotRecordingSink({ inv, log: (m) => console.log(`[bot] ${m}`) }) : undefined;
   // O-TEL-1: persist the raw captured-signal.v1 stream for offline replay. Off ⇒ the tap is a
   // single undefined-check and the capture path is byte-for-byte unchanged. TINA_CAPTURE_SIGNAL=1
   // enables it without a control plane (the local hot-loop path).
@@ -208,20 +209,79 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       ? createCaptureSignalRecorder(inv)
       : null;
   if (signalRecorder) console.log(`[bot] capture-signal recording → ${signalRecorder.path}`);
-  // The bot's own commentary, teed beside the tape. Started HERE — before the browser launches —
-  // because the lines that explain a failed join are the ones emitted before anything else exists.
   const botLog = signalRecorder ? startBotLogSidecar(signalRecorder.botlogPath) : null;
-  // The transcript a VIEWER is left with, folded live and written once at teardown. Every consumer
-  // performs this fold (upsert by segment id, delete on retract) and nobody stored the result, so
-  // "what did this meeting actually say?" could only be answered by re-running it against a redis
-  // that no longer exists by then.
   const snapshot = signalRecorder ? wrapTranscriptWithSnapshot<TranscriptSegment, TranscriptSink>(liveTranscript, signalRecorder.transcriptPath) : null;
   const transcript: TranscriptSink = snapshot ?? liveTranscript;
+  const api = env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN ? voiceApi(env.TINA_VOICE_URL, env.TINA_VOICE_TOKEN) : undefined;
+  const otrApi = api ?? (env.TINA_OTR_URL && env.TINA_OTR_TOKEN ? voiceApi(env.TINA_OTR_URL, env.TINA_OTR_TOKEN) : undefined);
+  let lastOtrSync: Promise<void> = Promise.resolve();
+  const syncOffTheRecord = (payload: OffTheRecordSyncPayload): void => {
+    const report = otrApi?.reportOffTheRecord;
+    if (!report) return;
+    lastOtrSync = lastOtrSync
+      .then(() => report(payload))
+      .catch(() => { /* best-effort sync; RAM gate and local tombstone remain authoritative */ });
+  };
+  let shuttingDown = false;
+  let recordingLive = false;
+  let recordingDeferredForOtr = false;
+  let deferredStopRecording: (() => Promise<void>) | undefined;
+  let deferredStartRecording: (() => Promise<void>) | undefined;
+  let onOtrEnterAudioCleanup: (() => void) | undefined;
+  // Pillar 1: Off-the-Record RAM gate wraps transcript, STT, recording, telemetry tape, and audio
+  // pipeline so zero PCM frames, chunks, captions, or tape lines persist while active; emits one
+  // transparent UTC marker on exit and best-effort syncs live state + receipts to meeting-api.
+  const offTheRecord = new OffTheRecordGate({
+    transcriptSink: transcript,
+    sessionId: inv.connectionId ?? String(meetingId),
+    onStateChange: (state) => {
+      if (state.active) {
+        onOtrEnterAudioCleanup?.();
+      }
+      if (session?.page && rawRecording) {
+        if (state.active) {
+          if (recordingLive) void setRecordingMuted(session.page, true);
+        } else if (!shuttingDown) {
+          if (recordingDeferredForOtr && !recordingLive && deferredStartRecording) {
+            recordingDeferredForOtr = false;
+            void deferredStartRecording().catch((e) =>
+              console.error(`[bot] deferred post-OTR recording start failed: ${String(e)}`),
+            );
+          } else if (recordingLive) {
+            void setRecordingMuted(session.page, false);
+          }
+        }
+      }
+      if (state.active) {
+        syncOffTheRecord({
+          active: true,
+          redaction_id: state.redaction_id ?? null,
+          started_at_ms: state.started_at_ms ?? null,
+          expires_at_ms: state.expires_at_ms ?? null,
+          trigger: state.trigger ?? null,
+          receipt: null,
+        });
+      }
+    },
+    onReceipt: (receipt) => {
+      console.log(`[bot] off-the-record: ${receipt.marker} (dropped_audio=${receipt.dropped_audio_frames}, dropped_rec=${receipt.dropped_recording_chunks}, dropped_tape=${receipt.dropped_telemetry_frames})`);
+      syncOffTheRecord({
+        active: false,
+        redaction_id: receipt.redaction_id,
+        started_at_ms: receipt.start_ms,
+        expires_at_ms: null,
+        trigger: receipt.resume_trigger,
+        receipt,
+      });
+    },
+  });
+  const gatedTranscript = offTheRecord.wrapTranscriptSink(transcript);
+  const recording = rawRecording ? offTheRecord.wrapRecordingSink(rawRecording) : undefined;
+  const gatedSignalSink = signalRecorder ? offTheRecord.wrapTelemetrySink(signalRecorder.sink) : undefined;
   // Counts STT failures across the meeting so the terminal lifecycle event can carry WHY a
   // transcript is short or empty, instead of leaving it indistinguishable from a silent room.
   const sttFaults = createSttFaultReporter();
   const liveFaults = createLiveFaultReporter();
-  let shuttingDown = false;
   const speakerStreamConfig = speakerStreamConfigFromEnv(env);
   const remoteAudioActivity = createRemoteAudioActivityTap();
   const aloneSilenceWindowMs = resolveAloneSilenceWindowMs(inv.automaticLeave?.everyoneLeftTimeout, env);
@@ -256,16 +316,21 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     session = await launchBrowser(inv, { signal: restoreAbort.signal });  // L4 (O6/VM)
     joinTracer = createJoinTracer(session.context, inv, { env });
     join = createBrowserJoinDriver(session.page, inv, Date.now, { tracer: joinTracer });
-    const api = env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN ? voiceApi(env.TINA_VOICE_URL, env.TINA_VOICE_TOKEN) : undefined;
     const speak = createSpeakController(session.page, inv, log => createTtsPlayback(log,
       {meetingId:inv.meeting_id,service:text=>api?.speechService?.(text),profile:()=>api?.speechProfile?.()}));
     const reporter = createSpeechReporter(inv);
+    const speechHandler = createSpeechHandler(speak, reporter);
     const reportParticipantAvatars = inv.platform === 'google_meet' ? createParticipantAvatarReporter(inv) : undefined;
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
-    const sttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
+    const rawSttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new LiveKitStt(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined;
-    const transcribe=createTranscribe(inv,{windowRequest:sttStream?.requestWindow});
+    const sttStream=rawSttStream?offTheRecord.wrapStreamingAudio(rawSttStream):undefined;
+    const rawTranscribe=createTranscribe(inv,{windowRequest:sttStream?.requestWindow});
+    const tappedTranscribe=signalRecorder
+      ? wrapTranscribeWithTap(rawTranscribe, signalRecorder.path, undefined, () => offTheRecord.isActive())
+      : rawTranscribe;
+    const transcribe = offTheRecord.wrapTranscribe(tappedTranscribe);
     const voice = (inv.platform === 'google_meet' || inv.platform === 'teams') && inv.voiceAgentEnabled && env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN
       ? new MeetingVoice(api!, speak, reporter, nativeCombinedVoiceWorker, undefined, () => voiceAsrReady(inv),
           (channel, endMs) => botPipeline?.requestEndpoint?.(channel, endMs), 'combined',
@@ -276,11 +341,24 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
           inv.platform === 'teams')
       : undefined;
     if (!voice) remoteNoise?.setEnabled(true);
-    botPipeline = createBotPipeline(inv, transcript, {
-      onHypothesis: voice ? value => voice.hypothesis(value) : undefined,
+    const interruptActiveSpeech = (): Promise<void> =>
+      Promise.resolve(
+        voice ? voice.external({ action: 'speak_stop' }, speechHandler) : speechHandler({ action: 'speak_stop' }),
+      ).catch((e) => console.error(`[bot] off-the-record speak_stop rejected: ${String(e)}`));
+    const rawBotPipeline = createBotPipeline(inv, gatedTranscript, {
+      onHypothesis: (value) => {
+        const otrCmd = detectOffTheRecordCommand(value.text);
+        if (otrCmd) {
+          offTheRecord.enter({ trigger: 'voice' });
+          void interruptActiveSpeech();
+          return;
+        }
+        if (offTheRecord.isActive()) return;
+        voice?.hypothesis(value);
+      },
       onAsrDiagnostic: voice ? event => voice.asrDiagnostic(event) : undefined,
-      // When recording, tee every STT round-trip to <session>.stt.jsonl (the capture/STT/assembly bisect).
-      transcribe: signalRecorder ? wrapTranscribeWithTap(transcribe, signalRecorder.path) : transcribe,
+      // When recording, tee every STT round-trip to <session>.stt.jsonl (gated by offTheRecord).
+      transcribe,
       stream:sttStream,
       config: speakerStreamConfig,
       // Every STT fault is counted and carried out on the terminal lifecycle event (see
@@ -297,13 +375,21 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       // changed. A transcript carries no trace of that, so without this line a stored fixture
       // cannot say whether it is scoring the transport anchor or the fallback that replaced it.
       onObservation: (source, obs, tMs) => {
+        if (offTheRecord.isActive()) return;
         try {
-          signalRecorder?.sink.captureObservation?.({
+          gatedSignalSink?.captureObservation?.({
             type: 'observation', t: tMs ?? Date.now(), source, lane: 'mixed', observation: obs,
           });
         } catch { /* an observation must never disturb the meeting */ }
       },
     });
+    botPipeline = offTheRecord.wrapPipeline(rawBotPipeline);
+    onOtrEnterAudioCleanup = () => {
+      remoteNoise?.discardPending();
+      voice?.discardPending();
+      rawSttStream?.discard();
+      rawBotPipeline.discardBuffers?.();
+    };
     // Defer the page-side capture start to pipeline.start(): the orchestrator calls it AFTER
     // admission (orchestrator.ts:125), on the LIVE meeting page — where addInitScript has injected
     // window.TinaBrowserUtils and the participant <audio> elements exist. Starting it at launch ran
@@ -320,8 +406,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // `completed` is immediate — a chat line has no draft phase.
     let chatSeq = 0;
     const publishChat = (sender: string, text: string): void => {
+      if (offTheRecord.isActive()) return;
       const nowMs = Date.now();
-      void transcript.publish({
+      void gatedTranscript.publish({
         segment_id: `${inv.connectionId ?? 'session'}:chat:${nowMs}:${chatSeq++}`,
         speaker: sender,
         speaker_key: `chat:${sender}`,
@@ -340,12 +427,51 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // throwing into the orchestrator's leave-on-fail backstop (which would hang the bot up).
     let asrWarmupFired = false;
     pipeline = createLivePipeline({
-      startCapture: () => startCaptureBridge(sess.page, inv, bp, signalRecorder?.sink, publishChat, remoteAudioActivity,
-        voice ? (channel, pcm, stamp, participant, startSample) => voice.feed(channel, pcm, stamp, participant, startSample) : undefined,
-        remoteNoise ? (frame,deliver)=>remoteNoise.feed(frame,deliver)
-          : voice ? (frame,deliver)=>voice.processAudio(frame,deliver) : undefined,
+      startCapture: () => startCaptureBridge(sess.page, inv, bp, gatedSignalSink, publishChat, remoteAudioActivity,
+        voice ? (channel, pcm, stamp, participant, startSample) => {
+          if (offTheRecord.isActive()) return;
+          voice.feed(channel, pcm, stamp, participant, startSample);
+        } : undefined,
+        remoteNoise
+          ? (frame, deliver) => {
+              if (offTheRecord.shouldDropAudio(frame.pcm)) return;
+              remoteNoise.feed(frame, deliver);
+            }
+          : voice
+            ? (frame, deliver) => {
+                if (offTheRecord.shouldDropAudio(frame.pcm)) return;
+                voice.processAudio(frame, deliver);
+              }
+            : undefined,
         reportParticipantAvatars ? (avatars) => { void reportParticipantAvatars(avatars); } : undefined),   // on the live meeting page
-      startRecording: rec ? () => startRecording(sess.page, inv, rec) : undefined,          // MediaRecorder → recording.v1
+      startRecording: rec ? async () => {
+        const launchRecorder = async (): Promise<void> => {
+          const stop = await startRecording(sess.page, inv, rec);
+          if (shuttingDown) {
+            await stop().catch(() => { /* teardown raced deferred start */ });
+            return;
+          }
+          recordingLive = true;
+          deferredStopRecording = stop;
+          if (offTheRecord.isActive()) {
+            await setRecordingMuted(sess.page, true);
+          }
+        };
+        deferredStartRecording = launchRecorder;
+        if (offTheRecord.isActive()) {
+          // Defer MediaRecorder start until OTR exits so WebM chunk 0 never captures OTR audio.
+          recordingDeferredForOtr = true;
+        } else {
+          await launchRecorder();
+        }
+        return async () => {
+          recordingDeferredForOtr = false;
+          recordingLive = false;
+          const stop = deferredStopRecording;
+          deferredStopRecording = undefined;
+          if (stop) await stop();
+        };
+      } : undefined,          // MediaRecorder → recording.v1
       engine: {
         start: () => {
           if (!asrWarmupFired) {
@@ -380,9 +506,20 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         console.warn('[bot] pipeline-shutdown: in-flight engine startup will be stopped when it settles');
       },
     });
-    // Voice: tee acts so `speak`/`speak_stop` reach the SpeakController (gated on voiceAgentEnabled).
-    const speechHandler = createSpeechHandler(speak, reporter);
-    acts = teeActs(liveActs, act => voice ? voice.external(act, speechHandler) : speechHandler(act));
+    // Voice + Off-the-Record: tee acts so `off_the_record` flips the RAM gate immediately,
+    // interrupts any active voice turn / TTS playback on entry, and routes `speak`/`speak_stop`
+    // to the SpeakController.
+    acts = teeActs(liveActs, act => {
+      if (act.action === 'off_the_record') {
+        if (act.active) {
+          offTheRecord.enter({ trigger: 'button', maxDurationMs: act.max_duration_ms, redactionId: act.redaction_id });
+          return interruptActiveSpeech();
+        }
+        offTheRecord.exit('button');
+        return;
+      }
+      return voice ? voice.external(act, speechHandler) : speechHandler(act);
+    });
     const transcriptPipeline = pipeline;
     pipeline = {
       async start() {
@@ -458,6 +595,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // on a normal end; createLivePipeline.stop() is idempotent, and this also covers an early-exit
     // path that skipped the orchestrator's teardown. (#593)
     await pipeline.stop().catch(() => { /* best-effort */ });
+    if (offTheRecord.isActive()) {
+      offTheRecord.exit('teardown');
+    }
+    await lastOtrSync.catch(() => { /* best-effort */ });
     await liveTranscript.flush().catch((e) => console.error(`[bot] transcript egress flush failed: ${String(e)}`));
     const egressStats = liveTranscript.egressStats();
     if (egressStats.coalescedDrafts > 0 || egressStats.rejectedOperations > 0) {

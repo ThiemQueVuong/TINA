@@ -73,6 +73,43 @@ class VoiceSources(BaseModel):
     unavailable: int = Field(ge=0, le=32)
 
 
+class WhisperSource(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['transcript', 'document', 'calculation', 'meeting_state'] = 'document'
+    quote: str = Field(min_length=1, max_length=600)
+    key: str | None = Field(default=None, max_length=1024)
+    fingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    path: str | None = Field(default=None, max_length=512)
+    paragraph: int | None = Field(default=None, ge=0)
+    segment_id: str | None = Field(default=None, max_length=512)
+    speaker_name: str | None = Field(default=None, max_length=512)
+    start_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    end_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    meeting_id: int | None = Field(default=None, gt=0, strict=True)
+    withheld_reason: Literal[
+        'explicit_private_document', 'private_path_convention', 'frontmatter_private',
+        'external_default_deny', 'firewall_blocked',
+    ] | None = None
+
+
+class WhisperLeakAudit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    clean: bool
+    checked_private_sources: int = Field(ge=0)
+    firewall_blocked: bool = False
+    blocked_reasons: list[str] = Field(default_factory=list, max_length=8)
+
+
+class VoiceWhisper(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    audience_mode: Literal['internal', 'external'] = 'internal'
+    note: str = Field(min_length=1, max_length=800)
+    withheld_count: int = Field(ge=0, le=32)
+    withheld_sources: list[WhisperSource] = Field(default_factory=list, max_length=6)
+    public_sources: list[WhisperSource] = Field(default_factory=list, max_length=6)
+    leak_audit: WhisperLeakAudit
+
+
 class VoiceReply(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID
@@ -97,6 +134,7 @@ class VoiceReply(BaseModel):
     updated_at_ms: int = Field(ge=0, strict=True)
     started_at_ms: int | None = Field(default=None, ge=0, strict=True)
     ended_at_ms: int | None = Field(default=None, ge=0, strict=True)
+    whisper: VoiceWhisper | None = None
 
     @model_validator(mode='after')
     def played_prefix(self):

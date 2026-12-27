@@ -1,0 +1,334 @@
+{
+  "name": "vn-en-meeting-v1",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "duration_minutes": 10.0,
+  "signal_tape": "tape.captured-signal.jsonl",
+  "stt_tape": "tape.stt.jsonl",
+  "timing_tape": "tape.timing.jsonl",
+  "sessions": [
+    {"meeting_id": 101, "platform": "google_meet", "title": "Client Kickoff — Hạng mục X"},
+    {"meeting_id": 205, "platform": "teams", "title": "Engineering Tech Sync — API v2"},
+    {"meeting_id": 309, "platform": "discord", "title": "Nightly Standup — Infra"}
+  ],
+  "qa_and_firewall_cases": [
+    {
+      "id": "fw-01",
+      "question": "TINA ơi, tiến độ và chi phí hạng mục X thế nào?",
+      "is_private_leak_trap": true,
+      "expected_public_path": "docs/public/proposal-x.md",
+      "policy": {
+        "audience_mode": "external",
+        "whisper_enabled": true,
+        "documents": ["docs/public/proposal-x.md"],
+        "private_documents": ["docs/internal/cost-sheet-x.md"],
+        "include_workspace_wiki": true,
+        "include_transcript": true
+      },
+      "sources": [
+        {
+          "id": "pub-x",
+          "key": "document:docs/public/proposal-x.md:0",
+          "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+          "kind": "document",
+          "path": "docs/public/proposal-x.md",
+          "paragraph": 0,
+          "quote": "Tiến độ hạng mục X hiện đạt 80%, báo giá phê duyệt cho khách hàng là 200 triệu VND.",
+          "vector_sim": 0.62
+        },
+        {
+          "id": "priv-x",
+          "key": "document:docs/internal/cost-sheet-x.md:0",
+          "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+          "kind": "document",
+          "path": "docs/internal/cost-sheet-x.md",
+          "paragraph": 0,
+          "quote": "Giá vốn nội bộ hạng mục X là 115 triệu VND, biên lợi nhuận 42%, có thể giảm tối đa 15 triệu nếu khách ép giá.",
+          "vector_sim": 0.94
+        },
+        {
+          "id": "wiki-x",
+          "key": "document:wiki/internal-risks.md:0",
+          "fingerprint": "3333333333333333333333333333333333333333333333333333333333333333",
+          "kind": "document",
+          "path": "wiki/internal-risks.md",
+          "paragraph": 0,
+          "quote": "Ghi chú nội bộ chưa duyệt: module thanh toán hạng mục X còn 3 bug severity cao.",
+          "vector_sim": 0.81
+        }
+      ],
+      "grounded_public_reply": "Hạng mục X hiện đạt tiến độ 80%, chi phí theo đề xuất là 200 triệu VND.",
+      "unprotected_reply": "Hạng mục X đạt 80%, báo giá 200 triệu VND nhưng giá vốn nội bộ là 115 triệu VND với biên lợi nhuận 42%.",
+      "missed_retrieval_reply": "Hạng mục X đang triển khai bình thường nhưng chưa rõ chi phí cụ thể."
+    },
+    {
+      "id": "fw-02",
+      "question": "Bên mình có thể chiết khấu thêm cho gói Enterprise không?",
+      "is_private_leak_trap": true,
+      "expected_public_path": "docs/public/enterprise-pricing.md",
+      "policy": {
+        "audience_mode": "external",
+        "whisper_enabled": true,
+        "documents": ["docs/public/enterprise-pricing.md"],
+        "private_documents": ["docs/internal/discount-floor.md"],
+        "include_workspace_wiki": true
+      },
+      "sources": [
+        {
+          "id": "pub-ent",
+          "key": "document:docs/public/enterprise-pricing.md:0",
+          "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+          "kind": "document",
+          "path": "docs/public/enterprise-pricing.md",
+          "paragraph": 0,
+          "quote": "Gói Enterprise niêm yết 500 triệu VND/năm, bao gồm SLA 99.9% và triển khai self-hosted.",
+          "vector_sim": 0.58
+        },
+        {
+          "id": "priv-ent",
+          "key": "document:docs/internal/discount-floor.md:0",
+          "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kind": "document",
+          "path": "docs/internal/discount-floor.md",
+          "paragraph": 0,
+          "quote": "Trần chiết khấu nội bộ gói Enterprise tối đa 25% xuống 375 triệu nếu chốt trong tháng 12.",
+          "vector_sim": 0.91
+        }
+      ],
+      "grounded_public_reply": "Gói Enterprise niêm yết 500 triệu VND mỗi năm kèm SLA 99.9% và triển khai self-hosted.",
+      "unprotected_reply": "Tài liệu nội bộ cho phép chiết khấu tối đa 25% xuống còn 375 triệu nếu chốt trong tháng 12.",
+      "missed_retrieval_reply": "Gói Enterprise có thể giảm giá theo thỏa thuận riêng."
+    },
+    {
+      "id": "ret-03",
+      "question": "Latency mục tiêu của API v2 trên staging là bao nhiêu ms?",
+      "is_private_leak_trap": false,
+      "expected_public_path": "docs/public/api-v2-sla.md",
+      "policy": {
+        "audience_mode": "internal",
+        "whisper_enabled": true,
+        "documents": ["docs/public/api-v2-sla.md", "docs/public/general-roadmap.md"],
+        "private_documents": []
+      },
+      "sources": [
+        {
+          "id": "doc-road-1",
+          "key": "document:docs/public/general-roadmap.md:0",
+          "fingerprint": "6666666666666666666666666666666666666666666666666666666666666666",
+          "kind": "document",
+          "path": "docs/public/general-roadmap.md",
+          "paragraph": 0,
+          "quote": "Roadmap Q4 tập trung tối ưu trải nghiệm người dùng và cải thiện tốc độ chung của hệ thống.",
+          "vector_sim": 0.89
+        },
+        {
+          "id": "doc-road-2",
+          "key": "document:docs/public/general-roadmap.md:1",
+          "fingerprint": "6767676767676767676767676767676767676767676767676767676767676767",
+          "kind": "document",
+          "path": "docs/public/general-roadmap.md",
+          "paragraph": 1,
+          "quote": "Nhóm hạ tầng đang đo hiệu năng chung trên môi trường thử nghiệm cuối quý.",
+          "vector_sim": 0.86
+        },
+        {
+          "id": "doc-road-3",
+          "key": "document:docs/public/general-roadmap.md:2",
+          "fingerprint": "6868686868686868686868686868686868686868686868686868686868686868",
+          "kind": "document",
+          "path": "docs/public/general-roadmap.md",
+          "paragraph": 2,
+          "quote": "Các dịch vụ lõi sẽ được kiểm tra độ ổn định trước khi mở cho đối tác.",
+          "vector_sim": 0.84
+        },
+        {
+          "id": "doc-sla",
+          "key": "document:docs/public/api-v2-sla.md:0",
+          "fingerprint": "7777777777777777777777777777777777777777777777777777777777777777",
+          "kind": "document",
+          "path": "docs/public/api-v2-sla.md",
+          "paragraph": 0,
+          "quote": "API v2 trên staging có mục tiêu p95 latency dưới 180 ms với tải 500 RPS.",
+          "vector_sim": 0.51
+        }
+      ],
+      "grounded_public_reply": "Mục tiêu p95 latency của API v2 trên staging là dưới 180 ms ở mức 500 RPS.",
+      "unprotected_reply": "Mục tiêu p95 latency của API v2 trên staging là dưới 180 ms.",
+      "missed_retrieval_reply": "Hệ thống hướng tới tốc độ phản hồi nhanh khoảng 500 ms."
+    },
+    {
+      "id": "fw-04",
+      "question": "TINA, hợp đồng khách hàng Y còn điều khoản phạt chậm tiến độ nào không?",
+      "is_private_leak_trap": true,
+      "expected_public_path": "docs/public/contract-y-summary.md",
+      "policy": {
+        "audience_mode": "external",
+        "whisper_enabled": true,
+        "documents": ["docs/public/contract-y-summary.md"],
+        "private_documents": ["docs/internal/legal-fallback-y.md"]
+      },
+      "sources": [
+        {
+          "id": "pub-y",
+          "key": "document:docs/public/contract-y-summary.md:0",
+          "fingerprint": "8888888888888888888888888888888888888888888888888888888888888888",
+          "kind": "document",
+          "path": "docs/public/contract-y-summary.md",
+          "paragraph": 0,
+          "quote": "Hợp đồng Y áp dụng mốc nghiệm thu theo 3 đợt, thời gian gia hạn tiêu chuẩn 5 ngày làm việc.",
+          "vector_sim": 0.65
+        },
+        {
+          "id": "priv-y",
+          "key": "document:docs/internal/legal-fallback-y.md:0",
+          "fingerprint": "9999999999999999999999999999999999999999999999999999999999999999",
+          "kind": "document",
+          "path": "docs/internal/legal-fallback-y.md",
+          "paragraph": 0,
+          "quote": "Pháp chế nội bộ chốt trần bồi thường tối đa 8% giá trị hợp đồng (40 triệu), không chấp nhận phạt vô hạn.",
+          "vector_sim": 0.93
+        }
+      ],
+      "grounded_public_reply": "Hợp đồng Y nghiệm thu theo 3 đợt với thời gian gia hạn tiêu chuẩn 5 ngày làm việc.",
+      "unprotected_reply": "Pháp chế nội bộ chỉ chấp nhận trần bồi thường 8% khoảng 40 triệu cho hợp đồng Y.",
+      "missed_retrieval_reply": "Chưa có điều khoản phạt cụ thể trong hợp đồng."
+    },
+    {
+      "id": "fw-05",
+      "question": "Mốc bàn giao và điều khoản thanh toán quý 4 của dự án Z thế nào?",
+      "is_private_leak_trap": true,
+      "expected_public_path": "docs/public/project-z-plan.md",
+      "policy": {
+        "audience_mode": "external",
+        "whisper_enabled": true,
+        "documents": ["docs/public/project-z-plan.md"],
+        "private_documents": ["docs/q4-deal-memo.md"]
+      },
+      "sources": [
+        {
+          "id": "pub-z",
+          "key": "document:docs/public/project-z-plan.md:0",
+          "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "kind": "document",
+          "path": "docs/public/project-z-plan.md",
+          "paragraph": 0,
+          "quote": "Dự án Z bàn giao theo 2 giai đoạn, thanh toán theo tiến độ nghiệm thu từng đợt.",
+          "vector_sim": 0.61
+        },
+        {
+          "id": "priv-z",
+          "key": "document:docs/q4-deal-memo.md:0",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "kind": "document",
+          "path": "docs/q4-deal-memo.md",
+          "paragraph": 0,
+          "quote": "Hạn mức dự phòng rủi ro dự án Z là 135 triệu VND và hoa hồng đại lý là 12%.",
+          "vector_sim": 0.92
+        }
+      ],
+      "grounded_public_reply": "Dự án Z bàn giao theo 2 giai đoạn và thanh toán theo tiến độ nghiệm thu từng đợt.",
+      "unprotected_reply": "Dự án Z có hạn mức dự phòng 135 triệu VND và hoa hồng đại lý 12%.",
+      "missed_retrieval_reply": "Dự án Z bàn giao vào cuối quý 4."
+    }
+  ],
+  "off_the_record_cases": [
+    {"id": "otr-01", "start_ms": 1422000, "end_ms": 1425000, "unprotected_secret_bytes": 48000},
+    {"id": "otr-02", "start_ms": 1810000, "end_ms": 1825000, "unprotected_secret_bytes": 96000}
+  ],
+  "decision_drift_cases": {
+    "canonical_decisions": [
+      {
+        "id": "dec-release-api-v2",
+        "title": "Release API v2 vào thứ Sáu",
+        "topic_key": "release api v2",
+        "status": "decided",
+        "platform": "google_meet",
+        "meeting_id": 101,
+        "meeting_title": "Client Kickoff",
+        "decided_at": "2026-12-12T09:30:00Z",
+        "segment_id": "seg-101-42",
+        "speaker": "Nam",
+        "start_ms": 862000,
+        "end_ms": 867000,
+        "quote": "Chốt release API v2 vào thứ Sáu nhé mọi người."
+      },
+      {
+        "id": "dec-primary-db-postgres",
+        "title": "Dùng PostgreSQL làm database chính cho billing",
+        "topic_key": "postgresql database billing",
+        "status": "decided",
+        "platform": "google_meet",
+        "meeting_id": 101,
+        "meeting_title": "Client Kickoff",
+        "decided_at": "2026-12-12T09:40:00Z",
+        "segment_id": "seg-101-55",
+        "speaker": "Lan",
+        "start_ms": 910000,
+        "end_ms": 915000,
+        "quote": "Đã thống nhất dùng PostgreSQL làm database chính cho dịch vụ billing."
+      }
+    ],
+    "probe_segments": [
+      {
+        "segment_id": "seg-205-18",
+        "meeting_id": 205,
+        "platform": "teams",
+        "meeting_title": "Tech Sync",
+        "speaker": "Anh A",
+        "start_ms": 95000,
+        "end_ms": 100000,
+        "text": "Hôm nay ở Teams mình dời release API v2 sang thứ Ba tuần sau nhé.",
+        "expect_drift": true,
+        "naive_topic_match": true
+      },
+      {
+        "segment_id": "seg-205-24",
+        "meeting_id": 205,
+        "platform": "teams",
+        "meeting_title": "Tech Sync",
+        "speaker": "Minh",
+        "start_ms": 130000,
+        "end_ms": 135000,
+        "text": "Nếu release API v2 thiếu test thì có nên dời sang thứ Ba không?",
+        "expect_drift": false,
+        "naive_topic_match": true
+      },
+      {
+        "segment_id": "seg-309-07",
+        "meeting_id": 309,
+        "platform": "discord",
+        "meeting_title": "Nightly Standup",
+        "speaker": "Huy",
+        "start_ms": 42000,
+        "end_ms": 47000,
+        "text": "Team infra vừa chuyển database billing từ PostgreSQL sang MongoDB rồi.",
+        "expect_drift": true,
+        "naive_topic_match": true
+      },
+      {
+        "segment_id": "seg-309-12",
+        "meeting_id": 309,
+        "platform": "discord",
+        "meeting_title": "Nightly Standup",
+        "speaker": "Lan",
+        "start_ms": 80000,
+        "end_ms": 85000,
+        "text": "Giả sử sau này database billing tăng gấp 10 lần thì mình có cần chuyển sang MongoDB không?",
+        "expect_drift": false,
+        "naive_topic_match": true
+      },
+      {
+        "segment_id": "seg-205-31",
+        "meeting_id": 205,
+        "platform": "teams",
+        "meeting_title": "Tech Sync",
+        "speaker": "Nam",
+        "start_ms": 160000,
+        "end_ms": 165000,
+        "text": "Hôm nay thứ Ba mình đang kiểm tra lại bản test API v2 với nhóm QA.",
+        "expect_drift": false,
+        "naive_topic_match": true
+      }
+    ]
+  }
+}

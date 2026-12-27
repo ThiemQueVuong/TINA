@@ -37,6 +37,28 @@
           "title": "Documents",
           "type": "array"
         },
+        "private_documents": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Private Documents",
+          "type": "array"
+        },
+        "audience_mode": {
+          "default": "internal",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "title": "Audience Mode",
+          "type": "string"
+        },
+        "whisper_enabled": {
+          "default": false,
+          "title": "Whisper Enabled",
+          "type": "boolean"
+        },
         "source_profile_id": {
           "anyOf": [
             {
@@ -520,6 +542,18 @@
           "default": true,
           "title": "Answer Complete",
           "type": "boolean"
+        },
+        "whisper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceWhisper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Whisper"
         }
       },
       "required": [
@@ -530,6 +564,75 @@
         "updated_at_ms"
       ],
       "title": "VoiceReply",
+      "type": "object"
+    },
+    "WhisperSource": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "document",
+          "enum": ["transcript", "document", "calculation", "meeting_state"],
+          "type": "string"
+        },
+        "quote": { "maxLength": 600, "minLength": 1, "type": "string" },
+        "key": { "anyOf": [{ "maxLength": 1024, "type": "string" }, { "type": "null" }], "default": null },
+        "fingerprint": { "anyOf": [{ "pattern": "^[0-9a-f]{64}$", "type": "string" }, { "type": "null" }], "default": null },
+        "path": { "anyOf": [{ "maxLength": 512, "type": "string" }, { "type": "null" }], "default": null },
+        "paragraph": { "anyOf": [{ "minimum": 0, "type": "integer" }, { "type": "null" }], "default": null },
+        "segment_id": { "anyOf": [{ "maxLength": 512, "type": "string" }, { "type": "null" }], "default": null },
+        "speaker_name": { "anyOf": [{ "maxLength": 512, "type": "string" }, { "type": "null" }], "default": null },
+        "start_ms": { "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }], "default": null },
+        "end_ms": { "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }], "default": null },
+        "meeting_id": { "anyOf": [{ "exclusiveMinimum": 0, "type": "integer" }, { "type": "null" }], "default": null },
+        "withheld_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "explicit_private_document",
+                "private_path_convention",
+                "frontmatter_private",
+                "external_default_deny",
+                "firewall_blocked"
+              ],
+              "type": "string"
+            },
+            { "type": "null" }
+          ],
+          "default": null
+        }
+      },
+      "required": ["quote"],
+      "title": "WhisperSource",
+      "type": "object"
+    },
+    "WhisperLeakAudit": {
+      "additionalProperties": false,
+      "properties": {
+        "clean": { "type": "boolean" },
+        "checked_private_sources": { "minimum": 0, "type": "integer" },
+        "firewall_blocked": { "default": false, "type": "boolean" },
+        "blocked_reasons": {
+          "items": { "type": "string" },
+          "maxItems": 8,
+          "type": "array"
+        }
+      },
+      "required": ["clean", "checked_private_sources"],
+      "title": "WhisperLeakAudit",
+      "type": "object"
+    },
+    "VoiceWhisper": {
+      "additionalProperties": false,
+      "properties": {
+        "audience_mode": { "default": "internal", "enum": ["internal", "external"], "type": "string" },
+        "note": { "maxLength": 800, "minLength": 1, "type": "string" },
+        "withheld_count": { "maximum": 32, "minimum": 0, "type": "integer" },
+        "withheld_sources": { "items": { "$ref": "#/$defs/WhisperSource" }, "maxItems": 6, "type": "array" },
+        "public_sources": { "items": { "$ref": "#/$defs/WhisperSource" }, "maxItems": 6, "type": "array" },
+        "leak_audit": { "$ref": "#/$defs/WhisperLeakAudit" }
+      },
+      "required": ["note", "withheld_count", "leak_audit"],
+      "title": "VoiceWhisper",
       "type": "object"
     },
     "AudioChannel": {

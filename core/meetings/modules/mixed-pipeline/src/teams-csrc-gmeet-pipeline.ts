@@ -630,6 +630,17 @@ export class TeamsCsrcGmeetPipeline {
     };
   }
 
+  /** Drop buffered PCM and pending drafts without flushing to ASR (used on Off-the-Record entry). */
+  discardBuffers(): void {
+    this.endpoints.clear();
+    this.lastHypotheses.clear();
+    this.pendingDrafts.clear();
+    this.tracks.clear();
+    this.sourceLastAudioMs.clear();
+    this.sourceOnsetMs.clear();
+    this.manager.removeAll();
+  }
+
   async flush(): Promise<void> {
     this.promoteTimedOutDrafts(Number.POSITIVE_INFINITY, true);
     for (const state of this.tracks.values()) await this.flushSource(state.key);

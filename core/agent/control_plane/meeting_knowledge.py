@@ -43,6 +43,13 @@ from shared.voice_decision_flow import (DecisionState, apply_decision_patch, dec
     CANCEL as DECISION_CANCEL)
 from shared.voice_recovery import clarification_attempts
 from shared.voice_calculate import calculate_source, calculation_from_key
+from shared.voice_firewall import (
+    LeakAudit,
+    SAFE_FIREWALL_FALLBACK_VI,
+    audit_public_leak,
+    build_private_whisper,
+    partition_dual_channel_sources,
+)
 
 
 class TranscriptSelection(BaseModel):
@@ -127,6 +134,8 @@ class VoiceSourceProfile(BaseModel):
     model_config = {'extra': 'forbid'}
     name: str = Field(min_length=1, max_length=80)
     documents: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=8)
+    private_documents: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=8)
+    audience_mode: Literal['internal', 'external'] = 'internal'
     shared_meeting_ids: list[PositiveInt] = Field(default_factory=list, max_length=4)
     include_transcript: StrictBool = True
     include_approved_actions: StrictBool = True
@@ -351,9 +360,10 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 if not voice or path in preferred or exc.status_code != 503: raise
                 if path in paths: unavailable_roots = True
                 return None
+        doc_limit = max(8, min(16, len(preferred))) if voice else 8
         documents = {}
         for path in sorted(paths, key=lambda path: (path not in preferred, path)):
-            if len(documents) >= 8:
+            if len(documents) >= doc_limit:
                 break
             text = read_document(path)
             if text is not None:
@@ -374,17 +384,17 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                  for match in re.finditer(r'\[\[([^\]]+)\]\]', text))
         visible = None
         for origin, link in links:
-            if len(documents) >= 8 and not preferred.difference(documents): break
+            if len(documents) >= doc_limit and not preferred.difference(documents): break
             if visible is None: visible = document_paths(request, base)
             matches = wikilink_paths(link, origin, visible)
             if len(matches) != 1: continue
             path = matches[0]
-            if len(documents) >= 8 and path not in preferred: continue
+            if len(documents) >= doc_limit and path not in preferred: continue
             text = read_document(path)
             if text is not None: documents[path] = text
         if preferred:
             # Priority changes the evidence budget, never whether a path is linked to this meeting.
-            documents = dict(sorted(documents.items(), key=lambda item: (item[0] not in preferred, item[0]))[:8])
+            documents = dict(sorted(documents.items(), key=lambda item: (item[0] not in preferred, item[0]))[:doc_limit])
         if voice and preferred.difference(documents) and unavailable_roots:
             raise HTTPException(503, 'Could not verify selected document links')
         return base, canonical, documents
@@ -529,7 +539,10 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         item = next((p for p in profiles(base, subject) if p['id'] == identifier), None)
         if not item or item['fingerprint'] != fingerprint:
             raise HTTPException(409, 'Source profile changed or was removed; apply it again')
-        return item['sources']['documents']
+        return list(dict.fromkeys([
+            *(item['sources'].get('documents') or []),
+            *(item['sources'].get('private_documents') or []),
+        ]))
 
     @app.get('/api/workspace/meeting-knowledge/{meeting_id}/source-profiles')
     def source_profiles(request: Request, meeting_id: int):
@@ -541,9 +554,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         base, _, _ = load(request, meeting_id, with_canonical=False)
         subject = subject_of(request)
         if not body.name.strip(): raise HTTPException(422, 'Profile name is empty')
-        if len(set(body.documents)) != len(body.documents) or len(set(body.shared_meeting_ids)) != len(body.shared_meeting_ids):
+        if (len(set(body.documents)) != len(body.documents)
+                or len(set(body.private_documents)) != len(body.private_documents)
+                or len(set(body.shared_meeting_ids)) != len(body.shared_meeting_ids)):
             raise HTTPException(422, 'Choose distinct sources')
-        for path in body.documents:
+        if set(body.documents) & set(body.private_documents):
+            raise HTTPException(422, 'A document cannot be both public and private')
+        for path in (*body.documents, *body.private_documents):
             if related_text(base, path) is None: raise HTTPException(422, 'Choose readable workspace documents')
         for mid in body.shared_meeting_ids:
             row = meeting_get(meeting_api_url, subject, mid, f'/meetings/{mid}')
@@ -576,8 +593,16 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
 
     @app.post('/api/internal/meeting-voice/{meeting_id}/profile')
     def check_source_profile(request: Request, meeting_id: int, body: dict):
-        _, _, _, _, documents = voice_context(request, meeting_id, with_canonical=False, source_policy=body)
-        if any(p not in documents for p in body.get('documents', [])): raise HTTPException(409, 'A profile document is unavailable')
+        request, row, _, _, documents = voice_context(request, meeting_id, with_canonical=False, source_policy=body)
+        if body.get('source_profile_id') and any(p not in documents for p in (*body.get('documents', []), *body.get('private_documents', []))):
+            raise HTTPException(409, 'A profile document is unavailable')
+        if body.get('enabled'):
+            if row.get('platform') not in ('google_meet', 'teams'):
+                raise HTTPException(422, 'Voice assistant requires Google Meet or Microsoft Teams')
+            if getattr(request.state, 'chatgpt_voice_pilot', False) and not (os.environ.get('TINA_CHATGPT_VOICE_MODEL') or '').strip():
+                raise HTTPException(503, 'ChatGPT voice pilot model is not configured')
+            if prewarm_voice is not None:
+                prewarm_voice()
         return {'documents': list(documents)}
 
     def voice_context(request, meeting_id, *, with_canonical=True, source_policy=None,
@@ -606,19 +631,23 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 and room_id and room_id in chatgpt_rooms
                 and os.environ.get('TINA_CHATGPT_VOICE_SECRET_ARN')):
             if (not policy.get('include_transcript') or policy.get('agent_backend') != 'completion'
+                    or policy.get('audience_mode') == 'external'
                     or any(policy.get(key) for key in ('include_workspace_wiki', 'include_approved_actions',
-                        'allow_general_knowledge', 'allow_web_search', 'shared_meeting_ids', 'documents', 'source_profile_id'))):
+                        'allow_general_knowledge', 'allow_web_search', 'shared_meeting_ids', 'documents',
+                        'private_documents', 'whisper_enabled', 'source_profile_id'))):
                 raise HTTPException(409, 'ChatGPT plan pilot requires the current transcript only')
             request.state.chatgpt_voice_pilot = True
         if base is None:
             base = read_target(request, None)
         paths = resolve_profile(base, subject, policy)
         need_canonical = with_canonical and policy.get('include_transcript') is True
+        requested_docs = list(dict.fromkeys([*(policy.get('documents') or []), *(policy.get('private_documents') or [])]))
         base, canonical, documents = load(request, meeting_id, with_canonical=need_canonical,
-            preferred=policy.get('documents', []), profile_documents=paths,
+            preferred=requested_docs, profile_documents=paths,
             include_workspace_wiki=policy.get('include_workspace_wiki') is True,
             meeting_row=row, transcript_only=not with_documents, base=base)
-        if with_documents and policy.get('source_profile_id') and any(p not in documents for p in policy.get('documents', [])):
+        if with_documents and policy.get('source_profile_id') and any(
+                p not in documents for p in (*policy.get('documents', []), *policy.get('private_documents', []))):
             raise HTTPException(409, 'A selected project document is unavailable')
         return request, row, base, canonical, documents
 
@@ -655,6 +684,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
               {path:documents[path] for path in policy.get('documents',[]) if path in documents})|actions
         sources=[s|({'approved_action':True} if s.get('path') in actions else {})
             for s in sources_for(canonical if policy.get('include_transcript') else {'segments':[]},docs)]
+        # Dual-channel firewall: structurally strip private/internal/unapproved sources before retrieval or LLM.
+        partition = partition_dual_channel_sources(sources, policy, document_texts=docs)
+        sources = partition.public_sources
         if policy.get('include_transcript'):
             try:
                 state_view = meeting_get(meeting_api_url, str(row['user_id']), row['id'],
@@ -678,6 +710,37 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             except HTTPException as exc:
                 if not allow_missing or exc.status_code not in (403,404): raise
         return voice_chunks(sources)
+
+    def voice_private_partition(base, policy, documents, public_sources):
+        private_doc_texts = {}
+        if policy.get('include_workspace_wiki') is True or policy.get('audience_mode') == 'external':
+            private_doc_texts.update(documents)
+        else:
+            # In internal mode without whole-wiki, still audit explicitly selected room documents
+            # so any path/frontmatter-downgraded private doc is caught and surfaced in Whisper.
+            for path in policy.get('documents', []) or []:
+                if path in documents:
+                    private_doc_texts[path] = documents[path]
+        for path in policy.get('private_documents', []) or []:
+            if path in private_doc_texts:
+                continue
+            if path in documents:
+                private_doc_texts[path] = documents[path]
+        raw_doc_sources = voice_chunks(sources_for({'segments': []}, private_doc_texts)) if private_doc_texts else []
+        partition = partition_dual_channel_sources(raw_doc_sources, policy, document_texts=private_doc_texts)
+        merged_public = list(public_sources)
+        seen_public_keys = {s.get('key') for s in merged_public if s.get('key')}
+        for pub_src in partition.public_sources:
+            k = pub_src.get('key')
+            if not k or k not in seen_public_keys:
+                merged_public.append(pub_src)
+                if k:
+                    seen_public_keys.add(k)
+        return partition_dual_channel_sources(
+            merged_public + list(partition.private_sources),
+            policy,
+            document_texts=private_doc_texts,
+        )
 
     def with_calculations(candidates, question, lookups):
         rows=list(candidates)
@@ -1278,11 +1341,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 answer=voice_answer(request,meeting_id,VoiceQuestion(question=body.question,revision=body.revision,
                     history=body.history,
                     retrieval_deadline_ms=body.retrieval_deadline_ms))
+                firewall_blocked = bool(((answer.get('whisper') or {}).get('leak_audit') or {}).get('firewall_blocked'))
                 result={'tool':'search_web','source_count':len(answer.get('links',[])),
                         'web_result':{'text':answer['text'].removeprefix('Theo thông tin trên web: '),
                                       'links':answer.get('links',[]),'reason':answer.get('reason'),
                                       'clarification':answer.get('clarification',False),
-                                      'verification':answer.get('verification',[])}}
+                                      'verification':answer.get('verification',[]),
+                                      **({'firewall_blocked': True} if firewall_blocked else {})}}
             else:
                 turn_id=request.headers.get('x-tina-voice-request-id')
                 selected,trace=lookup_voice_sources(candidates,[],[lookup],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
@@ -1443,8 +1508,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             and not body.lookups
             and voice_route(body.question)[0] in ('assistant', 'general', 'web')
         )
+        documents = {}
         if fast_public:
-            request, row, base, _, _ = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
+            request, row, base, _, documents = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
             policy = (row.get('data') or {}).get('voice_assistant') or {}
             if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
                     or not policy.get('enabled') or policy.get('revision') != body.revision):
@@ -1478,6 +1544,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         summary_sources = None
         answer = None
         draft_query = None
+        upstream_firewall_blocked = False
         if kind == 'draft':
             matching = [c for c in body.lookups or [] if c.name == 'draft_' + draft_kind]
             if matching:
@@ -1500,7 +1567,17 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                     text = public.get('text')
                     links = [safe_web_source(link) for link in public.get('links', [])[:6]] if kind == 'web' else []
                     links = [{k: link[k] for k in ('url', 'title')} for link in links if link]
-                    if kind=='web' and public.get('reason') in (
+                    if kind == 'web' and public.get('firewall_blocked') is True:
+                        upstream_firewall_blocked = True
+                        answer = {
+                            'text': SAFE_FIREWALL_FALLBACK_VI,
+                            'sources': [],
+                            'links': [],
+                            'answer_kind': 'web',
+                            'reason': 'insufficient_evidence',
+                            'clarification': False,
+                        }
+                    elif kind=='web' and public.get('reason') in (
                             'web_unavailable','web_no_sources','web_answer_empty','web_numeric_mismatch',
                             'llm_unavailable','generation_format_invalid','verification_rejected','verification_unavailable'):
                         answer = voice_failure(public['reason'],kind=kind)
@@ -1620,13 +1697,15 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                     answer = voice_failure('llm_unavailable')
         if answer and answer.get('clarification') and clarification_attempts(history)>=3:
             answer=voice_failure('clarification_exhausted',kind='assistant')|{'clarification':False}
+        docs_loaded_full = False
         if fast_public and not answer.get('sources') and not selected and summary_sources is None:
-            _, fresh_row, fresh_base, _, _ = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
+            _, fresh_row, fresh_base, _, fresh_docs = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
             if (fresh_base != base or (fresh_row.get('data') or {}).get('voice_assistant') != policy
                     or (fresh_row.get('data') or {}).get('artifact_deletion')):
                 raise HTTPException(409, 'Voice sharing policy changed')
         else:
             _, fresh_row, fresh_base, fresh, fresh_docs = voice_context(request, meeting_id)
+            docs_loaded_full = True
             if fresh_base != base or (fresh_row.get('data') or {}).get('voice_assistant') != policy:
                 raise HTTPException(409, 'Voice sharing policy changed')
             latest_sources = with_calculations(voice_candidates(request,fresh_row,fresh_base,fresh,fresh_docs),body.question,body.lookups)
@@ -1655,7 +1734,53 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if kind=='web' and body.lookups:
             trace=[{'tool':'search_web','source_count':len(answer.get('links',[]))}]
         context_sources = list({s['key']:s for s in answer.get('sources',[]) + selected}.values())
+        whisper_payload = None
+        whisper_requested = bool(
+            policy.get('audience_mode') == 'external'
+            or policy.get('whisper_enabled')
+            or policy.get('private_documents')
+        )
+        docs_for_whisper = dict(documents)
+        docs_for_whisper.update(fresh_docs)
+        # Local deterministic `kind == 'assistant'` replies (clock/date/help) never read workspace
+        # docs or invoke an LLM; skip workspace-wide document loading & numeric leak audit on them.
+        should_audit_docs = (kind != 'assistant') or upstream_firewall_blocked
+        if not docs_loaded_full and should_audit_docs and (
+            whisper_requested
+            or policy.get('include_workspace_wiki') is True
+            or bool(policy.get('documents'))
+        ):
+            _, _, _, _, extra_docs = voice_context(
+                request, meeting_id, with_canonical=False, with_documents=True,
+                meeting_row=fresh_row, base=fresh_base,
+            )
+            docs_for_whisper.update(extra_docs)
+        if should_audit_docs and (whisper_requested or docs_for_whisper or upstream_firewall_blocked):
+            dual = voice_private_partition(base, policy, docs_for_whisper, candidates)
+            if whisper_requested or dual.private_sources or upstream_firewall_blocked:
+                audit = audit_public_leak(answer.get('text', ''), dual.public_sources, dual.private_sources)
+                if upstream_firewall_blocked and audit.clean:
+                    audit = LeakAudit(
+                        clean=False,
+                        checked_private_sources=len(dual.private_sources),
+                        blocked_reasons=('upstream_firewall_blocked',),
+                    )
+                whisper_answer = answer
+                if not audit.clean:
+                    answer = {
+                        **answer,
+                        'text': SAFE_FIREWALL_FALLBACK_VI,
+                        'sources': [],
+                        'links': [],
+                        'reason': 'insufficient_evidence',
+                        'clarification': False,
+                    }
+                    answer.pop('follow_up', None)
+                    context_sources = []
+                if whisper_requested or not audit.clean:
+                    whisper_payload = build_private_whisper(body.question, whisper_answer, dual, audit)
         return answer | {'lookups': trace,
+                **({'whisper': whisper_payload} if whisper_payload is not None else {}),
                 'context_refs': [{'key': s['key'], 'fingerprint': s['fingerprint']} for s in context_sources[:32]]
                                 if answer.get('clarification') or answer.get('follow_up') else []}
 
@@ -1664,13 +1789,14 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if facts_only:
             base, _, _ = load(request, meeting_id, with_canonical=False, transcript_only=True)
             return {'facts': facts(request, meeting_id, base)}
+        row = meeting_get(meeting_api_url, subject_of(request), meeting_id, f'/meetings/{meeting_id}')
         try:
-            base, canonical, documents = load(request, meeting_id)
+            base, canonical, documents = load(request, meeting_id, meeting_row=row)
             whole_transcript = True
         except HTTPException as exc:
             if exc.status_code != 413:
                 raise
-            base, canonical, documents = load(request, meeting_id, with_canonical=False)
+            base, canonical, documents = load(request, meeting_id, with_canonical=False, meeting_row=row)
             whole_transcript = False
         current = sources_for(canonical, documents)
         folder = reader._workspace_child(base, f'.meeting-knowledge/{meeting_id}')
@@ -1685,9 +1811,32 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 elif answer.get('transcript_segments'):
                     answers.append(view(request, base, meeting_id, answer,
                                         sources_for(cited_transcript(request, meeting_id, answer), {})))
+        drift_alerts = []
+        if whole_transcript:
+            try:
+                from control_plane.decision_memory import list_workspace_decisions
+                from shared.decision_drift import detect_decision_drift
+                decisions = list_workspace_decisions(base)
+                if decisions:
+                    raw_platform = row.get('platform')
+                    platform = raw_platform if raw_platform in ('google_meet', 'teams', 'discord', 'zoom', 'local') else 'unknown'
+                    meeting_title = str((row.get('data') or {}).get('title') or row.get('title') or f'Cuộc họp {meeting_id}')
+                    dismissed = {fp for d in decisions for fp in d.dismissed_drift_fingerprints}
+                    alerts = detect_decision_drift(
+                        decisions,
+                        current_meeting_id=meeting_id,
+                        current_platform=platform,
+                        current_meeting_title=meeting_title,
+                        transcript_segments=list(canonical.get('segments') or []),
+                        dismissed_fingerprints=dismissed,
+                    )
+                    drift_alerts = [a.model_dump(mode='json') for a in alerts]
+            except Exception:
+                drift_alerts = []
         return {'documents': [{'path': path, 'title': Path(path).stem} for path in documents],
                 'answers': answers, 'segment_count': len(canonical.get('segments', [])),
-                'facts': facts(request, meeting_id, base) if whole_transcript else []}
+                'facts': facts(request, meeting_id, base) if whole_transcript else [],
+                'drift_alerts': drift_alerts}
 
     @app.post('/api/workspace/meeting-knowledge/{meeting_id}/facts/review')
     def review_fact(request: Request, meeting_id: int, body: FactReview):
