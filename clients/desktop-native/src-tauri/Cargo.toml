@@ -24,7 +24,7 @@ tungstenite = "0.28"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-screencapturekit = { version = "=11.0.0", features = ["macos_15_0"] }
+screencapturekit = { version = "=12.0.2", features = ["macos_15_0"] }
 aec-rs-sys = "=1.0.0"
 
 [profile.release]
