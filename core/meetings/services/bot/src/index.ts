@@ -33,6 +33,7 @@ import { LiveKitStt } from './livekit-stt.js';
 import { livekitVadFactory } from './vad-shadow.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { createSpeechHandler, createSpeechReporter } from './speech-status.js';
+import { createParticipantAvatarReporter } from './participant-avatars.js';
 import { createRedisTranscriptSink, redisClientFrom } from './adapters/transcript-redis.js';
 import { createRedisActsSource, redisActsClientFrom } from './adapters/acts-redis.js';
 import { createBrowserJoinDriver } from './join-driver.js';
@@ -319,6 +320,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       {meetingId:inv.meeting_id,service:text=>api?.speechService?.(text),profile:()=>api?.speechProfile?.()}));
     const reporter = createSpeechReporter(inv);
     const speechHandler = createSpeechHandler(speak, reporter);
+    const reportParticipantAvatars = inv.platform === 'google_meet' ? createParticipantAvatarReporter(inv) : undefined;
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
     const rawSttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
@@ -440,7 +442,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
                 if (offTheRecord.shouldDropAudio(frame.pcm)) return;
                 voice.processAudio(frame, deliver);
               }
-            : undefined),   // on the live meeting page
+            : undefined,
+        reportParticipantAvatars ? (avatars) => { void reportParticipantAvatars(avatars); } : undefined),   // on the live meeting page
       startRecording: rec ? async () => {
         const launchRecorder = async (): Promise<void> => {
           const stop = await startRecording(sess.page, inv, rec);

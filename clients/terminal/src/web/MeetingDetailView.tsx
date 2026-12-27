@@ -35,7 +35,7 @@ import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
-import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
+import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { Markdown } from "../ui-kit/Markdown";
 import { Select, type SelectOption } from "../ui-kit/Select";
@@ -727,6 +727,7 @@ export function mergeMeetingTranscriptLines(
       speakerKey: seg.speakerKey,
       speakerStatus: seg.speakerStatus,
       speakerRevision: seg.speakerRevision,
+      speakerAvatarUrl: seg.speakerAvatarUrl,
       completed: liveCompleted,
     };
 
@@ -759,6 +760,12 @@ export function mergeMeetingTranscriptLines(
       speakerKey: mapped.speakerKey ?? existing.speakerKey,
       speakerStatus: keepCanonicalSpeaker ? existing.speakerStatus : (mapped.speakerStatus ?? existing.speakerStatus),
       speakerRevision: keepCanonicalSpeaker ? existing.speakerRevision : (mapped.speakerRevision ?? existing.speakerRevision),
+      speakerAvatarUrl:
+        (keepCanonicalSpeaker ? existing.speakerStatus : (mapped.speakerStatus ?? existing.speakerStatus)) === "unknown"
+          ? undefined
+          : keepCanonicalSpeaker
+            ? (existing.speakerAvatarUrl ?? mapped.speakerAvatarUrl)
+            : (mapped.speakerAvatarUrl ?? existing.speakerAvatarUrl),
       completed,
     });
   }
@@ -1350,10 +1357,17 @@ export function MeetingDetailView({
   // Strictly single-flight + single-timer: focus/transcript events cancel any pending timer and
   // coalesce while a request is in flight, and polling pauses while the tab is hidden so live
   // meetings never fork multiple 3s loops or trip edge/gateway rate limits.
-  const meetingPlatform = m?.platform ?? "";
-  const voiceCapablePlatform = meetingPlatform ? ["google_meet", "teams"].includes(platformApiSlug(meetingPlatform, "")) : false;
+  const normalizedPlatform = m?.platform ? platformApiSlug(m.platform, "") : "";
+  const voiceCapablePlatform = normalizedPlatform === "google_meet" || normalizedPlatform === "teams";
   useEffect(() => {
     if (!resolvedId || !/^[1-9]\d*$/.test(resolvedId)) return;
+    if (isLive && !normalizedPlatform) return;
+    if (isLive && !voiceCapablePlatform) {
+      setVoiceSnapshot(null);
+      setVoiceReplies([]);
+      setChatgptPlanIssue(null);
+      return;
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
@@ -1472,7 +1486,7 @@ export function MeetingDetailView({
       window.removeEventListener("tina:transcript-corrected", onCorrected);
       window.removeEventListener("tina:voice-refresh", onVoiceRefresh);
     };
-  }, [resolvedId, isLive]);
+  }, [resolvedId, isLive, normalizedPlatform, voiceCapablePlatform]);
 
   // ── Real-time Live Assist / Final Meeting State ──
   const liveAssistMeetingId = m && (phase === "live" || phase === "post") ? String(m.id) : "";
@@ -2685,12 +2699,16 @@ export function MeetingDetailView({
   const hostIsPerson = Boolean(personHostName);
   const platformLabel = m?.platform?.trim() || "";
   const hostName = personHostName || platformLabel || "Host";
-  const hostAvatarImage =
-    !hostIsPerson || !user?.image
-      ? null
-      : !candidateParticipant && !candidateSpeaker && candidateUser
-        ? user.image
-        : resolveUserAvatarImage(personHostName, user);
+  const hostTarget = personHostName.trim().toLowerCase();
+  const matchedHostAvatarUrl = hostTarget
+    ? (allLines.find((line) => line.speakerAvatarUrl && line.speaker.trim().toLowerCase() === hostTarget)
+        ?.speakerAvatarUrl ?? null)
+    : null;
+  const hostAvatarImage = !hostIsPerson
+    ? null
+    : !candidateParticipant && !candidateSpeaker && candidateUser
+      ? (user?.image ?? null)
+      : resolveSpeakerAvatarImage(matchedHostAvatarUrl, personHostName, user);
   const whenText = m ? meetingWhenLabel(m) : "";
   const durationLabel = fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : "";
   const showPlatformChip = hostIsPerson && Boolean(platformLabel);
@@ -3366,6 +3384,7 @@ export function MeetingDetailView({
       const filename = formatMeetingNotesFilename(title, meetingCode);
       const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
       const url = URL.createObjectURL(blob);
+      const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = filename;
@@ -3373,7 +3392,13 @@ export function MeetingDetailView({
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      let revoked = false;
+      const revoke = () => {
+        if (revoked) return;
+        revoked = true;
+        revokeObjectURL?.(url);
+      };
+      window.setTimeout(revoke, 1000);
       emitWebToast({ message: `Downloaded ${filename}`, tone: "success" });
     } catch {
       emitWebToast({ message: "Could not download Markdown file.", tone: "error" });

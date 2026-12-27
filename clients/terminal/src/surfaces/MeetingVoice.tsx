@@ -129,10 +129,11 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
   const syncRevision = useRef(false);
   const latestServerPolicy = useRef<Policy | null>(null);
   const identity = useRef(meetingId); identity.current = meetingId;
+  const endedRef = useRef(ended); endedRef.current = ended;
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const base = `/api/meetings/${encodeURIComponent(meetingId)}/voice-assistant`;
   useEffect(() => {
     const abort = new AbortController();
-    let pollTimer: ReturnType<typeof setTimeout>;
     let expiryTimer: ReturnType<typeof setTimeout>;
     const statusError = 'Không tải được trạng thái Voice assistant.';
     const stale = () => setRuntime(current => ({ ...current, heartbeat_fresh: false, diagnostic: null, audio: null }));
@@ -188,18 +189,19 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
       } catch { if (!abort.signal.aborted) { stale(); setError(statusError); } }
       finally {
         inFlight = false;
-        if (!abort.signal.aborted && !ended && !document.hidden) {
-          clearTimeout(pollTimer);
-          pollTimer = setTimeout(refresh, 3000);
+        if (!abort.signal.aborted && !endedRef.current && !document.hidden) {
+          clearTimeout(pollTimerRef.current);
+          pollTimerRef.current = setTimeout(refresh, 3000);
         }
       }
     }
     const onVisibility = () => {
-      if (abort.signal.aborted || ended) return;
+      if (abort.signal.aborted || endedRef.current) return;
       if (document.hidden) {
-        clearTimeout(pollTimer);
+        clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = undefined;
       } else {
-        clearTimeout(pollTimer);
+        clearTimeout(pollTimerRef.current);
         void refresh();
       }
     };
@@ -207,11 +209,18 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
     void refresh();
     return () => {
       abort.abort();
-      clearTimeout(pollTimer);
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = undefined;
       clearTimeout(expiryTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [base, meetingId, ended]);
+  }, [base, meetingId]);
+  useEffect(() => {
+    if (ended && pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = undefined;
+    }
+  }, [ended]);
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();

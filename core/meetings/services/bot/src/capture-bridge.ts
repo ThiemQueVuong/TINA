@@ -947,6 +947,7 @@ export async function startCaptureBridge(
   activity?: RemoteAudioActivityTap,
   voiceAudio?: (channel: number, pcm: Float32Array, stamp: number, participant?: string | null, startSample?: number) => void,
   filterAudio?: (frame:NoiseFrame,deliver:(pcm:Float32Array)=>void)=>void,
+  onParticipantAvatars?: (avatars: Record<string, string>) => void,
 ): Promise<() => Promise<void>> {
   const mixed = isMixedLanePlatform(inv.platform);
   const perTrack = isPerTrackLanePlatform(inv.platform);   // Zoom: per-track through the per-channel lane
@@ -1074,6 +1075,12 @@ export async function startCaptureBridge(
   await page.exposeFunction('__tinaChatMessage', (sender: string, text: string): void => {
     try { onChat?.(sender, text); } catch (e) { console.error(`[bot] chat sink rejected: ${String(e)}`); }
   }).catch(() => { /* optional */ });
+  // gmeet participant avatars → internal meeting-api callback (best-effort, validated on both sides).
+  if (inv.platform === 'google_meet') {
+    await page.exposeFunction('__tinaParticipantAvatars', (avatars: Record<string, string>): void => {
+      try { onParticipantAvatars?.(avatars); } catch { /* best-effort */ }
+    }).catch(() => { /* optional */ });
+  }
 
   // ── Start the page-side capture (TinaBrowserUtils preferred; production inline fallback). ──
   // The body of this callback runs IN THE BROWSER's MAIN world (Patchright defaults page.evaluate
@@ -1781,7 +1788,13 @@ export async function startCaptureBridge(
     // gmeet lane: per-channel capture + glow attribution (the SAME module the extension runs).
     if (w.TinaBrowserUtils?.createGmeetCapture && !w.__tinaGmeetCapture) {
       w.__tinaGmeetSpeakers = w.__tinaGmeetSpeakers
-        ?? w.TinaBrowserUtils.createGmeetSpeakers?.({ selfName: botName, log: (m: string) => w.logBot?.('[PerSpeaker] ' + m) });
+        ?? w.TinaBrowserUtils.createGmeetSpeakers?.({
+          selfName: botName,
+          log: (m: string) => w.logBot?.('[PerSpeaker] ' + m),
+          onAvatars: (avatars: Record<string, string>) => {
+            try { w.__tinaParticipantAvatars?.(avatars); } catch { /* best-effort */ }
+          },
+        });
       const attrStats = { glow: 0, linger: 0, sole: 0, unresolved: 0 };
       let lastUnresolvedDiagMs = 0;
       const reportGmeetDiag = (kind: string, channel?: number) => {
@@ -2085,10 +2098,10 @@ export function createSpeakController(
   let micUncertain = false;
   let micTouched = false;
   let micOpen = false;
-  let micPendingOpen = false;
+  let micPendingOpenCount = 0;
   const setMic = async (on: boolean): Promise<boolean> => {
     const generation = speechGeneration;
-    if (on) micPendingOpen = true;
+    if (on) micPendingOpenCount += 1;
     const operation = micQueue.then(async () => {
       try {
         if (on && (micUncertain || generation !== speechGeneration)) return false;
@@ -2097,13 +2110,13 @@ export function createSpeakController(
         const verified = typeof nextState === 'boolean' && nextState === on;
         if (!verified) console.error(`[bot] speak: microphone state could not be changed (${platform})`);
         if (on && verified) micOpen = true;
-        if (!on && verified) {
+        if (!on) {
           micOpen = false;
-          micUncertain = false;
+          micUncertain = !verified;
         }
         return verified;
       } finally {
-        if (on) micPendingOpen = false;
+        if (on) micPendingOpenCount = Math.max(0, micPendingOpenCount - 1);
       }
     });
     // Keep the actual UI queue serialized: a timed-out evaluate can still click later.
@@ -2142,11 +2155,13 @@ export function createSpeakController(
         const buffered = await ready;
         if (generation !== speechGeneration) return 'stopped';
         if (!buffered) {
-          if (micOpen || micPendingOpen) {
-            await setMic(false);
+          let muted = true;
+          if (micOpen || micPendingOpenCount > 0 || micUncertain) {
+            muted = await setMic(false);
           }
           const now = Date.now();
-          return await run({ micUnmuteStartedAtMs: now, micUnmutedAtMs: now }) ?? 'failed';
+          const outcome = await run({ micUnmuteStartedAtMs: now, micUnmutedAtMs: now }) ?? 'failed';
+          return muted ? outcome : 'failed';
         }
       }
       micTouched = true; // Even a failed/timed-out unmute must retain the strict Stop mute check.
