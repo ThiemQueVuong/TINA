@@ -2,7 +2,7 @@
 name = "tina-meeting-voice"
 version = "0.1.0"
 requires-python = ">=3.11,<3.14"
-dependencies = ["numpy==2.4.6", "sherpa-onnx==2.0.1", "sentencepiece==0.2.2", "livekit-wakeword==2.1.1", "onnxruntime==1.31.1", "transformers==5.25.0", "tokenizers==0.23.3"]
+dependencies = ["numpy==2.4.6", "sherpa-onnx==2.0.4", "sentencepiece==0.2.3", "livekit-wakeword==2.2.0", "onnxruntime==1.32.0", "transformers==5.27.1", "tokenizers==0.23.3"]
 
 [build-system]
 requires = ["hatchling>=1.27,<2"]
@@ -12,4 +12,4 @@ build-backend = "hatchling.build"
 packages = ["tina_meeting_voice"]
 
 [dependency-groups]
-dev = ["pytest==9.0.3"]
+dev = ["pytest==9.2.0"]

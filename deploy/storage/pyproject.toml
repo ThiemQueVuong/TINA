@@ -4,7 +4,7 @@ version = "0.12.0"
 description = "Storage readiness and verified S3 migration tools for Lite and Compose."
 requires-python = ">=3.11"
 # boto3 matches the meeting-api and Lite images.
-dependencies = ["boto3==1.35.0"]
+dependencies = ["boto3==1.45.8"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10"]
