@@ -142,3 +142,151 @@ it('retains provenance checking when a Wiki file has been moved', async () => {
     cache: 'no-store', signal: expect.any(AbortSignal),
   });
 });
+
+it('automatically renders drift_alerts from GET meeting-knowledge without auto-POSTing and updates decision cleanly', async () => {
+  const driftAlert = {
+    alert_id: 'alert-1',
+    decision_id: 'dec-release-api-v2',
+    decision_title: 'Release API v2 vào thứ Sáu',
+    conflict_kind: 'schedule_shift' as const,
+    confidence: 0.92,
+    summary: 'Ở Google Meet đã chốt thứ Sáu, nhưng ở Microsoft Teams vừa nhắc tới thứ Ba.',
+    prior_value: 'thứ Sáu',
+    current_value: 'thứ Ba',
+    fingerprint: 'e'.repeat(64),
+    original_audio_url: '/api/transcripts/by-id/101/segments/seg-101/audio',
+    current_audio_url: null,
+    prior_evidence: {
+      meeting_id: 101,
+      platform: 'google_meet',
+      segment_id: 'seg-101',
+      speaker: 'Nam',
+      start_ms: 1000,
+      end_ms: 6000,
+      quote: 'Chốt release API v2 vào thứ Sáu.',
+      fingerprint: 'a'.repeat(64),
+      audio_url: '/api/transcripts/by-id/101/segments/seg-101/audio',
+    },
+    current_evidence: {
+      meeting_id: 42,
+      platform: 'teams',
+      segment_id: 'seg-42',
+      speaker: 'Anh A',
+      start_ms: 95000,
+      end_ms: 100000,
+      quote: 'Hôm nay mình dời release API v2 sang thứ Ba.',
+      fingerprint: 'b'.repeat(64),
+      audio_url: '',
+    },
+    cross_platform: true,
+  };
+  let resolved = false;
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/resolve-drift') && init?.method === 'POST') {
+      resolved = true;
+      return {
+        ok: true,
+        json: async () => ({
+          resolved: true,
+          action: 'update_decision',
+          history: [{ sha: 'abc1234', at: '2026-12-26T02:00:00Z', subject: 'decision(teams#42): update_decision', diff: '-thứ Sáu\n+thứ Ba' }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        documents: [],
+        segment_count: 2,
+        answers: [],
+        drift_alerts: resolved ? [] : [driftAlert],
+      }),
+    };
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<MeetingKnowledge meetingId="42" />);
+
+  expect(await screen.findByText(driftAlert.summary)).toBeTruthy();
+  expect(screen.getByText('Xuyên nền tảng')).toBeTruthy();
+  expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  expect(screen.getByLabelText('Nghe 5 giây gốc buổi trước').getAttribute('src')).toBe('/api/transcripts/by-id/101/segments/seg-101/audio');
+  expect(screen.queryByLabelText('Nghe 5 giây gốc buổi này')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cập nhật Decision Log (Git Commit)' }));
+  await waitFor(() => expect(screen.queryByText(driftAlert.summary)).toBeNull());
+
+  const resolveCall = fetch.mock.calls.find(([url]) => String(url).endsWith('/api/workspace/decisions/dec-release-api-v2/resolve-drift'))!;
+  const body = JSON.parse(resolveCall[1]!.body as string);
+  expect(body).toEqual({
+    action: 'update_decision',
+    new_title: 'Release API v2 vào thứ Sáu',
+    new_value: 'thứ Ba',
+    current_evidence: driftAlert.current_evidence,
+    alert_fingerprint: 'e'.repeat(64),
+  });
+  expect(body.new_title).not.toContain('→');
+  expect(screen.getByText(/Lịch sử Git diff · dec-release-api-v2/)).toBeTruthy();
+  expect(fetch.mock.calls.filter(([url, init]) => String(url).endsWith('/api/workspace/meeting-knowledge/42') && !init?.method).length).toBeGreaterThanOrEqual(2);
+});
+
+it('runs on-demand detect-drift on click and persists keep_original dismissal with alert_fingerprint', async () => {
+  const driftAlert = {
+    alert_id: 'alert-2',
+    decision_id: 'dec-budget',
+    decision_title: 'Ngân sách cloud 50 triệu',
+    conflict_kind: 'budget_or_number_change' as const,
+    confidence: 0.88,
+    summary: 'Ngân sách thay đổi từ 50 triệu lên 80 triệu.',
+    prior_value: '50 triệu',
+    current_value: '80 triệu',
+    fingerprint: 'c'.repeat(64),
+    prior_evidence: {
+      meeting_id: 101,
+      platform: 'google_meet',
+      segment_id: 'seg-101',
+      speaker: 'Lan',
+      start_ms: 0,
+      end_ms: 5000,
+      quote: 'Chốt ngân sách 50 triệu.',
+      fingerprint: 'd'.repeat(64),
+      audio_url: '',
+    },
+    current_evidence: {
+      meeting_id: 42,
+      platform: 'discord',
+      segment_id: 'seg-42',
+      speaker: 'Minh',
+      start_ms: 5000,
+      end_ms: 10000,
+      quote: 'Tăng ngân sách cloud lên 80 triệu.',
+      fingerprint: 'c'.repeat(64),
+      audio_url: '',
+    },
+    cross_platform: true,
+  };
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/detect-drift') && init?.method === 'POST') {
+      return { ok: true, json: async () => ({ alerts: [driftAlert] }) };
+    }
+    if (url.endsWith('/resolve-drift') && init?.method === 'POST') {
+      return { ok: true, json: async () => ({ resolved: true, action: 'keep_original' }) };
+    }
+    return { ok: true, json: async () => ({ documents: [], segment_count: 1, answers: [], drift_alerts: [] }) };
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<MeetingKnowledge meetingId="42" />);
+
+  const scanButton = await screen.findByRole('button', { name: 'Quét lại mâu thuẫn quyết định' });
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/detect-drift'))).toBe(false);
+
+  fireEvent.click(scanButton);
+  expect(await screen.findByText(driftAlert.summary)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Giữ quyết định cũ' }));
+  await waitFor(() => expect(screen.queryByText(driftAlert.summary)).toBeNull());
+  const keepCall = fetch.mock.calls.find(([url]) => String(url).endsWith('/api/workspace/decisions/dec-budget/resolve-drift'))!;
+  expect(JSON.parse(keepCall[1]!.body as string)).toEqual({
+    action: 'keep_original',
+    alert_fingerprint: 'c'.repeat(64),
+  });
+});

@@ -25,6 +25,7 @@ describe("workspace pilot", () => {
       expect(pilotRouteEnabled("workspace/meeting-knowledge/14/answers/a1")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("workspace/meeting-knowledge/14/apply")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("workspace/meeting-knowledge/14/recap")).toBe(stage !== "closed");
+      expect(pilotRouteEnabled("workspace/meeting-knowledge/14/detect-drift")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("workspace/meeting-knowledge/14/facts/review")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("workspace/meeting-knowledge/14/source-profiles")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("workspace/meeting-knowledge/14/source-profiles/remove")).toBe(stage !== "closed");
@@ -44,6 +45,11 @@ describe("workspace pilot", () => {
       expect(pilotRouteEnabled("workspace/document")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/document/move/preview")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/document/delete")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/decisions")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/decisions/dec-1")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/decisions/dec-1/history")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/decisions/dec-1/resolve-drift")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/decisions/dec-1/unknown")).toBe(false);
       expect(pilotRouteEnabled("workspace/activate")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/deactivate")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/swap")).toBe(["wiki", "routines"].includes(stage));
@@ -57,6 +63,7 @@ describe("workspace pilot", () => {
       expect(pilotRouteEnabled("workspace/publish")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/project-a", "GET")).toBe(false);
       expect(pilotRouteEnabled("workspace/git-token", "DELETE")).toBe(false);
+      expect(pilotRouteEnabled("workspace/decisions", "DELETE")).toBe(false);
       expect(pilotRouteEnabled("routines/daily/enabled")).toBe(stage === "routines");
       for (const path of ["internal/openai-auth", "events", "workspace/../events"]) {
         expect(pilotRouteEnabled(path)).toBe(false);

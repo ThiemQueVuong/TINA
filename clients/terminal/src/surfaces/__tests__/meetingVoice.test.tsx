@@ -241,3 +241,138 @@ it('assistant replies are labeled without claiming meeting evidence',async()=>{
   expect(screen.getByText('Tôi là TINA.')).toBeTruthy();
   expect(screen.queryByText('Nguồn meeting')).toBeNull();
 });
+
+it('renders Private Whisper card with withheld sources and leak audit status', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    available: true,
+    policy: { enabled: true, include_transcript: true, documents: ['public/proposal.md'], private_documents: ['private/cost-sheet.md'], audience_mode: 'external', whisper_enabled: true, revision: 2, wake_variants: [] },
+    runtime: { state: 'QUIET', session_active: true, heartbeat_fresh: true },
+    replies: [{
+      request_id: '11111111-2222-4333-8444-555555555555',
+      text: 'Báo giá hạng mục X là 200 triệu VND.',
+      state: 'completed',
+      created_at_ms: 1800000000000,
+      whisper: {
+        audience_mode: 'external',
+        note: 'Đã giữ kín chi phí nội bộ trước mặt khách hàng.',
+        withheld_count: 1,
+        withheld_sources: [{
+          kind: 'document',
+          path: 'private/cost-sheet.md',
+          quote: 'Giá vốn nội bộ 115 triệu VND.',
+          withheld_reason: 'explicit_private_document',
+        }],
+        public_sources: [{ kind: 'document', path: 'public/proposal.md', quote: 'Báo giá 200 triệu VND.' }],
+        leak_audit: { clean: true, checked_private_sources: 1, firewall_blocked: false, blocked_reasons: [] },
+      },
+    }],
+  })));
+  render(<MeetingVoice meetingId="42" />);
+  const whisper = await screen.findByLabelText('Private Whisper riêng tư');
+  expect(whisper.textContent).toContain('Private Whisper (Chỉ riêng bạn thấy)');
+  expect(whisper.textContent).toContain('Tường lửa khách hàng');
+  expect(whisper.textContent).toContain('Giữ kín 1 nguồn');
+  expect(whisper.textContent).toContain('0% Leak');
+  expect(whisper.textContent).toContain('Đã giữ kín chi phí nội bộ trước mặt khách hàng.');
+  expect(whisper.textContent).toContain('private/cost-sheet.md · explicit_private_document');
+  expect(whisper.textContent).toContain('Giá vốn nội bộ 115 triệu VND.');
+});
+
+it('syncs live off_the_record and capture_mode from voice-assistant poll without extra mount fetches', async () => {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/summon-voice') && init?.method === 'POST') {
+      return Response.json({ capture_mode: 'live_voice_bot', handoff_watermark_ms: 1800000050000 });
+    }
+    if (url.includes('/meetings/43/voice-assistant')) {
+      return Response.json({
+        available: true,
+        policy: { enabled: true, include_transcript: true, documents: [], revision: 1, wake_variants: [] },
+        runtime: { state: 'LISTENING', session_active: true, heartbeat_fresh: true },
+      });
+    }
+    return Response.json({
+      available: true,
+      policy: { enabled: true, include_transcript: true, documents: [], revision: 1, wake_variants: [] },
+      runtime: { state: 'LISTENING', session_active: true, heartbeat_fresh: true },
+      off_the_record: {
+        active: true,
+        started_at_ms: 1800000000000,
+        expires_at_ms: 1800000300000,
+        receipts: [{ redaction_id: 'r1', marker: '[09:10–09:11 · Redacted off-the-record]', sha256_receipt: 'a'.repeat(64) }],
+      },
+      capture_mode: {
+        capture_mode: 'bot_free_desktop',
+        voice_assistant_capable: false,
+        handoff_watermark_ms: null,
+      },
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const { rerender } = render(<MeetingVoice meetingId="42" />);
+  expect(await screen.findByRole('button', { name: 'Đang Off-the-Record · Bấm để ghi lại' })).toBeTruthy();
+  expect(screen.getByText(/Biên nhận xóa minh bạch:.*\[09:10–09:11 · Redacted off-the-record\]/)).toBeTruthy();
+  expect(screen.getByText(/Voice assistant · .*Off-the-Record/)).toBeTruthy();
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/api/meetings/42/voice-assistant']);
+
+  const summon = screen.getByRole('button', { name: 'Summon Voice Bot (Giữ nguyên ngữ cảnh)' });
+  fireEvent.click(summon);
+  expect(await screen.findByRole('button', { name: 'Về chế độ Bot-Free' })).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/meetings/42/summon-voice',
+    expect.objectContaining({ method: 'POST' }),
+  );
+
+  rerender(<MeetingVoice meetingId="43" />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Off-the-Record (Cắt ghi ở RAM)' })).toBeTruthy());
+  expect(screen.queryByRole('button', { name: 'Về chế độ Bot-Free' })).toBeNull();
+  expect(screen.queryByText(/Biên nhận xóa minh bạch/)).toBeNull();
+});
+
+it('saves Dual-Channel audience_mode, whisper_enabled, and uniquely labeled private_documents', async () => {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes('/meeting-knowledge/')) {
+      return Response.json({
+        documents: [
+          { path: 'wiki/shared.md', title: 'Shared brief' },
+          { path: 'private/cost.md', title: 'Cost sheet' },
+        ],
+      });
+    }
+    if (init?.method === 'PUT') {
+      return Response.json({
+        available: true,
+        policy: { ...JSON.parse(init.body as string), revision: 3 },
+        runtime: { state: 'QUIET' },
+      });
+    }
+    return Response.json({
+      available: true,
+      policy: { enabled: true, include_transcript: true, documents: [], revision: 2, wake_variants: [] },
+      runtime: { state: 'LISTENING', session_active: true, heartbeat_fresh: true },
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render(<MeetingVoice meetingId="42" />);
+  fireEvent.click(screen.getByText(/Voice assistant ·/));
+  const publicBrief = await screen.findByLabelText('Shared brief') as HTMLInputElement;
+  const privateCost = screen.getByLabelText('Riêng tư (chỉ Whisper): Cost sheet') as HTMLInputElement;
+  const modeSelect = screen.getByLabelText('Chế độ phòng họp') as HTMLSelectElement;
+  const whisperCheckbox = screen.getByLabelText('Hiện thẻ nhắc kín (Private Whisper) cho riêng chủ phòng') as HTMLInputElement;
+  await waitFor(() => expect(modeSelect.disabled).toBe(false));
+
+  fireEvent.change(modeSelect, { target: { value: 'external' } });
+  expect(whisperCheckbox.checked).toBe(true);
+  fireEvent.click(publicBrief);
+  fireEvent.click(privateCost);
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
+
+  await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true));
+  const [, init] = fetchMock.mock.calls.find(([, options]) => options?.method === 'PUT')!;
+  expect(JSON.parse(init!.body as string)).toMatchObject({
+    audience_mode: 'external',
+    whisper_enabled: true,
+    documents: ['wiki/shared.md'],
+    private_documents: ['private/cost.md'],
+    revision: 2,
+  });
+});

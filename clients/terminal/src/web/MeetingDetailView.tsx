@@ -1354,12 +1354,6 @@ export function MeetingDetailView({
   const voiceCapablePlatform = meetingPlatform ? ["google_meet", "teams"].includes(platformApiSlug(meetingPlatform, "")) : false;
   useEffect(() => {
     if (!resolvedId || !/^[1-9]\d*$/.test(resolvedId)) return;
-    if (isLive && meetingPlatform && !voiceCapablePlatform) {
-      setVoiceSnapshot(null);
-      setVoiceReplies([]);
-      setChatgptPlanIssue(null);
-      return;
-    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
@@ -1395,24 +1389,27 @@ export function MeetingDetailView({
       try {
         const res = await fetch(url, { cache: "no-store", signal: controller.signal });
         if (!res.ok) {
-          if (!controller.signal.aborted) setVoiceSnapshot(null);
+          if (!controller.signal.aborted) {
+            setVoiceSnapshot(null);
+          }
           return;
         }
-        const body = (await res.json()) as {
-          replies?: MeetingVoiceReply[];
-          chatgpt_plan_issue?: ChatGPTPlanIssue | null;
-        };
+        const body = await res.json();
         if (!controller.signal.aborted) {
-          setVoiceSnapshot(body);
-          if (Array.isArray(body.replies)) {
-            const sorted = [...body.replies].sort((a, b) => (a.created_at_ms || 0) - (b.created_at_ms || 0));
+          const voiceBody = body as {
+            replies?: MeetingVoiceReply[];
+            chatgpt_plan_issue?: ChatGPTPlanIssue | null;
+          };
+          setVoiceSnapshot(voiceBody);
+          if (Array.isArray(voiceBody.replies)) {
+            const sorted = [...voiceBody.replies].sort((a, b) => (a.created_at_ms || 0) - (b.created_at_ms || 0));
             setVoiceReplies(sorted);
-            setChatgptPlanIssue(body.chatgpt_plan_issue ?? null);
+            setChatgptPlanIssue(voiceBody.chatgpt_plan_issue ?? null);
           }
         }
       } catch {
         if (!controller.signal.aborted) setVoiceSnapshot(null);
-        /* voice assistant unavailable or aborted */
+        /* voice assistant or OTR state unavailable or aborted */
       } finally {
         inFlight = false;
         if (!controller.signal.aborted) {
@@ -1455,17 +1452,27 @@ export function MeetingDetailView({
       }
     };
 
+    const onVoiceRefresh = (event: Event) => {
+      const target = (event as CustomEvent)?.detail?.meetingId;
+      if (target != null && String(target) !== resolvedId) return;
+      if (document.hidden) return;
+      if (!inFlight) void fetchVoice();
+      else rerunRequested = true;
+    };
+
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
     window.addEventListener("tina:transcript-corrected", onCorrected);
+    window.addEventListener("tina:voice-refresh", onVoiceRefresh);
     return () => {
       controller.abort();
       clearPending();
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("tina:transcript-corrected", onCorrected);
+      window.removeEventListener("tina:voice-refresh", onVoiceRefresh);
     };
-  }, [resolvedId, isLive, meetingPlatform, voiceCapablePlatform]);
+  }, [resolvedId, isLive]);
 
   // ── Real-time Live Assist / Final Meeting State ──
   const liveAssistMeetingId = m && (phase === "live" || phase === "post") ? String(m.id) : "";
@@ -4717,6 +4724,11 @@ export function MeetingDetailView({
               processedNotes={durableNotes}
               voiceReplies={voiceReplies}
               voiceSnapshot={voiceSnapshot}
+              onVoiceMutated={() => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(new CustomEvent("tina:voice-refresh"));
+                }
+              }}
               meetingStartMs={m?.start_time ? Date.parse(m.start_time) : undefined}
               isLive={isLive}
               language={language}

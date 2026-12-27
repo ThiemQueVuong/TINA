@@ -220,6 +220,33 @@ function disconnect(e: Entry): void {
   if (e.state.connected) { e.state = { ...e.state, connected: false }; e.subs.forEach((f) => f()); }
 }
 
+/** Immediately replace redacted segment text in any open live SSE store for ``meetingId`` so
+ *  retroactive Off-the-Record scrubs clear sensitive speech on screen before the next REST fetch. */
+export function applyLiveTranscriptRedaction(
+  meetingId: string,
+  segmentIds: readonly string[],
+  marker: string,
+): void {
+  if (!meetingId || !segmentIds.length || !marker) return;
+  const targets = new Set(segmentIds);
+  const prefix = `${meetingId}|`;
+  for (const [key, entry] of stores.entries()) {
+    if (!key.startsWith(prefix)) continue;
+    let changed = false;
+    const nextTranscript = entry.state.transcript.map((seg) => {
+      if (seg.id && targets.has(seg.id) && seg.text !== marker) {
+        changed = true;
+        return { ...seg, text: marker, completed: true };
+      }
+      return seg;
+    });
+    if (changed) {
+      entry.state = { ...entry.state, transcript: nextTranscript };
+      entry.subs.forEach((fn) => fn());
+    }
+  }
+}
+
 /** Subscribe a component to a live meeting's merged stream. The connection is owned by an effect and
  *  refcounted: it opens once `sessionUid` is real, reconnects on error, and closes on last unmount. */
 export function useMeetingLive(meetingId: string, sessionUid: string): LiveState {

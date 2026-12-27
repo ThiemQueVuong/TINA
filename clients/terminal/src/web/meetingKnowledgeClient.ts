@@ -2,6 +2,7 @@
 /** Shared typed client for `/api/workspace/meeting-knowledge/{meetingId}` endpoints used by
  *  integrated Ask Tina cited Q&A (`MeetingSidePanel`) and left-column review cards (`MeetingReviewCards`). */
 import type { FactItem } from "../surfaces/MeetingFactReviews";
+import type { DecisionDriftAlert } from "../surfaces/DecisionDriftPanel";
 import type { MeetingWikiCitation } from "../surfaces/meetingWikiSource";
 
 export interface LinkedKnowledgeDoc {
@@ -26,6 +27,7 @@ export interface MeetingKnowledgeSnapshot {
   answers: CitedAnswerData[];
   segment_count: number;
   facts: FactItem[];
+  drift_alerts: DecisionDriftAlert[];
   linkedAnswerError?: string;
 }
 
@@ -116,6 +118,7 @@ export async function fetchMeetingKnowledgeSnapshot(
     answers,
     segment_count: typeof raw.segment_count === "number" ? raw.segment_count : 0,
     facts: Array.isArray(raw.facts) ? raw.facts : [],
+    drift_alerts: Array.isArray(raw.drift_alerts) ? raw.drift_alerts : [],
     ...(linkedAnswerError ? { linkedAnswerError } : {}),
   };
 }
