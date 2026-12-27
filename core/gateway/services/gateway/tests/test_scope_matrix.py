@@ -142,6 +142,13 @@ CASES = [
     ("POST", "/agent/chat", "/agent/chat"),
     ("GET", "/agent/meeting/stream", "/agent/meeting/stream"),
     ("GET", "/agent/sessions", "/agent/{path:path}"),
+    ("GET", "/meetings/1/voice-assistant/whisper/11111111-2222-4333-8444-555555555555", "/meetings/{meeting_id}/voice-assistant/whisper/{request_id}"),
+    ("GET", "/meetings/1/off-the-record", "/meetings/{meeting_id}/off-the-record"),
+    ("POST", "/meetings/1/off-the-record", "/meetings/{meeting_id}/off-the-record"),
+    ("GET", "/meetings/1/capture-mode", "/meetings/{meeting_id}/capture-mode"),
+    ("POST", "/meetings/1/summon-voice", "/meetings/{meeting_id}/summon-voice"),
+    ("POST", "/meetings/1/dismiss-voice", "/meetings/{meeting_id}/dismiss-voice"),
+
     ("POST", "/agent/routines", "/agent/{path:path}"),
     ("PUT", "/agent/workspace/swap", "/agent/{path:path}"),
     ("PATCH", "/agent/routines/x/enabled", "/agent/{path:path}"),
@@ -396,3 +403,24 @@ def test_voice_source_route_forwards_owner_identity_and_core_status():
         assert response.status_code == 404 and response.json() == {'detail': 'Voice reply not found'}
         assert downstream.last['method'] == 'GET' and downstream.last['url'].endswith(path)
         assert downstream.last['headers']['x-user-id'] == '7'
+
+
+def test_extension_routes_allow_meeting_recap_and_pillar_routes_without_overmatching():
+    get_re = gateway_app._EXTENSION_ROUTES["GET"]
+    for allowed in (
+        "/meetings",
+        "/meetings/12",
+        "/meetings/12/voice-assistant",
+        "/meetings/12/voice-assistant/sources/00000000-0000-4000-8000-000000000001",
+        "/meetings/12/voice-assistant/whisper/00000000-0000-4000-8000-000000000001",
+        "/meetings/12/off-the-record",
+        "/meetings/12/capture-mode",
+    ):
+        assert get_re.fullmatch(allowed), f"Expected extension GET route to allow {allowed}"
+    for denied in (
+        "/meetings/0",
+        "/meetings/12/unknown",
+        "/meetings/12/voice-assistant/handoff/00000000-0000-4000-8000-000000000001",
+        "/meetings/12/voice-assistant/navigation/00000000-0000-4000-8000-000000000001",
+    ):
+        assert not get_re.fullmatch(denied), f"Expected extension GET route to deny {denied}"
