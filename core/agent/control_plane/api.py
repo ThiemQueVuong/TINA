@@ -4246,6 +4246,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid subject")
 
     from control_plane.meeting_knowledge import register as register_meeting_knowledge
+    from control_plane.decision_memory import register_decision_memory
     from control_plane import meeting_voice_completion as _voice_completion
     register_meeting_knowledge(app, subject_of, _read_target, wsr, settings.meeting_api_url if settings else '',
                                lambda request, text: _transcript_completion(request, text=text, task='knowledge'),
@@ -4272,6 +4273,14 @@ def create_app(
         if target and membership_mod.is_member(wsr.root, target, subject) in ("owner", "contributor"):
             return base
         raise HTTPException(403, 'Only writable personal or owner/contributor shared workspaces can be edited here')
+
+    register_decision_memory(
+        app,
+        subject_of,
+        _read_target,
+        settings.meeting_api_url if settings else '',
+        write_target=_document_write_target,
+    )
 
     from control_plane.workspace_documents import register as register_workspace_documents
     register_workspace_documents(app, subject_of, _read_target, _document_write_target, wsr)
