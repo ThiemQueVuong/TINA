@@ -26,7 +26,7 @@ dependencies = [
 control-plane = [
     "fastapi>=0.110,<1",
     "onnxruntime==1.31.1",
-    "tokenizers==0.21.4",
+    "tokenizers==1.0.1",
     "numpy==2.4.6",
     "python-multipart>=0.0.31,<1",
     "uvicorn[standard]>=0.29,<1",
