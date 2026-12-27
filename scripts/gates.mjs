@@ -311,7 +311,12 @@ function gateContractVersion() {
 
 // gate:python — pytest in every Python package (a dir with pyproject.toml + tests/)
 function gatePython() {
-  const pkgs = walkDirs().filter((d) => existsSync(join(d, "pyproject.toml")) && existsSync(join(d, "tests")));
+  let pkgs = walkDirs().filter((d) => existsSync(join(d, "pyproject.toml")) && existsSync(join(d, "tests")));
+  const parseShard = (envName) => new Set((process.env[envName] || "").split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean));
+  const include = parseShard("TINA_PY_SHARD_INCLUDE");
+  const exclude = parseShard("TINA_PY_SHARD_EXCLUDE");
+  if (include.size) pkgs = pkgs.filter((d) => include.has(rel(d)));
+  if (exclude.size) pkgs = pkgs.filter((d) => !exclude.has(rel(d)));
   if (!pkgs.length) { console.log("  ✓ gate:python — no Python packages yet (green-on-empty)"); return true; }
   for (const d of pkgs) {
     const started = Date.now();

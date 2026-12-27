@@ -9,6 +9,7 @@
     "build": "next build",
     "start": "PORT=3000 NODE_ENV=production node server.mjs",
     "lint": "next lint",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",

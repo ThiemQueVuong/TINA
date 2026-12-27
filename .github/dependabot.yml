@@ -1,0 +1,81 @@
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "03:00"
+      timezone: "Asia/Ho_Chi_Minh"
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # Covers root pnpm-lock.yaml, email-design pnpm-lock.yaml, and standalone npm lockfiles.
+  - package-ecosystem: "npm"
+    directories:
+      - "/"
+      - "/core/flows/email-design"
+      - "/clients/terminal"
+      - "/clients/extension"
+      - "/clients/desktop-native"
+      - "/services/dashboard"
+      - "/packages/transcript-rendering"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "03:00"
+      timezone: "Asia/Ho_Chi_Minh"
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "uv"
+    directories:
+      - "/clients/slim"
+      - "/clients/speech"
+      - "/core/agent"
+      - "/core/agent/services/agent-api"
+      - "/core/flows"
+      - "/core/gateway/services/conformance"
+      - "/core/gateway/services/gateway"
+      - "/core/identity"
+      - "/core/identity/services/admin-api"
+      - "/core/meetings/modules/voice-engine"
+      - "/core/meetings/services/mcp"
+      - "/core/meetings/services/meeting-api"
+      - "/core/meetings/services/transcription"
+      - "/core/meetings/services/transcription_mlx"
+      - "/core/runtime"
+      - "/core/seam/meeting-status-ws"
+      - "/deploy/agent-reach"
+      - "/deploy/compose/tests"
+      - "/deploy/lite"
+      - "/deploy/livekit"
+      - "/deploy/storage"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "03:00"
+      timezone: "Asia/Ho_Chi_Minh"
+    open-pull-requests-limit: 5
+    groups:
+      uv-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "cargo"
+    directories:
+      - "/clients/desktop-native/src-tauri"
+      - "/core/meetings/services/native-asr"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "03:00"
+      timezone: "Asia/Ho_Chi_Minh"
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-and-patch:
+        update-types: ["minor", "patch"]

@@ -11,8 +11,9 @@
 #
 # It picks the run by PR as well as head sha: the card workflows name each run after its PR
 # (run-name), because two PRs can share one head. For the sticky card it takes the newest
-# pull_request_target run: a review-triggered run on a fork PR holds a read-only token and cannot
-# update the card. It never re-runs a run awaiting approval (a fork PR's run that a maintainer has
+# pull_request run: a review-triggered run on a fork PR holds a read-only token and cannot
+# update the card (and org policy currently disables pull_request_target). It never re-runs a run
+# awaiting approval (a fork PR's run that a maintainer has
 # not approved yet). It re-reads the PR head just before each re-run and skips the re-run if the
 # head has moved: the old head's run would only render "Not judged", and in the PR's concurrency
 # group it could cancel the new head's run. It decides nothing: whether a marker counts
@@ -123,4 +124,4 @@ jobs:
             echo "::warning ::merge-card-pass — $wf run for #$PR on head $head did not complete in time; re-run it by hand"
           }
           rerun merge-card.yml merge-card ""                              # the required check: this is what gates
-          rerun merge-card-comment.yml merge-card-comment pull_request_target   # the sticky card comment, so it shows the same verdict
+          rerun merge-card-comment.yml merge-card-comment pull_request   # the sticky card comment, so it shows the same verdict

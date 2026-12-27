@@ -20,13 +20,16 @@ concurrency:
   group: gates-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   static:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6 # version comes from package.json "packageManager"
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: pnpm } # pnpm 11.7 requires Node >= 22.13
       - run: pnpm install --frozen-lockfile
         env: { ONNXRUNTIME_NODE_INSTALL: skip }
@@ -34,14 +37,18 @@ jobs:
       - run: pnpm gate:readme
       - run: pnpm gate:docs-version
       - run: pnpm gate:isolation
+      - run: node scripts/gates.mjs isolation-py
       - run: pnpm gate:exports
       - run: pnpm gate:graph
+      - run: node scripts/gates.mjs graph-py
+      - run: node scripts/gates.mjs test-isolation
       - run: pnpm gate:schema
       - run: pnpm gate:contract-version
       - run: pnpm gate:config-contract
       - run: pnpm gate:db-schema
       - run: pnpm gate:db-budget
       - run: pnpm gate:dataflow
+      - run: node scripts/gates.mjs execution-env
       - run: pnpm gate:calm
       - run: pnpm gate:licenses
       # Tests OF the gate scripts (the instruments the steps above trust). scripts/ is not a
@@ -54,19 +61,40 @@ jobs:
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: agent
+            include: core/agent
+            exclude: ""
+            needs_ffmpeg: false
+            run_extras: false
+          - shard: meetings-identity
+            include: core/meetings/services/meeting-api,core/identity/services/admin-api
+            exclude: ""
+            needs_ffmpeg: true
+            run_extras: false
+          - shard: services-other
+            include: ""
+            exclude: core/agent,core/meetings/services/meeting-api,core/identity/services/admin-api
+            needs_ffmpeg: true
+            run_extras: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: pnpm }
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10
         with:
           # The transcription worker pins numpy<2 (1.26 supports Python through 3.12).
           # Python 3.13 has no matching NumPy wheel and can stall in source builds.
           python-version: "3.12"
+          enable-cache: true
       - run: pnpm install --frozen-lockfile
         env: { ONNXRUNTIME_NODE_INSTALL: skip }
       - name: Ensure ffmpeg is available for recording tests
+        if: matrix.needs_ffmpeg
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update
@@ -75,12 +103,22 @@ jobs:
           ffmpeg -version
       # the runtime docker-backend lifecycle test creates containers via the docker socket API,
       # which (unlike `docker run`) does NOT implicit-pull — pre-pull its fixture image
-      - run: docker pull alpine
-      - run: pnpm gate:python
+      - if: matrix.run_extras
+        run: docker pull alpine
+      - name: Run Python tests (${{ matrix.shard }})
+        run: pnpm gate:python
         timeout-minutes: 20
+        env:
+          TINA_PY_SHARD_INCLUDE: ${{ matrix.include }}
+          TINA_PY_SHARD_EXCLUDE: ${{ matrix.exclude }}
+      - name: API contract conformance
+        if: matrix.run_extras
+        run: node scripts/gates.mjs contract-conformance
       - name: Install Dotenvx for encrypted TTS startup tests
+        if: matrix.run_extras
         run: npm install --global @dotenvx/dotenvx@2.38.2
       - name: TTS protocol, audio and encrypted startup tests (no models)
+        if: matrix.run_extras
         run: >-
           uv run --no-project --python 3.11
           --with numpy==2.4.6 --with scipy==1.17.1
@@ -90,9 +128,9 @@ jobs:
   node:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: pnpm }
       # CI runners have no GPU: skip onnxruntime-node's postinstall CUDA EP download — it is
       # large, raced across the two resolved onnxruntime versions, and flaked main's first run
@@ -102,6 +140,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
+      - name: Extension typecheck and unit tests
+        working-directory: clients/extension
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm test
 
   # THE required check — branch protection + merge queue watch this single context.
   gates:

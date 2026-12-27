@@ -612,16 +612,16 @@ test("S3: the run picked is the one that judged THIS PR, not another PR sharing 
   assert.equal(pickRun([wfRun({ id: 60, event: "merge_group", display_title: "merge-card", pull_requests: [{ number: 7 }] })]), "");
   assert.equal(pickRun([]), "");
   // the comment workflow's runs carry their own name
-  const sticky = { prefix: "merge-card-comment", event: "pull_request_target" };
-  assert.equal(pickRun([wfRun({ id: 70, event: "pull_request_target", display_title: "merge-card-comment: PR #7" })], sticky), "70 rerun");
+  const sticky = { prefix: "merge-card-comment", event: "pull_request" };
+  assert.equal(pickRun([wfRun({ id: 70, event: "pull_request", display_title: "merge-card-comment: PR #7" })], sticky), "70 rerun");
 });
 
-test("R2-A1: for the sticky card the pick takes the newest pull_request_target run, never a review run", { skip: NO_JQ }, () => {
+test("R2-A1: for the sticky card the pick takes the newest pull_request run, never a review run", { skip: NO_JQ }, () => {
   // a fork PR's review-triggered run holds a read-only token and cannot update the card
-  const sticky = { prefix: "merge-card-comment", event: "pull_request_target" };
+  const sticky = { prefix: "merge-card-comment", event: "pull_request" };
   const runs = [
     wfRun({ id: 91, event: "pull_request_review", display_title: "merge-card-comment: PR #7" }),
-    wfRun({ id: 90, event: "pull_request_target", display_title: "merge-card-comment: PR #7" }),
+    wfRun({ id: 90, event: "pull_request", display_title: "merge-card-comment: PR #7" }),
   ];
   assert.equal(pickRun(runs, sticky), "90 rerun");
   assert.equal(pickRun([runs[0]], sticky), "");
@@ -640,7 +640,7 @@ test("S3: the card workflows name each run after its PR, which is what the pick 
   assert.match(card, /^run-name: .*format\('merge-card: PR #\{0\}', github\.event\.pull_request\.number\)/m);
   assert.match(sticky, /^run-name: "merge-card-comment: PR #\$\{\{ github\.event\.pull_request\.number \}\}"$/m);
   assert.match(PASS_WF, /^\s+rerun merge-card\.yml merge-card ""\s/m);
-  assert.match(PASS_WF, /^\s+rerun merge-card-comment\.yml merge-card-comment pull_request_target\s/m);
+  assert.match(PASS_WF, /^\s+rerun merge-card-comment\.yml merge-card-comment pull_request\s/m);
 });
 
 // The workflow's own shell, run with a stand-in `gh` (and `sleep`) on PATH.
@@ -700,7 +700,7 @@ test("S3 + S4: the job re-runs this PR's runs on the head, and skips one awaitin
     pr: prJson(HEAD),
     runs: {
       "merge-card.yml": [wfRun({ id: 31, display_title: "merge-card: PR #8", pull_requests: both }), wfRun({ id: 21, display_title: "merge-card: PR #7", pull_requests: both })],
-      "merge-card-comment.yml": [wfRun({ id: 32, event: "pull_request_target", display_title: "merge-card-comment: PR #8", pull_requests: both }), wfRun({ id: 22, event: "pull_request_target", display_title: "merge-card-comment: PR #7", pull_requests: both })],
+      "merge-card-comment.yml": [wfRun({ id: 32, event: "pull_request", display_title: "merge-card-comment: PR #8", pull_requests: both }), wfRun({ id: 22, event: "pull_request", display_title: "merge-card-comment: PR #7", pull_requests: both })],
     },
   });
   assert.deepEqual(shared.reruns, ["21", "22"]);
@@ -717,7 +717,7 @@ test("S3 + S4: the job re-runs this PR's runs on the head, and skips one awaitin
 test("R2-S3: the head is re-read just before each re-run, and a stale head is neither re-run nor allowed to cancel the new one", { skip: NO_JQ }, () => {
   const runs = {
     "merge-card.yml": [wfRun({ id: 21, display_title: "merge-card: PR #7" })],
-    "merge-card-comment.yml": [wfRun({ id: 22, event: "pull_request_target", display_title: "merge-card-comment: PR #7" })],
+    "merge-card-comment.yml": [wfRun({ id: 22, event: "pull_request", display_title: "merge-card-comment: PR #7" })],
   };
   // the PR moves from HEAD to OLD after the job's first read
   const moved = runPassJob({ pr: [prJson(HEAD), prJson(OLD)], runs });

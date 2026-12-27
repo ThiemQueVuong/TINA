@@ -56,12 +56,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # pull_request event → default (the PR merge ref). dispatch → the named PR's merge ref.
           ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || '' }}
-      - uses: jlumbroso/free-disk-space@v1.3.1
-      - uses: astral-sh/setup-uv@v5
+      - uses: jlumbroso/free-disk-space@v2
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
       # The committed .env is Dotenvx-encrypted; CI uses a throwaway, ignored env file with test-only keys.
       - name: Seed ephemeral compose env
         working-directory: deploy/compose
@@ -123,7 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || '' }}
           fetch-depth: 2   # merge commit + both parents → HEAD^1 (main) is diffable
@@ -139,14 +141,14 @@ jobs:
           else
             echo "hit=1" >> "$GITHUB_OUTPUT"; echo "could not diff — failing open, running the leg"
           fi
-      - uses: jlumbroso/free-disk-space@v1.3.1
+      - uses: jlumbroso/free-disk-space@v2
         if: steps.scope.outputs.hit == '1'
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: steps.scope.outputs.hit == '1'
       # Build the PR's own Lite image from source. The stack below boots this local image.
       - name: Build deploy/lite/Dockerfile.lite from the PR tree
         if: steps.scope.outputs.hit == '1'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/lite/Dockerfile.lite

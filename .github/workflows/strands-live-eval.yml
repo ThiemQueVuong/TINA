@@ -55,24 +55,25 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: '3.12'
+          enable-cache: true
 
       - name: Configure AWS credentials for Bedrock (optional OIDC role)
         if: vars.TINA_EVAL_BEDROCK_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.TINA_EVAL_BEDROCK_ROLE_ARN }}
           aws-region: ${{ vars.TINA_BEDROCK_REGION || 'us-east-1' }}
 
       - name: Sync core/agent dependencies
         working-directory: core/agent
-        run: uv sync --frozen --no-dev
+        run: uv sync --frozen --no-dev --group control-plane
 
       - name: Run Strands Live LLM-as-a-Judge Eval (4 dimensions)
         id: eval
@@ -115,7 +116,7 @@ jobs:
 
       - name: Upload Live Eval Scorecards
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: strands-live-eval-scorecard
           path: /tmp/strands-live-eval/
