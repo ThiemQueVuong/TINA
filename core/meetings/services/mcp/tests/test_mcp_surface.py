@@ -1,4 +1,4 @@
-"""L1 — the MCP surface: the /mcp mount exists, exactly the 14 tools are exposed,
+"""L1 — the MCP surface: the /mcp mount exists, exactly the 18 tools are exposed,
 and the 4 prompts render."""
 import httpx
 import pytest
@@ -13,7 +13,11 @@ EXPECTED_TOOLS = {
     "update_bot_config",
     "stop_bot",
     "list_meetings",
+    "list_active_meetings",
     "get_meeting_transcript",
+    "get_live_state",
+    "get_open_questions",
+    "get_live_metrics",
     "list_recordings",
     "get_recording",
     "report_issue",

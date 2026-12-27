@@ -19,8 +19,8 @@ never reaches into other services directly.
 
 ## Tools
 
-Nine tools, plus four prompts (`tina.meeting_prep` · `tina.during_meeting` · `tina.post_meeting` ·
-`tina.teams_link_help`).
+Eighteen built-in tools (including four read-only live meeting gateway tools), plus four prompts
+(`tina.meeting_prep` · `tina.during_meeting` · `tina.post_meeting` · `tina.teams_link_help`).
 
 | Tool | Wraps |
 |---|---|
@@ -30,12 +30,40 @@ Nine tools, plus four prompts (`tina.meeting_prep` · `tina.during_meeting` · `
 | `update_bot_config` | `PUT /bots/{platform}/{native}/config` |
 | `stop_bot` | `DELETE /bots/{platform}/{native}` |
 | `list_meetings` | `GET /meetings` |
-| `get_meeting_transcript` | `GET /transcripts/{platform}/{native}` |
+| `list_active_meetings` *(read-only)* | `GET /meetings?exclude_planned=true` (filtered to live lifecycle states, bounded to 1–20) |
+| `get_meeting_transcript` | `GET /transcripts/{platform}/{native}` or `GET /transcripts/by-id/{meeting_db_id}` |
+| `search_transcripts` | `GET /transcripts/search` |
+| `get_live_state` *(read-only)* | `GET /transcripts/by-id/{meeting_db_id}/state` (bounded goal, summaries, filtered `meeting-state.v1` items, `archive_count`, freshness) |
+| `get_open_questions` *(read-only)* | `GET /transcripts/by-id/{meeting_db_id}/state` (open questions with age/quote + `stall`/`research`/`angle` suggestions + `archive_count`) |
+| `get_live_metrics` *(read-only)* | `GET /transcripts/by-id/{meeting_db_id}` (+ optional `/state` on live meetings) — per-speaker talk ratio, bilingual EN/VI WPM, monologue, fillers, overlaps, active nudges |
+| `annotate_meeting` | `POST /meetings/{meeting_db_id}/annotate` or `POST /meetings/{platform}/{native}/annotate` |
+| `speak_in_meeting` | `POST /bots/{platform}/{native}/speak` (requires explicit `asked_by_a_human: true`) |
+| `get_meeting_chat` | `GET /bots/{platform}/{native}/chat` |
 | `list_recordings` | `GET /recordings` |
 | `get_recording` | `GET /recordings/{recording_id}` |
+| `report_issue` | operator ticket sink (when `TINA_TICKET_SINK_URL` is configured) |
+
+### Live Meeting Read-Only Tools
+
+The four live gateway tools (`list_active_meetings`, `get_live_state`, `get_open_questions`,
+`get_live_metrics`) are annotated with `readOnlyHint: true`, `destructiveHint: false`,
+`idempotentHint: true`, `openWorldHint: false`, and are also exposed when `TINA_MCP_READ_ONLY=1`
+is set (which physically unregisters all non-read-only HTTP routes, blocks direct calls outside
+`/mcp`, and skips direct `FLOWS_API_URL` notice side-hops).
+
+- **Context-bounded outputs:** `list_active_meetings` caps `limit` at 20 and clips calendar titles
+  to 200 characters; `get_live_state` and `get_open_questions` cap `max_items` at 100, clip quotes
+  and item text to 500 characters, omit heavy `archive_items`/`activity` payloads, and surface
+  `archive_count` + `truncated: true` whenever items or text were truncated; `get_live_metrics`
+  supports optional `window_sec` (15–3600) and clips speaker labels to 120 characters.
+- **Prompt-injection hygiene:** All four live tools emit `security_notice` as their first response
+  field, reminding calling agents to treat meeting titles, speaker names, quotes, summaries,
+  questions, and suggestions strictly as untrusted participant data.
+- **Per-user ACLs:** Every hop forwards the caller's `X-API-Key` to the gateway; meeting access
+  control is enforced by `meeting-api` with no cross-user caching.
 
 `update_bot_config` wraps a route that is not wired in the current open core — see
-[Meetings API → Manage the bot](/api/meetings#manage-the-bot). The other eight wrap routes in the gateway API.
+[Meetings API → Manage the bot](/api/meetings#manage-the-bot). The other tools wrap routes in the gateway API.
 
 ## Connect a client
 

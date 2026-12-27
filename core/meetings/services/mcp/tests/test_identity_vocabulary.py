@@ -119,9 +119,16 @@ def test_live_tool_outputs_carry_no_retired_names(app):
     # A gateway body shaped like the real one, using only canonical names. If a tool renames or
     # re-wraps a field on the way out, the check sees it.
     body = {
-        "meetings": [{"platform": "google_meet", "native_meeting_id": "abc-defg-hij", "id": 1}],
+        "meetings": [{"platform": "google_meet", "native_meeting_id": "abc-defg-hij", "id": 1, "status": "active"}],
         "hits": [{"platform": "google_meet", "native_meeting_id": "abc-defg-hij",
                   "meeting_db_id": 1, "speaker": "A", "snippet": "x"}],
+        "status": "active",
+        "segments": [{"speaker": "Alice", "text": "Hello team, let us review the timeline?", "start": 0, "end": 5}],
+        "configured": True,
+        "enabled": True,
+        "readonly": False,
+        "items": [],
+        "summaries": {"current": "Kickoff", "meeting": "Kickoff", "stale": False},
     }
     client = TestClient(create_app(
         GATEWAY_URL, transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))))
@@ -130,8 +137,12 @@ def test_live_tool_outputs_carry_no_retired_names(app):
     checked = 0
     for path, params in [
         ("/meetings", {}),
+        ("/active-meetings", {}),
         ("/transcript-search", {"q": "panel"}),
         ("/meeting-transcript", {"native_meeting_id": "abc-defg-hij"}),
+        ("/live-state", {"meeting_db_id": 1}),
+        ("/open-questions", {"meeting_db_id": 1}),
+        ("/live-metrics", {"meeting_db_id": 1}),
         ("/bot-status", {}),
         ("/recordings", {}),
         ("/meeting-chat", {"native_meeting_id": "abc-defg-hij"}),

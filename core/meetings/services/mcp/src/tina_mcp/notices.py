@@ -68,6 +68,10 @@ CARRIES_NOTICES = frozenset({
     "request_meeting_bot",
     "get_meeting_transcript",
     "list_meetings",
+    "list_active_meetings",
+    "get_live_state",
+    "get_open_questions",
+    "get_live_metrics",
     "get_bot_status",
     "stop_bot",
 })

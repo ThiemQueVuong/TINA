@@ -94,6 +94,10 @@ def _text(result) -> str:
 @pytest.mark.parametrize("tool,arguments", [
     ("get_bot_status", {}),
     ("list_meetings", {}),
+    ("list_active_meetings", {}),
+    ("get_live_state", {"meeting_db_id": 1}),
+    ("get_open_questions", {"meeting_db_id": 1}),
+    ("get_live_metrics", {"meeting_db_id": 1}),
     ("stop_bot", {"platform": "google_meet", "native_meeting_id": "abc-defg-hij"}),
     ("get_meeting_transcript", {"platform": "google_meet", "native_meeting_id": "abc-defg-hij"}),
     ("request_meeting_bot", {"meeting_url": MEETING_URL}),

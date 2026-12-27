@@ -10,6 +10,10 @@ The MCP service logic, injectable. Public surface is `__init__.py`: **`create_ap
   `X-API-Key`. The gateway transport is an injected port (`httpx.MockTransport` in tests).
 - **`link_parser.py`** — the pure meeting-URL parser (no gateway hop): URL → platform /
   `native_meeting_id` / passcode, behind the `parse_meeting_link` tool.
+- **`metrics.py`** — pure-Python live meeting talk metrics (share %, bilingual EN/VI WPM pace
+  thresholds, longest monologue, filler rate, overlaps, and live coaching nudges), mirroring the
+  Web UI `SpeakerTalkTime` & `liveCoachingNudges` formulas behind `get_live_metrics` and
+  `get_open_questions`.
 - **`prompts.py`** — the MCP prompt catalog (`tina.meeting_prep` et al.), registered on the
   same `FastApiMCP` mount; prompts reference only ported tools.
 - **`__main__.py`** — `python -m tina_mcp`, the production entrypoint (compose CMD): serves

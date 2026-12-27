@@ -462,3 +462,21 @@ async def test_real_adapter_stream_leg_survives_a_silent_sse_upstream():
         stop.set()
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.parametrize("method,raw_path", [
+    ("POST", "/mcp/%2e%2e/meeting-speak"),
+    ("DELETE", "/mcp/%2e%2e/bot"),
+    ("GET", "/mcp/%2e%2e/health"),
+    ("POST", "/mcp/foo/%2e%2e/%2e%2e/request-meeting-bot"),
+    ("POST", "/mcp/foo%5cbar"),
+])
+def test_mcp_subpath_rejects_traversal_and_never_reaches_downstream(method, raw_path):
+    """P0-1: `/mcp/{path:path}` must reject dot-segment traversal before proxying to mcp."""
+    ds = StreamingDownstream()
+    client, _ = _client(ds)
+    r = client.request(method, raw_path, headers=AUTH)
+    assert r.status_code == 400
+    assert r.json() == {"detail": "invalid path parameter"}
+    assert ds.buffered_calls == []
+    assert ds.opened is False

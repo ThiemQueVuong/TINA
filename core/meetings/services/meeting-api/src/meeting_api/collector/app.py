@@ -627,7 +627,7 @@ def build_router(
     # Keep the set explicit so list pagination can exclude plans in SQL rather than making
     # clients discard rows after a page has already been cut.
     _NON_PLANNED_STATUSES = (
-        "requested", "joining", "awaiting_admission", "active", "needs_human_help",
+        "requested", "joining", "awaiting_admission", "active", "needs_help", "needs_human_help",
         "stopping", "completed", "failed",
     )
 

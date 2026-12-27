@@ -1292,8 +1292,11 @@ def create_app(
 
     @app.get("/mcp/{path:path}")
     async def mcp_stream_path(path: str, request: Request):
+        safe_path, err = _safe_agent_subpath(path)
+        if err is not None:
+            return err
         return await _forward_stream_verbatim(
-            "GET", _mcp(f"/mcp/{path}"), request, api_key=_mcp_key(request)
+            "GET", _mcp(f"/mcp/{safe_path}"), request, api_key=_mcp_key(request)
         )
 
     @app.api_route("/mcp", methods=["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
@@ -1302,8 +1305,11 @@ def create_app(
 
     @app.api_route("/mcp/{path:path}", methods=["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def mcp_message_path(path: str, request: Request):
+        safe_path, err = _safe_agent_subpath(path)
+        if err is not None:
+            return err
         return await _forward(
-            request.method, _mcp(f"/mcp/{path}"), request, api_key=_mcp_key(request)
+            request.method, _mcp(f"/mcp/{safe_path}"), request, api_key=_mcp_key(request)
         )
 
     # ---- the /ws multiplex (carve of main.websocket_multiplex, main.py:2165-2340) ----
