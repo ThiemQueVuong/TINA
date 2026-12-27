@@ -85,7 +85,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with: { node-version: 22, cache: pnpm }
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           # The transcription worker pins numpy<2 (1.26 supports Python through 3.12).
           # Python 3.13 has no matching NumPy wheel and can stall in source builds.

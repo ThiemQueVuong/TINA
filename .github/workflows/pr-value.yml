@@ -61,7 +61,7 @@ jobs:
           # pull_request event → default (the PR merge ref). dispatch → the named PR's merge ref.
           ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || '' }}
       - uses: jlumbroso/free-disk-space@v2
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       # The committed .env is Dotenvx-encrypted; CI uses a throwaway, ignored env file with test-only keys.
