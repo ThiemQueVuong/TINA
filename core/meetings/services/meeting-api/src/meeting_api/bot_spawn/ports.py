@@ -160,8 +160,8 @@ class MeetingRepo(Protocol):
         """All ``session_uid``s for a meeting, oldest-first — the sessions the response lists."""
         ...
 
-    async def set_bot_container(self, *, meeting_id: int, bot_container_id: str) -> dict:
-        """Record the kernel-assigned workload id/name on the meeting and return the updated row."""
+    async def set_bot_container(self, *, meeting_id: int, bot_container_id: Optional[str]) -> dict:
+        """Record (or clear with ``None``) the kernel-assigned workload id/name on the meeting and return the updated row."""
         ...
 
     async def fail_meeting(

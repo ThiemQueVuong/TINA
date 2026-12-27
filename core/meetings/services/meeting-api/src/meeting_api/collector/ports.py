@@ -81,6 +81,19 @@ class TranscriptStore(Protocol):
         """Owner-only terminal-meeting correction; compare revision under a meeting row lock."""
         ...
 
+    async def redact_recent_segments(
+        self,
+        user_id: int,
+        meeting_id: int,
+        *,
+        window_start_ms: int,
+        window_end_ms: int,
+        marker: str,
+    ) -> list[str]:
+        """Owner-only retroactive off-the-record redaction across durable segments, live Redis cache,
+        edit history, revision outbox, and queued derived notes. Returns redacted segment IDs."""
+        ...
+
     async def pending_revisions(self, limit: int = 50) -> list[dict]: ...
 
     async def ack_revision(self, user_id: int, meeting_id: int, event_id: str) -> None: ...

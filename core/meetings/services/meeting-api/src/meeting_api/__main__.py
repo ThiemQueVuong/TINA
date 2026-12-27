@@ -504,6 +504,7 @@ def _attach_background_loops(
             return
         from .lifecycle.machine import TransitionSource as _TS
         from .lifecycle.reconcile import (
+            reconcile_dismissed_workloads_sweep,
             reconcile_stale_nonterminal_sweep,
             reconcile_stale_stopping_sweep,
         )
@@ -538,6 +539,9 @@ def _attach_background_loops(
                 )
             await reconcile_stale_stopping_sweep(
                 meeting_repo, runtime, _post_lifecycle, stop_grace=stop_grace, log=log,
+            )
+            await reconcile_dismissed_workloads_sweep(
+                meeting_repo, runtime, grace_s=stop_grace, log=log,
             )
 
         while True:

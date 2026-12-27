@@ -421,7 +421,13 @@ class SqlAlchemyMeetingRepo:
         async with self._session_factory() as db:
             row = (
                 await db.execute(
-                    select(Meeting.status, Meeting.data)
+                    select(
+                        Meeting.id,
+                        Meeting.user_id,
+                        Meeting.status,
+                        Meeting.bot_container_id,
+                        Meeting.data,
+                    )
                     .join(MeetingSession, MeetingSession.meeting_id == Meeting.id)
                     .where(MeetingSession.session_uid == session_uid)
                 )
@@ -429,7 +435,10 @@ class SqlAlchemyMeetingRepo:
             if row is None:
                 return None
             return {
+                "meeting_id": row.id,
+                "user_id": row.user_id,
                 "status": row.status,
+                "bot_container_id": row.bot_container_id,
                 "data": dict(row.data) if isinstance(row.data, dict) else {},
             }
 
@@ -626,12 +635,37 @@ class SqlAlchemyMeetingRepo:
         for mid, status, upd, sid, bcid, data in rows:
             if mid in out or upd is None or not sid:
                 continue
+            if status != "stopping" and bcid is None and isinstance(data, dict):
+                capture_mode = data.get("capture_mode")
+                dismissed = data.get("dismissed_bot_sessions") or ()
+                if capture_mode in ("bot_free_desktop", "bot_free_extension") or sid in dismissed:
+                    continue
             u = upd if upd.tzinfo else upd.replace(tzinfo=timezone.utc)
             grace = reconcile_grace_for_status(status, stop_grace, active_grace, preactive_grace)
             if (now - u).total_seconds() >= grace:
                 stop_req = bool(isinstance(data, dict) and data.get("stop_requested"))
                 out[mid] = (status, sid, bcid, stop_req)
         return [(mid, st, sid, bcid, sr) for mid, (st, sid, bcid, sr) in out.items()]
+
+    async def list_dismissed_workloads(self) -> list[tuple[int, Optional[str], list[dict]]]:
+        """Meetings carrying pending ``dismissed_bot_workloads`` entries for orphan cleanup."""
+        from sqlalchemy import select
+
+        from ..sessions.models import Meeting
+
+        async with self._session_factory() as db:
+            rows = (
+                await db.execute(
+                    select(Meeting.id, Meeting.bot_container_id, Meeting.data)
+                    .where(Meeting.data.has_key("dismissed_bot_workloads"))
+                )
+            ).all()
+        out: list[tuple[int, Optional[str], list[dict]]] = []
+        for mid, bcid, data in rows:
+            workloads = (data or {}).get("dismissed_bot_workloads") if isinstance(data, dict) else None
+            if isinstance(workloads, list) and workloads:
+                out.append((mid, bcid, [dict(w) for w in workloads if isinstance(w, dict)]))
+        return out
 
     async def create_meeting(self, *, user_id, platform, native_meeting_id, data) -> dict:
         from ..sessions.models import Meeting
@@ -1195,6 +1229,8 @@ class SqlAlchemyMeetingRepo:
             m = (
                 await db.execute(select(Meeting).where(Meeting.id == meeting_id))
             ).scalars().first()
+            if m is None:
+                return {}
             m.bot_container_id = bot_container_id
             # updated_at is set server-side by the column's onupdate=func.now() (main's pattern);
             # never write a tz-aware Python datetime into the naive column (asyncpg DataError).

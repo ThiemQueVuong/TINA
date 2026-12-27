@@ -122,6 +122,7 @@ class InMemoryTranscriptStore:
         by-id read returns exactly that row's segments/notes. Mirrors the real store's viewer-aware
         response projection, ``viewer_is_owner`` included — the fake and the real store must agree on
         what a share recipient receives, since most of the suite drives the fake."""
+        from .adapters import _dedupe_handoff_segments_if_needed
         from .projection import project_response_data
         from .transcript_document import overlay
         from .speakers import overlay as speaker_overlay
@@ -140,7 +141,15 @@ class InMemoryTranscriptStore:
                 sid = seg.get("segment_id")
                 if sid:
                     by_id[sid] = seg
+        session_by_id = {
+            sid: seg.get("session_uid")
+            for sid, seg in by_id.items()
+            if isinstance(seg, dict) and seg.get("session_uid") is not None
+        }
         segments = sorted(by_id.values(), key=lambda s: float(s.get("start", 0.0)))
+        api_segments = _dedupe_handoff_segments_if_needed(
+            [_segment_to_api(s) for s in segments], m["data"], session_by_id
+        )
         return {
             "id": mid,
             "platform": m["platform"],
@@ -152,7 +161,7 @@ class InMemoryTranscriptStore:
             "recordings": m["data"].get("recordings", []),
             "notes": m["data"].get("notes"),
             "data": project_response_data(m["data"], viewer_is_owner=viewer_is_owner),
-            "segments": speaker_overlay(overlay([_segment_to_api(s) for s in segments], m["data"].get("transcript_edits") or {}), m["data"]),
+            "segments": speaker_overlay(overlay(api_segments, m["data"].get("transcript_edits") or {}), m["data"]),
         }
 
     async def get_speakers(self, user_id, meeting_id):
@@ -345,6 +354,139 @@ class InMemoryTranscriptStore:
         meeting["data"] = data
         meeting["data"]["transcript_edits"] = edits
         return await self.get_transcript_document(user_id, meeting_id)
+
+    async def redact_recent_segments(
+        self,
+        user_id: int,
+        meeting_id: int,
+        *,
+        window_start_ms: int,
+        window_end_ms: int,
+        marker: str,
+    ) -> list[str]:
+        """In-memory mirror of ``SqlAlchemyTranscriptStore.redact_recent_segments``."""
+        from datetime import datetime, timezone
+        from .adapters import _iso_to_epoch_ms, _scrub_processed_views, _segment_matches_window
+        from .processed_notes import invalidate, purge_queued
+        from .transcript_revisions import enqueue_revision
+
+        meeting = self._meetings.get(meeting_id)
+        if (
+            meeting is None
+            or str(meeting.get("user_id")) != str(user_id)
+            or (meeting.get("data") or {}).get("artifact_deletion")
+        ):
+            return []
+
+        anchor_ms = _iso_to_epoch_ms(meeting.get("start_time") or meeting.get("created_at"))
+        redis_by_sid: dict[str, dict] = {}
+        redis_key_by_sid: dict[str, str] = {}
+        seg_key = f"meeting:{meeting_id}:segments"
+        if self._redis is not None:
+            raw_map = await self._redis.hgetall(seg_key)
+            for k, v in (raw_map.items() if isinstance(raw_map, dict) else []):
+                try:
+                    parsed = json.loads(v.decode() if isinstance(v, (bytes, bytearray)) else v)
+                except Exception:
+                    continue
+                if isinstance(parsed, dict):
+                    key_str = k.decode() if isinstance(k, (bytes, bytearray)) else str(k)
+                    sid = str(parsed.get("segment_id") or key_str)
+                    if sid:
+                        redis_by_sid[sid] = parsed
+                        redis_key_by_sid[sid] = key_str
+
+        matched_sids: list[str] = []
+        matched_set: set[str] = set()
+        for sid, seg in list(meeting["segments"].items()):
+            if _segment_matches_window(
+                seg,
+                redis_seg=redis_by_sid.get(sid),
+                anchor_ms=anchor_ms,
+                window_start_ms=window_start_ms,
+                window_end_ms=window_end_ms,
+            ):
+                matched_set.add(sid)
+                matched_sids.append(sid)
+
+        for sid, rseg in redis_by_sid.items():
+            if sid in matched_set:
+                continue
+            if _segment_matches_window(
+                rseg,
+                anchor_ms=anchor_ms,
+                window_start_ms=window_start_ms,
+                window_end_ms=window_end_ms,
+            ):
+                matched_set.add(sid)
+                matched_sids.append(sid)
+
+        if matched_sids:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            data = meeting["data"]
+            edits = dict(data.get("transcript_edits") or {})
+            for sid in matched_sids:
+                prev = edits.get(sid) or {"raw_text": marker, "history": []}
+                prior_history = list(prev.get("history") or [])
+                rev_num = len(prior_history) + 1
+                revision_entry = {
+                    "revision": rev_num,
+                    "text": marker,
+                    "kind": "off_the_record",
+                    "at": now_iso,
+                    "actor_id": user_id,
+                }
+                sanitized = [
+                    {**h, "text": marker} for h in prior_history if isinstance(h, dict)
+                ]
+                sanitized.append(revision_entry)
+                edits[sid] = {"raw_text": marker, "history": sanitized}
+                if sid in meeting["segments"]:
+                    meeting["segments"][sid]["text"] = marker
+                    meeting["segments"][sid]["canonical_text"] = marker
+                    meeting["segments"][sid]["canonical_revision"] = max(
+                        int(meeting["segments"][sid].get("canonical_revision") or 0) + 1,
+                        rev_num,
+                    )
+                enqueue_revision(
+                    data,
+                    meeting_id=meeting_id,
+                    platform=meeting["platform"],
+                    native_id=meeting["native_meeting_id"],
+                    segment_id=sid,
+                    revision=revision_entry,
+                )
+                invalidate(data, meeting_id, segment_id=sid)
+            _scrub_processed_views(data, matched_set, marker)
+            assist_events = meeting.get("_assist_events")
+            if isinstance(assist_events, list) and assist_events:
+                meeting["_assist_events"] = [
+                    ev
+                    for ev in assist_events
+                    if not (
+                        isinstance(ev, dict)
+                        and (
+                            any(sid in json.dumps(ev, ensure_ascii=False) for sid in matched_set)
+                            or "summary-current" in json.dumps(ev, ensure_ascii=False)
+                            or "summary-meeting" in json.dumps(ev, ensure_ascii=False)
+                        )
+                    )
+                ]
+            data["transcript_edits"] = edits
+
+        if self._redis is not None:
+            for sid in matched_sids:
+                if sid in redis_by_sid:
+                    updated = dict(redis_by_sid[sid])
+                    updated["text"] = marker
+                    if "canonical_text" in updated:
+                        updated["canonical_text"] = marker
+                    await self._redis.hset(
+                        seg_key, redis_key_by_sid[sid], json.dumps(updated, ensure_ascii=False)
+                    )
+            await purge_queued(self._redis, meeting_id)
+
+        return matched_sids
 
     async def pending_revisions(self, limit=50):
         import copy
@@ -1067,7 +1209,7 @@ class InMemoryTranscriptStore:
         m["segments"] = {}
         data = dict(m.get("data") or {})
         m.pop('_assist_events', None)
-        for key in ("live_assist", "canonical_transcript", "meeting_memory", "canonical_notes", "stt_replicas", "stt_foundation", "stt_instance_id", "recordings", "processed", "notes", "share_grants", "transcript_viewers", "transcript_refinement", "transcript_diarization", "transcript_alignment", "transcript_revision_sequences", "transcript_outbox", "speaker_registry", "voice_replies"):
+        for key in ("live_assist", "canonical_transcript", "meeting_memory", "canonical_notes", "stt_replicas", "stt_foundation", "stt_instance_id", "recordings", "processed", "notes", "share_grants", "transcript_viewers", "transcript_refinement", "transcript_diarization", "transcript_alignment", "transcript_revision_sequences", "transcript_outbox", "speaker_registry", "voice_replies", "voice_assistant", "off_the_record_receipts", "capture_handoffs", "dismissed_bot_sessions", "dismissed_bot_workloads", "summoned_bot_sessions", "handoff_watermark_ms", "capture_mode"):
             data.pop(key, None)
         metadata = dict(data.get("metadata") or {})
         data.pop("summary", None)
@@ -1083,7 +1225,10 @@ class InMemoryTranscriptStore:
         m["data"] = data
         if self._redis is not None:
             await self._redis.delete(
-                f"meeting:{meeting_id}:segments", f"proc:meeting:{meeting_id}"
+                f"meeting:{meeting_id}:segments",
+                f"proc:meeting:{meeting_id}",
+                f"meeting:otr:{meeting_id}",
+                f"meeting:capture:{meeting_id}:owner",
             )
             from .processed_notes import purge_queued
             await purge_queued(self._redis, meeting_id)
@@ -1105,10 +1250,17 @@ class InMemoryTranscriptStore:
         return m
 
     async def append_segment(self, meeting_id, segment) -> None:
+        from .adapters import _otr_tombstone_marker
         from .speakers import observe
         meeting = self._row_or_placeholder(meeting_id)
         if meeting["data"].get("artifact_deletion"):
             return
+        tombstone = _otr_tombstone_marker(meeting["data"], str(segment.get("segment_id") or ""))
+        if tombstone is not None:
+            segment = dict(segment)
+            segment["text"] = tombstone
+            if "canonical_text" in segment:
+                segment["canonical_text"] = tombstone
         is_teams_csrc = meeting["platform"] == "teams" and (
             str(segment.get("speaker_key") or "").startswith("csrc:")
             or str(segment.get("segment_id") or "").startswith("csrc-")
@@ -1144,10 +1296,21 @@ class InMemoryTranscriptStore:
     async def upsert_segments(self, meeting_id, segments) -> None:
         """The db-writer's durable sink (the dict stands in for the ``transcriptions`` table):
         upsert by ``segment_id`` — idempotent, a re-flush updates in place."""
+        from .adapters import _otr_tombstone_marker
         m = self._row_or_placeholder(meeting_id)
         for seg in segments:
             sid = seg.get("segment_id")
-            if sid and not ((m["data"].get("transcript_edits") or {}).get(sid, {}).get("history")):
+            if not sid:
+                continue
+            tombstone = _otr_tombstone_marker(m["data"], str(sid))
+            if tombstone is not None:
+                sanitized = dict(seg)
+                sanitized["text"] = tombstone
+                sanitized["canonical_text"] = tombstone
+                sanitized["canonical_revision"] = max(1, int(sanitized.get("canonical_revision") or 0))
+                m["segments"][sid] = sanitized
+                continue
+            if not ((m["data"].get("transcript_edits") or {}).get(sid, {}).get("history")):
                 m["segments"][sid] = dict(seg)
 
     async def processed_view_cursor(self, meeting_id, view_id) -> Optional[str]:

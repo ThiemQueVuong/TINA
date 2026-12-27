@@ -385,6 +385,8 @@ class InMemoryMeetingRepo:
         m = self._meetings.get(meeting_id)
         if m is None:
             return
+        if not isinstance(m.get("data"), dict):
+            m["data"] = {}
         for k, v in patch.items():
             if v is None:
                 m["data"].pop(k, None)
@@ -490,6 +492,14 @@ class InMemoryMeetingRepo:
     async def list_sessions(self, *, meeting_id) -> list:
         return [s["session_uid"] for s in self.sessions if s["meeting_id"] == meeting_id]
 
+    async def list_dismissed_workloads(self) -> list[tuple[int, Optional[str], list[dict]]]:
+        out: list[tuple[int, Optional[str], list[dict]]] = []
+        for mid, row in self._meetings.items():
+            workloads = (row.get("data") or {}).get("dismissed_bot_workloads")
+            if isinstance(workloads, list) and workloads:
+                out.append((mid, row.get("bot_container_id"), [dict(w) for w in workloads if isinstance(w, dict)]))
+        return out
+
     async def set_bot_container(self, *, meeting_id, bot_container_id) -> dict:
         row = self._meetings[meeting_id]
         row["bot_container_id"] = bot_container_id
@@ -529,7 +539,10 @@ class InMemoryMeetingRepo:
         if row is None:
             return None
         return {
+            "meeting_id": row["id"],
+            "user_id": row.get("user_id"),
             "status": row["status"],
+            "bot_container_id": row.get("bot_container_id"),
             "data": dict(row.get("data") or {}),
         }
 
@@ -747,6 +760,12 @@ class InMemoryMeetingRepo:
             row = self._meetings.get(mid)
             if row is None or row["status"] not in non_terminal:
                 continue
+            row_data = row.get("data") or {}
+            if row["status"] != "stopping" and row.get("bot_container_id") is None and isinstance(row_data, dict):
+                capture_mode = row_data.get("capture_mode")
+                dismissed = row_data.get("dismissed_bot_sessions") or ()
+                if capture_mode in ("bot_free_desktop", "bot_free_extension") or s["session_uid"] in dismissed:
+                    continue
             upd = row.get("updated_at")
             try:
                 u = datetime.fromisoformat(str(upd).replace("Z", "+00:00")) if upd else None

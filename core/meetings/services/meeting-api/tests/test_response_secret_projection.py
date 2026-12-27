@@ -528,3 +528,150 @@ def test_the_spawn_stores_the_secret_even_though_it_does_not_return_it(monkeypat
     headers = {"X-Webhook-Signature": sign_payload(body, stored["webhook_secret"], ts),
                "X-Webhook-Timestamp": ts}
     assert verify_signature(body, headers, SECRET), "delivery must still sign with the row's secret"
+
+
+# ── Pillar 1 & 2A privacy projection · Tier 1 vs Tier 2 vs public vs webhooks vs GDPR ────────────
+
+def test_voice_otr_and_handoff_projection_tiers_and_public_capture_mode():
+    from fakeredis.aioredis import FakeRedis
+    from meeting_api.webhooks.delivery import clean_meeting_data
+
+    rich_data = {
+        **ROW_DATA,
+        "capture_mode": "live_voice_bot",
+        "voice_replies": {"req-1": {"text": "public", "whisper": {"note": "secret margin 42%"}}},
+        "voice_assistant": {
+            "enabled": True,
+            "documents": ["public/proposal.md"],
+            "private_documents": ["private/cost-model.md"],
+        },
+        "off_the_record_receipts": [{
+            "redaction_id": "otr-1",
+            "reason": "HR salary discussion",
+            "marker": "[10:00–10:05 · Redacted off-the-record]",
+        }],
+        "capture_handoffs": [{"handoff_id": "h-1", "workload_id": "mtg-1-abc", "session_uid": "sess-9"}],
+        "dismissed_bot_sessions": ["sess-9"],
+        "dismissed_bot_workloads": [{"workload_id": "mtg-1-dismissed", "session_uid": "sess-9", "dismissed_at_ms": 1781946015000}],
+        "handoff_watermark_ms": 1781946015000,
+    }
+    store = InMemoryTranscriptStore(redis_client=FakeRedis(decode_responses=True))
+    mid = store.seed_meeting(
+        user_id=OWNER,
+        platform=PLAT,
+        native_meeting_id=NID,
+        status="completed",
+        data=rich_data,
+        segments=[{
+            "segment_id": "seg-redacted",
+            "start": 10.0,
+            "end": 20.0,
+            "text": "[10:00–10:05 · Redacted off-the-record]",
+        }],
+    )
+    client = TestClient(create_app(store, redis=None))
+    _share_with(client, VIEWER)
+
+    # 1. Owner detail: keeps Tier 2 owner-only keys + public capture_mode; NEVER gets Tier 1 voice_replies
+    owner_detail = client.get(f"/meetings/{mid}", headers={"x-user-id": str(OWNER)}).json()["data"]
+    assert "voice_replies" not in owner_detail
+    assert "secret margin 42%" not in repr(owner_detail)
+    assert owner_detail["voice_assistant"]["private_documents"] == ["private/cost-model.md"]
+    assert len(owner_detail["off_the_record_receipts"]) == 1
+    assert len(owner_detail["capture_handoffs"]) == 1
+    assert owner_detail["handoff_watermark_ms"] == 1781946015000
+    assert owner_detail["capture_mode"] == "live_voice_bot"
+
+    # 2. Owner list: lightweight (LIST_OMIT_KEYS stripped), capture_mode kept
+    owner_list = client.get("/meetings", headers={"x-user-id": str(OWNER)}).json()["meetings"][0]["data"]
+    for key in ("voice_replies", "voice_assistant", "off_the_record_receipts", "capture_handoffs", "dismissed_bot_sessions", "dismissed_bot_workloads", "handoff_watermark_ms"):
+        assert key not in owner_list
+    assert owner_list["capture_mode"] == "live_voice_bot"
+
+    # 3. Non-owner (share recipient) detail + transcript + list: NEVER sees private doc paths, OTR reasons, or workload ids;
+    #    STILL sees harmless capture_mode + public transcript redaction tombstone
+    viewer_detail = client.get(f"/meetings/{mid}", headers={"x-user-id": str(VIEWER)}).json()["data"]
+    viewer_tx = client.get(f"/transcripts/by-id/{mid}", headers={"x-user-id": str(VIEWER)}).json()
+    viewer_list = client.get("/meetings", headers={"x-user-id": str(VIEWER)}).json()["meetings"][0]["data"]
+    for edge_data in (viewer_detail, viewer_tx["data"], viewer_list):
+        for key in ("voice_replies", "voice_assistant", "off_the_record_receipts", "capture_handoffs", "dismissed_bot_sessions", "dismissed_bot_workloads", "handoff_watermark_ms"):
+            assert key not in edge_data
+        assert "private/cost-model.md" not in repr(edge_data)
+        assert "HR salary discussion" not in repr(edge_data)
+        assert "mtg-1-abc" not in repr(edge_data)
+        assert "mtg-1-dismissed" not in repr(edge_data)
+        assert edge_data["capture_mode"] == "live_voice_bot"
+    assert viewer_tx["segments"][0]["text"] == "[10:00–10:05 · Redacted off-the-record]"
+
+    # 4. Outbound webhook payload cleaning strips all internal keys, keeps capture_mode
+    cleaned = clean_meeting_data(rich_data)
+    for key in ("voice_replies", "voice_assistant", "off_the_record_receipts", "capture_handoffs", "dismissed_bot_sessions", "dismissed_bot_workloads", "handoff_watermark_ms"):
+        assert key not in cleaned
+    assert cleaned["capture_mode"] == "live_voice_bot"
+
+    # 5. GDPR completed artifact deletion pops all OTR/handoff/voice metadata + Redis keys
+    asyncio.run(store._redis.set(f"meeting:otr:{mid}", '{"active":true}', ex=60))
+    asyncio.run(store._redis.set(f"meeting:capture:{mid}:owner", "sess-9", ex=60))
+    assert asyncio.run(store.prepare_completed_artifact_deletion(OWNER, mid)) is not None
+    assert asyncio.run(store.finalize_completed_artifact_deletion(OWNER, mid)) is True
+    erased = store._meetings[mid]["data"]
+    for key in ("voice_replies", "voice_assistant", "off_the_record_receipts", "capture_handoffs", "dismissed_bot_sessions", "dismissed_bot_workloads", "handoff_watermark_ms", "capture_mode"):
+        assert key not in erased
+    assert asyncio.run(store._redis.get(f"meeting:otr:{mid}")) is None
+    assert asyncio.run(store._redis.get(f"meeting:capture:{mid}:owner")) is None
+
+
+def test_pillar_meeting_data_keys_are_accounted_in_projection_webhook_and_gdpr():
+    """Static invariant: every key persisted into meeting.data by capture_handoff or off_the_record
+    must either be explicitly allowlisted as public-safe or covered by projection, webhook cleaning,
+    and completed-artifact deletion so new internal keys can never leak unnoticed."""
+    import ast
+    from pathlib import Path
+    from meeting_api.collector.projection import LIST_OMIT_KEYS
+    from meeting_api.webhooks.delivery import _INTERNAL_DATA_KEYS
+
+    src_root = Path(__file__).resolve().parents[1] / "src" / "meeting_api"
+    written_keys: set[str] = set()
+    for rel in ("lifecycle/capture_handoff.py", "lifecycle/off_the_record.py"):
+        tree = ast.parse((src_root / rel).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "merge_meeting_data"
+                and len(node.args) >= 2
+            ):
+                patch_arg = node.args[1]
+                if isinstance(patch_arg, ast.Dict):
+                    for k in patch_arg.keys:
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                            written_keys.add(k.value)
+        # Also catch dict assignments like `merge_patch['auth_userdata_path'] = ...`
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in ("merge_patch", "cleanup_patch")
+                and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)
+            ):
+                written_keys.add(node.slice.value)
+
+    assert written_keys, "failed to discover written meeting.data keys"
+    public_safe_keys = {"capture_mode", "voice_assistant_capable", "service_authority"}
+    internal_keys = written_keys - public_safe_keys
+
+    # Every internal key must be omitted from non-owner responses, list views (except tier-1 sensitive
+    # keys which are already stripped globally), and outbound webhooks.
+    missing_response = internal_keys - RESPONSE_OMIT_KEYS
+    assert not missing_response, f"missing from RESPONSE_OMIT_KEYS: {sorted(missing_response)}"
+    missing_list = (internal_keys - SENSITIVE_OMIT_KEYS) - LIST_OMIT_KEYS
+    assert not missing_list, f"missing from LIST_OMIT_KEYS: {sorted(missing_list)}"
+    missing_webhook = (internal_keys - {"auth_userdata_path", "transcript_edits"}) - _INTERNAL_DATA_KEYS
+    assert not missing_webhook, f"missing from webhook _INTERNAL_DATA_KEYS: {sorted(missing_webhook)}"
+
+    # Every internal key must also be cleared by finalize_completed_artifact_deletion in BOTH adapters & fakes.
+    for rel in ("collector/adapters.py", "collector/fakes.py"):
+        text = (src_root / rel).read_text(encoding="utf-8")
+        for key in sorted(internal_keys - {"auth_userdata_path", "transcript_edits"}):
+            assert f'"{key}"' in text, f"{rel}: finalize_completed_artifact_deletion missing {key}"

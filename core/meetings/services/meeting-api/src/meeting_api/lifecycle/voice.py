@@ -13,7 +13,7 @@ import time
 import wave
 from contextlib import asynccontextmanager, suppress
 from uuid import UUID
-from typing import Literal, Annotated
+from typing import Annotated, Any, Literal
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 from .stop_router import _resolve_user_id
 from .stop import leave_command_channel
 from .speech_status import SpeechConflict
-from .voice_replies import VoiceReply, VoiceSourceRef, VoiceSources, public_replies
+from .voice_replies import VoiceReply, VoiceSourceRef, VoiceSources, VoiceWhisper, public_replies
 from .voice_navigation import VoiceNavigationHint,VoiceNavigation,open_source_intent,select_open_source,navigation_reply
 from redis.exceptions import WatchError
 from .task_flow import TaskFlowStore, checked_proposal, service_error, decision_sources_changed
@@ -84,6 +84,9 @@ class VoicePolicy(BaseModel):
     include_approved_actions: StrictBool = False
     shared_meeting_ids: list[Annotated[int,Field(gt=0,strict=True)]] = Field(default_factory=list,max_length=4)
     documents: list[str] = Field(default_factory=list, max_length=8)
+    private_documents: list[str] = Field(default_factory=list, max_length=8)
+    audience_mode: Literal['internal', 'external'] = 'internal'
+    whisper_enabled: StrictBool = False
     source_profile_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
     source_profile_fingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     revision: int = Field(default=0, ge=0)
@@ -99,6 +102,8 @@ class VoicePolicy(BaseModel):
     def profile_reference(self):
         if bool(self.source_profile_id) != bool(self.source_profile_fingerprint):
             raise ValueError('Source profile id and fingerprint are required together')
+        if set(self.documents) & set(self.private_documents):
+            raise ValueError('A document cannot be both public and private')
         return self
 
 
@@ -121,7 +126,7 @@ class VoicePolicy(BaseModel):
             if value not in result: result.append(value)
         return result
 
-    @field_validator('documents')
+    @field_validator('documents', 'private_documents')
     @classmethod
     def paths(cls, values):
         if len(set(values)) != len(values) or any(not p.endswith('.md') or len(p) > 512 or p.startswith('/') or '..' in p.split('/') for p in values):
@@ -262,6 +267,16 @@ class VoiceState(BaseModel):
     kws: KwsStatus | None = None
 
 
+class BotOffTheRecordSync(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    active: StrictBool
+    redaction_id: str | None = Field(default=None, max_length=128)
+    started_at_ms: int | None = Field(default=None, ge=0)
+    expires_at_ms: int | None = Field(default=None, ge=0)
+    trigger: str | None = Field(default=None, max_length=64)
+    receipt: dict[str, Any] | None = None
+
+
 def voice_pilot_rooms() -> set[str]:
     return set(os.environ.get('TINA_MEETING_VOICE_PILOT_ROOM', '').replace(',', ' ').split())
 
@@ -342,8 +357,11 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             if not expected or not hmac.compare_digest((authorization or '').encode(), ('Bearer ' + expected).encode()):
                 raise HTTPException(401, 'Invalid voice capability')
             sessions = await repo.list_sessions(meeting_id=mid)
+            row_data = row.get('data') or {}
+            dismissed_sessions = set(row_data.get('dismissed_bot_sessions') or ())
             if (row.get('status') != 'active' or not sessions or sessions[-1] != session
-                    or (row.get('data') or {}).get('stop_requested')):
+                    or session in dismissed_sessions
+                    or row_data.get('stop_requested')):
                 raise HTTPException(409, 'Voice session is no longer active')
             if out_sessions is not None:
                 out_sessions[:] = sessions
@@ -464,23 +482,36 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
 
 
     @router.get('/meetings/{meeting_id}/voice-assistant')
-    async def get_policy(meeting_id: int, x_user_id: str | None = Header(default=None)):
+    async def get_policy(meeting_id: int, response: Response, x_user_id: str | None = Header(default=None)):
+        response.headers['Cache-Control'] = 'no-store'
         mid = meeting_id
         row = await meeting(mid, _resolve_user_id(x_user_id))
+        row_data = row.get('data') or {}
+        dismissed_sessions = set(row_data.get('dismissed_bot_sessions') or ())
         sessions = await repo.list_sessions(meeting_id=mid) if row.get('status') == 'active' else []
-        active_session = sessions[-1] if row.get('status') == 'active' and sessions else None
-        state, diagnostic, raw_progress, held, raw_issue = await redis.mget(f'meeting:voice:{mid}:state',
-            f'meeting:voice:{mid}:diagnostic', f'meeting:voice:{mid}:progress', f'meeting:voice:{mid}:lock',
-            f'meeting:voice:{mid}:provider-issue')
+        active_session = (
+            sessions[-1]
+            if row.get('status') == 'active' and sessions and sessions[-1] not in dismissed_sessions
+            else None
+        )
+        state, diagnostic, raw_progress, held, raw_issue, raw_otr = await redis.mget(
+            f'meeting:voice:{mid}:state',
+            f'meeting:voice:{mid}:diagnostic',
+            f'meeting:voice:{mid}:progress',
+            f'meeting:voice:{mid}:lock',
+            f'meeting:voice:{mid}:provider-issue',
+            f'meeting:otr:{mid}',
+        )
+        now_ms = int(time.time() * 1000)
         runtime = json.loads(state) if state else {}
         if not active_session or runtime.get('session_uid') != active_session:
             runtime = {}
         audio = runtime.get('audio')
-        if audio and int(time.time() * 1000) - audio['observed_at_ms'] > 15000:
+        if audio and now_ms - audio['observed_at_ms'] > 15000:
             runtime.pop('audio', None)
         detail = json.loads(diagnostic) if diagnostic else None
         if (not active_session or not detail or detail.get('session_uid') != active_session
-                or detail.get('expires_at_ms', 0) <= int(time.time() * 1000)):
+                or detail.get('expires_at_ms', 0) <= now_ms):
             detail = None
         policy = policy_of(row)
         issue = None
@@ -492,16 +523,46 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                     issue = candidate['code']
         current_progress = live_progress(raw_progress, held, active_session, policy.revision, runtime.get('request_id')) \
             if policy.enabled and runtime.get('state') == 'THINKING' and runtime.get('request_id') else None
+        otr_state: dict[str, Any] = {'active': False}
+        if raw_otr:
+            if isinstance(raw_otr, bytes):
+                raw_otr = raw_otr.decode()
+            with suppress(ValueError, TypeError):
+                parsed_otr = json.loads(raw_otr)
+                if isinstance(parsed_otr, dict):
+                    otr_state = parsed_otr
+        if otr_state.get('active') and (
+            int(otr_state.get('expires_at_ms') or 0) <= now_ms
+            or row.get('status') in ('completed', 'failed')
+        ):
+            otr_state = {'active': False}
+        otr_active = bool(otr_state.get('active'))
+        off_the_record = {
+            'active': otr_active,
+            'redaction_id': otr_state.get('redaction_id') if otr_active else None,
+            'started_at_ms': otr_state.get('started_at_ms') if otr_active else None,
+            'expires_at_ms': otr_state.get('expires_at_ms') if otr_active else None,
+            'trigger': otr_state.get('trigger') if otr_active else None,
+            'receipts': list(row_data.get('off_the_record_receipts') or []),
+        }
+        capture_mode = {
+            'capture_mode': row_data.get('capture_mode') or ('live_voice_bot' if row.get('bot_container_id') else 'bot_free_desktop'),
+            'voice_assistant_capable': bool(row_data.get('voice_assistant_capable')),
+            'handoff_watermark_ms': row_data.get('handoff_watermark_ms'),
+        }
         return {'replies': public_replies(row, active_session, bool(runtime)),
                 'chatgpt_plan_issue': issue,
                 'livekit_available': bool(os.environ.get('LIVEKIT_AGENT_URL', '').strip()),
-                'available': bool((row.get('data') or {}).get('voice_assistant_capable')),
-                'policy': policy_of(row).model_dump(), 'runtime': {
+                'available': bool(row_data.get('voice_assistant_capable')),
+                'policy': policy.model_dump(),
+                'off_the_record': off_the_record,
+                'capture_mode': capture_mode,
+                'runtime': {
                     **runtime, 'state': runtime.get('state', 'OFF'), 'session_active': bool(active_session),
                     'heartbeat_fresh': bool(runtime), 'diagnostic': detail, 'progress': current_progress,
                     'navigation':await navigation_hint(mid,row,runtime),
                     'handoff':await handoffs.hint(mid,policy.revision,active_session,runtime)
-                        if policy.enabled and not (row.get('data') or {}).get('artifact_deletion') else None}}
+                        if policy.enabled and not row_data.get('artifact_deletion') else None}}
 
     async def handoff_context(mid,rid,user,claim):
         row=await meeting(mid,user);policy=policy_of(row)
@@ -576,6 +637,18 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 pipe.multi();pipe.set(claim,'1',ex=60);await pipe.execute()
             except WatchError:raise HTTPException(409,'Source navigation changed') from None
         return VoiceNavigation(**hint,source=target)
+
+    @router.get('/meetings/{meeting_id}/voice-assistant/whisper/{request_id}', response_model=VoiceWhisper)
+    async def reply_whisper(meeting_id: int, request_id: UUID, response: Response, x_user_id: str | None = Header(default=None)):
+        response.headers['Cache-Control'] = 'no-store'
+        user = _resolve_user_id(x_user_id)
+        row = await meeting(meeting_id, user)
+        if (row.get('data') or {}).get('artifact_deletion'):
+            raise HTTPException(404, 'Meeting artifacts were deleted')
+        record = ((row.get('data') or {}).get('voice_replies') or {}).get(str(request_id))
+        if record is None or not record.get('whisper'):
+            raise HTTPException(404, 'Private whisper not available for this reply')
+        return VoiceWhisper.model_validate(record['whisper'])
 
     @router.get('/meetings/{meeting_id}/voice-assistant/sources/{request_id}', response_model=VoiceSources)
     async def reply_sources(meeting_id: int, request_id: UUID, x_user_id: str | None = Header(default=None)):
@@ -753,6 +826,8 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 raise HTTPException(409,'A selected meeting has deleted artifacts')
         if body.noise_suppression and (row.get('platform') not in ('google_meet', 'teams') or not (row.get('data') or {}).get('voice_assistant_capable')):
             raise HTTPException(409, 'Start a new voice-capable Google Meet or Microsoft Teams bot before testing noise suppression')
+        if set(body.documents) & set(body.private_documents):
+            raise HTTPException(422, 'A document cannot be both public and private')
         if body.enabled:
             if body.engine == 'livekit' and not os.environ.get('LIVEKIT_AGENT_URL', '').strip():
                 raise HTTPException(503, 'The self-hosted LiveKit pilot is not configured')
@@ -766,9 +841,25 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 raise HTTPException(409, 'Enable transcription for the bot before enabling voice questions')
             if not body.include_transcript and not body.include_workspace_wiki and not body.include_approved_actions and not body.shared_meeting_ids and not body.documents and not body.allow_general_knowledge and not body.allow_web_search:
                 raise HTTPException(422, 'Choose sources that may be spoken to this room')
-            available = await agent(row, 'profile', body.model_dump()) if body.source_profile_id or policy_of(row).source_profile_id or body.include_workspace_wiki != policy_of(row).include_workspace_wiki else await agent(row, 'ready')
+            prev_policy = policy_of(row)
+            needs_profile_check = (
+                bool(body.source_profile_id)
+                or bool(prev_policy.source_profile_id)
+                or body.include_workspace_wiki != prev_policy.include_workspace_wiki
+                or body.audience_mode != prev_policy.audience_mode
+                or body.whisper_enabled != prev_policy.whisper_enabled
+                or bool(body.documents)
+                or bool(body.private_documents)
+            )
+            available = await agent(row, 'profile', body.model_dump()) if needs_profile_check else await agent(row, 'ready')
             if any(path not in available['documents'] for path in body.documents):
                 raise HTTPException(422, 'Choose documents linked to this meeting')
+            if any(path not in available['documents'] for path in body.private_documents):
+                raise HTTPException(422, 'Choose private documents linked to this meeting')
+        elif body.private_documents:
+            available = await agent(row, 'profile', body.model_dump())
+            if any(path not in available['documents'] for path in body.private_documents):
+                raise HTTPException(422, 'Choose private documents linked to this meeting')
         try:
             saved = await repo.set_voice_policy(mid, user, body.revision, body.model_dump())
         except ValueError as exc:
@@ -808,7 +899,7 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                     probe_reason = 'livekit_unavailable' if policy.engine == 'livekit' and not bridge else None
                     try:
                         available = await agent(row, 'ready')
-                        if any(path not in available['documents'] for path in policy.documents):
+                        if any(path not in available['documents'] for path in (*policy.documents, *policy.private_documents)):
                             raise HTTPException(409, 'Shared source was removed')
                     except HTTPException:
                         probe_reason = 'sources_unavailable'
@@ -979,6 +1070,76 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             finally:
                 await release(mid, session, body.request_id)
         return {'accepted': True}
+
+    @router.post('/bots/voice/{mid}/{session}/off-the-record', include_in_schema=False)
+    async def sync_bot_off_the_record(
+        mid: int,
+        session: str,
+        body: BotOffTheRecordSync,
+        authorization: str | None = Header(default=None),
+    ):
+        now_ms = int(time.time() * 1000)
+        otr_key = f'meeting:otr:{mid}'
+        if body.active:
+            row = await meeting(mid, session=session, authorization=authorization)
+            if (row.get('data') or {}).get('artifact_deletion'):
+                raise HTTPException(404, 'Meeting not found')
+            started_at_ms = body.started_at_ms if body.started_at_ms is not None else now_ms
+            if body.expires_at_ms is not None:
+                ttl_s = max(10, min(1800, int((body.expires_at_ms - now_ms) / 1000)))
+                expires_at_ms = body.expires_at_ms
+            else:
+                ttl_s = 300
+                expires_at_ms = now_ms + ttl_s * 1000
+            payload = {
+                'active': True,
+                'redaction_id': body.redaction_id,
+                'started_at_ms': started_at_ms,
+                'expires_at_ms': expires_at_ms,
+                'trigger': body.trigger or 'voice',
+            }
+            if redis is not None:
+                await redis.set(otr_key, json.dumps(payload), ex=ttl_s)
+        else:
+            # Allow graceful teardown / exit receipt sync even when stop_requested or status has
+            # already moved to stopping/completed/failed, provided the bot presents a valid
+            # capability token for a session that belonged to this meeting.
+            row = await repo.get_meeting(mid)
+            if row is None or (row.get('data') or {}).get('artifact_deletion'):
+                raise HTTPException(404, 'Meeting not found')
+            secret = os.environ.get('ADMIN_TOKEN', '')
+            expected = voice_token(secret, mid, session) if secret else ''
+            if not expected or not hmac.compare_digest((authorization or '').encode(), ('Bearer ' + expected).encode()):
+                raise HTTPException(401, 'Invalid voice capability')
+            sessions = await repo.list_sessions(meeting_id=mid)
+            if session not in sessions:
+                raise HTTPException(409, 'Voice session is not associated with this meeting')
+            row_data = row.get('data') or {}
+            dismissed_sessions = set(row_data.get('dismissed_bot_sessions') or ())
+            if redis is not None:
+                should_delete = session not in dismissed_sessions and sessions[-1] == session
+                if not should_delete:
+                    incoming_rid = body.redaction_id or (
+                        body.receipt.get('redaction_id') if isinstance(body.receipt, dict) else None
+                    )
+                    if incoming_rid:
+                        raw_otr = await redis.get(otr_key)
+                        if isinstance(raw_otr, bytes):
+                            raw_otr = raw_otr.decode()
+                        with suppress(ValueError, TypeError):
+                            parsed = json.loads(raw_otr) if raw_otr else {}
+                            if isinstance(parsed, dict) and parsed.get('redaction_id') == incoming_rid:
+                                should_delete = True
+                if should_delete:
+                    await redis.delete(otr_key)
+            if isinstance(body.receipt, dict) and body.receipt.get('redaction_id') and body.receipt.get('marker'):
+                from .off_the_record import upsert_otr_receipt
+                updated_receipts = upsert_otr_receipt(
+                    list(row_data.get('off_the_record_receipts') or []),
+                    dict(body.receipt),
+                )
+                await repo.merge_meeting_data(mid, {'off_the_record_receipts': updated_receipts})
+        return {'ok': True, 'active': body.active}
 
     async def heard_history(mid, session: str, policy, speaker, row):
         key = f'meeting:voice:{mid}:{session}:history:{policy.revision}:{speaker}' if speaker else None
@@ -1357,6 +1518,9 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 result=navigation_reply(status)
                 result['lookups']=[{'tool':'open_source','source_count':1}] if status=='ready' else []
             else:result = await agent(row, 'answer', payload, request_id=body.request_id)
+            # Dual-channel boundary: strip owner-only private whisper BEFORE anything reaches the bot/TTS.
+            whisper_payload = result.pop('whisper', None)
+            validated_whisper = VoiceWhisper.model_validate(whisper_payload).model_dump(mode='json') if whisper_payload else None
             source_refs = [VoiceSourceRef(key=s['key'], fingerprint=s['fingerprint']).model_dump()
                            for s in result.get('sources', [])[:32]]
             fresh = await meeting(mid, session=session, authorization=authorization)
@@ -1369,6 +1533,7 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                     now = int(time.time() * 1000)
                     reply = VoiceReply(request_id=body.request_id, text=result['text'], state='queued',
                                        source_refs=source_refs,
+                                       **({ 'whisper': validated_whisper } if validated_whisper is not None else {}),
                                        **{k: result[k] for k in ('answer_kind', 'reason', 'links', 'lookups', 'verification') if k in result},
                                        created_at_ms=now, updated_at_ms=now).model_dump(mode='json', exclude_none=True)
                     await playback.begin(mid, str(body.request_id), session, result['text'], 'auto', reply=reply)

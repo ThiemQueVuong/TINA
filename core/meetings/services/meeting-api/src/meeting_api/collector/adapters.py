@@ -322,6 +322,341 @@ def _fill_absolute_times(segments: list, base) -> None:
             s["absolute_end_time"] = _iso_utc(base + timedelta(seconds=en))
 
 
+def _iso_to_epoch_ms(value) -> Optional[int]:
+    """Parse an ISO-8601 string or datetime into UTC epoch milliseconds, or None."""
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def _numeric_to_epoch_ms(value, anchor_ms: Optional[int]) -> Optional[int]:
+    """Convert a segment numeric timestamp (epoch ms, epoch seconds, or meeting-relative seconds)
+    into UTC epoch milliseconds."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0:
+        return None
+    if value >= 1e11:
+        return int(value)
+    if value >= _EPOCH_THRESHOLD_S:
+        return int(value * 1000)
+    if anchor_ms is not None:
+        return int(anchor_ms + value * 1000)
+    return None
+
+
+def _segment_matches_window(
+    seg: dict,
+    *,
+    redis_seg: Optional[dict] = None,
+    anchor_ms: Optional[int],
+    window_start_ms: int,
+    window_end_ms: int,
+) -> bool:
+    """True when a segment overlaps ``[window_start_ms, window_end_ms]`` in UTC epoch ms.
+
+    Prefers ``absolute_end_time`` / ``absolute_start_time`` (ISO-8601 UTC), falling back to
+    epoch timestamps or ``anchor_ms + relative_seconds`` (matching ``_fill_absolute_times``).
+    """
+    end_ms = _iso_to_epoch_ms(
+        (redis_seg or {}).get("absolute_end_time") or seg.get("absolute_end_time")
+    )
+    start_ms = _iso_to_epoch_ms(
+        (redis_seg or {}).get("absolute_start_time") or seg.get("absolute_start_time")
+    )
+    if end_ms is None:
+        raw_end = seg.get("end") if seg.get("end") is not None else seg.get("end_time")
+        if raw_end is None and redis_seg:
+            raw_end = redis_seg.get("end") if redis_seg.get("end") is not None else redis_seg.get("end_time")
+        end_ms = _numeric_to_epoch_ms(raw_end, anchor_ms)
+    if start_ms is None:
+        raw_start = seg.get("start") if seg.get("start") is not None else seg.get("start_time")
+        if raw_start is None and redis_seg:
+            raw_start = redis_seg.get("start") if redis_seg.get("start") is not None else redis_seg.get("start_time")
+        start_ms = _numeric_to_epoch_ms(raw_start, anchor_ms)
+    if end_ms is None:
+        end_ms = start_ms
+    if start_ms is None:
+        start_ms = end_ms
+    if end_ms is None:
+        return False
+    return end_ms >= window_start_ms and start_ms <= window_end_ms
+
+
+def _otr_tombstone_marker(data: Optional[dict], sid: str) -> Optional[str]:
+    """Return the redacted marker if ``sid`` has an ``off_the_record`` tombstone in ``transcript_edits``."""
+    if not sid or not isinstance(data, dict):
+        return None
+    edits = data.get("transcript_edits")
+    if not isinstance(edits, dict):
+        return None
+    record = edits.get(sid)
+    if not isinstance(record, dict):
+        return None
+    history = record.get("history")
+    if not isinstance(history, list):
+        return None
+    for entry in reversed(history):
+        if isinstance(entry, dict) and entry.get("kind") == "off_the_record":
+            return str(entry.get("text") or "[Redacted off-the-record]")
+    return None
+
+
+def _scrub_processed_views(data: dict, matched_ids: set[str], marker: str) -> None:
+    """Erase redacted speech from already-materialized processed views, live assist, and memory in ``meeting.data``."""
+    processed = data.get("processed")
+    if isinstance(processed, dict):
+        views = processed.get("views")
+        if isinstance(views, list):
+            for view in views:
+                if not isinstance(view, dict):
+                    continue
+                doc = view.get("doc")
+                if not isinstance(doc, dict):
+                    continue
+                for note in doc.get("notes") or []:
+                    if not isinstance(note, dict):
+                        continue
+                    evidence = note.get("evidence") or []
+                    ev_hit = any(
+                        isinstance(e, dict) and e.get("segment_id") in matched_ids for e in evidence
+                    )
+                    if note.get("id") in matched_ids or ev_hit:
+                        note["text"] = marker
+                        note["stale"] = True
+                        for e in evidence:
+                            if isinstance(e, dict) and e.get("segment_id") in matched_ids:
+                                e["quote"] = marker
+                for card in doc.get("cards") or []:
+                    if not isinstance(card, dict):
+                        continue
+                    evidence = card.get("evidence") or []
+                    ev_hit = any(isinstance(e, dict) and e.get("segment_id") in matched_ids for e in evidence)
+                    if card.get("id") in matched_ids or ev_hit:
+                        card["stale"] = True
+                        for text_field in ("text", "title", "summary", "body"):
+                            if isinstance(card.get(text_field), str) and card[text_field].strip():
+                                card[text_field] = marker
+                        for e in evidence:
+                            if isinstance(e, dict) and e.get("segment_id") in matched_ids:
+                                e["quote"] = marker
+
+    # Also scrub derived live-assist cards/items/proposals/summaries/goal and meeting_memory facts referencing redacted segments.
+    live_assist = data.get("live_assist")
+    if isinstance(live_assist, dict):
+        goal = live_assist.get("goal")
+        if isinstance(goal, dict):
+            g_ev = goal.get("evidence") or []
+            if any(isinstance(e, dict) and e.get("segment_id") in matched_ids for e in g_ev):
+                for text_field in ("text", "title", "summary", "quote", "body", "note", "reason"):
+                    if isinstance(goal.get(text_field), str) and goal[text_field].strip():
+                        goal[text_field] = marker
+                for e in g_ev:
+                    if isinstance(e, dict) and e.get("segment_id") in matched_ids:
+                        e["quote"] = marker
+        for bucket in ("cards", "items", "events", "proposals", "closed_proposals"):
+            raw_bucket = live_assist.get(bucket)
+            entries = (
+                raw_bucket.values()
+                if isinstance(raw_bucket, dict)
+                else (raw_bucket if isinstance(raw_bucket, list) else ())
+            )
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                evidence = entry.get("evidence") or []
+                ev_hit = any(isinstance(e, dict) and e.get("segment_id") in matched_ids for e in evidence)
+                if entry.get("segment_id") in matched_ids or entry.get("id") in matched_ids or ev_hit:
+                    for text_field in ("text", "title", "summary", "quote", "body", "note", "reason"):
+                        if isinstance(entry.get(text_field), str) and entry[text_field].strip():
+                            entry[text_field] = marker
+                    patch = entry.get("patch")
+                    if isinstance(patch, dict):
+                        for text_field in ("text", "title", "summary", "quote", "body", "note", "reason"):
+                            if isinstance(patch.get(text_field), str) and patch[text_field].strip():
+                                patch[text_field] = marker
+                        patch_details = patch.get("details")
+                        if isinstance(patch_details, dict):
+                            for d_key in ("deadline_text", "assignees_text", "deliverables", "definition_of_done"):
+                                val = patch_details.get(d_key)
+                                if isinstance(val, str) and val.strip():
+                                    patch_details[d_key] = marker
+                                elif isinstance(val, list):
+                                    patch_details[d_key] = []
+                    details = entry.get("details")
+                    if isinstance(details, dict):
+                        for d_key in ("deadline_text", "assignees_text", "deliverables", "definition_of_done"):
+                            val = details.get(d_key)
+                            if isinstance(val, str) and val.strip():
+                                details[d_key] = marker
+                            elif isinstance(val, list):
+                                details[d_key] = []
+                    for e in evidence:
+                        if isinstance(e, dict) and e.get("segment_id") in matched_ids:
+                            e["quote"] = marker
+        if matched_ids:
+            summaries = live_assist.get("summaries")
+            if isinstance(summaries, dict):
+                for s_field in ("current", "meeting"):
+                    if isinstance(summaries.get(s_field), str) and summaries[s_field].strip():
+                        summaries[s_field] = ""
+            items_map = live_assist.get("items")
+            if isinstance(items_map, dict):
+                for sum_id in ("summary-current", "summary-meeting"):
+                    sum_item = items_map.get(sum_id)
+                    if isinstance(sum_item, dict):
+                        if isinstance(sum_item.get("text"), str) and sum_item["text"].strip():
+                            sum_item["text"] = ""
+                        sum_item["stale"] = True
+                        for e in sum_item.get("evidence") or []:
+                            if isinstance(e, dict) and e.get("segment_id") in matched_ids:
+                                e["quote"] = marker
+
+    memory = data.get("meeting_memory")
+    if isinstance(memory, dict):
+        def _scrub_memory_entry(entry: dict) -> bool:
+            evidence = entry.get("evidence") or []
+            ev_hit = any(isinstance(e, dict) and e.get("segment_id") in matched_ids for e in evidence)
+            if ev_hit:
+                for text_field in ("text", "summary", "quote", "deadline_text"):
+                    if isinstance(entry.get(text_field), str) and entry[text_field].strip():
+                        entry[text_field] = marker
+                for e in evidence:
+                    if isinstance(e, dict) and e.get("segment_id") in matched_ids:
+                        e["quote"] = marker
+            return ev_hit
+
+        for entry in memory.get("facts") or []:
+            if isinstance(entry, dict):
+                _scrub_memory_entry(entry)
+        for win in memory.get("windows") or []:
+            if not isinstance(win, dict):
+                continue
+            win_hit = _scrub_memory_entry(win)
+            for fact in win.get("facts") or []:
+                if isinstance(fact, dict) and _scrub_memory_entry(fact):
+                    win_hit = True
+            if win_hit and "source_revision" in win:
+                win["source_revision"] = ""
+
+    # Scrub cached canonical transcript snapshot if materialized in meeting.data.
+    canonical_tx = data.get("canonical_transcript")
+    canonical_segs = (
+        canonical_tx.get("segments") if isinstance(canonical_tx, dict) else canonical_tx
+    )
+    if isinstance(canonical_segs, list):
+        for seg in canonical_segs:
+            if isinstance(seg, dict) and seg.get("segment_id") in matched_ids:
+                for field in ("text", "canonical_text", "raw_text"):
+                    if field in seg:
+                        seg[field] = marker
+                for list_field in ("words", "phrases"):
+                    if isinstance(seg.get(list_field), list):
+                        seg[list_field] = []
+
+    # Scrub word-level transcript alignment caches referencing redacted segments.
+    alignment = data.get("transcript_alignment")
+    if isinstance(alignment, dict):
+        for bucket in ("segments", "items", "alignments"):
+            entries = alignment.get(bucket)
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("segment_id") in matched_ids:
+                        if "text" in entry:
+                            entry["text"] = marker
+                        if isinstance(entry.get("words"), list):
+                            entry["words"] = []
+            elif isinstance(entries, dict):
+                for sid in list(entries.keys()):
+                    if sid in matched_ids and isinstance(entries[sid], dict):
+                        if "text" in entries[sid]:
+                            entries[sid]["text"] = marker
+                        if isinstance(entries[sid].get("words"), list):
+                            entries[sid]["words"] = []
+
+    # Scrub cached voice replies that cited any redacted segment (preserving played_text prefix invariant).
+    voice_replies = data.get("voice_replies")
+    if isinstance(voice_replies, dict):
+        for reply in voice_replies.values():
+            if not isinstance(reply, dict):
+                continue
+            ref_hit = False
+            for ref in reply.get("source_refs") or []:
+                if isinstance(ref, dict):
+                    key = str(ref.get("key") or "")
+                    if ref.get("segment_id") in matched_ids or any(key.endswith(f":{sid}") or key == f"transcript:{sid}" for sid in matched_ids):
+                        ref_hit = True
+            whisper = reply.get("whisper")
+            if isinstance(whisper, dict):
+                for src_list_key in ("public_sources", "withheld_sources"):
+                    for src in whisper.get(src_list_key) or []:
+                        if isinstance(src, dict) and src.get("segment_id") in matched_ids:
+                            ref_hit = True
+                            src["quote"] = marker
+            if ref_hit:
+                if "text" in reply:
+                    reply["text"] = marker
+                if "played_text" in reply:
+                    reply["played_text"] = None
+                if isinstance(whisper, dict) and isinstance(whisper.get("note"), str):
+                    whisper["note"] = marker
+
+
+def _dedupe_handoff_segments_if_needed(
+    segments: list[dict],
+    data: dict,
+    session_by_id: dict[str, Optional[str]],
+) -> list[dict]:
+    """Run ``deduplicate_handoff_segments`` when a meeting has capture handoffs AND segments from
+    multiple capture sessions/sources, preserving segment order and fields for all distinct speech."""
+    handoffs = (data or {}).get("capture_handoffs")
+    if not handoffs or len(segments) < 2:
+        return segments
+    bot_sessions = {
+        str(h["session_uid"])
+        for h in handoffs
+        if isinstance(h, dict) and h.get("session_uid")
+    }
+    groups_map: dict[tuple[str, str], list[dict]] = {}
+    origin_first_idx: dict[tuple[str, str], int] = {}
+    for idx, seg in enumerate(segments):
+        sid = seg.get("segment_id") or ""
+        origin = (
+            str(seg.get("source") or ""),
+            str(session_by_id.get(sid) or ""),
+        )
+        if origin not in groups_map:
+            groups_map[origin] = []
+            origin_first_idx[origin] = idx
+        groups_map[origin].append(seg)
+    if len(groups_map) < 2:
+        return segments
+
+    from ..lifecycle.capture_handoff import _seg_ms, deduplicate_handoff_segments
+
+    def _group_sort_key(item: tuple[tuple[str, str], list[dict]]) -> tuple:
+        origin, segs = item
+        src, sess = origin
+        is_bot = 1 if (sess in bot_sessions or src.lower() in ("bot", "live_voice_bot")) else 0
+        earliest = min((_seg_ms(s, "start_ms") for s in segs), default=0.0)
+        return (earliest, is_bot, origin_first_idx[origin])
+
+    ordered_groups = [segs for _, segs in sorted(groups_map.items(), key=_group_sort_key)]
+    acc = ordered_groups[0]
+    for grp in ordered_groups[1:]:
+        acc = deduplicate_handoff_segments(acc, grp)
+    return acc
+
+
 def _segment_to_api(seg: dict) -> dict:
     """Map a stored/Redis segment to an api.v1 ``TranscriptionSegment`` (start/end/text/language
     required; the optional fields ride along)."""
@@ -406,6 +741,7 @@ class SqlAlchemyTranscriptStore:
         data = meeting.data if isinstance(meeting.data, dict) else {}
         # Postgres-persisted segments (the background db-writer flush path).
         seg_by_id: dict = {}
+        session_by_id: dict[str, Optional[str]] = {}
         order: list = []
         for r in seg_rows:
             s = _segment_to_api({
@@ -417,6 +753,8 @@ class SqlAlchemyTranscriptStore:
             if sid not in seg_by_id:
                 order.append(sid)
             seg_by_id[sid] = s
+            if getattr(r, "session_uid", None):
+                session_by_id[sid] = r.session_uid
         # Snapshot every field the response body reads, INSIDE the live session (see docstring).
         snap = {
             "id": meeting.id,
@@ -427,6 +765,7 @@ class SqlAlchemyTranscriptStore:
             "end_time": meeting.end_time,
             "created_at": meeting.created_at,
             "data": data,
+            "session_by_id": session_by_id,
         }
         return snap, seg_by_id, order
 
@@ -452,6 +791,7 @@ class SqlAlchemyTranscriptStore:
 
         snap, seg_by_id, order = pg
         data = snap["data"]
+        session_by_id: dict[str, Optional[str]] = dict(snap.get("session_by_id") or {})
         # Merge the LIVE Redis hash of in-flight segments (``meeting:{id}:segments``) — the source
         # of truth before/until the db-writer flush. The carve had dropped this merge, so a transcript
         # whose segments are still only in Redis (every short/just-finished meeting) read as EMPTY.
@@ -468,6 +808,8 @@ class SqlAlchemyTranscriptStore:
                     if sid not in seg_by_id:
                         order.append(sid)
                     seg_by_id[sid] = s
+                    if seg.get("session_uid"):
+                        session_by_id[sid] = seg["session_uid"]
             except Exception:
                 pass
         segments = sorted((seg_by_id[k] for k in order), key=lambda s: (s.get("start") or 0.0))
@@ -475,6 +817,7 @@ class SqlAlchemyTranscriptStore:
         # (use-tina-websocket.ts: `if (!seg.absolute_start_time) continue`). Derive it when a producer
         # didn't supply it, so the historical transcript renders. See `_fill_absolute_times`.
         _fill_absolute_times(segments, snap["start_time"] or snap["created_at"])
+        segments = _dedupe_handoff_segments_if_needed(segments, data, session_by_id)
         from .transcript_document import overlay
         segments = overlay(segments, data.get("transcript_edits") or {})
         from .speakers import overlay as speaker_overlay
@@ -1012,6 +1355,285 @@ class SqlAlchemyTranscriptStore:
             meeting.data = data
             await db.commit()
         return await self.get_transcript_document(user_id, meeting_id)
+
+    async def redact_recent_segments(
+        self,
+        user_id: int,
+        meeting_id: int,
+        *,
+        window_start_ms: int,
+        window_end_ms: int,
+        marker: str,
+    ) -> list[str]:
+        """Retroactively erase recent speech across Postgres, Redis live segments, revision outbox,
+        and queued derived notes. Keeps Redis I/O strictly outside the DB transaction (#508)."""
+        from sqlalchemy import select
+        from sqlalchemy.orm.attributes import flag_modified
+        from .models import Meeting, Transcription
+        from .processed_notes import invalidate, purge_queued
+        from .transcript_revisions import enqueue_revision
+
+        redis_by_sid: dict[str, dict] = {}
+        if self._redis is not None:
+            try:
+                raw_map = await self._redis.hgetall(f"meeting:{meeting_id}:segments")
+                for k, v in (raw_map.items() if isinstance(raw_map, dict) else []):
+                    try:
+                        parsed = json.loads(v.decode() if isinstance(v, (bytes, bytearray)) else v)
+                    except Exception:
+                        continue
+                    if isinstance(parsed, dict):
+                        sid = parsed.get("segment_id") or (k.decode() if isinstance(k, (bytes, bytearray)) else str(k))
+                        if sid:
+                            redis_by_sid[str(sid)] = parsed
+            except Exception:
+                pass
+
+        matched_sids: list[str] = []
+        matched_set: set[str] = set()
+        anchor_ms: Optional[int] = None
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        async with self._session_factory() as db:
+            meeting = (
+                await db.execute(
+                    select(Meeting)
+                    .where(Meeting.id == meeting_id, Meeting.user_id == user_id)
+                    .with_for_update()
+                )
+            ).scalars().first()
+            if meeting is None or (meeting.data or {}).get("artifact_deletion"):
+                return []
+            anchor_ms = _iso_to_epoch_ms(meeting.start_time or meeting.created_at)
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id)
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                    .with_for_update()
+                )
+            ).scalars().all()
+
+            pg_by_sid: dict[str, object] = {}
+            unnamed_redacted = False
+            for r in rows:
+                seg_dict = {
+                    "start": r.start_time,
+                    "end": r.end_time,
+                    "segment_id": r.segment_id,
+                }
+                rseg = redis_by_sid.get(r.segment_id) if r.segment_id else None
+                if _segment_matches_window(
+                    seg_dict,
+                    redis_seg=rseg,
+                    anchor_ms=anchor_ms,
+                    window_start_ms=window_start_ms,
+                    window_end_ms=window_end_ms,
+                ):
+                    r.text = marker
+                    r.canonical_text = marker
+                    if r.segment_id:
+                        pg_by_sid[r.segment_id] = r
+                        if r.segment_id not in matched_set:
+                            matched_set.add(r.segment_id)
+                            matched_sids.append(r.segment_id)
+                    else:
+                        r.canonical_revision = int(r.canonical_revision or 0) + 1
+                        unnamed_redacted = True
+
+            for sid, rseg in redis_by_sid.items():
+                if sid in matched_set:
+                    continue
+                if _segment_matches_window(
+                    rseg,
+                    anchor_ms=anchor_ms,
+                    window_start_ms=window_start_ms,
+                    window_end_ms=window_end_ms,
+                ):
+                    matched_set.add(sid)
+                    matched_sids.append(sid)
+
+            if matched_sids or unnamed_redacted:
+                data = dict(meeting.data or {})
+                edits = dict(data.get("transcript_edits") or {})
+                for sid in matched_sids:
+                    prev = edits.get(sid) or {"raw_text": marker, "history": []}
+                    prior_history = list(prev.get("history") or [])
+                    rev_num = len(prior_history) + 1
+                    revision_entry = {
+                        "revision": rev_num,
+                        "text": marker,
+                        "kind": "off_the_record",
+                        "at": now_iso,
+                        "actor_id": user_id,
+                    }
+                    sanitized = [
+                        {**h, "text": marker} for h in prior_history if isinstance(h, dict)
+                    ]
+                    sanitized.append(revision_entry)
+                    edits[sid] = {"raw_text": marker, "history": sanitized}
+                    if sid in pg_by_sid:
+                        pg_row = pg_by_sid[sid]
+                        pg_row.canonical_revision = max(
+                            int(pg_row.canonical_revision or 0) + 1, rev_num
+                        )
+                    enqueue_revision(
+                        data,
+                        meeting_id=meeting_id,
+                        platform=meeting.platform,
+                        native_id=meeting.platform_specific_id,
+                        segment_id=sid,
+                        revision=revision_entry,
+                    )
+                    invalidate(data, meeting_id, segment_id=sid)
+                if matched_set:
+                    _scrub_processed_views(data, matched_set, marker)
+                    from sqlalchemy import delete as sql_delete
+                    from ..sessions.models import MeetingStateEvent
+                    state_events = (
+                        await db.execute(
+                            select(MeetingStateEvent).where(MeetingStateEvent.meeting_id == meeting_id)
+                        )
+                    ).scalars().all()
+                    drop_event_ids = [
+                        ev.id
+                        for ev in state_events
+                        if isinstance(ev.payload, dict)
+                        and (
+                            any(sid in json.dumps(ev.payload, ensure_ascii=False) for sid in matched_set)
+                            or "summary-current" in json.dumps(ev.payload, ensure_ascii=False)
+                            or "summary-meeting" in json.dumps(ev.payload, ensure_ascii=False)
+                        )
+                    ]
+                    if drop_event_ids:
+                        await db.execute(
+                            sql_delete(MeetingStateEvent).where(MeetingStateEvent.id.in_(drop_event_ids))
+                        )
+                data["transcript_edits"] = edits
+                meeting.data = data
+                flag_modified(meeting, "data")
+                await db.commit()
+
+        late_redis_sids: list[str] = []
+        if self._redis is not None:
+            seg_key = f"meeting:{meeting_id}:segments"
+            try:
+                live_map = await self._redis.hgetall(seg_key)
+                for field_key, raw_val in (live_map.items() if isinstance(live_map, dict) else []):
+                    try:
+                        parsed = json.loads(
+                            raw_val.decode() if isinstance(raw_val, (bytes, bytearray)) else raw_val
+                        )
+                    except Exception:
+                        continue
+                    if not isinstance(parsed, dict):
+                        continue
+                    key_str = field_key.decode() if isinstance(field_key, (bytes, bytearray)) else str(field_key)
+                    sid = str(parsed.get("segment_id") or key_str)
+                    if sid in matched_set or _segment_matches_window(
+                        parsed,
+                        anchor_ms=anchor_ms,
+                        window_start_ms=window_start_ms,
+                        window_end_ms=window_end_ms,
+                    ):
+                        parsed["text"] = marker
+                        if "canonical_text" in parsed:
+                            parsed["canonical_text"] = marker
+                        await self._redis.hset(seg_key, key_str, json.dumps(parsed, ensure_ascii=False))
+                        if sid and sid not in matched_set:
+                            matched_set.add(sid)
+                            matched_sids.append(sid)
+                            late_redis_sids.append(sid)
+            except Exception:
+                pass
+            await purge_queued(self._redis, meeting_id)
+
+        # Persist tombstones for segments that arrived in Redis concurrently while the first DB tx ran,
+        # so background db-writer flushes cannot resurrect raw redacted text in PostgreSQL.
+        if late_redis_sids and self._session_factory is not None:
+            async with self._session_factory() as db:
+                meeting = (
+                    await db.execute(
+                        select(Meeting)
+                        .where(Meeting.id == meeting_id, Meeting.user_id == user_id)
+                        .with_for_update()
+                    )
+                ).scalars().first()
+                if meeting is not None and not (meeting.data or {}).get("artifact_deletion"):
+                    late_rows = (
+                        await db.execute(
+                            select(Transcription)
+                            .where(
+                                Transcription.meeting_id == meeting_id,
+                                Transcription.segment_id.in_(late_redis_sids),
+                            )
+                            .with_for_update()
+                        )
+                    ).scalars().all()
+                    late_pg_by_sid = {}
+                    for r in late_rows:
+                        r.text = marker
+                        r.canonical_text = marker
+                        if r.segment_id:
+                            late_pg_by_sid[r.segment_id] = r
+                    data = dict(meeting.data or {})
+                    edits = dict(data.get("transcript_edits") or {})
+                    for sid in late_redis_sids:
+                        prev = edits.get(sid) or {"raw_text": marker, "history": []}
+                        prior_history = list(prev.get("history") or [])
+                        rev_num = len(prior_history) + 1
+                        revision_entry = {
+                            "revision": rev_num,
+                            "text": marker,
+                            "kind": "off_the_record",
+                            "at": now_iso,
+                            "actor_id": user_id,
+                        }
+                        sanitized = [{**h, "text": marker} for h in prior_history if isinstance(h, dict)]
+                        sanitized.append(revision_entry)
+                        edits[sid] = {"raw_text": marker, "history": sanitized}
+                        if sid in late_pg_by_sid:
+                            late_pg_by_sid[sid].canonical_revision = max(
+                                int(late_pg_by_sid[sid].canonical_revision or 0) + 1, rev_num
+                            )
+                        enqueue_revision(
+                            data,
+                            meeting_id=meeting_id,
+                            platform=meeting.platform,
+                            native_id=meeting.platform_specific_id,
+                            segment_id=sid,
+                            revision=revision_entry,
+                        )
+                        invalidate(data, meeting_id, segment_id=sid)
+                    late_set = set(late_redis_sids)
+                    _scrub_processed_views(data, late_set, marker)
+                    from sqlalchemy import delete as sql_delete
+                    from ..sessions.models import MeetingStateEvent
+                    state_events = (
+                        await db.execute(
+                            select(MeetingStateEvent).where(MeetingStateEvent.meeting_id == meeting_id)
+                        )
+                    ).scalars().all()
+                    drop_event_ids = [
+                        ev.id
+                        for ev in state_events
+                        if isinstance(ev.payload, dict)
+                        and (
+                            any(sid in json.dumps(ev.payload, ensure_ascii=False) for sid in late_set)
+                            or "summary-current" in json.dumps(ev.payload, ensure_ascii=False)
+                            or "summary-meeting" in json.dumps(ev.payload, ensure_ascii=False)
+                        )
+                    ]
+                    if drop_event_ids:
+                        await db.execute(
+                            sql_delete(MeetingStateEvent).where(MeetingStateEvent.id.in_(drop_event_ids))
+                        )
+                    data["transcript_edits"] = edits
+                    meeting.data = data
+                    flag_modified(meeting, "data")
+                    await db.commit()
+
+        return matched_sids
 
     async def pending_revisions(self, limit=50):
         from sqlalchemy import text
@@ -1657,6 +2279,12 @@ class SqlAlchemyTranscriptStore:
             if meeting is None or (meeting.data or {}).get("artifact_deletion"):
                 return
             data = dict(meeting.data or {})
+            tombstone = _otr_tombstone_marker(data, str(segment.get("segment_id") or ""))
+            if tombstone is not None:
+                segment = dict(segment)
+                segment["text"] = tombstone
+                if "canonical_text" in segment:
+                    segment["canonical_text"] = tombstone
             is_teams_csrc = meeting.platform == "teams" and (
                 str(segment.get("speaker_key") or "").startswith("csrc:")
                 or str(segment.get("segment_id") or "").startswith("csrc-")
@@ -1728,8 +2356,36 @@ class SqlAlchemyTranscriptStore:
             })
         if not rows:
             return
+        from sqlalchemy import select
+        from .models import Meeting
         async with self._session_factory() as db:
+            meeting_data = (
+                await db.execute(select(Meeting.data).where(Meeting.id == int(meeting_id)))
+            ).scalars().first()
             for row in rows:
+                tombstone = _otr_tombstone_marker(
+                    meeting_data if isinstance(meeting_data, dict) else None,
+                    row["segid"],
+                )
+                if tombstone is not None:
+                    row["text"] = tombstone
+                    row["canonical_text"] = tombstone
+                    await db.execute(
+                        sql_text("""
+                            INSERT INTO transcriptions (meeting_id, start_time, end_time, text, canonical_text, canonical_revision, speaker, language, session_uid, segment_id, created_at)
+                            VALUES (:mid, :start, :end, :text, :canonical_text, 1, :speaker, :lang, :uid, :segid, :created)
+                            ON CONFLICT (meeting_id, segment_id) WHERE segment_id IS NOT NULL
+                            DO UPDATE SET text = EXCLUDED.text,
+                                          canonical_text = EXCLUDED.canonical_text,
+                                          canonical_revision = GREATEST(transcriptions.canonical_revision, 1),
+                                          speaker = EXCLUDED.speaker,
+                                          start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time,
+                                          language = EXCLUDED.language, created_at = EXCLUDED.created_at,
+                                          session_uid = COALESCE(EXCLUDED.session_uid, transcriptions.session_uid)
+                        """),
+                        row,
+                    )
+                    continue
                 await db.execute(
                     sql_text("""
                         INSERT INTO transcriptions (meeting_id, start_time, end_time, text, speaker, language, session_uid, segment_id, created_at)
@@ -2447,7 +3103,7 @@ class SqlAlchemyTranscriptStore:
             from ..sessions.models import MeetingStateEvent
             from sqlalchemy import delete
             await db.execute(delete(MeetingStateEvent).where(MeetingStateEvent.meeting_id == meeting_id))
-            for key in ("live_assist", "canonical_transcript", "meeting_memory", "canonical_notes", "stt_replicas", "stt_foundation", "stt_instance_id", "recordings", "processed", "notes", "share_grants", "transcript_viewers", "transcript_refinement", "transcript_diarization", "transcript_alignment", "transcript_revision_sequences", "transcript_outbox", "speaker_registry", "voice_replies"):
+            for key in ("live_assist", "canonical_transcript", "meeting_memory", "canonical_notes", "stt_replicas", "stt_foundation", "stt_instance_id", "recordings", "processed", "notes", "share_grants", "transcript_viewers", "transcript_refinement", "transcript_diarization", "transcript_alignment", "transcript_revision_sequences", "transcript_outbox", "speaker_registry", "voice_replies", "voice_assistant", "off_the_record_receipts", "capture_handoffs", "dismissed_bot_sessions", "dismissed_bot_workloads", "summoned_bot_sessions", "handoff_watermark_ms", "capture_mode"):
                 data.pop(key, None)
             metadata = dict(data.get("metadata") or {})
             data.pop("summary", None)
@@ -2468,7 +3124,10 @@ class SqlAlchemyTranscriptStore:
         # terminal row and tries the cache/stream cleanup again without resurrecting durable data.
         if self._redis is not None:
             await self._redis.delete(
-                f"meeting:{meeting_id}:segments", f"proc:meeting:{meeting_id}"
+                f"meeting:{meeting_id}:segments",
+                f"proc:meeting:{meeting_id}",
+                f"meeting:otr:{meeting_id}",
+                f"meeting:capture:{meeting_id}:owner",
             )
             from .processed_notes import purge_queued
             await purge_queued(self._redis, meeting_id)
