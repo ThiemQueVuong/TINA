@@ -1619,17 +1619,18 @@ describe("WebShell production UI (Option A & Option B)", () => {
     }
   });
 
-  it("shows MeetTINA brand header, moves account trigger to sidebar bottom, opens Settings on Account, and keeps explicit Calendar links", async () => {
+  it("shows MeetTINA brand header, keeps Settings above the account card, puts Themes in Account menu, and keeps explicit Calendar links", async () => {
     mockEnvironment({ admin: false });
     const { unmount } = render(<WebShell />);
     const sidebar = document.querySelector("aside.tina-web-sidebar") as HTMLElement;
     expect(within(sidebar).getByRole("button", { name: "MeetTINA Home" }).textContent).toContain("MeetTINA");
     expect(within(sidebar).getByRole("button", { name: "MeetTINA Home" }).querySelector("img")?.getAttribute("src")).toBe("/tina-logo.svg");
-    expect(within(sidebar).queryByRole("button", { name: "Settings" })).toBeNull();
-    expect(within(sidebar.querySelector(".tina-web-nav-bottom") as HTMLElement).getByRole("button", { name: "Workspace account" })).toBeTruthy();
+    const bottomNav = sidebar.querySelector(".tina-web-nav-bottom") as HTMLElement;
+    expect(within(bottomNav).getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(within(bottomNav).getByRole("button", { name: "Workspace account" })).toBeTruthy();
+    expect(within(bottomNav).queryByRole("button", { name: /^Themes/i })).toBeNull();
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Workspace account" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Settings" }));
+    fireEvent.click(within(bottomNav).getByRole("button", { name: "Settings" }));
 
     expect(await screen.findByRole("heading", { name: "Account", level: 1 })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");
@@ -1696,15 +1697,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
     expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("collapse");
 
-    const openSettingsFromAccount = () => {
-      fireEvent.click(screen.getByRole("button", { name: "Workspace account" }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
-    };
-
     // Clicking each two-pane nav destination auto-collapses the sidebar, and manual expand still works
     for (const label of ["Ask Tina", "Meetings", "Memory", "Settings"] as const) {
-      if (label === "Settings") openSettingsFromAccount();
-      else fireEvent.click(screen.getByRole("button", { name: label }));
+      fireEvent.click(screen.getByRole("button", { name: label }));
       expect(sidebar().classList.contains("collapsed")).toBe(true);
       expect(toggleBtn().getAttribute("aria-expanded")).toBe("false");
       expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("expand");
@@ -1718,7 +1713,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     // Clicking Home, Tasks, or Routines while collapsed auto-expands the sidebar, and manual collapse still works
     for (const label of ["Home", "Tasks", "Routines"] as const) {
-      openSettingsFromAccount();
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
       expect(sidebar().classList.contains("collapsed")).toBe(true);
 
       fireEvent.click(screen.getByRole("button", { name: label }));
@@ -2246,16 +2241,20 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     const menu = screen.getByRole("menu", { name: "Account menu" });
     const items = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(["Settings", "MeetTINA Extension", "Log out"]);
+    expect(items).toEqual(["ThemesDefault", "MeetTINA Extension", "Log out"]);
     expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
-    const settings = screen.getByRole("menuitem", { name: "Settings" });
-    expect(document.activeElement).toBe(settings);
-    fireEvent.keyDown(settings, { key: "End" });
+    const themes = screen.getByRole("menuitem", { name: /Themes/i });
+    expect(themes.style.transform).not.toBe("scale(0)");
+    fireEvent.pointerDown(themes);
+    fireEvent.pointerUp(themes);
+    expect(themes.style.transform).not.toBe("scale(0)");
+    expect(document.activeElement).toBe(themes);
+    fireEvent.keyDown(themes, { key: "End" });
     const logout = screen.getByRole("menuitem", { name: "Log out" });
     expect(document.activeElement).toBe(logout);
     fireEvent.keyDown(logout, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(settings);
-    fireEvent.keyDown(settings, { key: "Escape" });
+    expect(document.activeElement).toBe(themes);
+    fireEvent.keyDown(themes, { key: "Escape" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
     fireEvent.click(trigger);

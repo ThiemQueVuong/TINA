@@ -540,7 +540,6 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             onOpenSearch={() => setSearchOpen(true)}
             onNavigate={navigate}
             onOpenKnowledgeWorkspace={openKnowledgeWorkspace}
-            onOpenThemeSettings={openThemeSettings}
             accountMenuTrigger={accountMenuTrigger("sidebar")}
             onCloseMobile={() => setMobileNavOpen(false)}
           />
@@ -704,7 +703,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
           user={user}
           extensionStoreUrl={extensionStoreUrl}
           terminalHref={canOpenTerminal ? terminalHref : undefined}
-          onSettings={() => { setMobileNavOpen(false); navigate("settings"); }}
+          onOpenThemeSettings={() => { setMobileNavOpen(false); openThemeSettings(); }}
           onDownloadExtension={() => {
             setMobileNavOpen(false);
             triggerExtensionDownload();

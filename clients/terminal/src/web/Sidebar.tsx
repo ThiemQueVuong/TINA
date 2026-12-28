@@ -9,7 +9,6 @@ import { WebIcon, type WebIconName } from "./Icons";
 import { formatWorkspaceDisplay, resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { useUiTheme } from "../app/theme";
-import { SidebarThemeSwitcher } from "./SidebarThemeSwitcher";
 import { TetBrandLogo } from "./tet/TetIcons";
 import type { AskActivityStatus } from "./AskTinaView";
 import type { WebUser } from "./useWebIdentity";
@@ -50,7 +49,6 @@ export function WebSidebar({
   onOpenSearch,
   onNavigate,
   onOpenKnowledgeWorkspace,
-  onOpenThemeSettings,
   accountMenuTrigger,
   onCloseMobile,
 }: {
@@ -70,7 +68,6 @@ export function WebSidebar({
   onOpenSearch?: () => void;
   onNavigate: (view: Exclude<WebNavView, "meeting">) => void;
   onOpenKnowledgeWorkspace?: (slug?: string) => void;
-  onOpenThemeSettings?: () => void;
   accountMenuTrigger: ButtonHTMLAttributes<HTMLButtonElement>;
   onCloseMobile: () => void;
 }) {
@@ -554,11 +551,7 @@ export function WebSidebar({
       <div className="tina-web-spacer" />
 
       <div className="tina-web-nav tina-web-nav-bottom">
-        <SidebarThemeSwitcher
-          collapsed={isCollapsed}
-          onOpenThemeSettings={onOpenThemeSettings}
-          onAfterSelect={onCloseMobile}
-        />
+        {navBtn("settings", "settings", "Settings")}
         {canOpenTerminal && (
           <a
             href={terminalHref}
@@ -575,15 +568,21 @@ export function WebSidebar({
           type="button"
           className={`u417-it tina-web-user-btn ${active === "settings" ? "active" : ""}`}
           aria-label="Workspace account"
-          title={isCollapsed ? user.email || user.name : user.email || user.name}
+          title={user.email || user.name}
         >
-          <WebAvatar name={user.name} image={user.image} size={22} />
-          <span className="u417-lb tina-web-user-name" aria-hidden={isCollapsed || undefined}>
-            {user.firstName}
+          <span className="tina-web-user-main">
+            <WebAvatar name={user.name} image={user.image} size={32} />
+            <span className="u417-lb tina-web-user-meta" aria-hidden={isCollapsed || undefined}>
+              <span className="tina-web-user-name">{user.name || user.firstName}</span>
+              {user.email ? (
+                <span className="tina-web-user-email">{user.email}</span>
+              ) : null}
+            </span>
           </span>
           <WebIcon
             name="chevronUp"
-            size={14}
+            size={15}
+            strokeWidth={2}
             className="u417-lb tina-web-user-chevron"
           />
         </button>

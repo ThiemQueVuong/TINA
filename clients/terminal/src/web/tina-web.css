@@ -651,44 +651,109 @@
 .tina-web-user-btn {
   display: flex;
   align-items: center;
-  gap: 9px;
+  justify-content: space-between;
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  height: 36px;
-  margin: 0;
-  padding: 0 10px 0 9.5px;
-  border-radius: 9px;
-  color: var(--tw-text-2);
-  font-size: 13px;
-  font-weight: 600;
+  height: 56px;
+  margin: 2px 0 0;
+  padding: 6px 10px 6px 6px;
+  border-radius: 12px;
+  border: 2px solid transparent;
+  background: var(--tw-raised);
+  color: var(--tw-text);
   text-align: left;
   overflow: hidden;
-  transition: color 140ms ease, background 140ms ease;
+  transition:
+    width 280ms cubic-bezier(0.77, 0, 0.175, 1),
+    height 280ms cubic-bezier(0.77, 0, 0.175, 1),
+    padding 280ms cubic-bezier(0.77, 0, 0.175, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
 }
 
 .tina-web-user-btn:hover,
 .tina-web-user-btn[aria-expanded="true"],
 .tina-web-user-btn.active {
   background: var(--tw-raised);
+  border-color: var(--tw-line-strong);
   color: var(--tw-text);
 }
 
-.tina-web-user-name {
+.tina-web-user-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex: 1;
+  min-width: 0;
+}
+
+.tina-web-user-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
+.tina-web-user-name {
+  width: 100%;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  color: var(--tw-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.tina-web-user-email {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--tw-text-3);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.25;
 }
 
 .tina-web-user-chevron {
   flex: none;
-  margin-left: auto;
-  opacity: 0.6;
+  color: var(--tw-text-3);
+  transition:
+    transform 200ms ease,
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1) 140ms,
+    color 140ms ease;
+}
+
+.tina-web-user-btn[aria-expanded="true"] .tina-web-user-chevron {
+  transform: rotate(180deg);
+  color: var(--tw-text);
 }
 
 .tina-web-sidebar.collapsed .tina-web-user-btn {
-  padding-right: 0;
+  height: 42px;
+  padding: 3px 0 3px 3px;
+  background: transparent;
+  border-color: transparent;
+}
+
+.tina-web-sidebar.collapsed .tina-web-user-btn:hover,
+.tina-web-sidebar.collapsed .tina-web-user-btn[aria-expanded="true"],
+.tina-web-sidebar.collapsed .tina-web-user-btn.active {
+  background: var(--tw-raised);
+  border-color: var(--tw-line-strong);
+}
+
+.tina-web-sidebar.collapsed .tina-web-user-btn .tina-web-user-chevron {
+  transform: translateX(-8px);
 }
 
 .tina-web-collapse-btn {

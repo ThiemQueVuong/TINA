@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AutoJoinCheckbox } from "./AutoJoinCheckbox";
 import { WebIcon } from "./Icons";
+import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { LucianPrepStepper } from "./lucian/LucianPrepStepper";
 import { LucianCheckbox } from "./lucian/LucianFormControls";
 import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
@@ -34,7 +35,7 @@ import { browserTz, meetingFocusFor, type MeetingFocus } from "../surfaces/chatC
 import { defaultBotName } from "../surfaces/defaultBotName";
 import { refreshMeetings, seedLiveMeetingFromResponse } from "../surfaces/liveMeetings";
 import { EMPTY_LIVE_ASSIST_DRAFT, writePlannedLiveAssistDraft } from "../surfaces/liveMeetingStateApi";
-import { meetingUrlFor, parseMeetingInput, platformApiSlug } from "../surfaces/meetingId";
+import { meetingUrlFor, parseMeetingInput, platformApiSlug, platformDisplayLabel } from "../surfaces/meetingId";
 import {
   MEETING_TYPE_PRESETS,
   type MeetingMock,
@@ -1591,6 +1592,30 @@ export function MeetingPrepWorkspace({
 
   const parsedLink = useMemo(() => parseMeetingInput(meetingUrl), [meetingUrl]);
   const hasDetectedLink = !!(meeting.native_id || parsedLink);
+  const detectedPlatformSlug =
+    parsedLink?.platform ||
+    (meeting.platform && meeting.platform.toLowerCase() !== "unknown"
+      ? platformApiSlug(meeting.platform, "")
+      : "");
+  const detectedPlatformLabel = detectedPlatformSlug ? platformDisplayLabel(detectedPlatformSlug) : "";
+  const copyLinkUrl = meeting.meeting_url || (parsedLink ? meetingUrlFor(parsedLink, meetingUrl.trim()) : "");
+  const [copiedMeetingLink, setCopiedMeetingLink] = useState(false);
+  const copyLinkTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyLinkTimerRef.current !== null) window.clearTimeout(copyLinkTimerRef.current);
+  }, []);
+  const copyMeetingLink = async () => {
+    if (!copyLinkUrl) return;
+    try {
+      await navigator.clipboard.writeText(copyLinkUrl);
+      setCopiedMeetingLink(true);
+      emitWebToast("Meeting link copied");
+      if (copyLinkTimerRef.current !== null) window.clearTimeout(copyLinkTimerRef.current);
+      copyLinkTimerRef.current = window.setTimeout(() => setCopiedMeetingLink(false), 1600);
+    } catch {
+      /* ignore clipboard error */
+    }
+  };
   const ensureRow = useCallback(async () => meeting.id, [meeting.id]);
 
   const activeBriefText = meeting.workspace_id ? sharedBrief?.text ?? null : ownBrief?.text ?? null;
@@ -1739,17 +1764,24 @@ export function MeetingPrepWorkspace({
 
             {/* Rung 2: Compact Hairline Property Sheet (Link · Time · Space · People) */}
             <section className={styles.setupSheet} aria-label="Meeting details">
-              <div className={styles.propRow}>
+              <div className={`${styles.propRow} ${styles.propRowTop}`}>
                 <label className={styles.propKey} htmlFor={`prep-link-${meeting.id}`}>
                   <WebIcon name="link" size={14} />
                   <span>Meeting link</span>
                 </label>
-                <div className={styles.propVal}>
-                  <div className={styles.propInputWrap}>
+                <div className={styles.linkStack}>
+                  <div className={`${styles.linkControl}${readOnly || busyAction ? ` ${styles.linkControlDisabled}` : ""}`}>
+                    <span className={styles.linkLead} aria-hidden="true">
+                      {hasDetectedLink && detectedPlatformSlug ? (
+                        <MeetingPlatformIcon platform={detectedPlatformSlug} phase="prep" size={24} />
+                      ) : (
+                        <WebIcon name="link" size={14} />
+                      )}
+                    </span>
                     <input
                       id={`prep-link-${meeting.id}`}
                       type="url"
-                      className={styles.fieldInput}
+                      className={styles.linkInput}
                       value={meetingUrl}
                       disabled={readOnly || busyAction}
                       placeholder="https://meet.google.com/abc-defg-hij"
@@ -1764,36 +1796,54 @@ export function MeetingPrepWorkspace({
                         if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur();
                       }}
                     />
-                    {hasDetectedLink && (
-                      <span className={styles.detectedPill}>
-                        <WebIcon name="check" size={11} />
-                        <span>Detected</span>
-                      </span>
-                    )}
-                    {meeting.meeting_url && (
-                      <a
-                        className={styles.inlineLink}
-                        href={meeting.meeting_url}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <span>Open link</span>
-                        <WebIcon name="externalLink" size={12} />
-                      </a>
+                    {(copyLinkUrl || meeting.meeting_url) && (
+                      <div className={styles.linkActions}>
+                        {copyLinkUrl && (
+                          <button
+                            type="button"
+                            className={`${styles.linkIconBtn}${copiedMeetingLink ? ` ${styles.linkIconBtnDone}` : ""}`}
+                            aria-label={copiedMeetingLink ? "Meeting link copied" : "Copy meeting link"}
+                            title={copiedMeetingLink ? "Copied" : "Copy meeting link"}
+                            onClick={() => void copyMeetingLink()}
+                          >
+                            <WebIcon name={copiedMeetingLink ? "check" : "copy"} size={13.5} />
+                          </button>
+                        )}
+                        {meeting.meeting_url && (
+                          <a
+                            className={styles.linkOpenBtn}
+                            href={meeting.meeting_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label="Open meeting link"
+                          >
+                            <span>Open</span>
+                            <WebIcon name="externalLink" size={12} />
+                          </a>
+                        )}
+                      </div>
                     )}
                   </div>
-                  {!readOnly && (
-                    <div className={styles.propMetaRight}>
-                      <AutoJoinCheckbox
-                        checked={autoJoin}
-                        disabled={busyAction}
-                        scheduledAt={scheduledAt}
-                        onChange={(checked) => {
-                          setAutoJoin(checked);
-                          void patchMeeting({ auto_join: checked });
-                        }}
-                      />
-                      {!hasDetectedLink && <span className={styles.helperMuted}>(needs a link)</span>}
+                  {(!readOnly || hasDetectedLink) && (
+                    <div className={styles.linkMetaRow}>
+                      {!readOnly ? (
+                        <AutoJoinCheckbox
+                          checked={autoJoin}
+                          disabled={busyAction}
+                          scheduledAt={scheduledAt}
+                          needsLink={!hasDetectedLink}
+                          onChange={(checked) => {
+                            setAutoJoin(checked);
+                            void patchMeeting({ auto_join: checked });
+                          }}
+                        />
+                      ) : <span />}
+                      {hasDetectedLink && (
+                        <span className={styles.detectedPill}>
+                          <WebIcon name="check" size={11} />
+                          <span>{detectedPlatformLabel || "Detected"}</span>
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
