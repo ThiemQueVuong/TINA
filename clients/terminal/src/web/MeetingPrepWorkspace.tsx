@@ -58,6 +58,7 @@ import { sessionHistory } from "../surfaces/sessionsApi";
 import {
   createSharedWorkspace,
   listSharedMemberships,
+  listWorkspaceTree,
   mintInvite,
   readActiveSet,
   readAttachedWorkspaces,
@@ -68,7 +69,8 @@ import {
 import type { ToolApprovalDecision } from "../workbench/toolApproval";
 import { useResumableChatStream } from "./useResumableChatStream";
 import { useMeetingBriefPolling } from "./useMeetingBriefPolling";
-import { BriefAssistantRail, type PrepChatMessage } from "./BriefAssistantRail";
+import { BriefAssistantRail, type BriefSubmitOptions, type PrepChatMessage } from "./BriefAssistantRail";
+import { buildMentionCatalog } from "./chatComposerUtils";
 import styles from "./meetingPrepWorkspace.module.css";
 
 const BRIEF_REPLY_SENTINEL = "<!--tina:brief-reply-->";
@@ -776,6 +778,75 @@ export function MeetingPrepWorkspace({
   // Inline Brief Assistant chat state (powered by shared `useResumableChatStream`)
   const [messages, setMessages] = useState<PrepChatMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [mentionDocs, setMentionDocs] = useState<string[]>([]);
+  const mentionDocsLoadedForRef = useRef<string | null>(null);
+  const briefStageRef = useRef<HTMLElement>(null);
+  const [briefPulsing, setBriefPulsing] = useState(false);
+  const briefPulseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (briefPulseTimerRef.current !== null) {
+        window.clearTimeout(briefPulseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const ensureMentionDocs = useCallback(() => {
+    if (meetingsOnly || readOnly) return;
+    const scopeKey = meeting.workspace_id || "__personal__";
+    if (mentionDocsLoadedForRef.current === scopeKey) return;
+    mentionDocsLoadedForRef.current = scopeKey;
+    void listWorkspaceTree(meeting.workspace_id ? { slug: meeting.workspace_id } : undefined)
+      .then((files) => {
+        if (mountedRef.current && Array.isArray(files)) setMentionDocs(files);
+      })
+      .catch(() => {
+        if (mentionDocsLoadedForRef.current === scopeKey) mentionDocsLoadedForRef.current = null;
+      });
+  }, [meeting.workspace_id, meetingsOnly, readOnly]);
+
+  useEffect(() => {
+    setMentionDocs([]);
+    mentionDocsLoadedForRef.current = null;
+  }, [meeting.workspace_id]);
+
+  const mentionCatalog = useMemo(() => {
+    const otherMeetings = (allMeetings ?? []).filter((m) => m.id !== meeting.id);
+    const spaces = Object.entries(attachedSlots)
+      .filter(([slug, slot]) => slug !== "seed" && !slot.archived)
+      .map(([slug, slot]) => ({ slug, name: slot.name || shortWorkspaceLabel(slug) }));
+    const extraPeople = [
+      ...(meeting.attendees ?? []).map((a) => ({ name: a?.name, email: a?.email })),
+      ...(meeting.participants ?? []).map((p) => ({ name: p?.name, email: undefined })),
+    ];
+    return buildMentionCatalog({
+      meetings: otherMeetings,
+      spaces,
+      workspaceDocs: mentionDocs,
+      extraPeople,
+      includeScheduleOption: true,
+      includeTasksShortcut: true,
+    });
+  }, [allMeetings, attachedSlots, meeting.attendees, meeting.id, meeting.participants, mentionDocs]);
+
+  const jumpToBrief = useCallback(() => {
+    const el = briefStageRef.current;
+    if (!el) return;
+    el.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    setBriefPulsing(false);
+    if (briefPulseTimerRef.current !== null) {
+      window.clearTimeout(briefPulseTimerRef.current);
+    }
+    window.requestAnimationFrame(() => {
+      if (!mountedRef.current) return;
+      setBriefPulsing(true);
+      briefPulseTimerRef.current = window.setTimeout(() => {
+        briefPulseTimerRef.current = null;
+        if (mountedRef.current) setBriefPulsing(false);
+      }, 950);
+    });
+  }, []);
 
   const mountedRef = useRef(true);
   const activeMeetingIdRef = useRef(meeting.id);
@@ -1431,23 +1502,23 @@ export function MeetingPrepWorkspace({
   );
 
   const submitBriefReply = useCallback(
-    async (rawInput: string): Promise<boolean> => {
+    async (rawInput: string, options?: BriefSubmitOptions): Promise<boolean> => {
       const userText = rawInput.trim();
       if (!userText || chatBusy || readOnly || submittingBriefReplyRef.current) return false;
-      if (/^\/ui(?:\s|$)/i.test(userText)) {
-        const rest = userText.replace(/^\/ui\b/i, "").trim();
-        if (!rest) {
+      if (options?.raw || /^\/(?:ui|research)(?:\s|$)/i.test(userText)) {
+        if (/^\/ui(?:\s|$)/i.test(userText) && !userText.replace(/^\/ui\b/i, "").trim()) {
           emitWebToast({ message: "Add a topic after /ui (e.g. /ui meeting brief overview).", tone: "error" });
           return false;
         }
         submittingBriefReplyRef.current = true;
         try {
-          await sendBriefPrompt(userText, { displayText: userText });
+          await sendBriefPrompt(userText, { displayText: options?.displayText ?? userText });
           return true;
         } finally {
           submittingBriefReplyRef.current = false;
         }
       }
+      const displayText = options?.displayText ?? userText;
       submittingBriefReplyRef.current = true;
       try {
         const targetMeetingId = meeting.id;
@@ -1468,7 +1539,7 @@ export function MeetingPrepWorkspace({
             BRIEF_REPLY_SENTINEL,
             userText,
           ].join("\n");
-          void sendBriefPrompt(wirePrompt, { displayText: userText });
+          void sendBriefPrompt(wirePrompt, { displayText });
           return true;
         }
         const targetPath = ownBrief?.path || briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
@@ -1497,7 +1568,7 @@ export function MeetingPrepWorkspace({
           userText,
         ].join("\n");
         setBriefChatStarted(true);
-        void sendBriefPrompt(wirePrompt, { displayText: userText });
+        void sendBriefPrompt(wirePrompt, { displayText });
         return true;
       } finally {
         submittingBriefReplyRef.current = false;
@@ -1991,11 +2062,12 @@ export function MeetingPrepWorkspace({
             {/* Rung 3A: Editorial Meeting Brief Section */}
             {!meetingsOnly && (
               <section
+                ref={briefStageRef}
                 className={`${styles.briefStage} ${
                   (!meeting.workspace_id && !ownBrief) || (meeting.workspace_id && !sharedBrief)
                     ? styles.briefStageEmpty
                     : ""
-                }`}
+                } ${briefPulsing ? styles.briefPulse : ""}`}
                 aria-label="Meeting brief"
                 data-testid="meeting-brief-stage"
               >
@@ -2364,6 +2436,9 @@ export function MeetingPrepWorkspace({
           chatPhase={chatPhase}
           messages={messages}
           draft={draft}
+          mentionCatalog={mentionCatalog}
+          onEnsureMentionDocs={ensureMentionDocs}
+          onJumpToBrief={jumpToBrief}
           onDraftChange={setDraft}
           onStartPrimaryBrief={() =>
             meeting.workspace_id

@@ -1149,4 +1149,74 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     expect(promptSent).toContain('"my-custom-space"');
     expect(promptSent).not.toContain('"personal"');
   });
+
+  it("renders upgraded BriefAssistantRail with ScrollFade, clickable Brief updated pill, and Lucian @ / pickers", async () => {
+    mockReadActiveSet.mockResolvedValue({
+      subject: "u",
+      active: [{ slug: "my-space", path: "/ws/my-space", role: "private", write: true, primary: true }],
+    });
+    mockListWorkspaceTree.mockResolvedValue(["kg/entities/meeting/brief-abc-defg-hij.md", "notes/sprint-notes.md"]);
+    mockReadWorkspaceFile.mockResolvedValue("# Sprint Brief\n\nObjective aligned.");
+    mockStreamChatTurn.mockImplementation(async (req: unknown, cb: ChatStreamCallbacks) => {
+      cb.onStarting();
+      cb.onCommit?.("abc1234");
+      cb.onReply?.("Updated brief.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false, req };
+    });
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, workspace_id: undefined }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const rail = screen.getByLabelText("Brief Assistant chat");
+    const fade = rail.querySelector('[data-testid="scroll-fade-overlay"]');
+    expect(fade).not.toBeNull();
+    expect(fade?.getAttribute("data-fade-active")).toBe("false");
+
+    // Open `/` slash picker and verify focused pre-meeting command set
+    const slashBtn = screen.getByRole("button", { name: "Slash commands" });
+    fireEvent.click(slashBtn);
+    const slashPop = await screen.findByTestId("lucian-slash-popover");
+    expect(slashPop.className).toContain("is-open");
+    expect(slashPop.textContent).toContain("/prep");
+    expect(slashPop.textContent).toContain("/research");
+    expect(slashPop.textContent).toContain("/tasks");
+    expect(slashPop.textContent).toContain("/draft");
+    expect(slashPop.textContent).toContain("/ui");
+
+    // Pick `/prep` -> directive chip appears, then submit with `@` mention context
+    fireEvent.click(screen.getByRole("option", { name: /\/prep/i }));
+    expect(screen.getByTestId("active-slash-chip").textContent).toContain("/prep");
+
+    const mentionBtn = screen.getByRole("button", { name: "Mention meeting or knowledge" });
+    fireEvent.click(mentionBtn);
+    const mentionPop = await screen.findByTestId("lucian-mention-popover");
+    expect(mentionPop.className).toContain("is-open");
+    fireEvent.click(screen.getByRole("option", { name: /Today/i }));
+
+    const composer = screen.getByLabelText("Reply to Brief Assistant") as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: `${composer.value}Chốt Sprint Goal` } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message to Brief Assistant" }));
+
+    await waitFor(() => expect(mockStreamChatTurn).toHaveBeenCalledTimes(1));
+    const sentPrompt = mockStreamChatTurn.mock.calls[0][0].prompt as string;
+    expect(sentPrompt).toContain("meeting-prep");
+    expect(sentPrompt).toContain("Chốt Sprint Goal");
+    expect(sentPrompt).toContain("Referenced context:");
+    expect(sentPrompt).toContain("Schedule: include today's and upcoming meetings");
+
+    // `Brief updated` pill is interactive and jumps to brief stage
+    const jumpBtn = await screen.findByRole("button", { name: /Brief updated — jump to brief/i });
+    const stage = screen.getByTestId("meeting-brief-stage");
+    const scrollSpy = vi.fn();
+    stage.scrollIntoView = scrollSpy;
+    fireEvent.click(jumpBtn);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+  });
 });
