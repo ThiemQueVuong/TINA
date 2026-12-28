@@ -1270,4 +1270,199 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     expect(screen.queryByText("Review launch blockers")).toBeNull();
     expect(screen.getByText(/No agenda items yet/i)).toBeTruthy();
   });
+
+  it("auto-collapses vertical 3-step accordion by readiness state and supports manual toggles", async () => {
+    const draftMeeting: MeetingMock = {
+      ...UPCOMING_MEETING,
+      id: "540",
+      native_id: undefined,
+      meeting_url: "",
+      platform: "unknown",
+    };
+
+    const view = render(
+      <MeetingPrepWorkspace
+        meeting={draftMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const step1 = await screen.findByRole("button", { name: /Room & schedule/i });
+    const step2 = screen.getByRole("button", { name: /Meeting brief/i });
+    const step3 = screen.getByRole("button", { name: /Goal & live agenda/i });
+
+    // Empty meeting (no link): only Step 1 opens
+    expect(step1.getAttribute("aria-expanded")).toBe("true");
+    expect(step2.getAttribute("aria-expanded")).toBe("false");
+    expect(step3.getAttribute("aria-expanded")).toBe("false");
+
+    // Manual toggle opens Step 2 and Step 3 independently
+    fireEvent.click(step2);
+    expect(step2.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(step3);
+    expect(step3.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(step1);
+    expect(step1.getAttribute("aria-expanded")).toBe("false");
+
+    // New meeting with link ready (no auto-join error): Step 2 opens, Steps 1 & 3 collapse
+    view.rerender(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "541" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const s1Ready = await screen.findByRole("button", { name: /Room & schedule/i });
+    const s2Ready = screen.getByRole("button", { name: /Meeting brief/i });
+    const s3Ready = screen.getByRole("button", { name: /Goal & live agenda/i });
+    expect(s1Ready.getAttribute("aria-expanded")).toBe("false");
+    expect(s2Ready.getAttribute("aria-expanded")).toBe("true");
+    expect(s3Ready.getAttribute("aria-expanded")).toBe("false");
+
+    // Auto-join error forces Step 1 open even when meeting link is detected
+    view.rerender(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "542", auto_join_error: "Lobby rejected" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const s1Err = await screen.findByRole("button", { name: /Room & schedule/i });
+    const s2Err = screen.getByRole("button", { name: /Meeting brief/i });
+    expect(s1Err.getAttribute("aria-expanded")).toBe("true");
+    expect(s2Err.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText(/Auto-join failed: Lobby rejected/i)).toBeTruthy();
+
+    // Only ONE step ever has aria-current="step" (no double-current when auto_join_error is set)
+    const readiness = screen.getByRole("navigation", { name: "Meeting readiness checklist" });
+    const currentItems = readiness.querySelectorAll('[aria-current="step"]');
+    expect(currentItems.length).toBe(1);
+    expect(currentItems[0]?.getAttribute("data-step-id")).toBe("link");
+
+    // Collapsed panels carry inert so keyboard Tab cannot land inside hidden controls
+    const step1Panel = document.getElementById(s1Err.getAttribute("aria-controls")!);
+    const step2Panel = document.getElementById(s2Err.getAttribute("aria-controls")!);
+    expect(step1Panel?.hasAttribute("inert")).toBe(false);
+    expect(step2Panel?.hasAttribute("inert")).toBe(true);
+  });
+
+  it("keeps Step 1 open while typing/pasting a valid meeting link before save", async () => {
+    const draftMeeting: MeetingMock = {
+      ...UPCOMING_MEETING,
+      id: "544",
+      native_id: undefined,
+      meeting_url: "",
+      platform: "unknown",
+    };
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={draftMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const step1 = await screen.findByRole("button", { name: /Room & schedule/i });
+    const linkInput = screen.getByLabelText("Meeting link");
+    expect(step1.getAttribute("aria-expanded")).toBe("true");
+
+    // Pasting a valid URL updates link detection live WITHOUT collapsing Step 1 mid-edit
+    fireEvent.change(linkInput, { target: { value: "https://meet.google.com/abc-defg-hij" } });
+    expect(step1.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Google Meet")).toBeTruthy();
+  });
+
+  it("renders 2 steps (no Meeting brief) when meetingsOnly is enabled and exposes jumpToBrief reopening Step 2", async () => {
+    const { unmount } = render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "545", native_id: undefined, meeting_url: "", platform: "unknown" }}
+        meetingsOnly={true}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Meeting readiness checklist" });
+    expect(within(nav).queryByRole("button", { name: /Meeting brief/i })).toBeNull();
+    expect(within(nav).getByText("0/2 ready")).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: /Room & schedule/i }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(nav).getByRole("button", { name: /Goal & live agenda/i }).getAttribute("aria-expanded")).toBe("false");
+    unmount();
+
+    mockStreamChatTurn.mockImplementation(async (req: unknown, cb: ChatStreamCallbacks) => {
+      cb.onStarting();
+      cb.onCommit?.("abc999");
+      cb.onReply?.("Updated brief.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false, req };
+    });
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "546" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const step2 = await screen.findByRole("button", { name: /Meeting brief/i });
+    fireEvent.click(step2); // collapse Step 2 manually
+    expect(step2.getAttribute("aria-expanded")).toBe("false");
+
+    const composer = screen.getByLabelText("Reply to Brief Assistant");
+    fireEvent.change(composer, { target: { value: "Summarize goals" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message to Brief Assistant" }));
+
+    const jumpBtn = await screen.findByRole("button", { name: /Brief updated — jump to brief/i });
+    fireEvent.click(jumpBtn);
+    await waitFor(() => {
+      expect(step2.getAttribute("aria-expanded")).toBe("true");
+    });
+  });
+
+  it("forces Step 3 open when clicking Sync to Live Agenda from Step 2 brief header", async () => {
+    mockListWorkspaceTree.mockResolvedValue(["kg/entities/meeting/brief-abc-defg-hij.md"]);
+    mockReadWorkspaceFile.mockResolvedValue(
+      "## Goal\nAlign on Q4 scope\n## Suggested agenda\n- Review blockers\n",
+    );
+    mockReadAllLiveMeetingState.mockResolvedValue({
+      configured: true,
+      goal: { text: "Custom goal", revision: 1 },
+      items: [],
+    });
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "543", workspace_id: "eng-syncs-a1b2" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const step3 = await screen.findByRole("button", { name: /Goal & live agenda/i });
+    expect(step3.getAttribute("aria-expanded")).toBe("false");
+
+    const syncBtn = await screen.findByRole("button", { name: /Sync to Live Agenda/i });
+    fireEvent.click(syncBtn);
+
+    await waitFor(() => {
+      expect(step3.getAttribute("aria-expanded")).toBe("true");
+    });
+  });
 });
