@@ -1287,8 +1287,17 @@
   color: var(--mp-ink);
 }
 
+.agentAvatarWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+
 .bubbleBody {
-  padding-left: 26px;
+  padding-left: 36px;
   display: flex;
   flex-direction: column;
   gap: 8px;

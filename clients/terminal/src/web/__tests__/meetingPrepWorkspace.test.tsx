@@ -1175,6 +1175,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     );
 
     const rail = screen.getByLabelText("Brief Assistant chat");
+    expect(rail.querySelector(".tina-web-brand-mark")).not.toBeNull();
     const fade = rail.querySelector('[data-testid="scroll-fade-overlay"]');
     expect(fade).not.toBeNull();
     expect(fade?.getAttribute("data-fade-active")).toBe("false");
@@ -1213,6 +1214,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
 
     // `Brief updated` pill is interactive and jumps to brief stage
     const jumpBtn = await screen.findByRole("button", { name: /Brief updated — jump to brief/i });
+    expect(rail.querySelector('[data-testid="tina-pet-avatar"]')).not.toBeNull();
     const stage = screen.getByTestId("meeting-brief-stage");
     const scrollSpy = vi.fn();
     stage.scrollIntoView = scrollSpy;

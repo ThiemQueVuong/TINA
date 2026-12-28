@@ -11,7 +11,10 @@ import {
   type FormEvent,
   type SetStateAction,
 } from "react";
+import { useUiTheme } from "../app/theme";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
+import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
+import { TetBrandLogo } from "./tet/TetIcons";
 import { WebIcon } from "./Icons";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -78,6 +81,30 @@ export interface BriefSubmitOptions {
 
 function shortWorkspaceLabel(workspaceId: string): string {
   return workspaceId.replace(/-[0-9a-f]{4,}$/i, "");
+}
+
+function BriefTinaBrandMark({ size = 24 }: { size?: number }) {
+  const [uiTheme] = useUiTheme();
+  if (uiTheme === "tet-2027") {
+    return <TetBrandLogo size={size} className="tina-web-brand-mark" />;
+  }
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 104 112"
+      aria-hidden="true"
+      className="tina-web-brand-mark"
+    >
+      <g fill="#176B5B">
+        <path d="M22 12h52c10 0 18 8 18 18v34c0 10-8 18-18 18H42L22 98V82C12 82 4 74 4 64V30c0-10 8-18 18-18Z" />
+      </g>
+      <g stroke="#FFFFFF">
+        <path d="M29 35h38M48 35v30" fill="none" strokeWidth="9" strokeLinecap="round" />
+      </g>
+    </svg>
+  );
 }
 
 export function BriefAssistantRail({
@@ -280,9 +307,7 @@ export function BriefAssistantRail({
       />
       <div className={styles.chatHead}>
         <div className={styles.chatHeadTitle}>
-          <span className={styles.tinaOrb} aria-hidden="true">
-            <WebIcon name="tinaAsk" size={12} />
-          </span>
+          <BriefTinaBrandMark size={24} />
           <div className={styles.chatHeadText}>
             <div className={styles.chatHeadLine}>
               <strong>Brief Assistant</strong>
@@ -389,8 +414,17 @@ export function BriefAssistantRail({
               return (
                 <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                   <div className={styles.bubbleHead}>
-                    <span className={styles.tinaOrb} aria-hidden="true" style={{ width: 18, height: 18 }}>
-                      <WebIcon name="tinaAsk" size={10} />
+                    <span className={styles.agentAvatarWrap} aria-hidden="true">
+                      <TinaPetAvatar
+                        size={28}
+                        state={deriveTinaPetState({
+                          streaming: isStreamingThis,
+                          hasError: Boolean(msg.error),
+                          hasText: Boolean(msg.text),
+                          isCommitted: Boolean(msg.commit),
+                        })}
+                        animated={idx === messages.length - 1}
+                      />
                     </span>
                     <span>Tina AI</span>
                     {msg.commit && (
