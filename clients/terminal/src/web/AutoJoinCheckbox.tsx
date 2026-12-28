@@ -32,6 +32,7 @@ export function AutoJoinCheckbox({
         type="button"
         role="switch"
         aria-checked={checked}
+        data-needs-link={checked && needsLink ? "true" : undefined}
         disabled={disabled}
         className={styles.switch}
         onClick={() => onChange(!checked)}
@@ -40,9 +41,10 @@ export function AutoJoinCheckbox({
       </button>
       <label htmlFor={id} className={styles.labelGroup}>
         <span className={styles.label}>Let TINA join automatically</span>
-        {formatted ? (
-          <span className={styles.meta}>at {formatted}</span>
-        ) : needsLink ? (
+        {formatted && <span className={styles.meta}>at {formatted}</span>}
+        {checked && needsLink ? (
+          <span className={styles.needsLinkBadge}>Needs a link</span>
+        ) : !formatted && needsLink ? (
           <span className={styles.hint}>Needs a link</span>
         ) : null}
       </label>

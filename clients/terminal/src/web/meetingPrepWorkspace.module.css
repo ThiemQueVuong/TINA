@@ -85,7 +85,17 @@
 
 /* ── Left / Main Prep Canvas ─────────────────────────────────────────────── */
 
+.mainScrollWrap {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  --scroll-fade-surface: var(--mp-bg);
+}
+
 .mainScroll {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
@@ -96,10 +106,10 @@
 .mainInner {
   max-width: 840px;
   margin: 0 auto;
-  padding: 20px 32px 48px;
+  padding: 16px 32px 28px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 /* ── Rung 1: Borderless Header + Connected Readiness Stepper ─────────────── */
@@ -107,8 +117,8 @@
 .prepHeader {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-bottom: 12px;
+  gap: 10px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--mp-line-soft);
 }
 
@@ -228,8 +238,8 @@
   grid-template-columns: 112px minmax(0, 1fr);
   align-items: center;
   gap: 12px;
-  min-height: 44px;
-  padding: 8px 0;
+  min-height: 40px;
+  padding: 6px 0;
 }
 
 .propRow + .propRow {
@@ -238,8 +248,8 @@
 
 .propRowTop {
   align-items: start;
-  padding-top: 12px;
-  padding-bottom: 12px;
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
 .propKey {
@@ -253,7 +263,7 @@
 }
 
 .propRowTop .propKey {
-  padding-top: 12px;
+  padding-top: 10px;
 }
 
 .propRowTop .propVal {
@@ -261,7 +271,7 @@
 }
 
 .propRowTop .propMetaRight {
-  min-height: 44px;
+  min-height: 40px;
 }
 
 .propVal {
@@ -480,6 +490,10 @@
   min-width: 0;
 }
 
+.pickerSlot button {
+  min-height: 40px;
+}
+
 .helperMuted {
   color: var(--mp-ink-4);
   font-size: 12px;
@@ -512,8 +526,9 @@
 }
 
 .schedulePillActive {
-  background: var(--mp-accent-tint);
-  color: var(--mp-mint);
+  background: var(--mp-raised);
+  border: 1px solid var(--mp-line-strong);
+  color: var(--mp-ink-2);
 }
 
 .inlineLink {
@@ -573,7 +588,9 @@
 }
 
 .workspaceValueButton {
-  border: 1px solid transparent;
+  gap: 6px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--mp-line);
   cursor: pointer;
   font-family: inherit;
   transition: border-color var(--mp-dur-micro) ease-out, background-color var(--mp-dur-micro) ease-out;
@@ -585,6 +602,31 @@
 
 .workspaceValueButton:active {
   transform: scale(0.97);
+}
+
+.workspaceChevron {
+  color: var(--mp-ink-3);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.workspaceValueButton[aria-expanded="true"] .workspaceChevron {
+  transform: rotate(180deg);
+}
+
+.workspaceSelectField {
+  width: 240px;
+  max-width: 100%;
+  flex: none;
+}
+
+.bindSelectField {
+  min-width: 210px;
+  max-width: 260px;
+  flex: none;
+}
+
+.bindSelectField button {
+  min-height: 32px;
 }
 
 .workspaceValueShared {
@@ -705,7 +747,10 @@
 }
 
 .btnPrimary:disabled {
-  opacity: 0.55;
+  background: var(--mp-raised);
+  border: 1px solid var(--mp-line);
+  color: var(--mp-ink-3);
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -852,17 +897,17 @@
 }
 
 .briefStageEmpty {
-  padding: 24px;
-  border: 1px solid var(--mp-brief-border);
+  padding: 18px 20px;
+  border: 1px dashed var(--mp-line-strong);
   border-radius: 12px;
-  background: var(--mp-empty-wash);
-  box-shadow: inset 0 2px 0 0 var(--mp-brief-top-rule);
+  background: var(--mp-surface);
+  box-shadow: none;
 }
 
 .briefEmptyInner {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .briefEmptyHead {
@@ -874,12 +919,12 @@
 .briefBadgeIcon {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 8px;
-  background: var(--mp-accent-tint);
-  border: 1px solid var(--mp-accent-line);
-  color: var(--mp-mint);
+  background: var(--mp-raised);
+  border: 1px solid var(--mp-line);
+  color: var(--mp-ink-2);
   flex: none;
 }
 
@@ -912,7 +957,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--mp-line-soft);
 }
 
@@ -1125,16 +1170,16 @@
   background: var(--mp-brief-head-bg);
 }
 
-/* ── Rung 4: Recessed Live Assist Goal & Agenda Well ─────────────────────── */
+/* ── Rung 4: Clean Editorial Live Assist Goal & Agenda Surface ──────────── */
 
 .planCard {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 16px 20px;
-  border: 1px solid var(--mp-line-soft);
+  padding: 14px 18px;
+  border: 1px solid var(--mp-line);
   border-radius: 12px;
-  background: var(--mp-well-bg);
+  background: var(--mp-surface);
 }
 
 .planCardHead {
@@ -1282,8 +1327,8 @@
 }
 
 .chatHeadText span {
-  font-size: 11px;
-  color: var(--mp-ink-4);
+  font-size: 12px;
+  color: var(--mp-ink-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1358,16 +1403,15 @@
   align-items: center;
   gap: 8px;
   text-align: left;
-  min-height: 36px;
+  min-height: 38px;
   padding: 8px 12px;
   border: 1px solid var(--mp-line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--mp-surface);
   color: var(--mp-ink-2);
   font-size: 12.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-weight: 500;
+  line-height: 1.35;
   transition:
     border-color var(--mp-dur-micro) ease-out,
     background-color var(--mp-dur-micro) ease-out,
@@ -1376,7 +1420,7 @@
 }
 
 .starterBtn:hover:not(:disabled) {
-  border-color: var(--mp-accent-line);
+  border-color: var(--mp-line-strong);
   background: var(--mp-raised);
   color: var(--mp-ink);
 }
@@ -1390,11 +1434,23 @@
   cursor: not-allowed;
 }
 
-.starterBtnPrimary {
-  border-color: var(--mp-accent-line);
-  background: var(--mp-accent-tint);
-  color: var(--mp-ink);
-  font-weight: 500;
+.approvalStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.railErrorAlert {
+  padding: 8px 10px;
+}
+
+.railErrorSpaced {
+  margin-top: 4px;
+}
+
+.railErrorText {
+  flex: 1;
 }
 
 .chatBubble {
@@ -1522,10 +1578,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 7px;
+  padding: 4px 8px;
   border-radius: 6px;
-  font-size: 11.5px;
-  color: var(--mp-ink-4);
+  font-size: 12px;
+  color: var(--mp-ink-3);
   white-space: nowrap;
   transition: background-color var(--mp-dur-micro) ease-out, color var(--mp-dur-micro) ease-out;
 }
@@ -1544,12 +1600,12 @@
   align-items: center;
   gap: 4px;
   padding: 0 8px;
-  min-height: 20px;
+  min-height: 22px;
   border: 1px solid var(--mp-accent-line);
   border-radius: 999px;
   background: var(--mp-accent-tint);
   color: var(--mp-mint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -1728,17 +1784,62 @@
   }
 }
 
+.mobilePaneTabs {
+  display: none;
+}
+
 /* ── Responsive Collapse ─────────────────────────────────────────────────── */
 
 @media (max-width: 1060px) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) 380px;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .shellSingle {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .mobilePaneTabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--mp-line-soft);
+    background: var(--mp-chrome);
+  }
+
+  .mobilePaneTab {
+    flex: 1;
+    min-height: 34px;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--mp-ink-3);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--mp-dur-micro) ease-out, color var(--mp-dur-micro) ease-out, border-color var(--mp-dur-micro) ease-out;
+  }
+
+  .mobilePaneTabActive {
+    background: var(--mp-surface);
+    border-color: var(--mp-line);
+    color: var(--mp-ink);
+  }
+
+  .shell[data-mobile-pane="prep"] .chatRail {
+    display: none;
+  }
+
+  .shell[data-mobile-pane="assistant"] .mainScrollWrap {
+    display: none;
   }
 
   .chatRail {
     border-left: 0;
-    border-top: 1px solid var(--mp-line-soft);
+    border-top: 0;
   }
 }
 
@@ -1775,51 +1876,24 @@
 
 /* ── Meeting Type Preset Strip & Carry-Over Card ─────────────────────────── */
 
-.presetBlock {
+.templateRow {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
-.presetPills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.presetPill {
-  padding: 4px 10px;
-  border: 1px solid var(--mp-line-strong);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--mp-ink-2);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color var(--mp-dur-micro) ease, border-color var(--mp-dur-micro) ease, color var(--mp-dur-micro) ease;
-}
-
-.presetPill:hover:not(:disabled) {
-  border-color: var(--mp-accent-line);
-  color: var(--mp-ink);
-}
-
-.presetPillActive {
-  background: var(--mp-accent-tint);
-  border-color: var(--mp-accent-line);
-  color: var(--mp-mint);
-  font-weight: 600;
-}
-
-.presetPill:disabled {
-  opacity: 0.65;
-  cursor: default;
+.templateSelectField {
+  width: 152px;
+  flex: none;
 }
 
 .presetHint {
   font-size: 12px;
   color: var(--mp-ink-3);
+  min-width: 0;
+  flex: 1 1 200px;
 }
 
 .carryoverBox {

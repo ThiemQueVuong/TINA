@@ -89,21 +89,14 @@ function BriefTinaBrandMark({ size = 24 }: { size?: number }) {
     return <TetBrandLogo size={size} className="tina-web-brand-mark" />;
   }
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
+    <img
+      src="/tina-logo.svg"
+      alt=""
       width={size}
       height={size}
-      viewBox="0 0 104 112"
-      aria-hidden="true"
+      draggable={false}
       className="tina-web-brand-mark"
-    >
-      <g fill="#176B5B">
-        <path d="M22 12h52c10 0 18 8 18 18v34c0 10-8 18-18 18H42L22 98V82C12 82 4 74 4 64V30c0-10 8-18 18-18Z" />
-      </g>
-      <g stroke="#FFFFFF">
-        <path d="M29 35h38M48 35v30" fill="none" strokeWidth="9" strokeLinecap="round" />
-      </g>
-    </svg>
+    />
   );
 }
 
@@ -350,11 +343,11 @@ export function BriefAssistantRail({
               <div className={styles.starterList}>
                 <button
                   type="button"
-                  className={`${styles.starterBtn} ${styles.starterBtnPrimary}`}
+                  className={styles.starterBtn}
                   disabled={busyAction || chatBusy || readOnly}
                   onClick={onStartPrimaryBrief}
                 >
-                  <WebIcon name="tinaAsk" size={14} />
+                  <WebIcon name="sparkleSmall" size={14} />
                   <span>
                     {workspaceId
                       ? hasSharedBrief
@@ -362,7 +355,7 @@ export function BriefAssistantRail({
                         : "Draft the team brief"
                       : hasOwnBrief
                         ? "Update this brief"
-                        : "Start brief interview"}
+                        : "Walk me through the brief"}
                   </span>
                 </button>
                 <button
@@ -544,7 +537,7 @@ export function BriefAssistantRail({
                     })()}
 
                     {msg.approvals && msg.approvals.length > 0 && (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+                      <div className={styles.approvalStack}>
                         {msg.approvals.map((approval) => (
                           <LucianToolApprovalCard
                             key={approval.approval_id}
@@ -557,12 +550,11 @@ export function BriefAssistantRail({
 
                     {msg.error && (
                       <div
-                        className={styles.errorAlert}
+                        className={`${styles.errorAlert} ${styles.railErrorAlert} ${msg.text ? styles.railErrorSpaced : ""}`}
                         role="alert"
-                        style={{ padding: "8px 10px", ...(msg.text ? { marginTop: 4 } : {}) }}
                       >
                         <WebIcon name="alertTriangle" size={14} />
-                        <span style={{ flex: 1 }}>{msg.error}</span>
+                        <span className={styles.railErrorText}>{msg.error}</span>
                         {!chatBusy && (
                           <button type="button" className={styles.btnGhost} onClick={retryPrev}>
                             Retry
@@ -696,7 +688,7 @@ export function BriefAssistantRail({
                   readOnly
                     ? "Read-only meeting — you cannot edit this brief"
                     : pickers.activeSlash?.placeholder ??
-                      "Share goals, attendees, or edits… (@ mention, / commands)"
+                      "Ask TINA, or share goals & context…"
                 }
                 onFocus={() => {
                   if (!readOnly) onEnsureMentionDocs?.();

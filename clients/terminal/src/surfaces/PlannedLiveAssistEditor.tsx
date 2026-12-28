@@ -1,5 +1,6 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   EMPTY_LIVE_ASSIST_DRAFT,
   mergeLiveMeetingState,
@@ -11,6 +12,7 @@ import {
   type LiveMeetingStateSnapshot,
   type PlannedLiveAssistDraft,
 } from "./liveMeetingStateApi";
+import styles from "./plannedLiveAssistEditor.module.css";
 
 export interface BriefSyncOutcome {
   ok: boolean;
@@ -38,20 +40,13 @@ interface PlanContextValue {
   loaded: boolean;
   setGoal: (text: string) => void;
   addAgenda: (text: string) => void;
+  removeLocalAgenda: (id: string) => void;
   editAgenda: (id: string, text: string, revision: number) => Promise<void>;
   applyBriefSync: (payload: { goal?: string | null; agendaItems: string[] }) => BriefSyncResult;
   retryPending: () => Promise<void>;
 }
 
 const PlanContext = createContext<PlanContextValue | null>(null);
-const fieldStyle: React.CSSProperties = {
-  border: "1px solid var(--line)", borderRadius: 6, background: "var(--panel)", color: "var(--t1)",
-  font: "inherit", padding: "7px 10px", outline: "none", boxSizing: "border-box",
-};
-const smallButton: React.CSSProperties = {
-  border: "1px solid var(--line)", borderRadius: 6, background: "transparent", color: "var(--t2)",
-  padding: "4px 8px", fontSize: 11.5, cursor: "pointer",
-};
 
 function usePlanContext(): PlanContextValue {
   const value = useContext(PlanContext);
@@ -282,6 +277,12 @@ export function PlannedLiveAssistProvider({
     void enqueueAddAgenda(text);
   }, [enqueueAddAgenda]);
 
+  const removeLocalAgenda = useCallback((id: string) => {
+    const agendaItems = draftRef.current.agendaItems.filter((item) => item.id !== id);
+    if (agendaItems.length === draftRef.current.agendaItems.length) return;
+    replaceDraft({ ...draftRef.current, agendaItems });
+  }, [replaceDraft]);
+
   const editAgenda = useCallback(async (id: string, text: string, revision: number) => {
     if (!stateRef.current?.configured || !meetingId || draftRef.current.agendaItems.some((item) => item.id === id)) {
       const agendaItems = draftRef.current.agendaItems.map((item) => item.id === id ? { ...item, text } : item);
@@ -411,39 +412,100 @@ export function PlannedLiveAssistProvider({
   );
 
   const loaded = Boolean(meetingId && loadedMeetingId === meetingId && state !== null);
-  return <PlanContext.Provider value={{ state, draft, goal, agendas, error, busy, readOnly, loaded, setGoal, addAgenda, editAgenda, applyBriefSync, retryPending }}>{children}</PlanContext.Provider>;
+  return <PlanContext.Provider value={{ state, draft, goal, agendas, error, busy, readOnly, loaded, setGoal, addAgenda, removeLocalAgenda, editAgenda, applyBriefSync, retryPending }}>{children}</PlanContext.Provider>;
 }
 
 export function PlannedLiveAssistGoal() {
   const value = usePlanContext();
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", alignItems: "baseline", gap: 8, marginTop: 10, color: "var(--t2)", fontSize: 12 }}>
-      <label htmlFor="planned-live-assist-goal">Meeting goal:</label>
-      {value.readOnly ? <p style={{ margin: 0, color: "var(--t2)" }}>{value.goal || "No goal set"}</p> : <textarea id="planned-live-assist-goal" rows={2} maxLength={2000} value={value.goal}
-        onChange={(event) => value.setGoal(event.target.value)} placeholder="What should this meeting accomplish?" style={{ ...fieldStyle, width: "100%", minHeight: 42, resize: "vertical" }} />}
+    <div className={styles.goalRow}>
+      <label htmlFor="planned-live-assist-goal" className={styles.goalLabel}>Meeting goal</label>
+      {value.readOnly ? (
+        <p className={styles.goalReadonly}>{value.goal || "No goal set"}</p>
+      ) : (
+        <textarea
+          id="planned-live-assist-goal"
+          rows={2}
+          maxLength={2000}
+          value={value.goal}
+          onChange={(event) => value.setGoal(event.target.value)}
+          placeholder="What should this meeting accomplish?"
+          className={styles.goalTextarea}
+        />
+      )}
     </div>
   );
 }
 
 function PlannedAgendaRow({
-  item, onSave, readOnly,
+  item, onSave, onRemoveLocal, readOnly,
 }: {
   item: LiveMeetingItem | { id: string; text: string; status: "pending"; revision: 0; local: true };
   onSave: (id: string, text: string, revision: number) => Promise<void>;
+  onRemoveLocal: (id: string) => void;
   readOnly: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.text);
   const [editOrigin, setEditOrigin] = useState(item.text);
+  const isLocal = "local" in item;
   useEffect(() => { if (!editing) { setText(item.text); setEditOrigin(item.text); } }, [item.text, editing]);
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 0", borderBottom: "1px solid var(--line)" }}>
-      <span style={{ color: "var(--t3)", width: 18 }}>›</span>
-      {editing ? <input autoFocus value={text} maxLength={"local" in item ? 3000 : 2000} onChange={(event) => { setText(event.target.value); if (!readOnly) void onSave(item.id, event.target.value, item.revision); }} onBlur={() => setEditing(false)}
-        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setText(editOrigin); if (!readOnly) void onSave(item.id, editOrigin, item.revision); setEditing(false); } }}
-        style={{ ...fieldStyle, flex: 1 }} /> : <span style={{ flex: 1, color: "var(--t1)", fontSize: 13 }}>{item.text}</span>}
-      <span style={{ color: item.status === "in_progress" ? "var(--accent)" : "var(--t3)", fontSize: 11 }}>{"local" in item ? "Draft" : item.status.replaceAll("_", " ")}</span>
-      {!readOnly && !editing && <button type="button" aria-label="Edit agenda item" title="Edit agenda item" onClick={() => setEditing(true)} style={smallButton}>✎</button>}
+    <div className={styles.agendaRow}>
+      <span className={styles.rowChevron} aria-hidden="true">
+        <ChevronRight size={14} strokeWidth={1.85} />
+      </span>
+      {editing ? (
+        <input
+          autoFocus
+          value={text}
+          maxLength={isLocal ? 3000 : 2000}
+          aria-label="Edit agenda item text"
+          onChange={(event) => {
+            setText(event.target.value);
+            if (!readOnly) void onSave(item.id, event.target.value, item.revision);
+          }}
+          onBlur={() => setEditing(false)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+            if (event.key === "Escape") {
+              setText(editOrigin);
+              if (!readOnly) void onSave(item.id, editOrigin, item.revision);
+              setEditing(false);
+            }
+          }}
+          className={styles.fieldInput}
+        />
+      ) : (
+        <span className={styles.rowText}>{item.text}</span>
+      )}
+      <span className={`${styles.statusPill} ${item.status === "in_progress" ? styles.statusPillActive : ""}`}>
+        {isLocal ? "Draft" : item.status.replaceAll("_", " ")}
+      </span>
+      {!readOnly && !editing && (
+        <div className={styles.rowActions}>
+          <button
+            type="button"
+            aria-label="Edit agenda item"
+            title="Edit agenda item"
+            onClick={() => setEditing(true)}
+            className={styles.iconBtn}
+          >
+            <Pencil size={13} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          {isLocal && (
+            <button
+              type="button"
+              aria-label="Remove draft agenda item"
+              title="Remove draft agenda item"
+              onClick={() => onRemoveLocal(item.id)}
+              className={`${styles.iconBtn} ${styles.iconBtnDanger}`}
+            >
+              <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -460,23 +522,77 @@ export function PlannedLiveAssistAgenda() {
     setAdding(false);
   };
   return (
-    <section aria-label="Draft agenda" style={{ marginTop: 18, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 3 }}>
-        <h3 style={{ margin: 0, color: "var(--t1)", fontSize: 14, fontWeight: 600 }}>Draft agenda</h3>
-        <span style={{ color: "var(--t3)", fontSize: 11 }}>{value.agendas.length} {value.agendas.length === 1 ? "item" : "items"}</span>
-        <div style={{ flex: 1 }} />
-        {!value.readOnly && <button type="button" style={smallButton} onClick={() => setAdding((open) => !open)}>+ Add agenda item</button>}
+    <section aria-label="Draft agenda" className={styles.agendaSection}>
+      <div className={styles.agendaHead}>
+        <h3 className={styles.agendaTitle}>Draft agenda</h3>
+        <span className={styles.agendaCount}>
+          {value.agendas.length} {value.agendas.length === 1 ? "item" : "items"}
+        </span>
+        <div className={styles.spacer} />
+        {!value.readOnly && (
+          <button
+            type="button"
+            className={styles.actionBtn}
+            onClick={() => setAdding((open) => !open)}
+          >
+            <Plus size={13} strokeWidth={2} aria-hidden="true" />
+            <span>Add agenda item</span>
+          </button>
+        )}
       </div>
-      {value.error && <p role="alert" style={{ color: "var(--danger)", fontSize: 11.5 }}>{value.error}{value.state?.configured && <button type="button" onClick={() => void value.retryPending()} style={{ ...smallButton, marginLeft: 8 }}>Retry sync</button>}</p>}
-      {adding && <form onSubmit={submit} style={{ display: "flex", gap: 7, margin: "8px 0" }}>
-        <input autoFocus value={text} maxLength={3000} onChange={(event) => setText(event.target.value)} placeholder="Add an agenda item" aria-label="New agenda item" style={{ ...fieldStyle, flex: 1 }} />
-        <button type="submit" disabled={!text.trim()} style={smallButton}>Add</button>
-        <button type="button" onClick={() => { setAdding(false); setText(""); }} style={smallButton}>Cancel</button>
-      </form>}
-      {value.agendas.length === 0
-        ? <p style={{ margin: "8px 0 0", color: "var(--t3)", fontSize: 12 }}>No agenda items yet. Add the topics you want to cover.</p>
-        : value.agendas.map((item) => <PlannedAgendaRow key={item.id} item={item} onSave={value.editAgenda} readOnly={value.readOnly} />)}
-      {value.draft.goal !== null && value.state?.configured && <p role="status" style={{ margin: "7px 0 0", color: "var(--t3)", fontSize: 10.5 }}>Goal changes are syncing…</p>}
+      {value.error && (
+        <p role="alert" className={styles.errorRow}>
+          <span>{value.error}</span>
+          {value.state?.configured && (
+            <button type="button" onClick={() => void value.retryPending()} className={styles.actionBtn}>
+              Retry sync
+            </button>
+          )}
+        </p>
+      )}
+      {adding && (
+        <form onSubmit={submit} className={styles.addForm}>
+          <input
+            autoFocus
+            value={text}
+            maxLength={3000}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setAdding(false);
+                setText("");
+              }
+            }}
+            placeholder="Add an agenda item"
+            aria-label="New agenda item"
+            className={styles.fieldInput}
+          />
+          <button type="submit" disabled={!text.trim()} className={styles.primaryBtn}>Add</button>
+          <button
+            type="button"
+            onClick={() => { setAdding(false); setText(""); }}
+            className={styles.actionBtn}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+      {value.agendas.length === 0 ? (
+        <p className={styles.emptyText}>No agenda items yet. Add the topics you want to cover.</p>
+      ) : (
+        value.agendas.map((item) => (
+          <PlannedAgendaRow
+            key={item.id}
+            item={item}
+            onSave={value.editAgenda}
+            onRemoveLocal={value.removeLocalAgenda}
+            readOnly={value.readOnly}
+          />
+        ))
+      )}
+      {value.draft.goal !== null && value.state?.configured && (
+        <p role="status" className={styles.syncStatus}>Goal changes are syncing…</p>
+      )}
     </section>
   );
 }

@@ -463,23 +463,31 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       />,
     );
 
-    // 1. Clicking My Space · Private pill opens the workspace selector
+    // 1. Clicking My Space · Private pill opens the workspace selector (no duplicate "Change" button)
     const wsBtn = await screen.findByRole("button", { name: "Choose meeting workspace" });
+    expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
     fireEvent.click(wsBtn);
 
-    const select = await screen.findByLabelText("Select workspace");
-    expect(within(select).getByText("Engineering Syncs")).toBeTruthy();
-    expect(within(select).getByText("Product Q3")).toBeTruthy();
+    const openWorkspaceSelect = async () => {
+      const trigger = await screen.findByRole("combobox", { name: "Select workspace" });
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      fireEvent.click(trigger);
+    };
+
+    await openWorkspaceSelect();
+    expect(await screen.findByRole("option", { name: "Engineering Syncs" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Product Q3" })).toBeTruthy();
 
     // 2. Selecting an existing shared workspace binds it directly
-    fireEvent.change(select, { target: { value: "shared:eng-syncs-a1b2" } });
+    fireEvent.click(screen.getByRole("option", { name: "Engineering Syncs" }));
     await waitFor(() => {
       expect(mockUpdatePlannedMeeting).toHaveBeenCalledWith("501", { workspace_id: "eng-syncs-a1b2" });
     });
 
     // 3. Reopen and select a personal attached workspace -> promotes via shareEnableWorkspace and binds
     fireEvent.click(screen.getByRole("button", { name: "Choose meeting workspace" }));
-    fireEvent.change(await screen.findByLabelText("Select workspace"), { target: { value: "slot:product-q3" } });
+    await openWorkspaceSelect();
+    fireEvent.click(await screen.findByRole("option", { name: "Product Q3" }));
     await waitFor(() => {
       expect(mockShareEnableWorkspace).toHaveBeenCalledWith("product-q3");
       expect(mockUpdatePlannedMeeting).toHaveBeenCalledWith("501", { workspace_id: "product-q3-99ab" });
@@ -568,6 +576,9 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
 
     expect(await screen.findByText("Draft · Add link to join")).toBeTruthy();
     expect(screen.queryByText("unknown")).toBeNull();
+    expect(screen.getByText("Needs a link")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: /Let TINA join automatically/i }).getAttribute("data-needs-link")).toBe("true");
+    expect(screen.getByTestId("meeting-prep-workspace").querySelectorAll('[data-testid="scroll-fade-overlay"]').length).toBe(2);
 
     const readiness = screen.getByRole("navigation", { name: "Meeting readiness checklist" });
     expect(within(readiness).getByText("Add meeting link")).toBeTruthy();
@@ -976,9 +987,11 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
         );
       });
 
-      // 3. Selecting a Meeting Type Preset persists `tina_meeting_type` via /annotate.
-      const techBtn = screen.getByRole("button", { name: "Tech Review" });
-      fireEvent.click(techBtn);
+      // 3. Selecting a Meeting Type Preset via ui-kit/Select persists `tina_meeting_type` via /annotate.
+      const presetSelect = screen.getByRole("combobox", { name: "Meeting type preset" });
+      fireEvent.pointerDown(presetSelect, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      fireEvent.click(presetSelect);
+      fireEvent.click(await screen.findByRole("option", { name: /Tech Review/i }));
       await waitFor(() => {
         expect(fetchSpy).toHaveBeenCalledWith(
           `/api/meetings/${UPCOMING_MEETING.id}/annotate`,
@@ -1221,5 +1234,40 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     stage.scrollIntoView = scrollSpy;
     fireEvent.click(jumpBtn);
     expect(scrollSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets users add and remove local draft agenda items and switches mobile Prep / Assistant tabs", async () => {
+    render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "530", native_id: undefined, meeting_url: "", platform: "unknown" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const workspace = screen.getByTestId("meeting-prep-workspace");
+    expect(workspace.getAttribute("data-mobile-pane")).toBe("prep");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    expect(workspace.getAttribute("data-mobile-pane")).toBe("assistant");
+    expect(screen.getByRole("button", { name: /Walk me through the brief/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Prep" }));
+    expect(workspace.getAttribute("data-mobile-pane")).toBe("prep");
+
+    // Add a local draft agenda item, confirm it renders with Draft status, then delete it cleanly.
+    fireEvent.click(screen.getByRole("button", { name: /Add agenda item/i }));
+    const input = screen.getByLabelText("New agenda item");
+    fireEvent.change(input, { target: { value: "Review launch blockers" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Review launch blockers")).toBeTruthy();
+    expect(screen.getByText("Draft")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove draft agenda item" }));
+    expect(screen.queryByText("Review launch blockers")).toBeNull();
+    expect(screen.getByText(/No agenda items yet/i)).toBeTruthy();
   });
 });
