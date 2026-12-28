@@ -236,6 +236,52 @@ async def test_stt_gate_failure_is_loud():
     assert runtime.specs == []
 
 
+async def test_stt_gate_skipped_when_bot_context_supplies_transcription(monkeypatch):
+    from meeting_api.bot_spawn import service
+
+    async def ctx(_uid):
+        return {
+            "max_concurrent": 2,
+            "transcription": {
+                "url": "http://asr.test:18005",
+                "token": "synthetic",
+                "model": "5CD-AI/VieGem-ASR",
+            },
+        }
+
+    monkeypatch.delenv("TRANSCRIPTION_SERVICE_URL", raising=False)
+    monkeypatch.setattr(service, "_fetch_bot_context", ctx)
+    repo, runtime = InMemoryMeetingRepo(), FakeRuntimeClient()
+    _seed(repo)
+    counters = await _tick(
+        repo,
+        runtime,
+        fetch_bot_context=ctx,
+        transcribe_gate=lambda: "STT not configured",
+    )
+    assert counters["spawned"] == 1
+    assert counters["errors"] == 0
+    assert len(runtime.specs) == 1
+
+
+@pytest.mark.parametrize("tx_payload", [{}, {"transcription": {"url": "   "}}, {"transcription": {"url": 123}}])
+async def test_stt_gate_still_blocks_without_configured_transcription_url(tx_payload):
+    async def ctx(_uid):
+        return {"max_concurrent": 2, **tx_payload}
+
+    repo, runtime = InMemoryMeetingRepo(), FakeRuntimeClient()
+    mid = _seed(repo)
+    counters = await _tick(
+        repo,
+        runtime,
+        fetch_bot_context=ctx,
+        transcribe_gate=lambda: "STT not configured",
+    )
+    assert counters["errors"] == 1
+    assert "STT" in repo._meetings[mid]["data"]["auto_join_error"]
+    assert runtime.specs == []
+
+
 # ---- identity-context tri-state ------------------------------------------------------
 
 async def test_unreachable_identity_skips_fail_closed():

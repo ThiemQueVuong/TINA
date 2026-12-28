@@ -60,7 +60,7 @@ from .ports import (
     QuotaExceeded,
     SpawnFailed,
 )
-from .service import DuplicateMeeting, request_bot
+from .service import DuplicateMeeting, _transcription_from_context, request_bot
 
 # Sweep cadence/window env vocabulary (config.v1: all optional, sane defaults).
 # 120s (#1208): the bot must be STANDING IN THE LOBBY when the meeting starts, not setting out then
@@ -284,11 +284,6 @@ async def auto_join_tick(
                 counter="skipped_live", event="auto_join_skipped_live",
             )
             continue
-        gate_error = gate()
-        if gate_error:
-            await _stamp_error(row, gate_error)
-            continue
-
         ctx: Optional[dict]
         if fetch_bot_context is None:
             # No admin edge configured → the per-user cap is unresolvable. Fail closed: refuse to
@@ -311,6 +306,17 @@ async def auto_join_tick(
             ctx = ctx_cache[user_id]
             if ctx is None:
                 # identity configured but unreachable — skip this tick rather than spawn uncapped
+                continue
+
+        # Run the env-only STT capability gate only when bot-context does not supply a
+        # Settings-configured transcription endpoint (mirroring request_bot step 1b, #502 C1).
+        configured_tx = _transcription_from_context(ctx)
+        configured_tx_url = configured_tx.get("url")
+        has_configured_tx = isinstance(configured_tx_url, str) and bool(configured_tx_url.strip())
+        if not has_configured_tx:
+            gate_error = gate()
+            if gate_error:
+                await _stamp_error(row, gate_error)
                 continue
 
         data = row.get("data") if isinstance(row.get("data"), dict) else {}
