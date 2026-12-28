@@ -45,11 +45,11 @@ def reason_result(job):
 
 def test_timed_flush_no_new_frame_and_no_empty_calls():
     data, canon = setup()
-    assert call(data, canon, 'claim', {'role': 'fast'}, now=129) is None
-    job = call(data, canon, 'claim', {'role': 'fast'}, now=130)
+    assert call(data, canon, 'claim', {'role': 'fast'}, now=114) is None
+    job = call(data, canon, 'claim', {'role': 'fast'}, now=115)
     assert [{k: v for k, v in s.items() if k != 'speaker_status'} for s in job['segments']] == canon['segments']
-    assert call(data, canon, 'claim', {'role': 'fast'}, now=131) is None
-    call(data, canon, 'result', result(job), now=132)
+    assert call(data, canon, 'claim', {'role': 'fast'}, now=116) is None
+    call(data, canon, 'result', result(job), now=117)
     assert call(data, canon, 'claim', {'role': 'fast'}, now=200) is None
 
 
@@ -649,3 +649,138 @@ async def test_http_live_assist_mutations_and_publish_emit_revision_and_purge_cl
     await purge(raw_redis, 5)
     assert await raw_redis.exists(live_assist_events_stream(5)) == 0
     await raw_redis.aclose()
+
+
+def test_decision_status_edit_and_question_withdrawn_stays_hidden_across_reloads():
+    data, canon = setup()
+    job = call(data, canon, 'claim', {'role': 'fast'})
+    seg = job['segments'][0]
+    e = {k: seg[k] for k in ('segment_id', 'revision', 'speaker_revision', 'speaker_name', 'start_ms')}
+    e['quote'] = seg['text']
+    payload = result(
+        job,
+        items=[
+            {'key': 'd1', 'type': 'decision', 'text': 'Ship SSE push first', 'evidence': [e]},
+            {'key': 'q1', 'type': 'question', 'text': 'Should we skip rollout?', 'evidence': [e]},
+        ],
+    )
+    assert call(data, canon, 'result', payload)['accepted']
+    snapshot = call(data, canon, 'state')
+    dec = next(i for i in snapshot['items'] if i['type'] == 'decision')
+    q = next(i for i in snapshot['items'] if i['type'] == 'question')
+
+    # Editing status on a FAST-extracted decision item succeeds (no 422 invalid status).
+    after_dec = call(data, canon, 'edit', {'id': dec['id'], 'expected_revision': dec['revision'], 'patch': {'status': 'agreed'}})
+    dec_after = next(i for i in after_dec['items'] if i['id'] == dec['id'])
+    assert dec_after['status'] == 'agreed'
+
+    # Withdrawing a question marks withdrawn=True so it stays hidden on subsequent GETs.
+    after_withdraw = call(data, canon, 'edit', {'id': q['id'], 'expected_revision': q['revision'], 'patch': {'status': 'withdrawn'}})
+    assert all(i['id'] != q['id'] for i in after_withdraw['items'])
+    reloaded = call(data, canon, 'state')
+    assert all(i['id'] != q['id'] for i in reloaded['items'])
+    assert data['live_assist']['items'][q['id']]['withdrawn'] is True
+
+
+@pytest.mark.asyncio
+async def test_owner_retry_clears_failed_error_while_non_owner_and_unauthenticated_operator_rejected(monkeypatch):
+    from fakeredis.aioredis import FakeRedis
+    from httpx import ASGITransport, AsyncClient
+    from meeting_api.collector.app import create_app
+    from meeting_api.collector.fakes import FakeRedisBus, InMemoryTranscriptStore
+
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'test-retry-secret')
+    store = InMemoryTranscriptStore()
+    store.seed_meeting(
+        user_id=7,
+        meeting_id=9,
+        platform='google_meet',
+        native_meeting_id='retry-auth-test',
+        data={'transcript_viewers': [8]},
+        segments=[dict(segment(), start=1, end=2, speaker='A', completed=True)],
+    )
+    raw_redis = FakeRedis(decode_responses=True)
+    app = create_app(store, FakeRedisBus(raw_redis))
+    owner_headers = {'X-User-Id': '7'}
+    viewer_headers = {'X-User-Id': '8'}
+    operator_no_secret = {'X-User-Id': '0'}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+        assert (await client.post('/transcripts/by-id/9/state/configure', headers=owner_headers, json={'enabled': True})).status_code == 200
+        store._meetings[9]['data']['live_assist']['jobs']['fast'] = {
+            'status': 'failed',
+            'attempts': 3,
+            'error': 'model_unavailable',
+        }
+        # Non-owner viewer cannot retry; unauthenticated x-user-id=0 cannot retry.
+        assert (await client.post('/transcripts/by-id/9/state/retry', headers=viewer_headers, json={})).status_code == 403
+        assert (await client.post('/transcripts/by-id/9/state/retry', headers=operator_no_secret, json={})).status_code == 403
+
+        # Meeting owner can retry failed jobs and stale error string clears immediately.
+        r_retry = await client.post('/transcripts/by-id/9/state/retry', headers=owner_headers, json={})
+        assert r_retry.status_code == 200
+        body = r_retry.json()
+        assert body['freshness']['fast']['status'] == 'pending'
+        assert body['freshness']['fast']['error'] is None
+    await raw_redis.aclose()
+
+
+def test_stopped_meeting_is_terminal_for_live_assist_readonly_drain_and_finalization():
+    data, canon, _ = extracted()
+    # Stopped meetings are readonly (edits blocked) and trigger terminal drain + finalization.
+    with pytest.raises(CorrectionConflict):
+        call(data, canon, 'add', {'type': 'agenda', 'text': 'Blocked after stop'}, status='stopped', now=150)
+    state_view = call(data, canon, 'state', status='stopped', now=150)
+    assert state_view['readonly'] is True
+    assert data['live_assist'].get('ended_at') == 150
+    call(data, canon, 'drain', status='stopped', now=160)
+    reason = call(data, canon, 'claim', {'role': 'reason'}, status='stopped', now=161)
+    assert reason and reason['context']['final'] is True
+    assert call(data, canon, 'result', reason_result(reason), status='stopped', now=162)['accepted']
+    assert data['live_assist']['final'] == 'complete'
+
+
+def test_default_cadence_is_15s_60s_and_withdrawn_patch_dismisses_claim_but_blocks_goal():
+    data, canon = setup()
+    assert data['live_assist']['config']['fast_seconds'] == 15
+    assert data['live_assist']['config']['reason_seconds'] == 60
+
+    job = call(data, canon, 'claim', {'role': 'fast'}, now=115)
+    seg = job['segments'][0]
+    e = {k: seg[k] for k in ('segment_id', 'revision', 'speaker_revision', 'speaker_name', 'start_ms')}
+    e['quote'] = seg['text']
+    assert call(data, canon, 'result', result(job, items=[{'key': 'c1', 'type': 'claim', 'text': 'Side remark', 'evidence': [e]}]), now=116)['accepted']
+    snapshot = call(data, canon, 'state', now=116)
+    claim = next(i for i in snapshot['items'] if i['type'] == 'claim')
+
+    # Human can dismiss noisy claim via patch={'withdrawn': True}
+    after = call(data, canon, 'edit', {'id': claim['id'], 'expected_revision': claim['revision'], 'patch': {'withdrawn': True}}, now=117)
+    assert all(i['id'] != claim['id'] for i in after['items'])
+    assert data['live_assist']['items'][claim['id']]['withdrawn'] is True
+    assert data['live_assist']['items'][claim['id']]['human'] is True
+
+    # Withdrawing goal or summary is rejected
+    with pytest.raises(ValueError, match='withdrawn'):
+        call(data, canon, 'edit', {'id': 'goal', 'expected_revision': after['goal']['revision'], 'patch': {'withdrawn': True}}, now=118)
+
+    # Contradictory status/withdrawn patch is rejected, withdrawn items drop from view links,
+    # and vote() preserves explicit withdrawn=True even when status is also in the proposal patch.
+    q_add = call(data, canon, 'add', {'type': 'question', 'text': 'Keep old rollout?'}, now=119)
+    q_item = next(i for i in q_add['items'] if i['type'] == 'question')
+    t_add = call(data, canon, 'add', {'type': 'task', 'text': 'Prepare new rollout'}, now=120)
+    t_item = next(i for i in t_add['items'] if i['type'] == 'task')
+    with pytest.raises(ValueError, match='Conflicting'):
+        call(data, canon, 'edit', {'id': q_item['id'], 'expected_revision': q_item['revision'],
+                                   'patch': {'status': 'withdrawn', 'withdrawn': False}}, now=121)
+    data['live_assist']['links'].append({
+        'from': t_item['id'], 'to': q_item['id'], 'kind': 'answers', 'evidence': [], 'provisional': False,
+        'document_dependencies': [],
+    })
+    assert len(call(data, canon, 'state', now=121)['links']) == 1
+    a.propose(data['live_assist'], q_item['id'], data['live_assist']['items'][q_item['id']],
+              {'status': 'open', 'withdrawn': True}, [e], [7, 8], [], now=122)
+    pid = next(iter(data['live_assist']['proposals']))
+    after_vote = call(data, canon, 'vote', {'id': pid, 'approve': True}, now=123)
+    assert data['live_assist']['items'][q_item['id']]['withdrawn'] is True
+    assert all(i['id'] != q_item['id'] for i in after_vote['items'])
+    assert after_vote['links'] == []

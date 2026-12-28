@@ -408,4 +408,65 @@ describe("Live Assist realtime SSE revision push (Gói 3)", () => {
       HTMLDialogElement.prototype.close = origClose;
     }
   });
+
+  it("auto-syncs browser timezone once when live auto-enabled meeting has default timezone_source", async () => {
+    const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const defaultCfg = {
+      fast_seconds: 15,
+      reason_seconds: 60,
+      timezone: "UTC",
+      timezone_source: "default",
+      eagerness: "normal",
+      approval: "host",
+      approvers: [],
+      quorum: 1,
+    };
+    mockReadAll.mockResolvedValueOnce(snap(50, { config: defaultCfg }));
+    mockPostAction.mockResolvedValueOnce(
+      snap(51, { config: { ...defaultCfg, timezone: expectedTz, timezone_source: "host" } }),
+    );
+
+    const { rerender } = render(<Harness meetingId="82" phase="live" streamConnected={true} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockPostAction).toHaveBeenCalledTimes(1);
+    expect(mockPostAction).toHaveBeenCalledWith("82", "configure", { timezone: expectedTz });
+    expect(screen.getByTestId("rev").textContent).toBe("51");
+
+    // Non-owner or already host-configured meetings never auto-sync timezone
+    mockReadAll.mockResolvedValueOnce(snap(60, { can_configure: false, config: defaultCfg }));
+    rerender(<Harness meetingId="83" phase="live" streamConnected={true} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockPostAction).toHaveBeenCalledTimes(1);
+
+    // Late auto-timezone response with a stale revision must NOT regress a newer SSE snapshot
+    let resolveLateTz!: (value: LiveMeetingStateSnapshot) => void;
+    mockReadAll.mockResolvedValueOnce(snap(70, { config: defaultCfg }));
+    mockReadOne.mockResolvedValueOnce(snap(75, { config: { ...defaultCfg, timezone: expectedTz, timezone_source: "host" } }));
+    mockPostAction.mockImplementationOnce(
+      () => new Promise<LiveMeetingStateSnapshot>((resolve) => { resolveLateTz = resolve; }),
+    );
+    rerender(<Harness meetingId="84" phase="live" streamConnected={true} streamRevision={70} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockPostAction).toHaveBeenCalledTimes(2);
+    // SSE pushes revision 75 before auto-timezone configure returns rev 71
+    rerender(<Harness meetingId="84" phase="live" streamConnected={true} streamRevision={75} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("rev").textContent).toBe("75");
+    await act(async () => {
+      resolveLateTz(snap(71, { config: { ...defaultCfg, timezone: expectedTz, timezone_source: "host" } }));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("rev").textContent).toBe("75");
+  });
 });

@@ -1063,6 +1063,8 @@ function MeetingTab({ id, params }: TabProps) {
   const durationLabel = meetingDurationLabel(m);
   const whenLabel = m ? meetingWhenLabel(m) : "";
   const liveAssistMeetingId = m && meetingPhase(m) === "live" ? String(m.id) : "";
+  const activeLiveAssistMeetingIdRef = useRef(liveAssistMeetingId);
+  activeLiveAssistMeetingIdRef.current = liveAssistMeetingId;
   const liveStream = useMeetingLive(liveAssistMeetingId, liveAssistMeetingId ? (m?.session_uid ?? "") : "");
   const liveStreamConnectedRef = useRef(liveStream.connected);
   liveStreamConnectedRef.current = liveStream.connected;
@@ -1076,6 +1078,7 @@ function MeetingTab({ id, params }: TabProps) {
   const liveAssistTriggerRefreshRef = useRef<(() => void) | null>(null);
   const liveAssistReschedulePollRef = useRef<(() => void) | null>(null);
   const liveAssistPendingWakeupRevRef = useRef<number | null>(null);
+  const liveAssistTzSyncedRef = useRef("");
   const [liveAssistState, setLiveAssistState] = useState<LiveMeetingStateSnapshot | null>(null);
   const [transcriptViewMeetingId, setTranscriptViewMeetingId] = useState("");
   const liveAssistEnabled = !!(liveAssistMeetingId && liveAssistState?.enabled);
@@ -1097,6 +1100,7 @@ function MeetingTab({ id, params }: TabProps) {
   useEffect(() => {
     liveAssistStateRef.current = null;
     liveAssistPendingWakeupRevRef.current = null;
+    liveAssistTzSyncedRef.current = "";
     prevLiveConnectedRef.current = liveStreamConnectedRef.current;
     prevLiveReconnectsRef.current = liveStreamReconnectsRef.current;
     setLiveAssistState(null);
@@ -1214,6 +1218,49 @@ function MeetingTab({ id, params }: TabProps) {
     }
   }, [liveAssistMeetingId, liveStream.connected, liveStream.reconnects]);
 
+  useEffect(() => {
+    if (
+      !liveAssistMeetingId ||
+      !liveAssistState?.configured ||
+      !liveAssistState.enabled ||
+      !liveAssistState.can_configure ||
+      liveAssistState.readonly ||
+      liveAssistState.config?.timezone_source !== "default" ||
+      liveAssistBusyRef.current ||
+      liveAssistTzSyncedRef.current === liveAssistMeetingId
+    ) {
+      return;
+    }
+    let tz = "";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      tz = "";
+    }
+    if (!tz) return;
+    let cancelled = false;
+    liveAssistTzSyncedRef.current = liveAssistMeetingId;
+    const targetId = liveAssistMeetingId;
+    void postLiveMeetingStateAction(targetId, "configure", { timezone: tz })
+      .then((updated) => {
+        if (cancelled || activeLiveAssistMeetingIdRef.current !== targetId) return;
+        if (updated.revision < (liveAssistStateRef.current?.revision ?? -1)) return;
+        publishLiveAssistState(updated, true, false);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    liveAssistMeetingId,
+    liveAssistState?.can_configure,
+    liveAssistState?.config?.timezone_source,
+    liveAssistState?.configured,
+    liveAssistState?.enabled,
+    liveAssistState?.readonly,
+    publishLiveAssistState,
+  ]);
+
   const setLiveAssistBusy = (value: boolean) => {
     liveAssistBusyRef.current = value;
     setLiveAssistBusyState(value);
@@ -1317,8 +1364,8 @@ function MeetingTab({ id, params }: TabProps) {
     try {
       liveAssistRequestSerial.current++;
       publishLiveAssistState(await postLiveMeetingStateAction(meetingId, action, payload), true, false);
-      const request = payload && typeof payload === "object" ? payload as { id?: string; type?: string; text?: string; patch?: { text?: string } } : {};
-      if (action === "edit" && request.id && (payload as { patch?: { status?: string } }).patch?.status === "withdrawn" && liveAssistStateRef.current) {
+      const request = payload && typeof payload === "object" ? payload as { id?: string; type?: string; text?: string; patch?: { text?: string; status?: string; withdrawn?: boolean } } : {};
+      if (action === "edit" && request.id && (request.patch?.status === "withdrawn" || request.patch?.withdrawn === true) && liveAssistStateRef.current) {
         const next = { ...liveAssistStateRef.current, items: (liveAssistStateRef.current.items || []).filter((item) => item.id !== request.id) };
         liveAssistStateRef.current = next;
         setLiveAssistState(next);

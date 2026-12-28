@@ -51,6 +51,7 @@ export function useLiveAssistState({
   const prevConnectedRef = useRef(streamConnected);
   const prevReconnectsRef = useRef(streamReconnects);
   const prevStreamRevRef = useRef<number | undefined>(streamRevision);
+  const tzSyncedMeetingRef = useRef("");
 
   const [state, setState] = useState<LiveMeetingStateSnapshot | null>(null);
   const stateRef = useRef<LiveMeetingStateSnapshot | null>(null);
@@ -110,6 +111,7 @@ export function useLiveAssistState({
       prevConnectedRef.current = streamConnectedRef.current;
       prevReconnectsRef.current = streamReconnectsRef.current;
       prevStreamRevRef.current = streamRevisionRef.current;
+      tzSyncedMeetingRef.current = "";
       setBusyState(false);
       setState(null);
       setError("");
@@ -267,6 +269,54 @@ export function useLiveAssistState({
     }
   }, [meetingId, phase, streamConnected, streamReconnects]);
 
+  // Auto-sync browser timezone once for auto-enabled meetings stuck on default UTC so AI can normalize deadline_date.
+  useEffect(() => {
+    if (
+      !meetingId ||
+      phase !== "live" ||
+      !state?.configured ||
+      !state.enabled ||
+      !state.can_configure ||
+      state.readonly ||
+      state.config?.timezone_source !== "default" ||
+      busyRef.current ||
+      tzSyncedMeetingRef.current === meetingId
+    ) {
+      return;
+    }
+    let tz = "";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      tz = "";
+    }
+    if (!tz) return;
+    let cancelled = false;
+    tzSyncedMeetingRef.current = meetingId;
+    const targetId = meetingId;
+    void postLiveMeetingStateAction(targetId, "configure", { timezone: tz })
+      .then((updated) => {
+        if (cancelled || !mountedRef.current || activeIdRef.current !== targetId) return;
+        if (updated.revision < (stateRef.current?.revision ?? -1)) return;
+        publish(updated, true, false);
+      })
+      .catch(() => {
+        // Non-blocking best-effort sync; host can still set timezone manually in Advanced controls.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    meetingId,
+    phase,
+    publish,
+    state?.can_configure,
+    state?.config?.timezone_source,
+    state?.configured,
+    state?.enabled,
+    state?.readonly,
+  ]);
+
   const syncDraft = useCallback(
     async (id: string, initial: LiveMeetingStateSnapshot) => {
       let current = initial;
@@ -366,11 +416,19 @@ export function useLiveAssistState({
         const nextSnapshot = await postLiveMeetingStateAction(id, action, payload);
         if (!mountedRef.current || activeIdRef.current !== id) return false;
         publish(nextSnapshot, true, false);
+        if (action === "retry") {
+          reschedulePollRef.current?.();
+        }
         const request =
           payload && typeof payload === "object"
-            ? (payload as { id?: string; patch?: { status?: string } })
+            ? (payload as { id?: string; patch?: { status?: string; withdrawn?: boolean } })
             : {};
-        if (action === "edit" && request.id && request.patch?.status === "withdrawn" && stateRef.current) {
+        if (
+          action === "edit" &&
+          request.id &&
+          (request.patch?.status === "withdrawn" || request.patch?.withdrawn === true) &&
+          stateRef.current
+        ) {
           const next = {
             ...stateRef.current,
             items: (stateRef.current.items || []).filter((item) => item.id !== request.id),

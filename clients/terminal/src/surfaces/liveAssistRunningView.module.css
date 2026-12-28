@@ -303,6 +303,44 @@
   white-space: nowrap;
 }
 
+.freshnessLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.freshnessLiveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: freshnessPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes freshnessPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .freshnessLiveDot {
+    animation: none;
+    opacity: 1;
+  }
+}
+
 /* ---------- Inline Live Summary Band ---------- */
 
 .summaryBand {
@@ -578,6 +616,66 @@
   color: var(--accent);
 }
 
+.freshnessErrorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
+  border-radius: var(--radius-control, 8px);
+  background: var(--dangerbg, color-mix(in srgb, var(--danger) 8%, transparent));
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.freshnessErrorCopy {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.freshnessErrorIcon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.freshnessRetryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line));
+  border-radius: var(--radius-small, 6px);
+  background: transparent;
+  color: var(--danger);
+  font: 600 12px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
+}
+
+.freshnessRetryBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border-color: var(--danger);
+}
+
+.freshnessRetryBtn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.freshnessRetryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .errorBanner {
   padding: 8px 12px;
   border: 1px solid var(--danger);
@@ -717,8 +815,53 @@
 
 .addForm {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control, 8px);
+  background: var(--subtle);
+}
+
+.addKindGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.addKindBtn {
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--t2);
+  font: 500 11.5px/1 var(--sans);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.addKindBtn:hover:not(:disabled) {
+  border-color: var(--line2, var(--line));
+  color: var(--t1);
+}
+
+.addKindBtn[data-active="true"] {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.addInputRow,
+.agendaEditForm {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .emptyState {

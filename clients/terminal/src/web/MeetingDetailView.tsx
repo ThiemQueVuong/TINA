@@ -53,7 +53,12 @@ import {
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import type { ChapterRailItem } from "./lucian/LucianChapterRail";
-import { LiveAssistRunningView, normalizeTaskTextKey, type PromoteTaskPayload } from "../surfaces/LiveAssistRunningView";
+import {
+  LiveAssistRunningView,
+  linkedAgendaIds,
+  normalizeTaskTextKey,
+  type PromoteTaskPayload,
+} from "../surfaces/LiveAssistRunningView";
 import { MeetingMemory } from "../surfaces/MeetingMemory";
 import { SpeakerRegistry } from "../surfaces/SpeakerRegistry";
 import { platformApiSlug, stripPlatformTitlePrefix } from "../surfaces/meetingId";
@@ -3979,7 +3984,52 @@ export function MeetingDetailView({
                 <div className={styles.docTabList} role="tablist" aria-label="Meeting document tabs">
                   {(() => {
                     type DocTabId = "notes" | "skills" | "tasks" | "live-assist";
-                    const tabs: Array<{ id: DocTabId; label: string; icon: React.ReactNode; badge?: number }> = [
+                    const liveAssistItems = liveAssistState?.items ?? [];
+                    const liveAssistProposals = liveAssistState?.proposals ?? [];
+                    const proposalItemIds = new Set(liveAssistProposals.map((p) => p.item_id));
+                    const liveAssistItemById = new Map(liveAssistItems.map((item) => [item.id, item]));
+                    const liveAssistDisplayItems = liveAssistItems.filter(
+                      (item) =>
+                        item.type !== "agenda" &&
+                        (item.type !== "topic" ||
+                          (!linkedAgendaIds(item, liveAssistItemById).length &&
+                            Array.isArray(item.details?.agenda_ids))),
+                    );
+                    const liveAssistVisibleCount = liveAssistDisplayItems.length;
+                    const liveAssistFailure =
+                      liveAssistState?.freshness?.fast?.status === "failed" ||
+                      liveAssistState?.freshness?.reason?.status === "failed" ||
+                      (Boolean(liveAssistState?.readonly) && liveAssistState?.wiki === "failed");
+                    const itemNeedsReview = (item: (typeof liveAssistItems)[number]) =>
+                      item.stale || item.details?.source_status === "stale" || proposalItemIds.has(item.id);
+                    const liveAssistReviewCount =
+                      liveAssistDisplayItems.filter(itemNeedsReview).length +
+                      liveAssistItems.filter((item) => item.type === "agenda" && itemNeedsReview(item)).length +
+                      liveAssistProposals.filter(
+                        (p) =>
+                          p.item_id === "summary-meeting" ||
+                          p.item_id === "summary-current" ||
+                          p.item_id === "goal",
+                      ).length;
+                    const liveAssistBadge: number | string | undefined = liveAssistFailure
+                      ? "!"
+                      : liveAssistReviewCount > 0
+                        ? liveAssistReviewCount
+                        : liveAssistVisibleCount > 0
+                          ? liveAssistVisibleCount
+                          : undefined;
+                    const liveAssistBadgeTone: "danger" | "warn" | undefined = liveAssistFailure
+                      ? "danger"
+                      : liveAssistReviewCount > 0
+                        ? "warn"
+                        : undefined;
+                    const tabs: Array<{
+                      id: DocTabId;
+                      label: string;
+                      icon: React.ReactNode;
+                      badge?: number | string;
+                      badgeTone?: "danger" | "warn";
+                    }> = [
                       { id: "notes", label: "Notes", icon: <FileText size={14} strokeWidth={1.65} aria-hidden="true" /> },
                       ...(!meetingsOnly
                         ? [
@@ -4003,6 +4053,8 @@ export function MeetingDetailView({
                               id: "live-assist" as const,
                               label: "Live Assist",
                               icon: <Radio size={14} strokeWidth={1.65} aria-hidden="true" />,
+                              badge: liveAssistBadge,
+                              badgeTone: liveAssistBadgeTone,
                             },
                           ]
                         : []),
@@ -4044,7 +4096,11 @@ export function MeetingDetailView({
                             {tab.icon}
                           </span>
                           <span>{tab.label}</span>
-                          {tab.badge !== undefined && <span className={styles.tabBadge}>{tab.badge}</span>}
+                          {tab.badge !== undefined && (
+                            <span className={styles.tabBadge} data-tone={tab.badgeTone}>
+                              {tab.badge}
+                            </span>
+                          )}
                         </button>
                       );
                     });

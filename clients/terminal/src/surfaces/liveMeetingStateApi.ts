@@ -47,7 +47,7 @@ export interface LiveMeetingStateSnapshot {
   active_topic?: string | null;
   links?: Array<{ from: string; to: string; kind: string; from_text: string; to_text: string; evidence: Array<{ quote: string; segment_id?: string; document_id?: string }> }>;
   goal?: { text: string; revision: number; human?: boolean; source?: string; tentative?: boolean; stale?: boolean; provenance?: { model?: string }; evidence?: LiveMeetingEvidence[] };
-  config?: { fast_seconds: number; reason_seconds: number; timezone: string; eagerness: string; approval: string; approvers: number[]; quorum: number };
+  config?: { fast_seconds: number; reason_seconds: number; timezone: string; timezone_source?: string; eagerness: string; approval: string; approvers: number[]; quorum: number };
   items?: LiveMeetingItem[];
   archive_items?: LiveMeetingItem[];
   archive_offset?: number;

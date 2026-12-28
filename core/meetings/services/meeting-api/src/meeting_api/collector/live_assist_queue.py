@@ -5,7 +5,7 @@ import json
 import os
 import time
 
-from .live_assist import REQUESTS, RESULTS, validator
+from .live_assist import REQUESTS, RESULTS, TERMINAL_MEETING_STATUSES, validator
 
 LIVE_ASSIST_EVENTS_TTL_SECONDS = 604800
 
@@ -97,7 +97,7 @@ async def tick(redis, store, cursor=0):
     candidates = await store.assist_candidates(cursor)
     for row in candidates:
         cursor = row['meeting_id']
-        if row.get('status') in ('completed', 'failed'):
+        if row.get('status') in TERMINAL_MEETING_STATUSES:
             await drain_source(redis, store, row)
         for role in ('fast', 'reason', 'publish'):
             job = await store.live_assist(row['user_id'], row['meeting_id'], action='claim', payload={'role': role})

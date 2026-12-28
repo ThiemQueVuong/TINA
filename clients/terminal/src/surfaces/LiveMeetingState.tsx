@@ -5,7 +5,7 @@ import { useMeetingDialogEscape } from './useMeetingDialogEscape';
 import type { LiveMeetingEvidence, LiveMeetingStateSnapshot as State } from './liveMeetingStateApi';
 import { mergeLiveMeetingState, readAllLiveMeetingState, readLiveMeetingState } from './liveMeetingStateApi';
 import styles from './meetingToolDialogs.module.css';
-const statuses: Record<string, string[]> = { question: ['open', 'answered', 'deferred', 'withdrawn'], agenda: ['pending', 'in_progress', 'completed', 'deferred', 'uncertain'], task: ['proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'], conclusion: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'] };
+const statuses: Record<string, string[]> = { question: ['open', 'answered', 'deferred', 'withdrawn'], agenda: ['pending', 'in_progress', 'completed', 'deferred', 'uncertain'], task: ['proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'], conclusion: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'], decision: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'] };
 const statusText = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ');
 const isImmutableReadonly = (latest: State | null) =>
   Boolean(latest?.readonly && (!latest.configured || !latest.final || latest.final === 'complete'));
@@ -263,9 +263,9 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       let next = action === 'remove-source'
         ? await readAllLiveMeetingState(meetingId)
         : mergeLiveMeetingState(snapshotRef.current, value as State);
-      if (action === 'edit' && payload && typeof payload === 'object' && (payload as { patch?: { status?: string } }).patch?.status === 'withdrawn') {
-        const id = (payload as { id?: string }).id;
-        next = { ...next, items: (next.items || []).filter((item) => item.id !== id) };
+      const editPatch = action === 'edit' && payload && typeof payload === 'object' ? (payload as { id?: string; patch?: { status?: string; withdrawn?: boolean } }) : null;
+      if (editPatch?.id && (editPatch.patch?.status === 'withdrawn' || editPatch.patch?.withdrawn === true)) {
+        next = { ...next, items: (next.items || []).filter((item) => item.id !== editPatch.id) };
       }
       if (ticket !== serial.current) return;
       publishData(next);

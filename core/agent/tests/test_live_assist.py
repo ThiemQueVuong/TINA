@@ -450,3 +450,78 @@ def test_prune_phatic_fast_output_handles_keyless_items_and_orphan_question_id()
     assert pruned['links'] == []
     # Original input details dict was not mutated in place.
     assert raw['items'][2]['details']['question_id'] == 'q0'
+
+
+def test_worker_extracts_prose_wrapped_json_without_extra_call(monkeypatch):
+    monkeypatch.setenv('TINA_OWNER', '7')
+    stream = Stream()
+    calls = []
+
+    class Completion:
+        name = 'fake'
+
+        def complete(self, prompt, *, system, model):
+            calls.append(prompt)
+            return CompletionResult(
+                text='Dùng {id} từ ngữ cảnh:\n```json\n{"items":[],"links":[],"explicit_transition":false}\n```\nChúc buổi họp tốt đẹp!',
+                model=model,
+            )
+
+    output = run(stream, MEETING_STATE_PREFIX + json.dumps(job()), completion=Completion())
+    assert not output.get('error')
+    assert output['output'] == {'items': [], 'links': [], 'explicit_transition': False}
+    assert len(calls) == 1
+
+
+def test_worker_aborts_before_repair_if_execution_key_revoked(monkeypatch):
+    monkeypatch.setenv('TINA_OWNER', '7')
+
+    class RevokingStream(Stream):
+        def __init__(self):
+            super().__init__()
+            self.alive = True
+
+        def get(self, key):
+            return '1' if self.alive else None
+
+    stream = RevokingStream()
+    calls = []
+
+    class Completion:
+        name = 'fake'
+
+        def complete(self, prompt, *, system, model):
+            calls.append(prompt)
+            stream.alive = False  # revoked while attempt 1 ran
+            return CompletionResult(text='not json', model=model)
+
+    j = dict(job(), execution_key='meeting_state_lease:1:fast:00000000-0000-0000-0000-000000000001')
+    output = run(stream, MEETING_STATE_PREFIX + json.dumps(j), completion=Completion())
+    assert output.get('error') == 'InterruptedError'
+    assert len(calls) == 1
+
+
+def test_worker_self_repairs_invalid_json_or_schema_in_one_retry(monkeypatch):
+    monkeypatch.setenv('TINA_OWNER', '7')
+    stream = Stream()
+    replies = iter([
+        '{"items":[{"type":"invalid_enum","text":"Broken","evidence":[]}]}',
+        '{"items":[],"links":[],"explicit_transition":false}',
+    ])
+    prompts = []
+
+    class Completion:
+        name = 'fake'
+
+        def complete(self, prompt, *, system, model):
+            prompts.append(prompt)
+            return CompletionResult(text=next(replies), model=model)
+
+    output = run(stream, MEETING_STATE_PREFIX + json.dumps(job()), completion=Completion())
+    assert not output.get('error')
+    assert output['output'] == {'items': [], 'links': [], 'explicit_transition': False}
+    assert len(prompts) == 2
+    assert 'CORRECTION:' in prompts[1]
+    assert 'schema violation' in prompts[1]
+    parse_spans = [row for key, row in stream.rows if key == 'meeting_state_spans' and row['stage'] == 'parse_and_schema']
+    assert [s['status'] for s in parse_spans] == ['error', 'ok']

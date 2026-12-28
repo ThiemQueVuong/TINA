@@ -22,6 +22,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   SquareCheck,
@@ -56,6 +57,15 @@ const itemStatuses: Record<string, string[]> = {
 };
 
 export type LiveAssistTypeCategory = "all" | "decisions" | "tasks" | "questions" | "suggestions" | "claims";
+
+type QuickAddKind = "agenda" | "task" | "question" | "decision";
+
+const QUICK_ADD_KINDS: ReadonlyArray<{ id: QuickAddKind; label: string; placeholder: string }> = [
+  { id: "agenda", label: "Agenda", placeholder: "Add an agenda item" },
+  { id: "task", label: "Task", placeholder: "Add an action item" },
+  { id: "question", label: "Question", placeholder: "Add an open question" },
+  { id: "decision", label: "Decision", placeholder: "Record a decision" },
+];
 
 type ProposalEntry = NonNullable<LiveMeetingStateSnapshot["proposals"]>[number];
 type LinkEntry = NonNullable<LiveMeetingStateSnapshot["links"]>[number];
@@ -274,6 +284,24 @@ function needsReview(item: LiveMeetingItem, state: LiveMeetingStateSnapshot): bo
 
 function isOpenItem(item: LiveMeetingItem): boolean {
   return ["open", "proposed", "in_progress", "blocked", "uncertain", "tentative"].includes(item.status);
+}
+
+const FRESHNESS_ERROR_LABELS: Record<string, string> = {
+  model_not_configured: "AI model is not configured for Live Assist",
+  model_auth_error: "AI authentication failed — check API key in Settings",
+  model_config_error: "AI configuration error — check model settings",
+  model_unavailable: "AI model temporarily unavailable",
+  invalid_json: "AI returned malformed output",
+  schema_invalid: "AI output failed schema validation",
+  invalid_citation_or_item: "AI output could not be grounded to transcript",
+  incomplete_reconciliation: "Reconciliation pass was incomplete",
+  invalid_details: "AI returned invalid item details",
+  context_only_extraction: "Extraction cited out-of-window context",
+};
+
+function describeFreshnessError(code?: string): string {
+  if (!code) return "Processing failed";
+  return FRESHNESS_ERROR_LABELS[code] || titleCaseWord(code);
 }
 
 function relativeSyncTime(timestamp: number | null, now: number): string {
@@ -569,13 +597,15 @@ function StateItem({
   const visibleDetails = filterDisplayDetails(item.details);
   const suggestionKind = getSuggestionKind(item);
   const isDismissed = item.status === "withdrawn" || item.status === "cancelled";
-  const dismissTargetStatus =
+  const dismissPatch: { status?: string; withdrawn?: boolean } | null =
     !readonly && !item.stale && !isDismissed
       ? item.type === "question" && item.status !== "answered"
-        ? "withdrawn"
+        ? { status: "withdrawn" }
         : item.type === "task" && item.status !== "completed"
-          ? "cancelled"
-          : null
+          ? { status: "cancelled" }
+          : item.type === "claim" || item.type === "suggestion"
+            ? { withdrawn: true }
+            : null
       : null;
   const showInternalLookup =
     !meetingsOnly &&
@@ -867,17 +897,17 @@ function StateItem({
               <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
             </button>
           )}
-          {!editing && dismissTargetStatus && (
+          {!editing && dismissPatch && (
             <button
               type="button"
               aria-label={`Dismiss ${item.type}`}
-              title={dismissTargetStatus === "withdrawn" ? "Dismiss question" : "Cancel task"}
+              title={item.type === "task" ? "Cancel task" : `Dismiss ${item.type}`}
               disabled={busy}
               onClick={() =>
                 void onAction("edit", {
                   id: item.id,
                   expected_revision: item.revision,
-                  patch: { status: dismissTargetStatus },
+                  patch: dismissPatch,
                 })
               }
               className={`${styles.iconBtn} ${styles.iconBtnDanger}`}
@@ -969,8 +999,12 @@ export function LiveAssistRunningView({
     : pendingDraft;
   const [goalEditing, setGoalEditing] = useState(false);
   const [goal, setGoal] = useState(effectiveDraft.goal ?? state.goal?.text ?? "");
-  const [addingAgenda, setAddingAgenda] = useState(false);
-  const [agendaText, setAgendaText] = useState("");
+  const [addingItem, setAddingItem] = useState(false);
+  const [addKind, setAddKind] = useState<QuickAddKind>("agenda");
+  const [addText, setAddText] = useState("");
+  const addInputRef = useRef<HTMLInputElement>(null);
+  const [editingAgendaId, setEditingAgendaId] = useState<string | null>(null);
+  const [editingAgendaText, setEditingAgendaText] = useState("");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "review" | "open">("all");
   const [typeFilter, setTypeFilter] = useState<LiveAssistTypeCategory>("all");
@@ -1231,9 +1265,19 @@ export function LiveAssistRunningView({
   useEffect(() => {
     if (state.readonly) {
       setGoalEditing(false);
-      setAddingAgenda(false);
+      setAddingItem(false);
+      setEditingAgendaId(null);
     }
   }, [state.readonly]);
+
+  useEffect(() => {
+    if (!editingAgendaId) return;
+    const current = (state.items || []).find((item) => item.id === editingAgendaId && item.type === "agenda");
+    if (!current || current.stale) {
+      setEditingAgendaId(null);
+      setEditingAgendaText("");
+    }
+  }, [editingAgendaId, state.items]);
 
   useEffect(() => {
     if (state.readonly) return;
@@ -1264,12 +1308,33 @@ export function LiveAssistRunningView({
     }
   };
 
-  const addAgenda = async (event: FormEvent) => {
+  const submitQuickAdd = async (event: FormEvent) => {
     event.preventDefault();
-    if (state.readonly || !agendaText.trim()) return;
-    if (await onAction("add", { type: "agenda", text: agendaText.trim(), details: {} })) {
-      setAgendaText("");
-      setAddingAgenda(false);
+    if (state.readonly || !addText.trim()) return;
+    if (await onAction("add", { type: addKind, text: addText.trim(), details: {} })) {
+      setAddText("");
+      setAddingItem(false);
+    }
+  };
+
+  const cancelAgendaEdit = () => {
+    setEditingAgendaId(null);
+    setEditingAgendaText("");
+  };
+
+  const saveAgendaEdit = async (agenda: LiveMeetingItem, event: FormEvent) => {
+    event.preventDefault();
+    if (state.readonly || agenda.stale) {
+      cancelAgendaEdit();
+      return;
+    }
+    const clean = editingAgendaText.trim();
+    if (!clean || clean === agenda.text.trim()) {
+      cancelAgendaEdit();
+      return;
+    }
+    if (await onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { text: clean } })) {
+      cancelAgendaEdit();
     }
   };
 
@@ -1475,6 +1540,30 @@ export function LiveAssistRunningView({
       : "Final snapshot"
     : relativeSyncTime(syncedAt, now);
 
+  const fastFreshness = state.freshness?.fast;
+  const reasonFreshness = state.freshness?.reason;
+  const failedFreshnessStages = [
+    ...(fastFreshness?.status === "failed"
+      ? [{ role: "fast", label: "Extraction", reason: describeFreshnessError(fastFreshness.error) }]
+      : []),
+    ...(reasonFreshness?.status === "failed"
+      ? [{ role: "reason", label: "Reconciliation", reason: describeFreshnessError(reasonFreshness.error) }]
+      : []),
+    ...(state.readonly && state.wiki === "failed"
+      ? [{ role: "publish", label: "Wiki publish", reason: "Could not save final snapshot to workspace Wiki" }]
+      : []),
+  ];
+  const liveStageBadge =
+    !state.readonly && state.enabled && failedFreshnessStages.length === 0
+      ? fastFreshness?.status === "running"
+        ? "Extracting…"
+        : reasonFreshness?.status === "running"
+          ? "Reconciling…"
+          : fastFreshness?.status === "waiting_for_previous" || reasonFreshness?.status === "waiting_for_previous"
+            ? "Catching up…"
+            : null
+      : null;
+
   const handleCopySummary = () => {
     if (!activeSummaryText) return;
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -1557,16 +1646,24 @@ export function LiveAssistRunningView({
           </div>
 
           <div className={styles.topBarActions}>
+            {liveStageBadge && (
+              <span className={styles.freshnessLivePill} role="status">
+                <span className={styles.freshnessLiveDot} aria-hidden="true" />
+                <span>{liveStageBadge}</span>
+              </span>
+            )}
             <span className={styles.syncStamp}>{syncLabel}</span>
             {!state.readonly && (
               <button
                 type="button"
                 className={styles.compactHeaderBtn}
+                aria-expanded={addingItem}
+                title="Add agenda, task, question, or decision"
                 disabled={busy}
-                onClick={() => setAddingAgenda((value) => !value)}
+                onClick={() => setAddingItem((value) => !value)}
               >
                 <Plus size={12.5} strokeWidth={1.9} aria-hidden="true" />
-                <span>Agenda</span>
+                <span>Add</span>
               </button>
             )}
             <a
@@ -1725,6 +1822,31 @@ export function LiveAssistRunningView({
           onClearAll={onClearLookups}
         />
 
+        {failedFreshnessStages.length > 0 && (
+          <div role="alert" className={styles.freshnessErrorBanner}>
+            <div className={styles.freshnessErrorCopy}>
+              <AlertTriangle size={14} strokeWidth={1.9} aria-hidden="true" className={styles.freshnessErrorIcon} />
+              <span>
+                <strong>
+                  {failedFreshnessStages.map((stage) => stage.label).join(" & ")} paused:
+                </strong>{" "}
+                {failedFreshnessStages.map((stage) => stage.reason).join(" · ")}
+              </span>
+            </div>
+            {state.can_configure && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onAction("retry", {})}
+                className={styles.freshnessRetryBtn}
+              >
+                <RefreshCw size={12} strokeWidth={2} aria-hidden="true" />
+                <span>{busy ? "Retrying…" : "Retry"}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {error && (
           <div role="alert" className={styles.errorBanner}>
             {error}
@@ -1748,45 +1870,69 @@ export function LiveAssistRunningView({
           </div>
         )}
 
-        {addingAgenda && !state.readonly && (
-          <form onSubmit={(event) => void addAgenda(event)} className={styles.addForm}>
-            <input
-              autoFocus
-              value={agendaText}
-              maxLength={3000}
-              disabled={busy}
-              onChange={(event) => setAgendaText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setAddingAgenda(false);
-                  setAgendaText("");
-                }
-              }}
-              placeholder="Add an agenda item"
-              aria-label="New agenda item"
-              className={styles.textInput}
-            />
-            <button
-              type="submit"
-              disabled={busy || !agendaText.trim()}
-              className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
-            >
-              Add
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setAddingAgenda(false);
-                setAgendaText("");
-              }}
-              className={styles.actionBtn}
-            >
-              Cancel
-            </button>
-          </form>
-        )}
+        {addingItem && !state.readonly && (() => {
+          const activeKindMeta = QUICK_ADD_KINDS.find((k) => k.id === addKind) ?? QUICK_ADD_KINDS[0];
+          return (
+            <form onSubmit={(event) => void submitQuickAdd(event)} className={styles.addForm}>
+              <div className={styles.addKindGroup} role="group" aria-label="New item type">
+                {QUICK_ADD_KINDS.map((kind) => (
+                  <button
+                    key={kind.id}
+                    type="button"
+                    className={styles.addKindBtn}
+                    data-active={addKind === kind.id ? "true" : undefined}
+                    aria-pressed={addKind === kind.id}
+                    disabled={busy}
+                    onClick={() => {
+                      setAddKind(kind.id);
+                      addInputRef.current?.focus();
+                    }}
+                  >
+                    {kind.label}
+                  </button>
+                ))}
+              </div>
+              <div className={styles.addInputRow}>
+                <input
+                  ref={addInputRef}
+                  autoFocus
+                  value={addText}
+                  maxLength={3000}
+                  disabled={busy}
+                  onChange={(event) => setAddText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setAddingItem(false);
+                      setAddText("");
+                    }
+                  }}
+                  placeholder={activeKindMeta.placeholder}
+                  aria-label={`New ${addKind} item`}
+                  className={styles.textInput}
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !addText.trim()}
+                  className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setAddingItem(false);
+                    setAddText("");
+                  }}
+                  className={styles.actionBtn}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          );
+        })()}
 
         <div className={styles.filterRow}>
           <div className={styles.searchWrap}>
@@ -1913,6 +2059,8 @@ export function LiveAssistRunningView({
             (agenda.id === activeAgenda?.id || hasQueryChildMatch || (filter === "review" && agendaHasReview));
           const panelId = `${idPrefix}-agenda-${index}`;
 
+          const isEditingAgenda = editingAgendaId === agenda.id && !state.readonly && !agenda.stale;
+
           return (
             <div key={agenda.id} className={styles.agendaGroup}>
               <div
@@ -1920,46 +2068,93 @@ export function LiveAssistRunningView({
                 data-item-id={agenda.id}
                 data-highlighted={highlightedItemId === agenda.id ? "true" : undefined}
               >
-                <button
-                  type="button"
-                  className={styles.agendaToggleBtn}
-                  aria-expanded={isOpen}
-                  aria-controls={panelId}
-                  onClick={() => toggleAgendaOpen(agenda.id, isOpen)}
-                >
-                  <ChevronRight
-                    size={14}
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                    className={`${styles.agendaChevron} ${isOpen ? styles.agendaChevronOpen : ""}`}
-                  />
-                  <span className={styles.agendaSummaryText}>
-                    {index + 1}. {agenda.text}
-                  </span>
-                </button>
-                {!agenda.human && (
-                  <span className={styles.inferredPill} title="Auto-detected from meeting discussion">
-                    Auto
-                  </span>
+                {isEditingAgenda ? (
+                  <form className={styles.agendaEditForm} onSubmit={(event) => void saveAgendaEdit(agenda, event)}>
+                    <input
+                      autoFocus
+                      aria-label={`Edit agenda ${agenda.text}`}
+                      value={editingAgendaText}
+                      maxLength={2000}
+                      disabled={busy}
+                      onChange={(event) => setEditingAgendaText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          cancelAgendaEdit();
+                        }
+                      }}
+                      className={styles.textInput}
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !editingAgendaText.trim()}
+                      className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                    >
+                      Save
+                    </button>
+                    <button type="button" disabled={busy} onClick={cancelAgendaEdit} className={styles.actionBtn}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.agendaToggleBtn}
+                      aria-expanded={isOpen}
+                      aria-controls={panelId}
+                      onClick={() => toggleAgendaOpen(agenda.id, isOpen)}
+                    >
+                      <ChevronRight
+                        size={14}
+                        strokeWidth={1.8}
+                        aria-hidden="true"
+                        className={`${styles.agendaChevron} ${isOpen ? styles.agendaChevronOpen : ""}`}
+                      />
+                      <span className={styles.agendaSummaryText}>
+                        {index + 1}. {agenda.text}
+                      </span>
+                    </button>
+                    {!agenda.human && (
+                      <span className={styles.inferredPill} title="Auto-detected from meeting discussion">
+                        Auto
+                      </span>
+                    )}
+                    {agendaProposals.length > 0 && (
+                      <span className={styles.groundBadge} data-tone="stale">
+                        <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
+                        <span>Approval needed</span>
+                      </span>
+                    )}
+                    {!state.readonly && !agenda.stale && (
+                      <button
+                        type="button"
+                        aria-label="Edit agenda"
+                        title="Edit agenda"
+                        disabled={busy}
+                        onClick={() => {
+                          setEditingAgendaId(agenda.id);
+                          setEditingAgendaText(agenda.text);
+                        }}
+                        className={styles.iconBtn}
+                      >
+                        <Pencil size={12.5} strokeWidth={1.7} aria-hidden="true" />
+                      </button>
+                    )}
+                    <Select
+                      ariaLabel={`Agenda status for ${agenda.text}`}
+                      size="sm"
+                      fieldClassName={styles.statusSelectField}
+                      className={styles.statusSelectTrigger}
+                      value={agenda.status}
+                      disabled={busy || state.readonly}
+                      onValueChange={(nextStatus) =>
+                        void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: nextStatus } })
+                      }
+                      options={withCurrentStatusOption(AGENDA_STATUS_OPTIONS, agenda.status)}
+                    />
+                  </>
                 )}
-                {agendaProposals.length > 0 && (
-                  <span className={styles.groundBadge} data-tone="stale">
-                    <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
-                    <span>Approval needed</span>
-                  </span>
-                )}
-                <Select
-                  ariaLabel={`Agenda status for ${agenda.text}`}
-                  size="sm"
-                  fieldClassName={styles.statusSelectField}
-                  className={styles.statusSelectTrigger}
-                  value={agenda.status}
-                  disabled={busy || state.readonly}
-                  onValueChange={(nextStatus) =>
-                    void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: nextStatus } })
-                  }
-                  options={withCurrentStatusOption(AGENDA_STATUS_OPTIONS, agenda.status)}
-                />
               </div>
               {isOpen && (
                 <div id={panelId} className={styles.agendaBody}>

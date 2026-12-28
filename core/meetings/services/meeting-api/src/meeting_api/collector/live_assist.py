@@ -29,11 +29,13 @@ CHUNK_CHARS = 10000
 ITEM_TYPES = {'question', 'claim', 'topic', 'agenda', 'task', 'correction', 'answer', 'commitment', 'agreement', 'decision', 'evidence', 'conclusion', 'suggestion'}
 SUMMARY_IDS = {'current': 'summary-current', 'meeting': 'summary-meeting'}
 FAST_TYPES = ITEM_TYPES - {'evidence', 'conclusion', 'suggestion'}
+TERMINAL_MEETING_STATUSES = ('completed', 'failed', 'stopped')
 STATUSES = {
     'question': {'open', 'answered', 'deferred', 'withdrawn'},
     'agenda': {'pending', 'in_progress', 'completed', 'deferred', 'uncertain'},
     'task': {'proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'},
     'conclusion': {'proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'},
+    'decision': {'proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'},
 }
 BASELINE = {'version': 1, 'external_search': False, 'sources': 'meeting-authorized-only',
             'uncertainty': 'preserve', 'egress': 'configured-endpoint-only'}
@@ -188,7 +190,7 @@ def fresh(now=None, *, enabled=False):
     stamp = time.time() if now is None else now
     state = {'version': VERSION, 'enabled': bool(enabled), 'revision': 0, 'epoch': 0,
             'metadata': {'created_at': stamp, 'updated_at': stamp, 'participants': []}, 'last_processed_segment_id': None,
-            'config': {'fast_seconds': 30, 'reason_seconds': 120, 'eagerness': 'normal',
+            'config': {'fast_seconds': 15, 'reason_seconds': 60, 'eagerness': 'normal',
                        'timezone': 'UTC', 'timezone_source': 'default', 'approval': 'host', 'approvers': [], 'quorum': 1},
             'goal': {'text': '', 'revision': 0, 'human': False, 'source': 'unset', 'tentative': False, 'evidence': [], 'document_dependencies': []}, 'items': {}, 'links': [],
             'summaries': {'current': '', 'meeting': '', 'revision': 0}, 'covered': {}, 'reason_covered': {}, 'source_seen': {},
@@ -398,7 +400,7 @@ def reconcile(state, canon, status, now):
         if p['status'] != 'pending':
             continue
         target = state['goal'] if p['item_id'] == 'goal' else state['items'].get(p['item_id'], {})
-        if status in ('completed', 'failed'):
+        if status in TERMINAL_MEETING_STATUSES:
             p['status'] = 'expired'
         elif target.get('revision') != p['expected_revision'] or not grounded(p['evidence'], by_id) or set(p.get('document_dependencies', [])) & unavailable:
             p['status'] = 'stale'
@@ -418,7 +420,7 @@ def reconcile(state, canon, status, now):
     queued = [s for s in missing if not (running.get('status') == 'running' and running.get('lease_until', 0) > now
               and running.get('source_keys', {}).get(s['segment_id']) == source_key(s))]
     state['window_at'] = min((state['source_seen'][s['segment_id']]['at'] for s in queued), default=None)
-    if status in ('completed', 'failed'):
+    if status in TERMINAL_MEETING_STATUSES:
         state.setdefault('ended_at', now)
         fp = digest([(s['segment_id'], source_key(s)) for s in canon['segments']])
         # Wait for terminal durable source to settle across scheduler sweeps.
@@ -432,7 +434,7 @@ def reconcile(state, canon, status, now):
 def configure(state, payload, actor, owner, electorate, status, now):
     if str(actor) != str(owner):
         raise PermissionError('Only meeting owner may configure the assistant')
-    if status in ('completed', 'failed'):
+    if status in TERMINAL_MEETING_STATUSES:
         raise CorrectionConflict('Meeting state is read-only after meeting end')
     allowed = {'enabled', 'fast_seconds', 'reason_seconds', 'eagerness', 'timezone', 'approval', 'approvers', 'quorum'}
     if not isinstance(payload, dict) or not set(payload) <= allowed:
@@ -553,7 +555,7 @@ def claim(state, canon, status, role, owner, now):
         return None
     if old.get('retry_at', 0) > now:
         return None
-    terminal = status in ('completed', 'failed')
+    terminal = status in TERMINAL_MEETING_STATUSES
     segments, context = [], {}
     goal_context = state['goal'] if not state['goal'].get('hidden') else {'text': '', 'revision': state['goal']['revision'], 'human': True, 'stale': True}
     active_topic = state['active_topic'] if state['active_topic'] in state['items'] and not any(
@@ -1043,7 +1045,7 @@ def accept(state, canon, payload, electorate, now):
 
 
 def edit(state, payload, actor, status, now, canon):
-    if status in ('completed', 'failed'):
+    if status in TERMINAL_MEETING_STATUSES:
         raise CorrectionConflict('Meeting state is read-only after meeting end')
     field = next((f for f, key in SUMMARY_IDS.items() if key == payload.get('id')), None)
     target = summary_record(state, field) if field else state['goal'] if payload.get('id') == 'goal' else state['items'].get(payload.get('id'))
@@ -1054,10 +1056,15 @@ def edit(state, payload, actor, status, now, canon):
     if type(payload.get('expected_revision')) is not int or payload['expected_revision'] != target['revision']:
         raise CorrectionConflict('Field changed; reload before reapplying your draft')
     patch = payload.get('patch')
-    if not isinstance(patch, dict) or not patch or not set(patch) <= {'text', 'status', 'details'}:
+    if not isinstance(patch, dict) or not patch or not set(patch) <= {'text', 'status', 'details', 'withdrawn'}:
         raise ValueError('Expected a structured text/status patch')
     if field and set(patch) != {'text'}:
         raise ValueError('Summary edits require a text patch')
+    if 'withdrawn' in patch:
+        if type(patch['withdrawn']) is not bool or field or payload.get('id') == 'goal':
+            raise ValueError('Invalid withdrawn patch')
+        if 'status' in patch and (patch['status'] == 'withdrawn') != patch['withdrawn']:
+            raise ValueError('Conflicting status and withdrawn patch')
     if 'text' in patch and (not isinstance(patch['text'], str) or len(patch['text']) > (8000 if field else 2000)):
         raise ValueError('Text exceeds limit')
     if 'status' in patch and patch['status'] not in STATUSES.get(target.get('type'), set()):
@@ -1067,6 +1074,8 @@ def edit(state, payload, actor, status, now, canon):
     before = copy.deepcopy(target)
     lock_patch(target, patch)
     merge_patch(target, patch)
+    if 'status' in patch and 'withdrawn' not in patch:
+        target['withdrawn'] = patch['status'] == 'withdrawn'
     target.update(revision=target['revision'] + 1, human=True, last_editor=str(actor))
     if payload['id'] == 'goal' or field:
         target.update(tentative=False, hidden=False, stale=False, evidence=[], document_dependencies=[],
@@ -1085,7 +1094,7 @@ def edit(state, payload, actor, status, now, canon):
 
 
 def vote(state, payload, actor, owner, electorate, status, now):
-    if not state['enabled'] or status in ('completed', 'failed'):
+    if not state['enabled'] or status in TERMINAL_MEETING_STATUSES:
         raise CorrectionConflict('AI proposals are frozen or meeting has ended')
     if not permitted(state, actor, 'approvers'):
         raise PermissionError('Approval conflicts with organization policy')
@@ -1115,6 +1124,8 @@ def vote(state, payload, actor, owner, electorate, status, now):
                 raise CorrectionConflict('Proposal target changed')
             lock_patch(target, p['patch'])
             merge_patch(target, p['patch'])
+            if 'status' in p['patch'] and 'withdrawn' not in p['patch']:
+                target['withdrawn'] = p['patch']['status'] == 'withdrawn'
             target.update(revision=target['revision'] + 1, human=True, last_editor=str(actor), provisional=False)
             target.update(hidden=False, stale=False)
             target['document_dependencies'] = p.get('document_dependencies', [])
@@ -1134,7 +1145,7 @@ def vote(state, payload, actor, owner, electorate, status, now):
 def view(state, status, owner=False, archive_offset=0):
     """Allowlisted participant projection: never leak internal clocks, leases, or processing IDs."""
     if state is None or not state.get('ever_enabled'):
-        return {'version': VERSION, 'configured': False, 'enabled': False, 'can_configure': owner, 'readonly': status in ('completed', 'failed', 'stopped')}
+        return {'version': VERSION, 'configured': False, 'enabled': False, 'can_configure': owner, 'readonly': status in TERMINAL_MEETING_STATUSES}
     ordered = [i for i in sorted(state['items'].values(), key=lambda i: (i.get('sequence', i.get('created_sequence', 0)), i['id']))
                if i['type'] != 'summary' and not i.get('withdrawn') and not i.get('hidden')]
     recent_raw, older = ordered[-100:], ordered[:-100]
@@ -1181,7 +1192,7 @@ def view(state, status, owner=False, archive_offset=0):
         goal_view['evidence'] = render_evidence(state['goal'].get('evidence', []), state['goal'].get('stale'))
     return {'version': VERSION, 'configured': True, 'enabled': state['enabled'], 'can_configure': owner,
             'participants': copy.deepcopy(state.get('metadata', {}).get('participants', [])),
-            'readonly': status in ('completed', 'failed', 'stopped'), 'revision': state['revision'], 'organization_policy': state['policy'].get('organization', False),
+            'readonly': status in TERMINAL_MEETING_STATUSES, 'revision': state['revision'], 'organization_policy': state['policy'].get('organization', False),
             'goal': goal_view, 'config': state['config'], 'items': items,
             'summaries': state['summaries'], 'final': state['final'],
             'source_notice': any(i.get('hidden') for i in state['items'].values()) or any(
@@ -1192,7 +1203,7 @@ def view(state, status, owner=False, archive_offset=0):
             'links': [{k: v[k] for k in ('from', 'to', 'kind', 'evidence')} |
                       {'from_text': state['items'][v['from']]['text'], 'to_text': state['items'][v['to']]['text']} for v in state['links']
                       if not v.get('provisional') and v['from'] in state['items'] and v['to'] in state['items']
-                      and not any(state['items'][node].get(key) for node in (v['from'], v['to']) for key in ('stale', 'hidden'))
+                      and not any(state['items'][node].get(key) for node in (v['from'], v['to']) for key in ('stale', 'hidden', 'withdrawn'))
                       and all(state['documents'].get(key, {}).get('active') for key in v.get('document_dependencies', []))
                       and all(not e.get('document_id') or state['documents'].get(e['document_id'], {}).get('active') for e in v.get('evidence', []))],
             'freshness': freshness, 'archive_items': archive_items, 'archive_offset': offset,
@@ -1265,7 +1276,7 @@ def transition(data, canon, status, action, payload, actor, owner, electorate, n
         apply_policy(state, payload, now)
         return {'applied': True, 'version': state['policy']['version']}
     elif action == 'drain':
-        if status in ('completed', 'failed'):
+        if status in TERMINAL_MEETING_STATUSES:
             state['drain_complete'] = payload.get('ready', True)
             state['drain_watermark'] = payload.get('watermark')
             if not state['drain_complete']:
@@ -1273,7 +1284,7 @@ def transition(data, canon, status, action, payload, actor, owner, electorate, n
     elif action == 'edit':
         edit(state, payload, actor, status, now, canon)
     elif action == 'add':
-        if status in ('completed', 'failed'):
+        if status in TERMINAL_MEETING_STATUSES:
             raise CorrectionConflict('Meeting state is read-only after meeting end')
         if payload.get('type') not in ITEM_TYPES or not isinstance(payload.get('text'), str) or not 0 < len(payload['text']) <= 3000:
             raise ValueError('Invalid new item')
@@ -1291,7 +1302,7 @@ def transition(data, canon, status, action, payload, actor, owner, electorate, n
     elif action == 'ingest-documents':
         ingest_documents(state, payload, actor, status, now)
     elif action == 'remove-source':
-        if status in ('completed', 'failed'):
+        if status in TERMINAL_MEETING_STATUSES:
             raise CorrectionConflict('Meeting state is read-only after meeting end')
         if not permitted(state, actor, 'editors'):
             raise PermissionError('Source editing restricted by policy')
@@ -1327,8 +1338,9 @@ def transition(data, canon, status, action, payload, actor, owner, electorate, n
         for job in state['jobs'].values():
             if job['status'] == 'failed':
                 job.update(status='pending', attempts=0, retry_at=0)
+                job.pop('error', None)
                 retried = True
-        if retried and status in ('completed', 'failed'):
+        if retried and status in TERMINAL_MEETING_STATUSES:
             state['final'] = 'pending'
             state['last_reason_at'] = 0
     result = view(state, status, actor == owner, payload.get('archive_offset', 0) if action == 'state' else 0)
@@ -1346,7 +1358,7 @@ def document_descriptors(state):
 
 
 def ingest_documents(state, payload, actor, status, now):
-    if not state['enabled'] or status in ('completed', 'failed'):
+    if not state['enabled'] or status in TERMINAL_MEETING_STATUSES:
         raise CorrectionConflict('Document research requires an enabled active/draft assistant')
     docs = payload.get('documents')
     if not isinstance(docs, list) or not 1 <= len(docs) <= 5:

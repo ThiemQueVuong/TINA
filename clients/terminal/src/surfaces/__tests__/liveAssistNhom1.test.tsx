@@ -820,6 +820,167 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     });
 
     const claimCard = document.querySelector('[data-item-id="c-only"]') as HTMLElement;
-    expect(within(claimCard).queryByRole("button", { name: /Dismiss/i })).toBeNull();
+    fireEvent.click(within(claimCard).getByRole("button", { name: "Dismiss claim" }));
+    expect(onAction).toHaveBeenCalledWith("edit", {
+      id: "c-only",
+      expected_revision: 1,
+      patch: { withdrawn: true },
+    });
+  });
+
+  it("surfaces freshness running indicator, failure alert banner, and owner-only Retry button", async () => {
+    const onAction = vi.fn().mockResolvedValue(true);
+
+    // 1. Active running stage displays subtle status pill without error banner
+    const runningState: LiveMeetingStateSnapshot = {
+      ...makeRichState(),
+      freshness: {
+        fast: { status: "running", covered: 4 },
+        reason: { status: "idle", covered: 2 },
+      },
+    };
+    const { rerender } = render(
+      <LiveAssistRunningView
+        meetingId="96"
+        meetingTitle="Live Freshness"
+        state={runningState}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={onAction}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Extracting…")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // 2. Failed stage shows human-readable error banner + Retry button for owner
+    const failedOwnerState: LiveMeetingStateSnapshot = {
+      ...makeRichState(),
+      can_configure: true,
+      freshness: {
+        fast: { status: "failed", error: "model_unavailable", covered: 4 },
+        reason: { status: "idle", covered: 2 },
+      },
+    };
+    rerender(
+      <LiveAssistRunningView
+        meetingId="96"
+        meetingTitle="Live Freshness"
+        state={failedOwnerState}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={onAction}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Extraction paused:");
+    expect(alert.textContent).toContain("AI model temporarily unavailable");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(onAction).toHaveBeenCalledWith("retry", {});
+
+    // 3. Non-owner viewer sees the alert banner without the Retry button
+    rerender(
+      <LiveAssistRunningView
+        meetingId="96"
+        meetingTitle="Live Freshness"
+        state={{ ...failedOwnerState, can_configure: false }}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={onAction}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+    const viewerAlert = screen.getByRole("alert");
+    expect(viewerAlert.textContent).toContain("Extraction paused:");
+    expect(within(viewerAlert).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("supports inline Agenda edit, quick Add item for Task/Decision/Question, and Dismiss on Suggestion", async () => {
+    const onAction = vi.fn().mockResolvedValue(true);
+    const state: LiveMeetingStateSnapshot = {
+      ...makeRichState(),
+      items: [
+        {
+          id: "ag-1",
+          type: "agenda",
+          text: "Release checklist",
+          status: "in_progress",
+          revision: 3,
+          human: true,
+          provisional: false,
+          stale: false,
+          evidence: [],
+        },
+        {
+          id: "sug-1",
+          type: "suggestion",
+          text: "Check staging metrics before cutover",
+          status: "proposed",
+          revision: 2,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { suggestion_kind: "angle" },
+          evidence: [],
+        },
+      ],
+    };
+
+    render(
+      <LiveAssistRunningView
+        meetingId="97"
+        meetingTitle="Gói B Controls"
+        state={state}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={onAction}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+
+    // 1. Inline edit Agenda title
+    fireEvent.click(screen.getByRole("button", { name: "Edit agenda" }));
+    const agendaInput = screen.getByLabelText("Edit agenda Release checklist") as HTMLInputElement;
+    fireEvent.change(agendaInput, { target: { value: "Release & rollback checklist" } });
+    fireEvent.submit(agendaInput.closest("form")!);
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith("edit", {
+        id: "ag-1",
+        expected_revision: 3,
+        patch: { text: "Release & rollback checklist" },
+      });
+    });
+
+    // 2. Quick Add item supports switching type to Task
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Task" }));
+    const taskInput = screen.getByLabelText("New task item") as HTMLInputElement;
+    fireEvent.change(taskInput, { target: { value: "Prepare rollback runbook" } });
+    fireEvent.submit(taskInput.closest("form")!);
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith("add", {
+        type: "task",
+        text: "Prepare rollback runbook",
+        details: {},
+      });
+    });
+
+    // 3. 1-click Dismiss on Suggestion sends patch: { withdrawn: true }
+    const sugCard = document.querySelector('[data-item-id="sug-1"]') as HTMLElement;
+    fireEvent.click(within(sugCard).getByRole("button", { name: "Dismiss suggestion" }));
+    expect(onAction).toHaveBeenCalledWith("edit", {
+      id: "sug-1",
+      expected_revision: 2,
+      patch: { withdrawn: true },
+    });
   });
 });

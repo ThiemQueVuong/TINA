@@ -1166,7 +1166,7 @@ class SqlAlchemyTranscriptStore:
                     raise PermissionError('Metric context is not authorized')
                 return {'revision': state['revision']}
             if action == 'research-context':
-                if not state.get('enabled') or meeting.status in ('completed', 'failed'):
+                if not state.get('enabled') or meeting.status in assist.TERMINAL_MEETING_STATUSES:
                     raise assist.CorrectionConflict('Enable an active/draft assistant before researching')
                 if not assist.permitted(state, user_id, 'readers'):
                     raise PermissionError('Research restricted by organization policy')
@@ -1205,7 +1205,7 @@ class SqlAlchemyTranscriptStore:
                     data['live_assist']['metadata']['meeting_started_at'] = (start.replace(tzinfo=timezone.utc) if start.tzinfo is None else start).isoformat()
             timings['canonical_projection'] = (time.perf_counter()-started)*1000
             electorate = sorted(set([owner, *data.get('transcript_viewers', []), *roster]))
-            if data.get('live_assist') and meeting.status in ('completed', 'failed') and meeting.end_time:
+            if data.get('live_assist') and meeting.status in assist.TERMINAL_MEETING_STATUSES and meeting.end_time:
                 ended = meeting.end_time
                 data['live_assist']['ended_at'] = (ended.replace(tzinfo=timezone.utc) if ended.tzinfo is None else ended).timestamp()
             if user_id not in electorate:
@@ -1229,7 +1229,7 @@ class SqlAlchemyTranscriptStore:
                     assist.compact_job(job)
                 result = {'valid': False} if action == 'validate' else {'accepted': False, 'reason': 'stale_publication'}
             if isinstance(result, dict) and 'configured' in result:
-                result['research_available'] = bool(data.get('workspace_id') and state.get('enabled') and meeting.status not in ('completed', 'failed', 'stopped')
+                result['research_available'] = bool(data.get('workspace_id') and state.get('enabled') and meeting.status not in assist.TERMINAL_MEETING_STATUSES
                     and owner in roster and set(viewers) <= set(roster))
                 if state.get('wiki') == 'published' and data.get('workspace_id') in (member_workspaces or set()):
                     result['wiki_ref'] = {'workspace_id': data['workspace_id'], 'path': f'wiki/meetings/{meeting_id}/state.md'}
@@ -1288,13 +1288,14 @@ class SqlAlchemyTranscriptStore:
         from functools import reduce
         from sqlalchemy import select, delete, update, or_, and_, func, cast, Float, Integer
         from datetime import datetime, timezone, timedelta
+        from . import live_assist as assist
         from .models import Meeting
         from ..sessions.models import MeetingStateEvent
         async with self._session_factory() as db:
             utcnow = datetime.now(timezone.utc)
             await db.execute(delete(MeetingStateEvent).where(MeetingStateEvent.expires_at < utcnow))
             ended = (await db.execute(select(Meeting.id, Meeting.end_time, Meeting.updated_at, Meeting.data).where(
-                Meeting.id > after, Meeting.status.in_(('completed', 'failed')), ~Meeting.data.has_key('artifact_deletion'),
+                Meeting.id > after, Meeting.status.in_(assist.TERMINAL_MEETING_STATUSES), ~Meeting.data.has_key('artifact_deletion'),
                 Meeting.data.has_key('live_assist')).order_by(Meeting.id).limit(100))).all()
             for meeting_id, end_time, updated_at, meeting_data in ended:
                 assist_state = (meeting_data or {}).get('live_assist') or {}
@@ -1318,13 +1319,13 @@ class SqlAlchemyTranscriptStore:
                 cast(func.coalesce(get('inflight', 'reason', 'until'), '0'), Float) <= current)
             fast_due = and_(state['enabled'].as_boolean() == True, state['final'].astext != 'complete',
                 fast_available, state['window_at'].astext.isnot(None),
-                cast(state['window_at'].astext, Float) <= current - cast(func.coalesce(get('config', 'fast_seconds'), '30'), Float))
+                cast(state['window_at'].astext, Float) <= current - cast(func.coalesce(get('config', 'fast_seconds'), '15'), Float))
             reason_due = and_(state['enabled'].as_boolean() == True, state['final'].astext != 'complete',
                 reason_available, or_(cast(func.coalesce(get('boundary_sequence'), '0'), Integer) > cast(func.coalesce(get('reasoned_sequence'), '0'), Integer),
                     and_(or_(cast(func.coalesce(get('sequence'), '0'), Integer) > cast(func.coalesce(get('reasoned_sequence'), '0'), Integer),
                              cast(func.coalesce(get('pending_reason_sources'), '0'), Integer) > 0),
-                         cast(func.coalesce(get('last_reason_at'), '0'), Float) <= current - cast(func.coalesce(get('config', 'reason_seconds'), '120'), Float))))
-            terminal_due = and_(state['enabled'].as_boolean() == True, Meeting.status.in_(('completed', 'failed')),
+                         cast(func.coalesce(get('last_reason_at'), '0'), Float) <= current - cast(func.coalesce(get('config', 'reason_seconds'), '60'), Float))))
+            terminal_due = and_(state['enabled'].as_boolean() == True, Meeting.status.in_(assist.TERMINAL_MEETING_STATUSES),
                 or_(state['drain_complete'].as_boolean() != True, state['final'].astext == 'pending'))
             publish_due = and_(state['enabled'].as_boolean() == True, state['final'].astext == 'complete',
                 func.coalesce(state['wiki'].astext, 'pending').notin_(('published', 'conflict', 'export_only')),

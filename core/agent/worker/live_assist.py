@@ -415,6 +415,91 @@ def _prune_phatic_fast_output(value: dict) -> dict:
     return {**value, 'items': kept, 'links': links}
 
 
+def _iter_balanced_json_objects(text: str):
+    """Yield every top-level balanced JSON object span inside prose or fenced markdown."""
+    start = text.find('{')
+    while start != -1:
+        depth = 0
+        in_string = False
+        escaped = False
+        matched_end = -1
+        for idx in range(start, len(text)):
+            ch = text[idx]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == '\\':
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    matched_end = idx
+                    yield text[start:idx + 1]
+                    break
+        start = text.find('{', (matched_end + 1) if matched_end != -1 else (start + 1))
+
+
+def _parse_json_object(raw_text: str):
+    """Parse a JSON object from model output, tolerating markdown fences and surrounding prose."""
+    text = (raw_text or '').strip()
+    if text.startswith('```'):
+        fenced = text.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+        text = fenced
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as orig_err:
+        value = None
+        for candidate in _iter_balanced_json_objects(text):
+            if candidate == text:
+                continue
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                value = parsed
+                break
+        if value is None:
+            raise orig_err from None
+    if not isinstance(value, dict):
+        raise ValueError('Expected object')
+    return value
+
+
+def _parse_and_validate_reply(raw_text: str, role: str):
+    """Parse and validate model output, returning (value, None) or (None, (exc, span_fields, hint))."""
+    try:
+        value = _parse_json_object(raw_text)
+        validate_meeting_state_output(value, role)
+        return value, None
+    except json.JSONDecodeError as exc:
+        fields = {'error_kind': 'invalid_json', 'json_line': exc.lineno, 'json_column': exc.colno}
+        hint = f'invalid JSON near line {exc.lineno}, column {exc.colno}'
+        return None, (exc, fields, hint)
+    except ValidationError as exc:
+        failure = best_match([exc])
+        # Schema locations come from the checked-in contract, never the response instance.
+        schema_path = '/'.join(map(str, failure.absolute_schema_path))
+        fields = {'error_kind': 'schema_invalid', 'schema_keyword': failure.validator, 'schema_path': schema_path}
+        hint = f'schema violation ({failure.validator}) at {schema_path}'
+        return None, (exc, fields, hint)
+    except ValueError as exc:
+        fields = {'error_kind': 'non_object'}
+        hint = 'top-level output must be a JSON object, not an array or scalar'
+        return None, (exc, fields, hint)
+    except Exception as exc:
+        fields = {'error_kind': 'validation_error'}
+        hint = 'output failed contract validation'
+        return None, (exc, fields, hint)
+
+
 def run(stream, inline, *, completion=None):
     job = json.loads(inline[len(MEETING_STATE_PREFIX):])
     if str(job['user_id']) != os.environ.get('TINA_OWNER'):
@@ -501,32 +586,41 @@ def run(stream, inline, *, completion=None):
             usage = getattr(reply, 'usage', None) or {}
             span('model_request', call_start, model=reply.model or effective_model, provider=completion.name, status='ok', **usage)
             parse_start = time.perf_counter()
-            try:
-                text = reply.text.strip()
-                if text.startswith('```'):
-                    text = text.split('\n', 1)[-1].rsplit('```', 1)[0]
-                value = json.loads(text)
-                if not isinstance(value, dict):
-                    raise ValueError('Expected object')
-                validate_meeting_state_output(value, role)
-            except json.JSONDecodeError as exc:
-                span('parse_and_schema', parse_start, status='error', error_kind='invalid_json',
-                     json_line=exc.lineno, json_column=exc.colno)
-                raise
-            except ValidationError as exc:
-                failure = best_match([exc])
-                # Schema locations come from the checked-in contract, never the response instance.
-                schema_path = '/'.join(map(str, failure.absolute_schema_path))
-                span('parse_and_schema', parse_start, status='error', error_kind='schema_invalid',
-                     schema_keyword=failure.validator, schema_path=schema_path)
-                raise
-            except ValueError:
-                span('parse_and_schema', parse_start, status='error', error_kind='non_object')
-                raise
-            except Exception:
-                span('parse_and_schema', parse_start, status='error', error_kind='validation_error')
-                raise
-            span('parse_and_schema', parse_start, status='ok')
+            value, parse_err = _parse_and_validate_reply(reply.text, role)
+            if parse_err is not None:
+                first_exc, first_fields, repair_hint = parse_err
+                span('parse_and_schema', parse_start, status='error', **first_fields)
+                if job.get('execution_key') and not stream.get(job['execution_key']):
+                    raise InterruptedError('Meeting-state execution was revoked')
+                # One bounded self-repair attempt using only the scrubbed contract hint.
+                repair_prompt = (
+                    prompt
+                    + '\n\nCORRECTION: Your previous reply could not be accepted ('
+                    + repair_hint
+                    + '). Return ONLY one valid JSON object matching the exact schema, with no markdown fences or extra commentary.'
+                )
+                repair_call_start = time.perf_counter()
+                try:
+                    repair_reply = completion.complete(repair_prompt, system=SYSTEM, model=effective_model)
+                except Exception as exc:
+                    span('model_request', repair_call_start, model=effective_model, provider=completion.name, status='error',
+                         **model_request_failure(exc))
+                    from llm.errors import provider_fallback_reason
+                    if os.environ.get('TINA_ALLOW_FALLBACK_RETRY') == '1' and provider_fallback_reason(exc):
+                        raise
+                    raise first_exc from exc
+                repair_usage = getattr(repair_reply, 'usage', None) or {}
+                span('model_request', repair_call_start, model=repair_reply.model or effective_model,
+                     provider=completion.name, status='ok', **repair_usage)
+                repair_parse_start = time.perf_counter()
+                value, repair_err = _parse_and_validate_reply(repair_reply.text, role)
+                if repair_err is not None:
+                    second_exc, second_fields, _ = repair_err
+                    span('parse_and_schema', repair_parse_start, status='error', **second_fields)
+                    raise second_exc
+                span('parse_and_schema', repair_parse_start, status='ok')
+            else:
+                span('parse_and_schema', parse_start, status='ok')
             if role == 'fast':
                 value = _prune_phatic_fast_output(value)
                 aliases = {item['key']: f'chunk{chunk_index}:{item["key"]}' for item in value['items'] if 'key' in item}

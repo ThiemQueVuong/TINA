@@ -167,7 +167,11 @@ def build_router(
 
     async def assist_call(meeting_id, request, action, payload=None):
         user = 0 if action in ('retry', 'policy') and request.headers.get('x-user-id') == '0' else _resolve_user_id(request.headers.get('x-user-id'))
-        if action in ('claim', 'validate', 'result', 'retry', 'policy', 'drain', 'research-context', 'ingest-documents', 'metric-context'):
+        require_internal = (
+            action in ('claim', 'validate', 'result', 'policy', 'drain', 'research-context', 'ingest-documents', 'metric-context')
+            or (action == 'retry' and user == 0)
+        )
+        if require_internal:
             secret = os.environ.get('INTERNAL_API_SECRET', '')
             if not secret or not hmac.compare_digest(request.headers.get('x-internal-secret', ''), secret):
                 raise HTTPException(403, 'Internal processing capability required')

@@ -301,7 +301,7 @@ class InMemoryTranscriptStore:
                 raise PermissionError('Metric context is not authorized')
             return {'revision': state['revision']}
         if action == 'research-context':
-            if not state.get('enabled') or row['status'] in ('completed', 'failed'):
+            if not state.get('enabled') or row['status'] in assist.TERMINAL_MEETING_STATUSES:
                 raise assist.CorrectionConflict('Enable an active/draft assistant before researching')
             if not assist.permitted(state, user_id, 'readers'):
                 raise PermissionError('Research restricted by policy')
@@ -325,7 +325,7 @@ class InMemoryTranscriptStore:
         if isinstance(result, dict) and 'configured' in result:
             viewers = set([owner, *data.get('transcript_viewers', [])])
             roster = set(self.workspace_rosters.get(data.get('workspace_id'), []))
-            result['research_available'] = bool(data.get('workspace_id') and data.get('live_assist', {}).get('enabled') and row['status'] not in ('completed', 'failed') and viewers <= roster)
+            result['research_available'] = bool(data.get('workspace_id') and data.get('live_assist', {}).get('enabled') and row['status'] not in assist.TERMINAL_MEETING_STATUSES and viewers <= roster)
             if data.get('live_assist', {}).get('wiki') == 'published' and user_id in self.workspace_rosters.get(data.get('workspace_id'), []):
                 result['wiki_ref'] = {'workspace_id': data['workspace_id'], 'path': f'wiki/meetings/{meeting_id}/state.md'}
         if action == 'claim' and result:

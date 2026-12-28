@@ -1416,6 +1416,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+.tabBadge[data-tone="warn"] {
+  background: var(--mt-warn-tint);
+  color: var(--mt-warn);
+  font-weight: 600;
+}
+
+.tabBadge[data-tone="danger"] {
+  background: var(--mt-danger-bg);
+  color: var(--mt-danger);
+  font-weight: 700;
+}
+
 .centerToolsRight {
   display: flex;
   align-items: center;
