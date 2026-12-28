@@ -341,7 +341,7 @@ export function BriefAssistantRail({
           {messages.length === 0 ? (
             <div className={styles.chatHero}>
               <span className={styles.chatHeroIcon} aria-hidden="true">
-                <WebIcon name="sparkleSmall" size={20} />
+                <TinaPetAvatar size={36} state={chatBusy ? "thinking" : "idle"} animated />
               </span>
               <h3>Prep with TINA, {firstName}</h3>
               <p>

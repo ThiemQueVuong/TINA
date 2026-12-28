@@ -1176,6 +1176,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
 
     const rail = screen.getByLabelText("Brief Assistant chat");
     expect(rail.querySelector(".tina-web-brand-mark")).not.toBeNull();
+    expect(rail.querySelector('[data-testid="tina-pet-avatar"]')).not.toBeNull();
     const fade = rail.querySelector('[data-testid="scroll-fade-overlay"]');
     expect(fade).not.toBeNull();
     expect(fade?.getAttribute("data-fade-active")).toBe("false");

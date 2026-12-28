@@ -1171,10 +1171,6 @@
   place-items: center;
   width: 44px;
   height: 44px;
-  border-radius: 12px;
-  background: var(--mp-accent-tint);
-  border: 1px solid var(--mp-accent-line);
-  color: var(--mp-mint);
 }
 
 .chatHero h3 {
