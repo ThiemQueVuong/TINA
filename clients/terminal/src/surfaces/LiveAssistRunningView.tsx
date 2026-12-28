@@ -903,6 +903,8 @@ export function LiveAssistRunningView({
   onRetryDraft,
   embedded = false,
   meetingsOnly = false,
+  streamConnected = false,
+  streamRevision,
   lookupEntries = [],
   webLookupPreview = null,
   boardTaskTexts,
@@ -934,6 +936,8 @@ export function LiveAssistRunningView({
   onRetryDraft: () => void;
   embedded?: boolean;
   meetingsOnly?: boolean;
+  streamConnected?: boolean;
+  streamRevision?: number;
   lookupEntries?: LiveLookupEntry[];
   webLookupPreview?: WebLookupPreviewState | null;
   boardTaskTexts?: ReadonlySet<string>;
@@ -1581,6 +1585,8 @@ export function LiveAssistRunningView({
               onSourceJump={onJumpToSource ? (segmentId) => onJumpToSource({ segmentId }) : undefined}
               advanced={!state.readonly}
               label={state.readonly ? "Meeting snapshot" : undefined}
+              streamConnected={streamConnected}
+              streamRevision={streamRevision}
               compact
             />
           </div>

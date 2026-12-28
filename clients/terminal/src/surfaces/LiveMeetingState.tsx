@@ -7,9 +7,11 @@ import { mergeLiveMeetingState, readAllLiveMeetingState, readLiveMeetingState } 
 import styles from './meetingToolDialogs.module.css';
 const statuses: Record<string, string[]> = { question: ['open', 'answered', 'deferred', 'withdrawn'], agenda: ['pending', 'in_progress', 'completed', 'deferred', 'uncertain'], task: ['proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'], conclusion: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'] };
 const statusText = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ');
+const isImmutableReadonly = (latest: State | null) =>
+  Boolean(latest?.readonly && (!latest.configured || !latest.final || latest.final === 'complete'));
 
-export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label, compact = false }: {
-  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string; compact?: boolean;
+export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label, compact = false, streamConnected = false, streamRevision }: {
+  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string; compact?: boolean; streamConnected?: boolean; streamRevision?: number;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -39,6 +41,15 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   const requestedAt = useRef(0);
   const reportedRevision = useRef<number | null>(null);
   const diagnosticsAbort = useRef<AbortController | null>(null);
+  const streamConnectedRef = useRef(streamConnected);
+  streamConnectedRef.current = streamConnected;
+  const streamRevisionRef = useRef(streamRevision);
+  streamRevisionRef.current = streamRevision;
+  const triggerRefreshRef = useRef<(() => void) | null>(null);
+  const reschedulePollRef = useRef<(() => void) | null>(null);
+  const pendingWakeupRevRef = useRef<number | null>(null);
+  const prevConnectedRef = useRef(streamConnected);
+  const prevStreamRevRef = useRef<number | undefined>(streamRevision);
 
   const [timezoneInput, setTimezoneInput] = useState('');
   const [approversInput, setApproversInput] = useState('');
@@ -59,6 +70,8 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   useEffect(() => {
     loadedFor.current = '';
     pending.current = false;
+    pendingWakeupRevRef.current = null;
+    prevConnectedRef.current = streamConnectedRef.current;
     setBusy(false);
     publishData(null);
     setOperator(false);
@@ -104,13 +117,18 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       }
       if (abort.signal.aborted) return;
       // Completed readonly snapshots are immutable — do not poll forever every 5 seconds.
-      if (latest?.readonly && (!latest.configured || !latest.final || latest.final === 'complete')) return;
-      timer = window.setTimeout(() => { void refresh(); }, 5000);
+      if (isImmutableReadonly(latest)) return;
+      timer = window.setTimeout(() => { void refresh(); }, streamConnectedRef.current ? 60000 : 5000);
     };
     async function refresh() {
       if (pending.current) {
+        pendingWakeupRevRef.current = Number.POSITIVE_INFINITY;
         scheduleNext(snapshotRef.current);
         return;
+      }
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
       }
       const ticket = ++serial.current;
       try {
@@ -128,6 +146,14 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           loadedFor.current = base;
           publishData(next);
           setError('');
+          if (pendingWakeupRevRef.current !== null) {
+            const queued = pendingWakeupRevRef.current;
+            pendingWakeupRevRef.current = null;
+            if (queued === Number.POSITIVE_INFINITY || queued > next.revision) {
+              void refresh();
+              return;
+            }
+          }
           scheduleNext(next);
         } else {
           // A mutation superseded this in-flight poll — keep polling alive against latest snapshot.
@@ -142,9 +168,59 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
         }
       }
     }
+    triggerRefreshRef.current = () => {
+      if (!abort.signal.aborted) void refresh();
+    };
+    reschedulePollRef.current = () => {
+      if (!abort.signal.aborted) scheduleNext(snapshotRef.current);
+    };
+    prevStreamRevRef.current = streamRevisionRef.current;
     void refresh();
-    return () => { abort.abort(); serial.current++; if (timer !== undefined) window.clearTimeout(timer); };
+    return () => {
+      abort.abort();
+      triggerRefreshRef.current = null;
+      reschedulePollRef.current = null;
+      pendingWakeupRevRef.current = null;
+      serial.current++;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [base, activityOffset, meetingId, opened, publishData]);
+
+  useEffect(() => {
+    const prevRev = prevStreamRevRef.current;
+    prevStreamRevRef.current = streamRevision;
+    if (!opened || typeof streamRevision !== 'number' || !Number.isFinite(streamRevision)) return;
+    if (snapshotRef.current === null) {
+      if (streamRevision !== prevRev) {
+        pendingWakeupRevRef.current = Math.max(pendingWakeupRevRef.current ?? -1, streamRevision);
+      }
+      return;
+    }
+    if (streamRevision <= snapshotRef.current.revision) return;
+    if (pending.current) {
+      pendingWakeupRevRef.current = Math.max(pendingWakeupRevRef.current ?? -1, streamRevision);
+      return;
+    }
+    triggerRefreshRef.current?.();
+  }, [opened, streamRevision]);
+
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current;
+    prevConnectedRef.current = streamConnected;
+    if (!opened || wasConnected === streamConnected) return;
+    if (isImmutableReadonly(snapshotRef.current)) return;
+    if (streamConnected && snapshotRef.current !== null) {
+      if (pending.current) {
+        pendingWakeupRevRef.current = Number.POSITIVE_INFINITY;
+      } else {
+        triggerRefreshRef.current?.();
+      }
+      return;
+    }
+    if (!streamConnected) {
+      reschedulePollRef.current?.();
+    }
+  }, [opened, streamConnected]);
 
   useEffect(() => {
     if (!opened || !data?.configured || reportedRevision.current === data.revision) return;
@@ -160,6 +236,19 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
     });
     return () => { window.cancelAnimationFrame(first); window.cancelAnimationFrame(second); };
   }, [data?.revision, data?.configured, opened, meetingId]);
+
+  function finishPending() {
+    pending.current = false;
+    setBusy(false);
+    if (pendingWakeupRevRef.current !== null) {
+      const targetRev = pendingWakeupRevRef.current;
+      pendingWakeupRevRef.current = null;
+      const currentRev = snapshotRef.current?.revision ?? -1;
+      if (targetRev === Number.POSITIVE_INFINITY || targetRev > currentRev) {
+        triggerRefreshRef.current?.();
+      }
+    }
+  }
 
   async function operation(action: string, payload: unknown) {
     if (pending.current || loadedFor.current !== base) return;
@@ -183,7 +272,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       if (action === 'configure' || action === 'edit' || action === 'add' || action === 'vote' || action === 'remove-source') setActivityOffset(0);
       if (action === 'edit' || action === 'add') setDraft(null);
     } catch (e) { if (ticket === serial.current) setError(e instanceof Error ? e.message : 'Operation failed'); }
-    finally { pending.current = false; setBusy(false); }
+    finally { finishPending(); }
   }
 
   async function diagnostics(retry = false) {
@@ -227,7 +316,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       const next = await readAllLiveMeetingState(meetingId, undefined, activityOffset);
       if (ticket === serial.current) publishData(next);
     } catch (e) { if (ticket === serial.current) setError(e instanceof Error ? e.message : 'Document research unavailable'); }
-    finally { pending.current = false; setBusy(false); }
+    finally { finishPending(); }
   }
 
   function renderEvidence(evidence: LiveMeetingEvidence[]) {

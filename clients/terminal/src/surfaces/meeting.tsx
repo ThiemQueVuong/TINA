@@ -20,6 +20,7 @@ import { ApiError, presentError, readApiFailure } from "./apiClient";
 import { serviceDenialFromError, type ServiceDenialPresentation } from "./serviceDenial";
 import { ServiceDenialPanel } from "./ServiceDenialPanel";
 import { useLiveMeetings, useLiveMeetingsConnection, useLiveMeetingsLoaded, getLiveMeeting, liveMeetingsNow, refreshMeetings, seedLiveMeetingFromResponse } from "./liveMeetings";
+import { useMeetingLive } from "./meetingLive";
 import { usePreviewPinTab } from "./previewPinTab";
 import { defaultBotName } from "./defaultBotName";
 import { discordChannelUrl, meetingUrlFor, platformApiSlug, stripPlatformTitlePrefix } from "./meetingId";
@@ -1062,6 +1063,19 @@ function MeetingTab({ id, params }: TabProps) {
   const durationLabel = meetingDurationLabel(m);
   const whenLabel = m ? meetingWhenLabel(m) : "";
   const liveAssistMeetingId = m && meetingPhase(m) === "live" ? String(m.id) : "";
+  const liveStream = useMeetingLive(liveAssistMeetingId, liveAssistMeetingId ? (m?.session_uid ?? "") : "");
+  const liveStreamConnectedRef = useRef(liveStream.connected);
+  liveStreamConnectedRef.current = liveStream.connected;
+  const liveStreamReconnectsRef = useRef(liveStream.reconnects);
+  liveStreamReconnectsRef.current = liveStream.reconnects;
+  const liveStreamRevisionRef = useRef(liveStream.liveAssistRevision);
+  liveStreamRevisionRef.current = liveStream.liveAssistRevision;
+  const prevLiveConnectedRef = useRef(liveStream.connected);
+  const prevLiveReconnectsRef = useRef(liveStream.reconnects);
+  const prevLiveStreamRevRef = useRef<number | undefined>(liveStream.liveAssistRevision);
+  const liveAssistTriggerRefreshRef = useRef<(() => void) | null>(null);
+  const liveAssistReschedulePollRef = useRef<(() => void) | null>(null);
+  const liveAssistPendingWakeupRevRef = useRef<number | null>(null);
   const [liveAssistState, setLiveAssistState] = useState<LiveMeetingStateSnapshot | null>(null);
   const [transcriptViewMeetingId, setTranscriptViewMeetingId] = useState("");
   const liveAssistEnabled = !!(liveAssistMeetingId && liveAssistState?.enabled);
@@ -1082,17 +1096,37 @@ function MeetingTab({ id, params }: TabProps) {
 
   useEffect(() => {
     liveAssistStateRef.current = null;
+    liveAssistPendingWakeupRevRef.current = null;
+    prevLiveConnectedRef.current = liveStreamConnectedRef.current;
+    prevLiveReconnectsRef.current = liveStreamReconnectsRef.current;
     setLiveAssistState(null);
     setLiveAssistError("");
     setLiveAssistSyncedAt(null);
     if (!liveAssistMeetingId) {
+      liveAssistTriggerRefreshRef.current = null;
+      liveAssistReschedulePollRef.current = null;
       setLiveAssistDraft({ ...EMPTY_LIVE_ASSIST_DRAFT, agendaItems: [], agendaEdits: [] });
       return;
     }
     setLiveAssistDraft(readPlannedLiveAssistDraft(liveAssistMeetingId));
     const controller = new AbortController();
+    let timer: number | null = null;
+    const scheduleNext = () => {
+      if (controller.signal.aborted) return;
+      if (timer != null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(), liveStreamConnectedRef.current ? 60_000 : 5_000);
+    };
     const refresh = async () => {
-      if (liveAssistBusyRef.current) return;
+      if (controller.signal.aborted) return;
+      if (liveAssistBusyRef.current) {
+        liveAssistPendingWakeupRevRef.current = Number.POSITIVE_INFINITY;
+        scheduleNext();
+        return;
+      }
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
       const ticket = ++liveAssistRequestSerial.current;
       try {
         const previous = liveAssistStateRef.current;
@@ -1108,19 +1142,89 @@ function MeetingTab({ id, params }: TabProps) {
         if (!controller.signal.aborted && ticket === liveAssistRequestSerial.current) {
           publishLiveAssistState(next, !reloadHistory);
           setLiveAssistError("");
+          if (liveAssistPendingWakeupRevRef.current !== null) {
+            const queued = liveAssistPendingWakeupRevRef.current;
+            liveAssistPendingWakeupRevRef.current = null;
+            if (queued === Number.POSITIVE_INFINITY || queued > next.revision) {
+              void refresh();
+              return;
+            }
+          }
+          scheduleNext();
         }
       } catch (reason) {
-        if (!controller.signal.aborted && ticket === liveAssistRequestSerial.current) setLiveAssistError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
+        if (!controller.signal.aborted && ticket === liveAssistRequestSerial.current) {
+          setLiveAssistError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
+          scheduleNext();
+        }
       }
     };
+    liveAssistTriggerRefreshRef.current = () => {
+      if (!controller.signal.aborted) void refresh();
+    };
+    liveAssistReschedulePollRef.current = () => {
+      if (!controller.signal.aborted) scheduleNext();
+    };
+    prevLiveStreamRevRef.current = liveStreamRevisionRef.current;
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => { controller.abort(); window.clearInterval(timer); liveAssistRequestSerial.current++; };
+    return () => {
+      controller.abort();
+      liveAssistTriggerRefreshRef.current = null;
+      liveAssistReschedulePollRef.current = null;
+      if (timer != null) window.clearTimeout(timer);
+      liveAssistRequestSerial.current++;
+    };
   }, [liveAssistMeetingId, publishLiveAssistState]);
+
+  useEffect(() => {
+    const prevRev = prevLiveStreamRevRef.current;
+    prevLiveStreamRevRef.current = liveStream.liveAssistRevision;
+    if (!liveAssistMeetingId || typeof liveStream.liveAssistRevision !== "number" || !Number.isFinite(liveStream.liveAssistRevision)) return;
+    if (liveAssistStateRef.current === null) {
+      if (liveStream.liveAssistRevision !== prevRev) {
+        liveAssistPendingWakeupRevRef.current = Math.max(liveAssistPendingWakeupRevRef.current ?? -1, liveStream.liveAssistRevision);
+      }
+      return;
+    }
+    if (liveStream.liveAssistRevision <= liveAssistStateRef.current.revision) return;
+    if (liveAssistBusyRef.current) {
+      liveAssistPendingWakeupRevRef.current = Math.max(liveAssistPendingWakeupRevRef.current ?? -1, liveStream.liveAssistRevision);
+      return;
+    }
+    liveAssistTriggerRefreshRef.current?.();
+  }, [liveAssistMeetingId, liveStream.liveAssistRevision]);
+
+  useEffect(() => {
+    const wasConnected = prevLiveConnectedRef.current;
+    const prevReconnects = prevLiveReconnectsRef.current;
+    prevLiveConnectedRef.current = liveStream.connected;
+    prevLiveReconnectsRef.current = liveStream.reconnects;
+    if (!liveAssistMeetingId || liveAssistStateRef.current === null) return;
+    const reconnected = liveStream.connected && (!wasConnected || liveStream.reconnects > prevReconnects);
+    if (reconnected) {
+      if (liveAssistBusyRef.current) {
+        liveAssistPendingWakeupRevRef.current = Number.POSITIVE_INFINITY;
+      } else {
+        liveAssistTriggerRefreshRef.current?.();
+      }
+      return;
+    }
+    if (wasConnected !== liveStream.connected) {
+      liveAssistReschedulePollRef.current?.();
+    }
+  }, [liveAssistMeetingId, liveStream.connected, liveStream.reconnects]);
 
   const setLiveAssistBusy = (value: boolean) => {
     liveAssistBusyRef.current = value;
     setLiveAssistBusyState(value);
+    if (!value && liveAssistPendingWakeupRevRef.current !== null) {
+      const targetRev = liveAssistPendingWakeupRevRef.current;
+      liveAssistPendingWakeupRevRef.current = null;
+      const currentRev = liveAssistStateRef.current?.revision ?? -1;
+      if (targetRev === Number.POSITIVE_INFINITY || targetRev > currentRev) {
+        liveAssistTriggerRefreshRef.current?.();
+      }
+    }
   };
   const canDeleteMeeting = !!m && m.status === "past" && !!m.native_id && !m.shared
     && ["completed", "failed", "stopped"].includes(m.live_status ?? "");
@@ -1347,6 +1451,8 @@ function MeetingTab({ id, params }: TabProps) {
               error={liveAssistError}
               syncedAt={liveAssistSyncedAt}
               pendingDraft={liveAssistDraft}
+              streamConnected={liveStream.connected}
+              streamRevision={liveStream.liveAssistRevision}
               onAction={liveAssistAction}
               onRetryDraft={() => void retryLiveAssistDraft()}
           />

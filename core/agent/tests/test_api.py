@@ -870,7 +870,10 @@ def test_meeting_stream_seeds_recent_tail_without_replaying_from_zero(monkeypatc
     # transcript/output resume from their seeded tails; the proc stream from 0-0 (full replay —
     # notes upsert by id client-side, and the whole processed view must render on connect).
     assert fake.first_xread == {
-        "tc:meeting:abc": "9-0", "unit:agent-meet-abc:out": "4-0", "proc:meeting:abc": "0-0",
+        "tc:meeting:abc": "9-0",
+        "unit:agent-meet-abc:out": "4-0",
+        "proc:meeting:abc": "0-0",
+        "live_assist:meeting:abc:events": "$",
     }
 
 
@@ -1686,6 +1689,73 @@ def test_sse_relays_retract_marker(monkeypatch):
         body = "".join(r.iter_text())
     assert '"retract"' in body        # the marker became a retract SSE event
     assert "turn:1:p0" in body        # carrying the withdrawn segment id
+
+
+def test_sse_relays_live_assist_revision_signal(monkeypatch):
+    """Per-meeting Live Assist revision signals wake SSE clients immediately without leaking payloads."""
+    import json as _j
+
+    class _LiveAssistRevRedis:
+        def __init__(self):
+            self._reads = 0
+
+        def xrevrange(self, key, count=1):
+            return []
+
+        def xread(self, last, count=500, block=0):
+            self._reads += 1
+            if self._reads == 1:
+                return [("live_assist:meeting:m1:events", [("1-0", {"revision": "14", "role": "reason"})])]
+            if self._reads == 2:
+                return [("tc:meeting:m1", [("2-0", {"payload": _j.dumps({"type": "session_end"})})])]
+            return []
+
+    c = _stream_client(_LiveAssistRevRedis(), monkeypatch)
+    with c.stream("GET", "/api/meeting/stream", params={"meeting_id": "m1", "session_uid": "m1"},
+                  headers={"X-User-Id": "u_owner"}) as r:
+        assert r.status_code == 200
+        body = "".join(r.iter_text())
+    assert '"live-assist-revision"' in body
+    assert '"revision": 14' in body
+    assert '"role": "reason"' in body
+
+
+def test_sse_resolves_live_assist_stream_by_owned_row_id(monkeypatch):
+    """If a legacy caller passes a native meeting_id, lkey still uses the owned numeric row id."""
+    import json as _j
+    import redis
+
+    class _RowIdRedis:
+        def __init__(self):
+            self.seen_streams = None
+            self._reads = 0
+
+        def xrevrange(self, key, count=1):
+            return []
+
+        def xread(self, last, count=500, block=0):
+            self._reads += 1
+            if self.seen_streams is None:
+                self.seen_streams = dict(last)
+            if self._reads == 1:
+                return [("live_assist:meeting:42:events", [("1-0", {"revision": "9", "role": "edit"})])]
+            if self._reads == 2:
+                return [("tc:meeting:abc-def", [("2-0", {"payload": _j.dumps({"type": "session_end"})})])]
+            return []
+
+    fake = _RowIdRedis()
+    monkeypatch.setattr(redis, "from_url", lambda *_a, **_k: fake)
+    c = TestClient(create_app(
+        Dispatcher(load_settings(), _FakeRuntime(), _FakeIdentity()), redis_url="redis://test",
+        meeting_owner_lookup=_fake_owner_lookup({("u_owner", "abc-def"): {"id": 42, "native_meeting_id": "abc-def"}}),
+    ))
+    with c.stream("GET", "/api/meeting/stream", params={"meeting_id": "abc-def", "session_uid": "abc-def"},
+                  headers={"X-User-Id": "u_owner"}) as r:
+        assert r.status_code == 200
+        body = "".join(r.iter_text())
+    assert fake.seen_streams["live_assist:meeting:42:events"] == "$"
+    assert '"live-assist-revision"' in body
+    assert '"revision": 9' in body
 
 
 # ── SSE cross-tenant ownership regression (P0 — the FIX-FIRST blocker) ────────────────────────────

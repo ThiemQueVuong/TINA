@@ -29,6 +29,7 @@ export interface LiveState {
   reconnects: number;
   lastEventAt?: number;
   lastTranscriptAt?: number;
+  liveAssistRevision?: number;
 }
 
 interface Entry { state: LiveState; subs: Set<() => void>; es?: EventSource; refs: number; retry?: number; watchdog?: number; startEpochMs?: number; lastEventId?: string }
@@ -129,7 +130,7 @@ function connect(e: Entry, meetingId: string, sessionUid: string): void {
   e.es = es;
   es.onopen = () => { e.state.connected = true; e.state.lastEventAt = Date.now(); armWatchdog(); emit(); };
   es.onmessage = (m) => {
-    let ev: { type?: string; speaker?: string; text?: string; t?: number; tsMs?: number; id?: string; speakerId?: string; speakerKey?: string; speakerStatus?: "unknown" | "observed" | "confirmed"; speakerRevision?: number; speakerAvatarUrl?: string; completed?: boolean; card?: LiveCard; note?: LiveNote; error?: LiveModelError | string; message?: string; status?: number; segment_ids?: string[] };
+    let ev: { type?: string; speaker?: string; text?: string; t?: number; tsMs?: number; id?: string; speakerId?: string; speakerKey?: string; speakerStatus?: "unknown" | "observed" | "confirmed"; speakerRevision?: number; speakerAvatarUrl?: string; completed?: boolean; card?: LiveCard; note?: LiveNote; error?: LiveModelError | string; message?: string; status?: number; segment_ids?: string[]; revision?: number; role?: string };
     try { ev = JSON.parse(m.data); } catch {
       addIssue({ kind: "parse", message: "Could not parse meeting stream event" });
       emit();
@@ -195,6 +196,11 @@ function connect(e: Entry, meetingId: string, sessionUid: string): void {
       const kept = s.transcript.filter((x) => !x.id || !drop.has(x.id));
       if (kept.length !== s.transcript.length) s.transcript = kept;
       else if (!retractAdded) return; // nothing here → don't churn
+    }
+    else if (ev.type === "live-assist-revision" && typeof ev.revision === "number" && Number.isFinite(ev.revision)) {
+      const nextRev = Math.floor(ev.revision);
+      if (nextRev <= (s.liveAssistRevision ?? -1)) return;
+      s.liveAssistRevision = nextRev;
     }
     else if (ev.type === "message-delta" && ev.text) s.note = ev.text;
     else if (ev.type === "stream-error") addIssue({ kind: "stream", message: ev.message || "Meeting stream error", status: ev.status });

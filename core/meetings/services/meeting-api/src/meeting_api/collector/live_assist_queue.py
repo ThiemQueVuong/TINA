@@ -7,6 +7,33 @@ import time
 
 from .live_assist import REQUESTS, RESULTS, validator
 
+LIVE_ASSIST_EVENTS_TTL_SECONDS = 604800
+
+
+def live_assist_events_stream(meeting_id: int | str) -> str:
+    return f'live_assist:meeting:{int(meeting_id)}:events'
+
+
+async def publish_live_assist_revision(redis_or_bus, meeting_id: int, revision: int, role: str = '') -> None:
+    """Best-effort per-meeting revision signal so live SSE clients refresh immediately."""
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+        return
+    client = getattr(redis_or_bus, '_client', redis_or_bus)
+    if client is None or not hasattr(client, 'xadd'):
+        return
+    key = live_assist_events_stream(meeting_id)
+    try:
+        await client.xadd(
+            key,
+            {'revision': str(revision), 'role': str(role or '')[:32]},
+            maxlen=64,
+            approximate=True,
+        )
+        if hasattr(client, 'expire'):
+            await client.expire(key, LIVE_ASSIST_EVENTS_TTL_SECONDS)
+    except Exception:
+        pass  # committed canonical state must never fail when best-effort SSE wakeups drop
+
 
 async def tick(redis, store, cursor=0):
     secret = os.environ.get('INTERNAL_API_SECRET', '')
@@ -41,6 +68,18 @@ async def tick(redis, store, cursor=0):
                     await redis.set(execution_key, '1', ex=outcome['signal_ttl'])
                 else:
                     await redis.delete(execution_key)
+                if (
+                    outcome
+                    and outcome.get('accepted')
+                    and not outcome.get('heartbeat')
+                    and isinstance(outcome.get('publication_revision'), int)
+                ):
+                    await publish_live_assist_revision(
+                        redis,
+                        result['meeting_id'],
+                        outcome['publication_revision'],
+                        role=str(result.get('role') or ''),
+                    )
                 try:
                     accepted = bool((outcome or {}).get('accepted'))
                     span = {
@@ -105,6 +144,7 @@ async def drain_source(redis, store, row):
 
 
 async def purge(redis, meeting_id):
+    await redis.delete(live_assist_events_stream(meeting_id))
     async for key in redis.scan_iter(match=f'meeting_state_job:{int(meeting_id)}:*', count=100):
         await redis.delete(key)
     async for key in redis.scan_iter(match=f'meeting_state_lease:{int(meeting_id)}:*', count=100):

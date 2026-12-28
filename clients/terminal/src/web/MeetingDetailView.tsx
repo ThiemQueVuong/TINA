@@ -1506,6 +1506,9 @@ export function MeetingDetailView({
   } = useLiveAssistState({
     meetingId: liveAssistMeetingId,
     phase,
+    streamConnected: liveStream.connected,
+    streamRevision: liveStream.liveAssistRevision,
+    streamReconnects: liveStream.reconnects,
     onEnabled: () => setDocTab("live-assist"),
   });
 
@@ -4084,6 +4087,8 @@ export function MeetingDetailView({
                     onRetryDraft={() => void retryLiveAssistDraft()}
                     embedded
                     meetingsOnly={meetingsOnly}
+                    streamConnected={liveStream.connected}
+                    streamRevision={liveStream.liveAssistRevision}
                     lookupEntries={lookupEntries}
                     webLookupPreview={webLookupPreview}
                     boardTaskTexts={boardTaskIndex.texts}

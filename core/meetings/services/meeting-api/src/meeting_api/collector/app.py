@@ -184,6 +184,18 @@ def build_router(
             raise HTTPException(422, 'Invalid meeting-state operation') from exc
         if result is None and action not in ('claim',):
             raise HTTPException(404, 'Meeting state not found')
+        if isinstance(result, dict):
+            rev = None
+            role = action
+            if action == 'result' and result.get('accepted') and not result.get('heartbeat'):
+                rev = result.get('publication_revision')
+                if isinstance(payload, dict) and payload.get('role'):
+                    role = str(payload.get('role'))
+            elif action in ('configure', 'edit', 'add', 'vote', 'ingest-documents', 'remove-source'):
+                rev = result.get('revision')
+            if isinstance(rev, int):
+                from .live_assist_queue import publish_live_assist_revision
+                await publish_live_assist_revision(redis, meeting_id, rev, role=role)
         return result
 
     @router.get('/transcripts/by-id/{meeting_id}/state')

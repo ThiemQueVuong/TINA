@@ -5013,10 +5013,15 @@ def create_app(
             # an LLM beat on the out-stream, and the worker's `view_end` marker (not a quiet-poll
             # guess) tells us processing is complete.
             pkey = f"proc:meeting:{meeting_id}"
+            # Lightweight per-meeting Live Assist revision signal written solely by meeting-api
+            # keyed on the numeric meeting row id when FAST/REASON/publish or user edits bump
+            # canonical state.revision. Live-only from "$" (clients hydrate via REST + catch up on reconnect).
+            live_assist_row_id = owned.get("id") if owned.get("id") is not None else meeting_id
+            lkey = f"live_assist:meeting:{live_assist_row_id}:events"
             # Resume EXACTLY from the client's last-seen cursors when present (gapless reconnect);
             # otherwise seed then live-tail (fresh connect). A missing proc cursor (old 2-part id)
             # resumes from 0-0 — a full replay the client's upsert-by-id absorbs, never a gap.
-            last = {tkey: resume_t or "$", okey: resume_o or "$", pkey: resume_p or "0-0"}
+            last = {tkey: resume_t or "$", okey: resume_o or "$", pkey: resume_p or "0-0", lkey: "$"}
             idle = 0
             ending = False        # transcript hit session_end — drain notes/cards before meeting-end
             ending_at = 0.0       # when the drain started (monotonic) — bounds a markerless worker
@@ -5131,6 +5136,21 @@ def create_app(
                             yield from seg_events(payload)
                         elif stream == pkey:
                             yield from note_events(fields)
+                        elif stream == lkey:
+                            raw_rev = fields.get("revision")
+                            try:
+                                rev_num = int(raw_rev) if raw_rev is not None else -1
+                            except (ValueError, TypeError):
+                                rev_num = -1
+                            if rev_num >= 0:
+                                yield (
+                                    {
+                                        "type": "live-assist-revision",
+                                        "revision": rev_num,
+                                        **({"role": str(fields["role"])} if fields.get("role") else {}),
+                                    },
+                                    cursor(),
+                                )
                         else:
                             yield (json.loads(fields.get("event", "{}")), cursor())
 

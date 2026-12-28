@@ -14,13 +14,23 @@ import {
   type PlannedLiveAssistDraft,
 } from "../surfaces/liveMeetingStateApi";
 
+const LIVE_POLL_CONNECTED_MS = 60_000;
+const LIVE_POLL_FALLBACK_MS = 5_000;
+const POST_FINALIZING_CONNECTED_MS = 10_000;
+
 export function useLiveAssistState({
   meetingId,
   phase,
+  streamConnected = false,
+  streamRevision,
+  streamReconnects = 0,
   onEnabled,
 }: {
   meetingId: string;
   phase: "loading" | "prep" | "live" | "post";
+  streamConnected?: boolean;
+  streamRevision?: number;
+  streamReconnects?: number;
   onEnabled?: () => void;
 }) {
   const mountedRef = useRef(true);
@@ -29,6 +39,18 @@ export function useLiveAssistState({
   const prevMeetingIdRef = useRef(meetingId);
   const onEnabledRef = useRef(onEnabled);
   onEnabledRef.current = onEnabled;
+  const streamConnectedRef = useRef(streamConnected);
+  streamConnectedRef.current = streamConnected;
+  const streamReconnectsRef = useRef(streamReconnects);
+  streamReconnectsRef.current = streamReconnects;
+  const streamRevisionRef = useRef(streamRevision);
+  streamRevisionRef.current = streamRevision;
+  const triggerRefreshRef = useRef<(() => void) | null>(null);
+  const reschedulePollRef = useRef<(() => void) | null>(null);
+  const pendingWakeupRevRef = useRef<number | null>(null);
+  const prevConnectedRef = useRef(streamConnected);
+  const prevReconnectsRef = useRef(streamReconnects);
+  const prevStreamRevRef = useRef<number | undefined>(streamRevision);
 
   const [state, setState] = useState<LiveMeetingStateSnapshot | null>(null);
   const stateRef = useRef<LiveMeetingStateSnapshot | null>(null);
@@ -68,6 +90,14 @@ export function useLiveAssistState({
   const setBusy = useCallback((value: boolean) => {
     busyRef.current = value;
     setBusyState(value);
+    if (!value && pendingWakeupRevRef.current !== null) {
+      const targetRev = pendingWakeupRevRef.current;
+      pendingWakeupRevRef.current = null;
+      const currentRev = stateRef.current?.revision ?? -1;
+      if (targetRev === Number.POSITIVE_INFINITY || targetRev > currentRev) {
+        triggerRefreshRef.current?.();
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -76,27 +106,56 @@ export function useLiveAssistState({
     if (meetingChanged || !meetingId) {
       stateRef.current = null;
       busyRef.current = false;
+      pendingWakeupRevRef.current = null;
+      prevConnectedRef.current = streamConnectedRef.current;
+      prevReconnectsRef.current = streamReconnectsRef.current;
+      prevStreamRevRef.current = streamRevisionRef.current;
       setBusyState(false);
       setState(null);
       setError("");
       setSyncedAt(null);
     }
     if (!meetingId) {
+      triggerRefreshRef.current = null;
+      reschedulePollRef.current = null;
       setDraft({ ...EMPTY_LIVE_ASSIST_DRAFT, agendaItems: [], agendaEdits: [] });
       return;
     }
     setDraft(readPlannedLiveAssistDraft(meetingId));
     const controller = new AbortController();
     let timer: number | null = null;
+    const pollIntervalMs = (finalizingPost: boolean) => {
+      if (finalizingPost) {
+        return streamConnectedRef.current ? POST_FINALIZING_CONNECTED_MS : LIVE_POLL_FALLBACK_MS;
+      }
+      return streamConnectedRef.current ? LIVE_POLL_CONNECTED_MS : LIVE_POLL_FALLBACK_MS;
+    };
     const scheduleNext = (delayMs: number) => {
       if (controller.signal.aborted) return;
       if (timer != null) window.clearTimeout(timer);
       timer = window.setTimeout(() => void refresh(), delayMs);
     };
+    const scheduleForCurrentState = () => {
+      const current = stateRef.current;
+      const finalizingPost =
+        phase === "post" &&
+        Boolean(current?.configured) &&
+        Boolean(current?.final) &&
+        current?.final !== "complete";
+      if (phase === "live" || finalizingPost) {
+        scheduleNext(pollIntervalMs(finalizingPost));
+      }
+    };
     const refresh = async () => {
+      if (controller.signal.aborted) return;
       if (busyRef.current) {
-        if (phase === "live") scheduleNext(5000);
+        pendingWakeupRevRef.current = Number.POSITIVE_INFINITY;
+        scheduleForCurrentState();
         return;
+      }
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
       }
       const ticket = ++requestSerialRef.current;
       try {
@@ -118,13 +177,21 @@ export function useLiveAssistState({
         if (!controller.signal.aborted && ticket === requestSerialRef.current) {
           publish(next, !reloadHistory);
           setError("");
+          if (pendingWakeupRevRef.current !== null) {
+            const queued = pendingWakeupRevRef.current;
+            pendingWakeupRevRef.current = null;
+            if (queued === Number.POSITIVE_INFINITY || queued > next.revision) {
+              void refresh();
+              return;
+            }
+          }
           const finalizingPost =
             phase === "post" &&
             next.configured &&
             Boolean(next.final) &&
             next.final !== "complete";
           if (phase === "live" || finalizingPost) {
-            scheduleNext(5000);
+            scheduleNext(pollIntervalMs(finalizingPost));
           }
         }
       } catch (reason) {
@@ -132,23 +199,73 @@ export function useLiveAssistState({
           if (phase === "live" || stateRef.current?.configured) {
             setError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
           }
-          const current = stateRef.current;
-          if (
-            phase === "live" ||
-            (phase === "post" && current?.configured && Boolean(current.final) && current.final !== "complete")
-          ) {
-            scheduleNext(5000);
-          }
+          scheduleForCurrentState();
         }
       }
     };
+    triggerRefreshRef.current = () => {
+      if (!controller.signal.aborted) void refresh();
+    };
+    reschedulePollRef.current = () => {
+      if (!controller.signal.aborted) scheduleForCurrentState();
+    };
+    prevStreamRevRef.current = streamRevisionRef.current;
     void refresh();
     return () => {
       controller.abort();
+      triggerRefreshRef.current = null;
+      reschedulePollRef.current = null;
       if (timer != null) window.clearTimeout(timer);
       requestSerialRef.current++;
     };
   }, [meetingId, phase, publish]);
+
+  // Wake immediately when the meeting SSE stream announces a newer Live Assist revision.
+  useEffect(() => {
+    const prevRev = prevStreamRevRef.current;
+    prevStreamRevRef.current = streamRevision;
+    if (!meetingId || typeof streamRevision !== "number" || !Number.isFinite(streamRevision)) return;
+    if (stateRef.current === null) {
+      if (streamRevision !== prevRev) {
+        pendingWakeupRevRef.current = Math.max(pendingWakeupRevRef.current ?? -1, streamRevision);
+      }
+      return;
+    }
+    if (streamRevision <= stateRef.current.revision) return;
+    if (busyRef.current) {
+      pendingWakeupRevRef.current = Math.max(pendingWakeupRevRef.current ?? -1, streamRevision);
+      return;
+    }
+    triggerRefreshRef.current?.();
+  }, [meetingId, streamRevision]);
+
+  // Adjust fallback polling interval on SSE connect/disconnect and catch up once on reconnect.
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current;
+    const prevReconnects = prevReconnectsRef.current;
+    prevConnectedRef.current = streamConnected;
+    prevReconnectsRef.current = streamReconnects;
+    if (!meetingId) return;
+    const current = stateRef.current;
+    if (!current) return;
+    const immutableCompleted =
+      phase === "post" &&
+      (!current.configured ||
+        (Boolean(current.readonly) && (!current.final || current.final === "complete")));
+    if (immutableCompleted) return;
+    const reconnected = streamConnected && (!wasConnected || streamReconnects > prevReconnects);
+    if (reconnected) {
+      if (busyRef.current) {
+        pendingWakeupRevRef.current = Number.POSITIVE_INFINITY;
+      } else {
+        triggerRefreshRef.current?.();
+      }
+      return;
+    }
+    if (wasConnected !== streamConnected) {
+      reschedulePollRef.current?.();
+    }
+  }, [meetingId, phase, streamConnected, streamReconnects]);
 
   const syncDraft = useCallback(
     async (id: string, initial: LiveMeetingStateSnapshot) => {

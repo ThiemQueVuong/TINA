@@ -725,9 +725,9 @@ def accept(state, canon, payload, electorate, now):
             return {'accepted': False, 'reason': 'publication_failed'}
         state['wiki'] = outcome
         event(state, 'system', 'wiki_publication', {'outcome': outcome}, now)
-        job.update(status='completed', lease_until=0)
+        job.update(status='completed', lease_until=0, published_revision=state['revision'])
         compact_job(job)
-        return {'accepted': True}
+        return {'accepted': True, 'publication_revision': state['revision']}
     by_id = sources(canon, state)
     if any(sid not in by_id or key != source_key(by_id[sid]) for sid, key in job['source_keys'].items()):
         job.update(status='pending', lease_until=0, attempts=0)

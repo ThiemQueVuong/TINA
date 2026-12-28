@@ -336,6 +336,10 @@ async def test_scheduler_survives_silence_and_acks_results_after_commit(monkeypa
     await tick(redis, store)
     assert await redis.xlen(a.RESULTS) == 0
     assert store._meetings[1]['data']['live_assist']['covered']
+    rev_events = await redis.xrange('live_assist:meeting:1:events')
+    assert len(rev_events) == 1
+    assert int(rev_events[0][1]['revision']) == store._meetings[1]['data']['live_assist']['revision']
+    assert rev_events[0][1]['role'] == 'fast'
     await redis.aclose()
 
 
@@ -581,3 +585,67 @@ async def test_planned_meeting_enables_live_assist_by_default_without_invoking_m
     # Explicit pause by owner is respected.
     paused = await store.live_assist(7, mid, action='configure', payload={'enabled': False})
     assert paused['configured'] is True and paused['enabled'] is False
+
+
+@pytest.mark.asyncio
+async def test_http_live_assist_mutations_and_publish_emit_revision_and_purge_cleans_stream(monkeypatch):
+    from fakeredis.aioredis import FakeRedis
+    from httpx import ASGITransport, AsyncClient
+    from meeting_api.collector.app import create_app
+    from meeting_api.collector.fakes import FakeRedisBus, InMemoryTranscriptStore
+    from meeting_api.collector.live_assist_queue import live_assist_events_stream, purge
+
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'test-http-secret')
+    store = InMemoryTranscriptStore()
+    store.seed_meeting(
+        user_id=7,
+        meeting_id=5,
+        platform='google_meet',
+        native_meeting_id='http-rev-test',
+        segments=[dict(segment(), start=1, end=2, speaker='A', completed=True)],
+    )
+    raw_redis = FakeRedis(decode_responses=True)
+    app = create_app(store, FakeRedisBus(raw_redis))
+    user_headers = {'X-User-Id': '7'}
+    internal_headers = {'X-User-Id': '7', 'X-Internal-Secret': 'test-http-secret'}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+        r_cfg = await client.post('/transcripts/by-id/5/state/configure', headers=user_headers, json={'enabled': True})
+        assert r_cfg.status_code == 200
+        r_add = await client.post('/transcripts/by-id/5/state/add', headers=user_headers, json={'type': 'agenda', 'text': 'Ship checklist'})
+        assert r_add.status_code == 200
+        r_edit = await client.post(
+            '/transcripts/by-id/5/state/edit',
+            headers=user_headers,
+            json={'id': 'goal', 'expected_revision': r_add.json()['goal']['revision'], 'patch': {'text': 'Finalize release'}},
+        )
+        assert r_edit.status_code == 200
+        # retry does not bump revision and must not emit a noisy revision wakeup.
+        r_retry = await client.post('/transcripts/by-id/5/state/retry', headers=internal_headers, json={})
+        assert r_retry.status_code == 200
+
+        # Final publish result returns publication_revision and emits a publish revision signal.
+        store._meetings[5]['status'] = 'completed'
+        # First claim observes & persists terminal_source while final transitions to pending.
+        await client.post('/transcripts/by-id/5/state/claim', headers=internal_headers, json={'role': 'publish'})
+        store._meetings[5]['data']['live_assist']['final'] = 'complete'
+        pub_claim = await client.post('/transcripts/by-id/5/state/claim', headers=internal_headers, json={'role': 'publish'})
+        assert pub_claim.status_code == 200 and pub_claim.json()
+        pub_job = pub_claim.json()
+        r_pub = await client.post(
+            '/transcripts/by-id/5/state/result',
+            headers=internal_headers,
+            json={'role': 'publish', 'generation': pub_job['generation'], 'outcome': 'published'},
+        )
+        assert r_pub.status_code == 200
+        assert isinstance(r_pub.json().get('publication_revision'), int)
+
+    events = await raw_redis.xrange(live_assist_events_stream(5))
+    roles = [fields['role'] for _eid, fields in events]
+    assert roles == ['configure', 'add', 'edit', 'publish']
+    revs = [int(fields['revision']) for _eid, fields in events]
+    assert revs == sorted(revs) and revs[-1] == r_pub.json()['publication_revision']
+
+    await purge(raw_redis, 5)
+    assert await raw_redis.exists(live_assist_events_stream(5)) == 0
+    await raw_redis.aclose()
