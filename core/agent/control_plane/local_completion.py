@@ -208,6 +208,8 @@ def dispatch_background_meeting_job(
     out_topic: str,
     model_env: dict[str, str] | None = None,
     s3_sync_owner: Callable[[], None] | None = None,
+    meeting_title: str = "",
+    fetch_meeting_title: Callable[[], str] | None = None,
     timeout_seconds: float = 120.0,
 ) -> str:
     """Run a trusted tool-less background meeting job (canonical_notes / meeting_state) asynchronously."""
@@ -235,6 +237,20 @@ def dispatch_background_meeting_job(
                     s3_sync_owner()
                 except Exception:  # noqa: BLE001 — fall soft to default meeting config
                     log.warning("background S3 workspace hydration skipped for owner=%s", owner)
+            resolved_title = (meeting_title or "").strip()
+            if not resolved_title and fetch_meeting_title is not None:
+                try:
+                    resolved_title = str(fetch_meeting_title() or "").strip()
+                except Exception as exc:  # noqa: BLE001 — fail soft on optional topic hint
+                    log.warning(
+                        "background meeting title fetch skipped task=%s unit=%s error=%s",
+                        task, unit_id, type(exc).__name__,
+                    )
+                    resolved_title = ""
+            stdin_payload = {"task": task, "inline": inline}
+            if resolved_title:
+                stdin_payload["meeting_title"] = resolved_title[:200]
+            stdin_json = json.dumps(stdin_payload, ensure_ascii=False)
             provider_gate = default_provider_gate()
             provider_scope = provider_scope_from_env(env)
             with provider_gate.slot(provider_scope, PRIORITY_NOTES, timeout=15.0) as got_host:
@@ -243,7 +259,7 @@ def dispatch_background_meeting_job(
                     return
                 result = subprocess.run(
                     [sys.executable, "-m", "worker.local_completion"],
-                    input=json.dumps({"task": task, "inline": inline}, ensure_ascii=False),
+                    input=stdin_json,
                     text=True, encoding="utf-8",
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     cwd="/tmp", env=env,
@@ -270,7 +286,7 @@ def dispatch_background_meeting_job(
                     fallback_env = _build_subprocess_env(None, extra=fallback_extra)
                     result = subprocess.run(
                         [sys.executable, "-m", "worker.local_completion"],
-                        input=json.dumps({"task": task, "inline": inline}, ensure_ascii=False),
+                        input=stdin_json,
                         text=True, encoding="utf-8",
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         cwd="/tmp", env=fallback_env,

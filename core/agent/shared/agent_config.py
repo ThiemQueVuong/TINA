@@ -44,12 +44,14 @@ DEFAULT_CADENCE_SEGMENTS = 4
 # no redeploy. The mechanism is in code (``build_card_prompt`` composes around the transcript window);
 # the policy is this prose.
 DEFAULT_POLISH_RULES = (
-    "ALWAYS write each line in the FIRST PERSON, attributed to the speaker's meaning (\"I...\"); for "
-    "plain facts, state the fact directly (\"Anthropic released...\"). Apply LIGHT readability cleanup "
-    "ONLY: dedupe overlapping/repeated lines, fix punctuation and capitalization, merge fragments "
-    "into readable sentences, and repair obvious bilingual Vietnamese-English phonetic ASR errors for "
-    "technical terms when surrounding context clearly supports them (e.g., \"đề mô\" -> \"demo\", "
-    "\"red\" -> \"Redis\", \"s ba của a\" -> \"PostgreSQL\", \"điểm it\" -> \"API và database\"). "
+    "PRESERVE THE SPEAKER'S ORIGINAL LANGUAGE — NEVER translate Vietnamese into English or English "
+    "into Vietnamese. Write each line in the FIRST PERSON in that same language; for plain facts, "
+    "state the fact directly. Apply LIGHT readability cleanup ONLY: dedupe overlapping/repeated "
+    "lines, fix punctuation and capitalization, merge fragments into readable sentences, and repair "
+    "obvious bilingual Vietnamese-English phonetic ASR errors for technical/domain terms when the "
+    "meeting title and surrounding context clearly support them (e.g., \"đề mô\" -> \"demo\", "
+    "\"red\" -> \"Redis\", \"spring tây\" -> \"Sprint Planning\", \"spring blog\" -> \"Sprint Backlog\", "
+    "\"s ba của a\" -> \"PostgreSQL\", \"điểm it\" -> \"API và database\"). "
     "This is NOT a heavy semantic rewrite or summary — preserve every fact, number, date, negation, "
     "the speaker's wording, uncertainty, and tone. Remove filler, false starts, and obvious "
     "transcript/model artifacts. Do NOT invent missing content. Never write observer boilerplate "

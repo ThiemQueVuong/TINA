@@ -1926,7 +1926,7 @@ def main() -> None:  # pragma: no cover — the container entrypoint (wired in t
                 client, transcript_stream=transcript_stream, out_topic=out_topic,
                 card_turn=lambda segs: meeting_card_turn(
                     work, segs, model=cfg.model, card_kinds=cfg.card_kinds, steering=cfg.steering,
-                    polish_rules=cfg.polish_rules, tag_rules=cfg.tag_rules,
+                    polish_rules=cfg.polish_rules, tag_rules=cfg.tag_rules, meeting_title=title,
                 ),
                 idle_ms=idle_ms, beat_segments=cfg.cadence_segments,
                 doc_turn=doc_turn, enabled=cfg.enabled,

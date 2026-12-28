@@ -775,4 +775,143 @@ def test_builtin_bedrock_dropdown_switches_between_nova_lite_and_claude_sonnet(t
     assert "TINA_LLM_MODEL" not in spawned[-1][2]
 
 
+def test_dispatch_background_meeting_job_passes_fetched_title_across_fallback_and_fails_soft(monkeypatch, caplog):
+    import subprocess
+    import threading
+    from control_plane import local_completion as lc
+    from llm.errors import PROVIDER_FALLBACK_MARKER
+    from shared import units
+
+    seen_inputs = []
+    done = threading.Event()
+
+    def fake_run(cmd, *, input, **kwargs):
+        seen_inputs.append(json.loads(input))
+        if len(seen_inputs) == 1:
+            return subprocess.CompletedProcess(cmd, 1, "", f"{PROVIDER_FALLBACK_MARKER}rate_limit\n")
+        done.set()
+        return subprocess.CompletedProcess(cmd, 0, '{"complete":true}', "")
+
+    monkeypatch.setattr(lc.subprocess, "run", fake_run)
+    monkeypatch.setattr(lc, "can_fallback_to_bedrock", lambda _env: True)
+
+    lc.dispatch_background_meeting_job(
+        task="canonical_notes",
+        unit_id="u-title-1",
+        owner="7",
+        inline=units.CANONICAL_NOTES_PREFIX + '{"meeting_id":116}',
+        redis_url="redis://localhost:6379/0",
+        workspace_path="/tmp/ws",
+        out_topic="unit:u-title-1:out",
+        model_env={"TINA_LLM_PROVIDER": "openai-compat", "TINA_LLM_MODEL": "gemini-3.1-flash-lite"},
+        fetch_meeting_title=lambda: "[Scrum Framework] Sprint Planning là gì?",
+    )
+    assert done.wait(5.0)
+    assert len(seen_inputs) == 2
+    assert seen_inputs[0]["meeting_title"] == "[Scrum Framework] Sprint Planning là gì?"
+    assert seen_inputs[1]["meeting_title"] == "[Scrum Framework] Sprint Planning là gì?"
+
+    # Fail-soft when title fetch raises: job still runs and logs a secret-free warning.
+    seen_fail = []
+    done_fail = threading.Event()
+
+    def fake_run_ok(cmd, *, input, **kwargs):
+        seen_fail.append(json.loads(input))
+        done_fail.set()
+        return subprocess.CompletedProcess(cmd, 0, '{"complete":true}', "")
+
+    monkeypatch.setattr(lc.subprocess, "run", fake_run_ok)
+    monkeypatch.setattr(lc, "can_fallback_to_bedrock", lambda _env: False)
+    with caplog.at_level("WARNING"):
+        lc.dispatch_background_meeting_job(
+            task="canonical_notes",
+            unit_id="u-title-err",
+            owner="7",
+            inline=units.CANONICAL_NOTES_PREFIX + '{"meeting_id":116}',
+            redis_url="redis://localhost:6379/0",
+            workspace_path="/tmp/ws",
+            out_topic="unit:u-title-err:out",
+            fetch_meeting_title=lambda: (_ for _ in ()).throw(TimeoutError("secret-token-should-not-log")),
+        )
+        assert done_fail.wait(5.0)
+    assert "meeting_title" not in seen_fail[0]
+    assert "background meeting title fetch skipped" in caplog.text
+    assert "TimeoutError" in caplog.text
+    assert "secret-token-should-not-log" not in caplog.text
+
+
+def test_dispatcher_title_fetch_guards_scheme_positive_id_and_body_cap(tmp_path, monkeypatch):
+    from control_plane.dispatch import Dispatcher
+    from control_plane import local_completion as lc
+    from shared import units
+    from shared.config import Settings
+
+    captured = []
+    monkeypatch.setenv("TINA_LOCAL_COMPLETION_POOL", "1")
+    monkeypatch.setattr(lc, "dispatch_background_meeting_job", lambda **kw: (captured.append(kw), "u-1")[1])
+
+    class FakeRuntime:
+        def spawn(self, *args, **kwargs):
+            return "u-spawn"
+
+    class FakeIdentity:
+        def mint(self, *args, **kwargs):
+            return "tok"
+
+    base_settings = dict(
+        workspaces_dir=str(tmp_path),
+        redis_url="redis://127.0.0.1:6379/0",
+        dispatch_signing_key="a" * 32,
+        agent_profile="agent",
+    )
+
+    # Non-HTTP scheme is refused (fetch_meeting_title=None).
+    d_bad_scheme = Dispatcher(Settings(meeting_api_url="file:///etc/passwd", **base_settings), FakeRuntime(), FakeIdentity())
+    inv = units.make_dispatch(
+        subject="7", trigger="transcription",
+        start=units.entrypoint(inline=units.CANONICAL_NOTES_PREFIX + '{"meeting_id":116}'),
+        context={"kind": "meeting", "meeting": {"meeting_id": "116", "session_uid": "s1", "platform": "google_meet"}},
+    )
+    d_bad_scheme.dispatch(inv, trusted_canonical_notes=True)
+    assert captured[-1]["fetch_meeting_title"] is None
+
+    # meeting_id="0" is refused (fetch_meeting_title=None).
+    d_ok = Dispatcher(Settings(meeting_api_url="http://meeting-api:8080", **base_settings), FakeRuntime(), FakeIdentity())
+    inv_zero = units.make_dispatch(
+        subject="7", trigger="transcription",
+        start=units.entrypoint(inline=units.CANONICAL_NOTES_PREFIX + '{"meeting_id":1}'),
+        context={"kind": "meeting", "meeting": {"meeting_id": "0", "session_uid": "s1", "platform": "google_meet"}},
+    )
+    d_ok.dispatch(inv_zero, trusted_canonical_notes=True)
+    assert captured[-1]["fetch_meeting_title"] is None
+
+    # Valid HTTP URL + positive id builds bounded fetch_meeting_title callback.
+    d_ok.dispatch(inv, trusted_canonical_notes=True)
+    cb = captured[-1]["fetch_meeting_title"]
+    assert callable(cb)
+
+    import urllib.request
+
+    class _FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self, n=-1):
+            return self._payload[:n] if n >= 0 else self._payload
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen",
+        lambda req, timeout=None: _FakeResp(json.dumps({"data": {"title": "Sprint Planning"}}).encode()),
+    )
+    assert cb() == "Sprint Planning"
+
+    # Oversized body (> 1 MB) returns empty string instead of parsing unbounded JSON.
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: _FakeResp(b"x" * 1_000_005))
+    assert cb() == ""
+
+
+
 

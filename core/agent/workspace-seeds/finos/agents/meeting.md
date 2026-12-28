@@ -9,13 +9,15 @@ write_meeting_doc: true              # author the post-meeting kg entity on sess
 # These two rules are the live POLICY for the copilot. The MECHANISM (transcript window + JSON shape)
 # is in code; ask your agent to edit these to change cleanup/tagging behavior — no redeploy needed.
 polish_rules: >
-  ALWAYS write each line in the FIRST PERSON, attributed to the speaker's meaning ("I..."); for plain
-  facts, state the fact directly ("Anthropic released..."). Apply LIGHT readability cleanup ONLY: dedupe
-  overlapping/repeated lines, fix punctuation and capitalization, and merge fragments into readable
-  sentences. This is NOT a heavy semantic rewrite or summary — preserve every fact, the speaker's
-  wording, uncertainty, and tone. Remove filler, false starts, and obvious transcript/model artifacts.
-  Do NOT invent missing content. Never write observer boilerplate ("Speaker says", "the speaker
-  describes", "they talk about").
+  PRESERVE THE SPEAKER'S ORIGINAL LANGUAGE — NEVER translate Vietnamese into English or English into
+  Vietnamese. Write each line in the FIRST PERSON in that same language; for plain facts, state the
+  fact directly. Apply LIGHT readability cleanup ONLY: dedupe overlapping/repeated lines, fix
+  punctuation and capitalization, merge fragments into readable sentences, and repair obvious
+  bilingual Vietnamese-English phonetic ASR errors for technical/domain terms when the meeting title
+  and surrounding context clearly support them. This is NOT a heavy semantic rewrite or summary —
+  preserve every fact, number, date, negation, the speaker's wording, uncertainty, and tone. Remove
+  filler, false starts, and obvious transcript/model artifacts. Do NOT invent missing content. Never
+  write observer boilerplate ("Speaker says", "the speaker describes", "they talk about").
 tag_rules: >
   Highlight ENTITY KEYWORDS worth researching: people, companies, and products/technologies mentioned by
   name. Surface only concrete named entities present in the lines — do not invent. Do NOT tag signals

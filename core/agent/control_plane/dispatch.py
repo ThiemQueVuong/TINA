@@ -940,6 +940,31 @@ class Dispatcher:
                     if store is not None:
                         store.sync_subject_workspaces(subj, include_system=False, force=False)
                 s3_sync = _hydrate_owner
+            fetch_title = None
+            meeting_ref = (invocation.get("context") or {}).get("meeting") or {}
+            meeting_row_id = str(meeting_ref.get("meeting_id") or "").strip()
+            meeting_api_base = (self._settings.meeting_api_url or "").strip().rstrip("/")
+            if (trusted_canonical_notes
+                    and meeting_api_base.startswith(("http://", "https://"))
+                    and meeting_row_id.isdigit()
+                    and int(meeting_row_id) > 0):
+                def _fetch_title(base=meeting_api_base, mid=meeting_row_id, uid_hdr=subject) -> str:
+                    import urllib.request
+                    req = urllib.request.Request(
+                        f"{base}/meetings/{mid}",
+                        headers={"X-User-Id": str(uid_hdr)},
+                    )
+                    with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        raw_body = resp.read(1_000_001)
+                    if len(raw_body) > 1_000_000:
+                        return ""
+                    body = json.loads(raw_body)
+                    if not isinstance(body, dict):
+                        return ""
+                    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+                    title_val = body.get("title") or data.get("title") or ""
+                    return str(title_val).strip()[:200] if isinstance(title_val, str) else ""
+                fetch_title = _fetch_title
             return dispatch_background_meeting_job(
                 task="canonical_notes" if trusted_canonical_notes else "meeting_state",
                 unit_id=uid,
@@ -950,6 +975,7 @@ class Dispatcher:
                 out_topic=output_topic(uid),
                 model_env=model_env,
                 s3_sync_owner=s3_sync,
+                fetch_meeting_title=fetch_title,
             )
         is_chat = invocation["trigger"] == "message" and not is_private_transcript_job(invocation)
         is_live_meeting = trusted_live_meeting and invocation["trigger"] == "transcription"

@@ -28,7 +28,7 @@ class _LocalOutput:
         pass
 
 
-def run_job(task: str, inline: str) -> dict:
+def run_job(task: str, inline: str, *, meeting_title: str = "") -> dict:
     import os
     from pathlib import Path
     from worker import engine
@@ -77,7 +77,12 @@ def run_job(task: str, inline: str) -> dict:
         try:
             if task == "canonical_notes":
                 from worker.processed_notes import run as run_canonical_notes
-                run_canonical_notes(client, Path(os.environ["TINA_WORKSPACE_PATH"]), inline)
+                run_canonical_notes(
+                    client,
+                    Path(os.environ["TINA_WORKSPACE_PATH"]),
+                    inline,
+                    meeting_title=meeting_title,
+                )
                 out_topic = os.environ.get("TINA_UNIT_OUT_TOPIC")
                 if out_topic:
                     client.xadd(out_topic, {"event": json.dumps({"type": "turn-complete"})})
@@ -109,5 +114,9 @@ def run_job(task: str, inline: str) -> dict:
 
 if __name__ == "__main__":
     request = json.load(sys.stdin)
-    envelope = run_job(request["task"], request["inline"])
+    envelope = run_job(
+        request["task"],
+        request["inline"],
+        meeting_title=str(request.get("meeting_title") or ""),
+    )
     sys.stdout.write(json.dumps(envelope, ensure_ascii=False))

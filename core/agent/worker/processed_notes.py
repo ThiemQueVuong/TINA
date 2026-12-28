@@ -8,7 +8,7 @@ from shared.units import CANONICAL_NOTES_PREFIX
 from worker.meeting import meeting_card_turn, build_card_prompt
 
 
-def run(stream, work, inline, *, completion=None):
+def run(stream, work, inline, *, completion=None, meeting_title: str = ""):
     job = json.loads(inline[len(CANONICAL_NOTES_PREFIX):])
     owner = os.environ.get("TINA_OWNER", "")
     if not owner or str(job.get("user_id")) != owner:
@@ -23,7 +23,8 @@ def run(stream, work, inline, *, completion=None):
                  'start': e['start_ms']/1000, 'rewrite_pass': 1} for e in evidence]
     lines = '\n'.join(f"[pass 1/3 id={s['segment_id']} speaker={s['speaker']}] {s['text']}" for s in segments)
     prompt = build_card_prompt(lines, cfg.card_kinds, cfg.steering,
-                              polish_rules=cfg.polish_rules, tag_rules=cfg.tag_rules)
+                              polish_rules=cfg.polish_rules, tag_rules=cfg.tag_rules,
+                              meeting_title=meeting_title)
     result['params']['prompt_sha256'] = hashlib.sha256(prompt.encode()).hexdigest()
     notes = {e['segment_id']: {'id': e['segment_id'], 'text': e['quote']} for e in evidence}
     cards = []
@@ -33,6 +34,7 @@ def run(stream, work, inline, *, completion=None):
         allow_fallback_retry = os.environ.get('TINA_ALLOW_FALLBACK_RETRY') == '1'
         for event in meeting_card_turn(work, segments, model=cfg.model, card_kinds=cfg.card_kinds,
                 steering=cfg.steering, polish_rules=cfg.polish_rules, tag_rules=cfg.tag_rules,
+                meeting_title=meeting_title,
                 completion=completion, raise_on_fallback_error=allow_fallback_retry):
             if event.get('type') in ('model-error', 'auth-error'):
                 raise RuntimeError('model_unavailable')
