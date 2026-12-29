@@ -97,6 +97,7 @@ import {
   readWorkspaceFile,
   readWorkspaceGit,
   readWorkspaceGitDiff,
+  readWorkspaceOkfStatus,
   readWorkspacePurpose,
   renameWorkspace,
   saveWorkspaceDocument,
@@ -104,7 +105,9 @@ import {
   setSharedActive,
   shareEnableWorkspace,
   unshareWorkspace,
+  upgradeWorkspaceOkfBundle,
   uploadWorkspaceFiles,
+  verifyWorkspaceDocument,
   writeWorkspacePurpose,
   type ActiveMount,
   type AttachedWorkspaces,
@@ -115,6 +118,7 @@ import {
   type SavedGitToken,
   type WorkspaceDocument,
   type WorkspaceMember,
+  type WorkspaceOkfStatus,
   type WorkspaceSearchHit,
 } from "../surfaces/workspaceApi";
 import styles from "./knowledgeView.module.css";
@@ -639,8 +643,13 @@ export function KnowledgeView({
     };
   }, [inviteLink]);
 
-  // ── Global status banners ────────────────────────────────────────────
+  // ── Global status banners & OKF v0.3 review workflow ─────────────────
   const [busy, setBusy] = useState(false);
+  const [verifyingDocKey, setVerifyingDocKey] = useState<string | null>(null);
+  const [upgradingBundleWsId, setUpgradingBundleWsId] = useState<string | null>(null);
+  const [okfStatus, setOkfStatus] = useState<WorkspaceOkfStatus | null>(null);
+  const [okfFilter, setOkfFilter] = useState<"all" | "needs_review" | "stale" | "deprecated">("all");
+  const okfRequestRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -802,13 +811,18 @@ export function KnowledgeView({
     [workspaces, selectedWsId],
   );
   const activeTreeWorkspace = useRef(activeWs);
+  const activeDocKeyRef = useRef(`${activeWs.slug ?? ""}/${selectedPath ?? ""}`);
+  const editingRef = useRef(editing);
   useLayoutEffect(() => {
     const previous = activeTreeWorkspace.current;
     if (previous.id !== activeWs.id || previous.slug !== activeWs.slug || previous.slotSlug !== activeWs.slotSlug) {
       treeRequest.current += 1;
+      okfRequestRef.current += 1;
     }
     activeTreeWorkspace.current = activeWs;
-  }, [activeWs]);
+    activeDocKeyRef.current = `${activeWs.slug ?? ""}/${selectedPath ?? ""}`;
+    editingRef.current = editing;
+  }, [activeWs, selectedPath, editing]);
   const doc = loadedDocKey === `${activeWs.slug ?? ""}/${selectedPath}` ? documentValue : null;
 
   const isUnsaved = editing && doc !== null && draft !== doc.content;
@@ -945,15 +959,18 @@ export function KnowledgeView({
     setError(null);
     try {
       const opts = ws.slug ? { slug: ws.slug } : undefined;
-      const [treeFiles, wsPurpose] = await Promise.all([
+      const okfReq = ++okfRequestRef.current;
+      const [treeFiles, wsPurpose, nextOkfStatus] = await Promise.all([
         listWorkspaceTree(opts),
         ws.kind === "global"
           ? Promise.resolve("Built-in starter guides, handbooks, and email templates available across every space.")
           : readWorkspacePurpose(opts).catch(() => ""),
+        readWorkspaceOkfStatus(opts).catch(() => null),
       ]);
       if (request !== treeRequest.current) return;
       setFiles(treeFiles);
       setLoadedTreeId(ws.id);
+      if (okfReq === okfRequestRef.current) setOkfStatus(nextOkfStatus);
       setPurpose(wsPurpose);
       setPurposeDraft(wsPurpose);
       setRenameDraft(ws.name);
@@ -995,6 +1012,9 @@ export function KnowledgeView({
     setShowDiffSha(null);
     setDiffsBySha({});
     setDiffErrorsBySha({});
+    okfRequestRef.current += 1;
+    setOkfFilter("all");
+    setOkfStatus(null);
     void loadTreeAndMeta(activeWs, Boolean(pendingDeepLinkRef.current?.doc));
   }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1225,15 +1245,33 @@ export function KnowledgeView({
   );
 
   // ── Library grouping (non-tech mode) & raw tree (developer view) ─────
+  const okfFilterPaths = useMemo(() => {
+    if (okfFilter === "all" || !okfStatus) return null;
+    const set = new Set<string>();
+    for (const item of okfStatus.items) {
+      if (okfFilter === "needs_review" && item.needs_review) set.add(item.path);
+      else if (okfFilter === "stale" && item.stale) set.add(item.path);
+      else if (okfFilter === "deprecated" && item.lifecycle_status === "deprecated") set.add(item.path);
+    }
+    return set;
+  }, [okfFilter, okfStatus]);
+
+  // Keep workspace-wide `userVisibleFiles` unfiltered so Overview empty-state, Connections Map counts,
+  // Search, and Featured Meeting stay coherent while the sidebar tree applies the OKF review filter.
   const userVisibleFiles = useMemo(
     () => (devView ? files : files.filter((f) => categorizePath(f) !== "system")),
     [files, devView],
   );
 
+  const sidebarVisibleFiles = useMemo(
+    () => (okfFilterPaths ? userVisibleFiles.filter((f) => okfFilterPaths.has(f)) : userVisibleFiles),
+    [userVisibleFiles, okfFilterPaths],
+  );
+
   const groupedLibrary = useMemo(() => {
     const map = new Map<LibraryCategory, string[]>();
     for (const cat of LIBRARY_CATEGORIES) map.set(cat.id, []);
-    for (const f of userVisibleFiles) {
+    for (const f of sidebarVisibleFiles) {
       const cat = categorizePath(f);
       if (cat === "system") continue;
       map.set(cat, [...(map.get(cat) ?? []), f]);
@@ -1244,9 +1282,13 @@ export function KnowledgeView({
         friendlyPageTitle(a).localeCompare(friendlyPageTitle(b)),
       ),
     })).filter((g) => g.items.length > 0);
-  }, [userVisibleFiles]);
+  }, [sidebarVisibleFiles]);
 
-  const treeNodes = useMemo(() => buildTree(files), [files]);
+  const devFilteredFiles = useMemo(
+    () => (okfFilterPaths ? files.filter((f) => okfFilterPaths.has(f)) : files),
+    [files, okfFilterPaths],
+  );
+  const treeNodes = useMemo(() => buildTree(devFilteredFiles), [devFilteredFiles]);
   const rawUiTreeNodes = useMemo(() => toRawUiTreeNodes(treeNodes), [treeNodes]);
   const expandedDirIds = useMemo(() => [...expandedDirs], [expandedDirs]);
 
@@ -1321,17 +1363,124 @@ export function KnowledgeView({
       setCommitMsg("");
       invalidateDocLinkCaches();
       setGraphRefreshKey((k) => k + 1);
-      setNotice(
-        devView && res.commit
-          ? `Saved & committed (${res.commit.slice(0, 7)})`
-          : res.commit_error || "Saved your changes.",
-      );
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === activeWs.id && curWs.slug === activeWs.slug && curWs.slotSlug === activeWs.slotSlug;
+      if (sameWs) {
+        const okfReq = ++okfRequestRef.current;
+        void readWorkspaceOkfStatus(activeWs.slug ? { slug: activeWs.slug } : undefined)
+          .then((next) => {
+            const nowWs = activeTreeWorkspace.current;
+            const stillSameWs =
+              nowWs.id === activeWs.id && nowWs.slug === activeWs.slug && nowWs.slotSlug === activeWs.slotSlug;
+            if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
+          })
+          .catch(() => {});
+        setNotice(
+          devView && res.commit
+            ? `Saved & committed (${res.commit.slice(0, 7)})`
+            : res.commit_error || "Saved your changes.",
+        );
+      }
     } catch (err) {
-      setError(presentError(err).headline);
+      const curWs = activeTreeWorkspace.current;
+      if (curWs.id === activeWs.id && curWs.slug === activeWs.slug && curWs.slotSlug === activeWs.slotSlug) {
+        setError(presentError(err).headline);
+      }
     } finally {
       setBusy(false);
     }
   }, [selectedPath, doc, activeWs, draft, devView, commitOnSave, commitMsg]);
+
+  const currentDocKey = `${activeWs?.slug ?? ""}/${selectedPath ?? ""}`;
+  const verifyingCurrentDoc = Boolean(selectedPath && verifyingDocKey === currentDocKey);
+  const upgradingCurrentBundle = Boolean(activeWs && upgradingBundleWsId === activeWs.id);
+
+  const handleVerifyDoc = useCallback(async () => {
+    if (!selectedPath || !doc?.writable || !doc.sha256 || !activeWs || !parsedDoc) return;
+    const targetWs = activeWs;
+    const startDocKey = `${targetWs.slug ?? ""}/${selectedPath}`;
+    if (verifyingDocKey === startDocKey) return;
+    const startDocReq = docRequest.current;
+    const shouldClearStale = parsedDoc.okf.isStale;
+    setVerifyingDocKey(startDocKey);
+    setError(null);
+    setNotice(null);
+    try {
+      const titleLabel = friendlyPageTitle(selectedPath, doc.content);
+      const res = await verifyWorkspaceDocument({
+        path: selectedPath,
+        expected_sha256: doc.sha256,
+        slug: targetWs.slug,
+        commit: true,
+        commit_message: `Verify ${titleLabel} (OKF v0.3)`,
+        clear_stale_after: shouldClearStale,
+      });
+      invalidateDocLinkCaches();
+      setGraphRefreshKey((k) => k + 1);
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
+      const sameDoc = startDocReq === docRequest.current && activeDocKeyRef.current === startDocKey;
+      if (sameWs && sameDoc) {
+        setDoc({ content: res.content, sha256: res.sha256, writable: true });
+        if (!editingRef.current) {
+          setDraft(res.content);
+        }
+      }
+      if (sameWs) {
+        const okfReq = ++okfRequestRef.current;
+        void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+          .then((next) => {
+            const nowWs = activeTreeWorkspace.current;
+            const stillSameWs =
+              nowWs.id === targetWs.id && nowWs.slug === targetWs.slug && nowWs.slotSlug === targetWs.slotSlug;
+            if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
+          })
+          .catch(() => {});
+        const baseNotice = res.okf.stale
+          ? `Verified "${titleLabel}" as human-reviewed (update or remove stale_after to clear Stale).`
+          : `Verified "${titleLabel}" as human-reviewed.`;
+        setNotice(res.commit_error || baseNotice);
+      }
+    } catch (err) {
+      const curWs = activeTreeWorkspace.current;
+      if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+        setError(presentError(err).headline);
+      }
+    } finally {
+      setVerifyingDocKey((prev) => (prev === startDocKey ? null : prev));
+    }
+  }, [selectedPath, doc, activeWs, parsedDoc, verifyingDocKey]);
+
+  const handleUpgradeOkfBundle = useCallback(async () => {
+    if (!activeWs || activeWs.readOnly || upgradingBundleWsId === activeWs.id) return;
+    const targetWs = activeWs;
+    setUpgradingBundleWsId(targetWs.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await upgradeWorkspaceOkfBundle({ slug: targetWs.slug, commit: true });
+      invalidateDocLinkCaches();
+      await loadTreeAndMeta(targetWs, true);
+      const curWs = activeTreeWorkspace.current;
+      if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+        setNotice(
+          res.commit_error ||
+            (res.upgraded
+              ? "Upgraded this space's knowledge graph to OKF v0.3."
+              : "This space's knowledge graph already uses OKF v0.3."),
+        );
+      }
+    } catch (err) {
+      const curWs = activeTreeWorkspace.current;
+      if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+        setError(presentError(err).headline);
+      }
+    } finally {
+      setUpgradingBundleWsId((prev) => (prev === targetWs.id ? null : prev));
+    }
+  }, [activeWs, upgradingBundleWsId, loadTreeAndMeta]);
 
   const handleCreateDoc = async (e: FormEvent) => {
     e.preventDefault();
@@ -2660,6 +2809,53 @@ export function KnowledgeView({
 
               <div className={styles.railDivider} />
 
+              {okfStatus &&
+                (okfStatus.counts.needs_review > 0 ||
+                  okfStatus.counts.stale > 0 ||
+                  okfStatus.counts.deprecated > 0 ||
+                  okfFilter !== "all") && (
+                  <div className={styles.okfFilterRow} role="group" aria-label="Knowledge review filters">
+                    <button
+                      type="button"
+                      className={`${styles.chip} ${okfFilter === "all" ? styles.chipActive : ""}`}
+                      aria-pressed={okfFilter === "all"}
+                      onClick={() => setOkfFilter("all")}
+                    >
+                      All
+                    </button>
+                    {(okfStatus.counts.needs_review > 0 || okfFilter === "needs_review") && (
+                      <button
+                        type="button"
+                        className={`${styles.chip} ${okfFilter === "needs_review" ? styles.chipActive : ""}`}
+                        aria-pressed={okfFilter === "needs_review"}
+                        onClick={() => setOkfFilter(okfFilter === "needs_review" ? "all" : "needs_review")}
+                      >
+                        Needs review ({okfStatus.counts.needs_review})
+                      </button>
+                    )}
+                    {(okfStatus.counts.stale > 0 || okfFilter === "stale") && (
+                      <button
+                        type="button"
+                        className={`${styles.chip} ${okfFilter === "stale" ? styles.chipActive : ""}`}
+                        aria-pressed={okfFilter === "stale"}
+                        onClick={() => setOkfFilter(okfFilter === "stale" ? "all" : "stale")}
+                      >
+                        Stale ({okfStatus.counts.stale})
+                      </button>
+                    )}
+                    {(okfStatus.counts.deprecated > 0 || okfFilter === "deprecated") && (
+                      <button
+                        type="button"
+                        className={`${styles.chip} ${okfFilter === "deprecated" ? styles.chipActive : ""}`}
+                        aria-pressed={okfFilter === "deprecated"}
+                        onClick={() => setOkfFilter(okfFilter === "deprecated" ? "all" : "deprecated")}
+                      >
+                        Deprecated ({okfStatus.counts.deprecated})
+                      </button>
+                    )}
+                  </div>
+                )}
+
               {treeLoading || wsLoading ? (
                 <div style={{ padding: "6px 4px" }}>
                   <LucianSkeletonList count={4} variant="session" label="Loading navigation…" />
@@ -2667,7 +2863,11 @@ export function KnowledgeView({
               ) : devView ? (
                 <>
                   <div className={styles.railGroupTitle}>
-                    <span>Raw files ({files.length})</span>
+                    <span>
+                      {okfFilter !== "all"
+                        ? `Raw files (${devFilteredFiles.length} / ${files.length})`
+                        : `Raw files (${files.length})`}
+                    </span>
                     <span className={styles.devPill}>Dev</span>
                   </div>
                   {rawUiTreeNodes.length ? (
@@ -2682,6 +2882,15 @@ export function KnowledgeView({
                       compact
                       aria-label="Raw workspace files"
                     />
+                  ) : okfFilter !== "all" ? (
+                    <div style={{ padding: "8px 6px" }}>
+                      <p className={styles.cardSub} style={{ marginBottom: 6 }}>
+                        No pages match this review filter.
+                      </p>
+                      <button type="button" className={styles.tinyBtn} onClick={() => setOkfFilter("all")}>
+                        Show all pages
+                      </button>
+                    </div>
                   ) : (
                     <p className={styles.cardSub} style={{ padding: "8px 6px" }}>
                       No files in this space.
@@ -2700,6 +2909,15 @@ export function KnowledgeView({
                   compact
                   aria-label="Knowledge library"
                 />
+              ) : okfFilter !== "all" ? (
+                <div style={{ padding: "10px 8px" }}>
+                  <p className={styles.cardSub} style={{ marginBottom: 6 }}>
+                    No pages match this review filter.
+                  </p>
+                  <button type="button" className={styles.tinyBtn} onClick={() => setOkfFilter("all")}>
+                    Show all pages
+                  </button>
+                </div>
               ) : (
                 <p className={styles.cardSub} style={{ padding: "10px 8px" }}>
                   No pages yet. Click “New page” to get started.
@@ -2800,10 +3018,45 @@ export function KnowledgeView({
               <span>Ask Tina</span>
             </button>
 
+            {activeTab === "documents" &&
+              selectedPath &&
+              doc?.writable &&
+              Boolean(doc.sha256) &&
+              !editing &&
+              !isFilePreview &&
+              parsedDoc &&
+              /^(?:kg|wiki|notes|sources|concepts|docs)\//i.test(selectedPath) &&
+              !/(?:^|\/)(?:index|log)\.md$/i.test(selectedPath) &&
+              parsedDoc.okf.lifecycleStatus !== "deprecated" &&
+              (parsedDoc.okf.trustTier !== "human-reviewed" || parsedDoc.okf.isStale) && (
+                <button
+                  type="button"
+                  className={styles.btn}
+                  disabled={busy || verifyingCurrentDoc}
+                  data-u437-tip={
+                    parsedDoc.okf.isStale
+                      ? "Re-verify and clear expired review date (OKF v0.3)"
+                      : "Mark as human-reviewed (OKF v0.3)"
+                  }
+                  onClick={() => void handleVerifyDoc()}
+                >
+                  <WebIcon name="check" size={13} />
+                  <span>
+                    {verifyingCurrentDoc
+                      ? "Verifying…"
+                      : parsedDoc.okf.verifiedBeforeLastChange ||
+                          (parsedDoc.okf.isStale && parsedDoc.okf.verifiedEvents.length > 0)
+                        ? "Re-verify"
+                        : "Verify"}
+                  </span>
+                </button>
+              )}
+
             {activeTab === "documents" && selectedPath && doc?.writable && !editing && !isFilePreview && (
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
+                disabled={verifyingCurrentDoc}
                 data-u437-tip="Edit page"
                 onClick={() => {
                   setDraft(doc.content);
@@ -2934,6 +3187,26 @@ export function KnowledgeView({
                       </div>
                     )}
                   </header>
+
+                  {okfStatus?.needs_bundle_upgrade && okfStatus.writable && !activeWs.readOnly && (
+                    <div className={styles.okfUpgradeBanner} role="region" aria-label="Upgrade knowledge graph">
+                      <div>
+                        <strong>Upgrade Knowledge Graph to OKF v0.3</strong>
+                        <span>
+                          Add <code>okf_version: &quot;0.3&quot;</code> metadata to <code>kg/index.md</code> so
+                          external OKF tools and verification workflows recognize this space.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`${styles.btn} ${styles.btnPrimary}`}
+                        disabled={upgradingCurrentBundle}
+                        onClick={() => void handleUpgradeOkfBundle()}
+                      >
+                        {upgradingCurrentBundle ? "Upgrading…" : "Upgrade to OKF v0.3"}
+                      </button>
+                    </div>
+                  )}
 
                   {featuredPath && (
                     <section className={styles.featuredMeeting} aria-labelledby="knowledge-featured-title">

@@ -1,6 +1,8 @@
 """Explicit owner Markdown edits with content preconditions and path-only local commits."""
 import hashlib
 import os
+import re
+import stat
 import tempfile
 import json
 import difflib
@@ -11,6 +13,19 @@ from pydantic import BaseModel, Field
 
 from shared.adapters import WorkspaceBusyError, parse_entity, workspace_write_lock
 from shared.document_links import rewrite_links
+from shared.okf import (
+    OKF_VERSION,
+    extract_okf_metadata,
+    is_okf_version_at_least,
+    is_reserved_okf_path,
+    parse_frontmatter as okf_parse_frontmatter,
+    read_bundle_okf_version,
+    stamp_human_verification,
+    upgrade_bundle_index_content,
+)
+
+_VERIFIABLE_ROOTS = frozenset({'kg', 'wiki', 'notes', 'sources', 'concepts', 'docs'})
+_CLOSING_FM_BYTES_RE = re.compile(rb'\n---[ \t]*\n')
 
 
 def sha(content):
@@ -32,6 +47,18 @@ class DocumentChange(BaseModel):
     path: str = Field(min_length=1, max_length=500)
     expected_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
     slug: str | None = None
+
+
+class DocumentVerify(DocumentChange):
+    commit: bool = True
+    commit_message: str | None = Field(default=None, min_length=1, max_length=200, pattern=r'^[^\x00-\x1f\x7f]+$')
+    clear_stale_after: bool = False
+
+
+class OkfBundleUpgrade(BaseModel):
+    model_config = {'extra': 'forbid'}
+    slug: str | None = None
+    commit: bool = True
 
 
 class DocumentMove(DocumentChange):
@@ -60,7 +87,8 @@ def atomic_write(path, content, *, create=False):
 
 
 def validate_content(path, content):
-    if path.startswith('kg/entities/') and Path(path).name not in ('index.md', 'log.md'):
+    norm = Path(path).as_posix().lstrip('/')
+    if norm.startswith('kg/entities/') and Path(norm).name.lower() not in ('index.md', 'log.md'):
         import contracts
         try:
             frontmatter, _ = parse_entity(content.decode('utf-8'))
@@ -306,3 +334,298 @@ def register(app, subject_of, read_target, private_write_target, reader):
                 return {'sha256': sha(content), 'commit': commit_sha, 'commit_error': commit_error}
         except WorkspaceBusyError as exc:
             raise HTTPException(409, 'Workspace is busy. Your draft was kept; retry shortly.') from exc
+
+    @app.post('/api/workspace/document/verify')
+    def verify_document(request: Request, body: DocumentVerify):
+        """Stamp an authenticated `human:<subject>` OKF v0.3 verification event on a concept."""
+        base = private_write_target(request, body.slug)
+        subject = str(subject_of(request))
+        try:
+            with workspace_write_lock(base):
+                resolved_base = base.resolve()
+                target = target_for(resolved_base, body.path)
+                rel_posix = target.relative_to(resolved_base).as_posix()
+                if is_reserved_okf_path(rel_posix):
+                    raise HTTPException(422, 'Reserved index.md/log.md files cannot be verified as concepts')
+                if rel_posix.split('/', 1)[0] not in _VERIFIABLE_ROOTS:
+                    raise HTTPException(
+                        422,
+                        'Only knowledge documents under kg/, wiki/, notes/, sources/, concepts/, or docs/ can be verified',
+                    )
+                if not target.is_file():
+                    raise HTTPException(404, 'Document not found')
+                raw = target.read_bytes()
+                if len(raw) > 500000:
+                    raise HTTPException(413, 'Document is too large')
+                if sha(raw) != body.expected_sha256:
+                    raise HTTPException(409, 'Document changed. Reload before verifying.')
+                try:
+                    text = raw.decode('utf-8')
+                except UnicodeDecodeError as exc:
+                    raise HTTPException(415, 'Verification requires a UTF-8 Markdown document') from exc
+                try:
+                    updated_text, meta = stamp_human_verification(
+                        text,
+                        actor=subject,
+                        rel_path=rel_posix,
+                        clear_stale_after=body.clear_stale_after,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                updated_bytes = updated_text.encode('utf-8')
+                if len(updated_bytes) > 500000:
+                    raise HTTPException(413, 'Document is too large')
+                validate_content(rel_posix, updated_bytes)
+                atomic_write(target, updated_bytes)
+                commit_sha, commit_error = None, None
+                if body.commit:
+                    from llm.ports import commit_workspace_paths
+                    msg = (body.commit_message or '').strip() or f'Verify {rel_posix} (OKF v{OKF_VERSION})'
+                    author_name = (request.headers.get('x-user-email') or '').strip() or subject
+                    try:
+                        commit_sha = commit_workspace_paths(
+                            resolved_base,
+                            [rel_posix],
+                            message=msg[:200],
+                            author=(author_name, f'{subject}@tina.local'),
+                        )
+                    except Exception:
+                        commit_error = 'Verification saved, but local Git commit failed. No remote was changed.'
+                return {
+                    'path': rel_posix,
+                    'content': updated_text,
+                    'sha256': sha(updated_bytes),
+                    'okf': meta.to_summary_dict(),
+                    'commit': commit_sha,
+                    'commit_error': commit_error,
+                }
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
+        except OSError as exc:
+            raise HTTPException(503, 'Could not verify document; reload before retrying') from exc
+
+    @app.get('/api/workspace/okf/status')
+    def okf_status(request: Request, slug: str | None = None):
+        """Return bounded OKF v0.3 bundle version and per-concept trust/lifecycle status for the space."""
+        raw_base = read_target(request, slug)
+        try:
+            base = reader._guard_under_root(raw_base)
+        except ValueError:
+            base = raw_base.resolve()
+        try:
+            private_write_target(request, slug)
+            writable = True
+        except HTTPException:
+            writable = False
+
+        bundle_version = read_bundle_okf_version(base)
+        kg_dir = base / 'kg'
+        has_kg = not kg_dir.is_symlink() and kg_dir.is_dir()
+        needs_bundle_upgrade = bool(has_kg and not is_okf_version_at_least(bundle_version, (0, 3)))
+
+        items = []
+        counts = {
+            'total_concepts': 0,
+            'human_reviewed': 0,
+            'machine_confirmed': 0,
+            'needs_review': 0,
+            'unverified': 0,
+            'stale': 0,
+            'deprecated': 0,
+            'draft': 0,
+        }
+        max_scan = 500
+        max_dirs = 2000
+        max_entries = 10000
+        max_depth = 12
+        scanned = 0
+        dirs_seen = 0
+        entries_seen = 0
+        truncated = False
+        scan_roots = ('kg', 'wiki', 'notes', 'sources', 'concepts', 'docs')
+
+        for root_name in scan_roots:
+            if truncated:
+                break
+            root_dir = base / root_name
+            if root_dir.is_symlink() or not root_dir.is_dir():
+                continue
+            for directory, folders, filenames in os.walk(root_dir):
+                dirs_seen += 1
+                if dirs_seen > max_dirs:
+                    truncated = True
+                    break
+                cur_dir = Path(directory)
+                rel_dir_parts = cur_dir.relative_to(base).parts
+                if len(rel_dir_parts) > max_depth:
+                    folders[:] = []
+                    truncated = True
+                    continue
+                folders[:] = sorted(
+                    name for name in folders
+                    if not name.startswith('.') and not (cur_dir / name).is_symlink()
+                )
+                for name in sorted(filenames):
+                    entries_seen += 1
+                    if entries_seen > max_entries:
+                        truncated = True
+                        break
+                    if not name.endswith('.md') or name.startswith('.'):
+                        continue
+                    file_path = cur_dir / name
+                    if file_path.is_symlink():
+                        continue
+                    rel_posix = file_path.relative_to(base).as_posix()
+                    if is_reserved_okf_path(rel_posix):
+                        continue
+                    if scanned >= max_scan:
+                        truncated = True
+                        break
+                    scanned += 1
+                    safe = reader._workspace_child(base, rel_posix)
+                    if safe is None:
+                        continue
+                    try:
+                        fd = os.open(safe, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    except OSError:
+                        continue
+                    try:
+                        with os.fdopen(fd, 'rb') as stream:
+                            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                                continue
+                            raw = stream.read(4096)
+                            if (
+                                len(raw) == 4096
+                                and raw.startswith(b'---')
+                                and _CLOSING_FM_BYTES_RE.search(raw.replace(b'\r\n', b'\n')[3:]) is None
+                            ):
+                                raw += stream.read(32768 - len(raw))
+                    except OSError:
+                        continue
+                    text = raw.decode('utf-8', errors='replace')
+                    fm, _ = okf_parse_frontmatter(text)
+                    is_entity_path = rel_posix.startswith('kg/entities/')
+                    has_type = isinstance(fm.get('type'), str) and bool(fm['type'].strip())
+                    meta = extract_okf_metadata(
+                        fm,
+                        rel_path=rel_posix,
+                        okf_version=bundle_version,
+                        workspace_root=base,
+                    )
+                    if not (is_entity_path or has_type or meta.has_okf_fields):
+                        continue
+
+                    verified_before_last_change = (
+                        meta.stale_verifications_count > 0 and not meta.current_verifications
+                    )
+                    needs_review = bool(
+                        meta.lifecycle_status != 'deprecated'
+                        and (
+                            verified_before_last_change
+                            or (
+                                meta.trust_tier == 'unverified'
+                                and (meta.generated_by is not None or is_entity_path)
+                            )
+                        )
+                    )
+                    counts['total_concepts'] += 1
+                    if meta.trust_tier == 'human-reviewed':
+                        counts['human_reviewed'] += 1
+                    elif meta.trust_tier == 'machine-confirmed':
+                        counts['machine_confirmed'] += 1
+                    else:
+                        counts['unverified'] += 1
+                    if needs_review:
+                        counts['needs_review'] += 1
+                    if meta.is_stale:
+                        counts['stale'] += 1
+                    if meta.lifecycle_status == 'deprecated':
+                        counts['deprecated'] += 1
+                    if meta.lifecycle_status == 'draft':
+                        counts['draft'] += 1
+
+                    item = {
+                        'path': rel_posix,
+                        'trust_tier': meta.trust_tier,
+                        'lifecycle_status': meta.lifecycle_status,
+                        'stale': meta.is_stale,
+                        'stale_malformed': meta.stale_malformed,
+                        'verified_before_last_change': verified_before_last_change,
+                        'needs_review': needs_review,
+                        'superseded_by': meta.superseded_by,
+                    }
+                    items.append(item)
+                if truncated:
+                    break
+
+        return {
+            'bundle_version': bundle_version,
+            'needs_bundle_upgrade': needs_bundle_upgrade,
+            'writable': writable,
+            'counts': counts,
+            'items': items,
+            'truncated': truncated,
+        }
+
+    @app.post('/api/workspace/okf/upgrade-bundle')
+    def upgrade_okf_bundle(request: Request, body: OkfBundleUpgrade | None = None):
+        """Idempotently add OKF v0.3 bundle-root frontmatter (`okf_version: "0.3"`) to `kg/index.md`."""
+        req = body or OkfBundleUpgrade()
+        base = private_write_target(request, req.slug)
+        subject = str(subject_of(request))
+        try:
+            with workspace_write_lock(base):
+                resolved_base = base.resolve()
+                target = target_for(resolved_base, 'kg/index.md')
+                existing_text = None
+                if target.exists():
+                    if not target.is_file():
+                        raise HTTPException(400, 'Invalid kg/index.md path')
+                    raw = target.read_bytes()
+                    if len(raw) > 500000:
+                        raise HTTPException(413, 'kg/index.md is too large')
+                    try:
+                        existing_text = raw.decode('utf-8')
+                    except UnicodeDecodeError as exc:
+                        raise HTTPException(415, 'kg/index.md must be valid UTF-8') from exc
+                try:
+                    updated_text, changed = upgrade_bundle_index_content(existing_text)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                if not changed:
+                    return {
+                        'upgraded': False,
+                        'bundle_version': read_bundle_okf_version(resolved_base) or OKF_VERSION,
+                        'path': 'kg/index.md',
+                        'commit': None,
+                        'commit_error': None,
+                    }
+                updated_bytes = updated_text.encode('utf-8')
+                if len(updated_bytes) > 500000:
+                    raise HTTPException(413, 'kg/index.md is too large')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(target, updated_bytes)
+                commit_sha, commit_error = None, None
+                if req.commit:
+                    from llm.ports import commit_workspace_paths
+                    author_name = (request.headers.get('x-user-email') or '').strip() or subject
+                    try:
+                        commit_sha = commit_workspace_paths(
+                            resolved_base,
+                            ['kg/index.md'],
+                            message=f'Upgrade knowledge graph index to OKF v{OKF_VERSION}',
+                            author=(author_name, f'{subject}@tina.local'),
+                        )
+                    except Exception:
+                        commit_error = 'Bundle upgraded, but local Git commit failed. No remote was changed.'
+                return {
+                    'upgraded': True,
+                    'bundle_version': read_bundle_okf_version(resolved_base) or OKF_VERSION,
+                    'path': 'kg/index.md',
+                    'commit': commit_sha,
+                    'commit_error': commit_error,
+                }
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
+        except OSError as exc:
+            raise HTTPException(503, 'Could not upgrade kg/index.md; retry shortly') from exc

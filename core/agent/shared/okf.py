@@ -30,7 +30,7 @@ RESERVED_OKF_FILENAMES = frozenset({"index.md", "log.md"})
 TrustTier = Literal["human-reviewed", "machine-confirmed", "unverified"]
 LifecycleStatus = Literal["draft", "stable", "deprecated", "unknown"]
 
-_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n?---[ \t]*(?:\n|\Z)", re.DOTALL)
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)?---[ \t]*(?:\n|\Z)", re.DOTALL)
 _FULL_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 _RFC3339_DATETIME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$",
@@ -148,15 +148,15 @@ def build_generated(actor: str, at: Any = None) -> dict[str, str]:
     return {"by": clean_actor, "at": ts}
 
 
-def normalize_verified_entries(raw: Any) -> list[dict[str, str]]:
-    """Normalize `verified` (list or bare mapping) into valid `{by, at}` dicts (§5.2), preserving sub-second precision."""
+def normalize_verified_entries(raw: Any) -> list[dict[str, Any]]:
+    """Normalize `verified` (list or bare mapping) into valid dicts (§5.2), preserving extension keys (§4.1)."""
     if isinstance(raw, dict):
         candidates = [raw]
     elif isinstance(raw, list):
         candidates = raw
     else:
         return []
-    entries: list[dict[str, str]] = []
+    entries: list[dict[str, Any]] = []
     for item in candidates:
         if not isinstance(item, dict):
             continue
@@ -168,11 +168,14 @@ def normalize_verified_entries(raw: Any) -> list[dict[str, str]]:
         if parsed_at is None:
             continue
         at_str = _timestamp_to_str(raw_at, parsed_at) or format_rfc3339_utc(parsed_at, keep_microseconds=True)
-        entries.append({"by": actor.strip(), "at": at_str})
+        preserved = dict(item)
+        preserved["by"] = actor.strip()
+        preserved["at"] = at_str
+        entries.append(preserved)
     return entries
 
 
-def append_verification(existing: Any, *, actor: str, at: Any = None) -> list[dict[str, str]]:
+def append_verification(existing: Any, *, actor: str, at: Any = None) -> list[dict[str, Any]]:
     """Append a new verification event while preserving prior history and deduplicating by UTC instant."""
     history = normalize_verified_entries(existing)
     clean_actor = str(actor or "").strip()
@@ -238,19 +241,35 @@ def is_reserved_okf_path(rel_path: str) -> bool:
     return Path(clean).name.lower() in RESERVED_OKF_FILENAMES
 
 
-def _is_legacy_okf_version(version: str | None) -> bool:
-    if version is None:
-        return True
+def parse_okf_version(version: Any) -> tuple[int, int] | None:
+    """Parse an OKF major.minor version string (e.g. ``"0.3"``, ``"0.4"``, ``"1.0"``)."""
+    if isinstance(version, bool) or version is None:
+        return None
     clean = str(version).strip()
     if not clean:
-        return True
+        return None
     parts = clean.split(".")
     try:
         major = int(parts[0])
         minor = int(parts[1]) if len(parts) > 1 else 0
     except ValueError:
-        return False
-    return (major, minor) <= (0, 2)
+        return None
+    if major < 0 or minor < 0:
+        return None
+    return (major, minor)
+
+
+def is_okf_version_at_least(version: Any, minimum: tuple[int, int] = (0, 3)) -> bool:
+    """Return True when ``version`` parses as ``>= minimum`` (preventing accidental downgrades)."""
+    parsed = parse_okf_version(version)
+    return parsed is not None and parsed >= minimum
+
+
+def _is_legacy_okf_version(version: str | None) -> bool:
+    parsed = parse_okf_version(version)
+    if parsed is None:
+        return version is None or not str(version).strip()
+    return parsed <= (0, 2)
 
 
 def _is_safe_regular_file(workspace_root: Path, rel_posix: str) -> bool:
@@ -312,7 +331,10 @@ def resolve_bundle_path(
     ):
         return None
 
-    clean_source = source_rel_path.replace("\\", "/").lstrip("/")
+    raw_source = source_rel_path.replace("\\", "/").lstrip("/")
+    clean_source = posixpath.normpath(raw_source) if raw_source else ""
+    if clean_source in (".", "..") or clean_source.startswith("../"):
+        clean_source = ""
     clean_prefix = bundle_prefix.strip("/")
     in_bundle = bool(
         clean_prefix
@@ -625,3 +647,167 @@ def okf_rank_key(meta: OkfMetadata) -> tuple[int, int, int]:
     stale_penalty = 1 if meta.is_stale else 0
     trust_penalty = 0 if meta.trust_tier == "human-reviewed" else (1 if meta.trust_tier == "machine-confirmed" else 2)
     return (deprecated_penalty, stale_penalty, trust_penalty)
+
+
+def _extract_body_h1(body: str) -> str | None:
+    for line in body.splitlines()[:20]:
+        stripped = line.strip()
+        if stripped.startswith("# ") and len(stripped) > 2:
+            return stripped[2:].strip()[:160]
+    return None
+
+
+def _humanize_stem(rel_path: str) -> str:
+    stem = Path(rel_path).stem.replace("-", " ").replace("_", " ").strip()
+    return stem.title() if stem else "Untitled"
+
+
+def stamp_human_verification(
+    text: str,
+    *,
+    actor: str,
+    at: datetime | None = None,
+    rel_path: str = "",
+    clear_stale_after: bool = False,
+) -> tuple[str, OkfMetadata]:
+    """Append a current OKF v0.3 `human:` verification event while preserving unknown keys and body.
+
+    Fails closed (raises ``ValueError``) if the document is a reserved OKF index/log file or has a
+    malformed ``generated.at`` timestamp that cannot be ordered safely. When ``clear_stale_after``
+    is True, removes an already-expired or malformed ``stale_after`` field without inventing a date.
+    """
+    if rel_path and is_reserved_okf_path(rel_path):
+        raise ValueError("Reserved index.md/log.md files cannot be verified as concepts.")
+
+    eol = "\r\n" if "\r\n" in text else "\n"
+    normalized = text.replace("\r\n", "\n")
+    match = _FRONTMATTER_RE.match(normalized)
+
+    if match is not None:
+        raw_fm = match.group(1) or ""
+        try:
+            loaded = yaml.safe_load(raw_fm)
+        except yaml.YAMLError as exc:
+            raise ValueError("Document frontmatter is not valid YAML.") from exc
+        if loaded is None:
+            fm: dict[str, Any] = {}
+        elif isinstance(loaded, dict):
+            fm = dict(loaded)
+        else:
+            raise ValueError("Document frontmatter must be a YAML mapping.")
+        body = normalized[match.end() :]
+    else:
+        fm = {}
+        body = normalized
+
+    # Fail closed if existing `generated` or `generated.at` is malformed.
+    raw_gen = fm.get("generated")
+    gen_at_dt: datetime | None = None
+    if raw_gen is not None and not (isinstance(raw_gen, str) and not raw_gen.strip()):
+        if not isinstance(raw_gen, dict):
+            raise ValueError("Document has a malformed generated field; fix it before verifying.")
+        raw_gen_at = raw_gen.get("at")
+        if raw_gen_at is not None and not (isinstance(raw_gen_at, str) and not raw_gen_at.strip()):
+            gen_at_dt = parse_rfc3339(raw_gen_at)
+            if gen_at_dt is None:
+                raise ValueError("Document has a malformed generated.at timestamp; fix it before verifying.")
+
+    if not isinstance(fm.get("type"), str) or not fm["type"].strip():
+        fm["type"] = "concept"
+    if not isinstance(fm.get("title"), str) or not fm["title"].strip():
+        fm["title"] = _extract_body_h1(body) or _humanize_stem(rel_path or "document.md")
+
+    now_dt = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    # Guarantee verified.at >= generated.at even under minor host clock skew.
+    verify_dt = max(now_dt, gen_at_dt) if gen_at_dt is not None else now_dt
+    verify_iso = format_rfc3339_utc(verify_dt, keep_microseconds=bool(verify_dt.microsecond))
+    verified_actor = human_actor(actor)
+    fm["verified"] = append_verification(fm.get("verified"), actor=verified_actor, at=verify_iso)
+
+    if clear_stale_after and "stale_after" in fm:
+        raw_stale = fm.get("stale_after")
+        stale_dt = parse_rfc3339(raw_stale)
+        if stale_dt is None or verify_dt >= stale_dt:
+            fm.pop("stale_after", None)
+
+    serialized_fm = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
+    if match is not None:
+        rebuilt = f"---\n{serialized_fm}\n---\n{body}"
+    else:
+        body_clean = body.lstrip("\n")
+        rebuilt = f"---\n{serialized_fm}\n---\n\n{body_clean}" if body_clean else f"---\n{serialized_fm}\n---\n"
+    if eol == "\r\n":
+        rebuilt = rebuilt.replace("\n", "\r\n")
+
+    meta = extract_okf_metadata(fm, rel_path=rel_path, now=verify_dt)
+    return rebuilt, meta
+
+
+def upgrade_bundle_index_content(existing_text: str | None) -> tuple[str, bool]:
+    """Ensure `kg/index.md` carries OKF v0.3+ bundle-root frontmatter without adding `type` (§8.1).
+
+    Returns ``(updated_text, changed)``. Never downgrades newer `okf_version` (>= 0.4), fails closed
+    on non-mapping YAML frontmatter, and preserves the existing body and extension keys.
+    """
+    default_desc = (
+        "Personal and team knowledge graph maintained by TINA in Open Knowledge Format (OKF) v0.3."
+    )
+    if existing_text is None:
+        fm: dict[str, Any] = {
+            "okf_version": OKF_VERSION,
+            "title": "Knowledge Graph",
+            "description": default_desc,
+        }
+        header = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
+        body = (
+            "# Knowledge graph\n\n"
+            f"This directory is an [Open Knowledge Format]({OKF_SPEC_URL}) v{OKF_VERSION} bundle: "
+            "durable knowledge stored as Markdown files with YAML frontmatter.\n"
+        )
+        return f"---\n{header}\n---\n\n{body}", True
+
+    eol = "\r\n" if "\r\n" in existing_text else "\n"
+    normalized = existing_text.replace("\r\n", "\n")
+    match = _FRONTMATTER_RE.match(normalized)
+    if match is not None:
+        try:
+            loaded = yaml.safe_load(match.group(1) or "")
+        except yaml.YAMLError as exc:
+            raise ValueError("kg/index.md frontmatter is not valid YAML.") from exc
+        if loaded is None:
+            fm = {}
+        elif isinstance(loaded, dict):
+            fm = dict(loaded)
+        else:
+            raise ValueError("kg/index.md frontmatter must be a YAML mapping.")
+        body = normalized[match.end() :]
+        parsed_ver = parse_okf_version(fm.get("okf_version"))
+        had_type = "type" in fm
+        if parsed_ver is not None and parsed_ver >= (0, 3):
+            if not had_type:
+                return existing_text, False
+            # Strip forbidden `type` from bundle-root index.md while preserving version >= 0.3.
+            fm.pop("type", None)
+        else:
+            fm["okf_version"] = OKF_VERSION
+            if not isinstance(fm.get("title"), str) or not fm["title"].strip():
+                fm["title"] = _extract_body_h1(body) or "Knowledge Graph"
+            if not isinstance(fm.get("description"), str) or not fm["description"].strip():
+                fm["description"] = default_desc
+            fm.pop("type", None)
+        header = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
+        rebuilt = f"---\n{header}\n---\n{body}"
+    else:
+        body = normalized.lstrip("\n")
+        fm = {
+            "okf_version": OKF_VERSION,
+            "title": _extract_body_h1(body) or "Knowledge Graph",
+            "description": default_desc,
+        }
+        header = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
+        rebuilt = f"---\n{header}\n---\n\n{body}" if body else f"---\n{header}\n---\n"
+
+    if eol == "\r\n":
+        rebuilt = rebuilt.replace("\n", "\r\n")
+    return rebuilt, True
+

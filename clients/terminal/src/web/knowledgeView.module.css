@@ -1238,6 +1238,56 @@
   color: var(--tw-text-2);
 }
 
+.okfFilterRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 6px 8px;
+}
+
+.okfUpgradeBanner {
+  margin-block: 0 18px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--tw-mint) 30%, var(--tw-line-soft));
+  border-inline-start: 3px solid var(--tw-mint);
+  background: color-mix(in srgb, var(--tw-surface-teal) 55%, var(--tw-card));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.okfUpgradeBanner > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.okfUpgradeBanner strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--tw-text);
+}
+
+.okfUpgradeBanner span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--tw-text-2);
+  margin-top: 2px;
+}
+
+.okfUpgradeBanner code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--tw-bg);
+  border: 1px solid var(--tw-line-soft);
+  color: var(--tw-text);
+}
+
 .pageTitle {
   margin: 0;
   font-family: var(--tw-font-display);
@@ -3851,6 +3901,16 @@
   color: color-mix(in srgb, var(--tet-gold-deep) 80%, var(--tet-ink));
   background: var(--tet-gold-soft);
   border-color: var(--tet-gold-glow);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .okfUpgradeBanner {
+  border-color: color-mix(in srgb, var(--tet-gold) 36%, var(--tw-line-soft));
+  border-inline-start-color: var(--tet-gold-deep);
+  background: color-mix(in srgb, var(--tet-gold-soft) 55%, var(--tw-card));
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .chipActive {
+  color: var(--tet-crimson-deep);
 }
 
 :global(html[data-ui-theme="tet-2027"]) .wsTagShared,

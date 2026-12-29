@@ -1887,6 +1887,7 @@ def create_app(
                     "/api/workspace/push", "/api/workspace/pull", "/api/workspace/publish",
                     "/api/workspace/document", "/api/workspace/document/move",
                     "/api/workspace/document/move/preview", "/api/workspace/document/delete",
+                    "/api/workspace/document/verify", "/api/workspace/okf/upgrade-bundle",
                     "/api/workspace/tasks/sync-meetings",
                 )
                 or re.fullmatch(r"/api/workspace/meetings/[1-9]\d*/sync-tasks", path) is not None
@@ -1909,7 +1910,7 @@ def create_app(
                                           "git-remote-status", "init", "active", "attached",
                                           "shared", "purpose", "new", "upload", "activate", "deactivate",
                                           "rename", "swap", "publish", "push", "pull", "members", "invites",
-                                          "meeting-knowledge", "meetings", "tasks")
+                                          "meeting-knowledge", "meetings", "tasks", "okf")
                         and not cand.startswith(".") and not cand.startswith("_") and not cand.isdecimal()):
                     extra_shared.add(cand)
 

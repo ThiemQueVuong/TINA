@@ -490,6 +490,124 @@ export async function deleteWorkspaceDocument(opts: {
   });
 }
 
+export interface WorkspaceOkfSummary {
+  trust_tier: "human-reviewed" | "machine-confirmed" | "unverified";
+  lifecycle_status: "draft" | "stable" | "deprecated" | "unknown";
+  stale: boolean;
+  stale_malformed?: boolean;
+  stale_after?: string;
+  superseded_by?: string;
+  generated_by?: string;
+  generated_at?: string;
+  verified_before_last_change?: boolean;
+}
+
+export interface DocumentVerifyResult {
+  path: string;
+  content: string;
+  sha256: string;
+  okf: WorkspaceOkfSummary;
+  commit: string | null;
+  commit_error: string | null;
+}
+
+export async function verifyWorkspaceDocument(opts: {
+  path: string;
+  expected_sha256: string;
+  slug?: string;
+  commit?: boolean;
+  commit_message?: string;
+  clear_stale_after?: boolean;
+}): Promise<DocumentVerifyResult> {
+  const cleanMsg = opts.commit_message?.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200);
+  return getJson(`/api/workspace/document/verify`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: opts.path,
+      expected_sha256: opts.expected_sha256,
+      slug: opts.slug ?? null,
+      commit: opts.commit ?? true,
+      ...(cleanMsg ? { commit_message: cleanMsg } : {}),
+      ...(opts.clear_stale_after ? { clear_stale_after: true } : {}),
+    }),
+  });
+}
+
+export interface WorkspaceOkfStatusItem {
+  path: string;
+  trust_tier: "human-reviewed" | "machine-confirmed" | "unverified";
+  lifecycle_status: "draft" | "stable" | "deprecated" | "unknown";
+  stale: boolean;
+  stale_malformed: boolean;
+  verified_before_last_change: boolean;
+  needs_review: boolean;
+  superseded_by: string | null;
+}
+
+export interface WorkspaceOkfStatus {
+  bundle_version: string | null;
+  needs_bundle_upgrade: boolean;
+  writable: boolean;
+  counts: {
+    total_concepts: number;
+    human_reviewed: number;
+    machine_confirmed: number;
+    needs_review: number;
+    unverified: number;
+    stale: number;
+    deprecated: number;
+    draft: number;
+  };
+  items: WorkspaceOkfStatusItem[];
+  truncated: boolean;
+}
+
+export async function readWorkspaceOkfStatus(opts?: { slug?: string }): Promise<WorkspaceOkfStatus | null> {
+  const qs = opts?.slug ? `?slug=${encodeURIComponent(opts.slug)}` : "";
+  const raw = await getJson<Partial<WorkspaceOkfStatus>>(`/api/workspace/okf/status${qs}`);
+  if (!raw || !Array.isArray(raw.items)) return null;
+  return {
+    bundle_version: typeof raw.bundle_version === "string" ? raw.bundle_version : null,
+    needs_bundle_upgrade: Boolean(raw.needs_bundle_upgrade),
+    writable: Boolean(raw.writable),
+    counts: {
+      total_concepts: Number(raw.counts?.total_concepts ?? raw.items.length),
+      human_reviewed: Number(raw.counts?.human_reviewed ?? 0),
+      machine_confirmed: Number(raw.counts?.machine_confirmed ?? 0),
+      needs_review: Number(raw.counts?.needs_review ?? 0),
+      unverified: Number(raw.counts?.unverified ?? 0),
+      stale: Number(raw.counts?.stale ?? 0),
+      deprecated: Number(raw.counts?.deprecated ?? 0),
+      draft: Number(raw.counts?.draft ?? 0),
+    },
+    items: raw.items,
+    truncated: Boolean(raw.truncated),
+  };
+}
+
+export interface OkfBundleUpgradeResult {
+  upgraded: boolean;
+  bundle_version: string;
+  path: string;
+  commit: string | null;
+  commit_error: string | null;
+}
+
+export async function upgradeWorkspaceOkfBundle(opts?: {
+  slug?: string;
+  commit?: boolean;
+}): Promise<OkfBundleUpgradeResult> {
+  return getJson(`/api/workspace/okf/upgrade-bundle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      slug: opts?.slug ?? null,
+      commit: opts?.commit ?? true,
+    }),
+  });
+}
+
 export async function syncMeetingTasksToWorkspace(opts?: {
   slug?: string;
 }): Promise<{ synced: number; meetings_checked: number; created_paths: string[] }> {

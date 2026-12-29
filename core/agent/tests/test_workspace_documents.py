@@ -1,4 +1,5 @@
 import hashlib
+import os
 import subprocess
 
 import pytest
@@ -245,3 +246,265 @@ def test_accepts_entity_frontmatter_with_quoted_or_unquoted_dates_and_crlf(setup
         'content': bad_numeric_title,
         'expected_sha256': None,
     }).status_code == 422
+
+
+def test_okf_phase3_verify_status_and_bundle_upgrade(setup, tmp_path):
+    from shared.okf import extract_okf_metadata, parse_frontmatter
+
+    client, base = setup
+    (base / 'kg' / 'entities' / 'company').mkdir(parents=True)
+    (base / 'kg' / 'entities' / 'project').mkdir(parents=True)
+    (base / 'kg' / 'index.md').write_text('# Legacy KG\n\n- [entities](entities/index.md)\n', encoding='utf-8')
+    (base / 'kg' / 'entities' / 'company' / 'acme.md').write_text(
+        '---\n'
+        'id: company/acme\n'
+        'type: company\n'
+        'title: Acme Corp\n'
+        'status: stable\n'
+        'x-custom-keep: preserved\n'
+        'generated:\n'
+        '  by: tina-agent/0.12\n'
+        '  at: "2026-06-25T10:00:00Z"\n'
+        'verified:\n'
+        '- by: human:owner\n'
+        '  at: "2026-06-20T09:00:00Z"\n'
+        '---\n\nBody paragraph.\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'entities' / 'project' / 'old-api.md').write_text(
+        '---\n'
+        'id: project/old-api\n'
+        'type: project\n'
+        'title: Old API\n'
+        'status: deprecated\n'
+        'superseded_by: /entities/company/acme.md\n'
+        'stale_after: "2020-01-01T00:00:00Z"\n'
+        '---\n\nDeprecated.\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'entities' / 'project' / 'bad-gen.md').write_text(
+        '---\n'
+        'id: project/bad-gen\n'
+        'type: project\n'
+        'title: Malformed Gen\n'
+        'generated: { by: "tina/0.12", at: "2026-06-20T10:00:00" }\n'
+        '---\n\nNaive datetime.\n',
+        encoding='utf-8',
+    )
+    # Symlink outside workspace must be ignored by okf/status
+    outside = tmp_path / 'secret.md'
+    outside.write_text('---\ntype: secret\ntitle: Secret\n---\nLeak\n', encoding='utf-8')
+    (base / 'kg' / 'entities' / 'company' / 'escape.md').symlink_to(outside)
+
+    # 1. GET /api/workspace/okf/status reports legacy bundle + review/stale/deprecated counts
+    st = client.get('/api/workspace/okf/status')
+    assert st.status_code == 200
+    body = st.json()
+    assert body['bundle_version'] is None
+    assert body['needs_bundle_upgrade'] is True
+    assert body['writable'] is True
+    assert body['counts']['total_concepts'] == 3
+    assert body['counts']['needs_review'] >= 1
+    assert body['counts']['stale'] == 1
+    assert body['counts']['deprecated'] == 1
+    assert all('escape.md' not in item['path'] for item in body['items'])
+    assert client.get('/api/workspace/okf/status', params={'slug': 'foreign'}).status_code == 403
+
+    # 2. POST /api/workspace/okf/upgrade-bundle upgrades kg/index.md idempotently without adding `type`
+    assert client.post('/api/workspace/okf/upgrade-bundle', json={'slug': 'foreign'}).status_code == 403
+    up1 = client.post('/api/workspace/okf/upgrade-bundle', json={'commit': True})
+    assert up1.status_code == 200
+    assert up1.json()['upgraded'] is True
+    assert up1.json()['bundle_version'] == '0.3'
+    assert up1.json()['commit']
+    idx_fm, idx_body = parse_frontmatter((base / 'kg' / 'index.md').read_text(encoding='utf-8'))
+    assert idx_fm['okf_version'] == '0.3'
+    assert 'type' not in idx_fm
+    assert '# Legacy KG' in idx_body
+
+    up2 = client.post('/api/workspace/okf/upgrade-bundle', json={'commit': True})
+    assert up2.status_code == 200 and up2.json()['upgraded'] is False
+
+    # 3. POST /api/workspace/document/verify stamps authenticated human:owner, keeps x-custom-keep, commits to Git
+    loaded = client.get('/api/workspace/document', params={'path': 'kg/entities/company/acme.md'}).json()
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'kg/entities/company/acme.md',
+        'expected_sha256': '0' * 64,
+    }).status_code == 409
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'kg/entities/company/acme.md',
+        'expected_sha256': loaded['sha256'],
+        'slug': 'foreign',
+    }).status_code == 403
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'kg/index.md',
+        'expected_sha256': hashlib.sha256((base / 'kg' / 'index.md').read_bytes()).hexdigest(),
+    }).status_code == 422
+    bad_loaded = client.get('/api/workspace/document', params={'path': 'kg/entities/project/bad-gen.md'}).json()
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'kg/entities/project/bad-gen.md',
+        'expected_sha256': bad_loaded['sha256'],
+    }).status_code == 422
+
+    verified = client.post('/api/workspace/document/verify', json={
+        'path': 'kg/entities/company/acme.md',
+        'expected_sha256': loaded['sha256'],
+        'commit': True,
+    })
+    assert verified.status_code == 200
+    vbody = verified.json()
+    assert vbody['okf']['trust_tier'] == 'human-reviewed'
+    assert vbody['commit']
+    new_fm, new_body = parse_frontmatter(vbody['content'])
+    assert new_fm['x-custom-keep'] == 'preserved'
+    assert len(new_fm['verified']) == 2
+    assert new_fm['verified'][-1]['by'] == 'human:owner'
+    assert new_body.strip() == 'Body paragraph.'
+    assert extract_okf_metadata(new_fm, rel_path='kg/entities/company/acme.md').trust_tier == 'human-reviewed'
+
+    # 4. Status now shows bundle_version 0.3, needs_bundle_upgrade False, and human_reviewed == 1
+    st2 = client.get('/api/workspace/okf/status').json()
+    assert st2['bundle_version'] == '0.3'
+    assert st2['needs_bundle_upgrade'] is False
+    assert st2['counts']['human_reviewed'] == 1
+    # Deprecated docs must NOT be counted in needs_review
+    old_item = next(i for i in st2['items'] if i['path'] == 'kg/entities/project/old-api.md')
+    assert old_item['needs_review'] is False
+
+
+def test_okf_phase3_review_regressions_security_downgrade_and_extensions(setup):
+    from shared.okf import parse_frontmatter, stamp_human_verification, upgrade_bundle_index_content
+
+    client, base = setup
+    (base / 'kg' / 'entities' / 'company').mkdir(parents=True)
+    (base / 'wiki').mkdir(parents=True)
+
+    # P0-1: Non-canonical `./kg/entities/...` cannot bypass entity schema validation
+    no_id = '---\ntype: company\ntitle: Missing ID\n---\n\nBody.\n'
+    (base / 'kg' / 'entities' / 'company' / 'no-id.md').write_text(no_id, encoding='utf-8')
+    no_id_sha = hashlib.sha256(no_id.encode()).hexdigest()
+    assert client.post('/api/workspace/document/verify', json={
+        'path': './kg/entities/company/no-id.md',
+        'expected_sha256': no_id_sha,
+    }).status_code == 422
+
+    # P0-2: Indented `---` inside a YAML block scalar must NOT close frontmatter early or bypass generated.at
+    tricky_yaml = (
+        '---\n'
+        'type: concept\n'
+        'title: Tricky YAML\n'
+        'description: |\n'
+        '  step 1\n'
+        '  ---\n'
+        '  step 2\n'
+        'generated: { by: "tina-agent/0.12", at: "2026-06-20T10:00:00" }\n'
+        '---\n\nBody text.\n'
+    )
+    (base / 'wiki' / 'tricky.md').write_text(tricky_yaml, encoding='utf-8')
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'wiki/tricky.md',
+        'expected_sha256': hashlib.sha256(tricky_yaml.encode()).hexdigest(),
+    }).status_code == 422
+    assert (base / 'wiki' / 'tricky.md').read_text(encoding='utf-8') == tricky_yaml
+
+    # P0-3: Non-mapping YAML in kg/index.md fails closed (422) instead of wiping content
+    list_index = '---\n- keep-item-1\n- keep-item-2\n---\n\n# Important\n'
+    (base / 'kg' / 'index.md').write_text(list_index, encoding='utf-8')
+    assert client.post('/api/workspace/okf/upgrade-bundle', json={'commit': False}).status_code == 422
+    assert (base / 'kg' / 'index.md').read_text(encoding='utf-8') == list_index
+
+    # P1-1: Newer okf_version ("0.4") is NEVER downgraded to "0.3", and status reports needs_bundle_upgrade=False
+    v04_index = '---\nokf_version: "0.4"\ntitle: Future KG\n---\n\n# Future\n'
+    (base / 'kg' / 'index.md').write_text(v04_index, encoding='utf-8')
+    st_v04 = client.get('/api/workspace/okf/status').json()
+    assert st_v04['bundle_version'] == '0.4'
+    assert st_v04['needs_bundle_upgrade'] is False
+    up_v04 = client.post('/api/workspace/okf/upgrade-bundle', json={'commit': False})
+    assert up_v04.status_code == 200
+    assert up_v04.json()['upgraded'] is False
+    assert up_v04.json()['bundle_version'] == '0.4'
+    assert (base / 'kg' / 'index.md').read_text(encoding='utf-8') == v04_index
+
+    # P1-1b: Existing 0.3 index.md with forbidden `type:` still strips `type:`
+    cleaned_idx, changed = upgrade_bundle_index_content('---\nokf_version: "0.3"\ntype: bundle\ntitle: KG\n---\n\n# KG\n')
+    assert changed is True
+    cleaned_fm, _ = parse_frontmatter(cleaned_idx)
+    assert cleaned_fm['okf_version'] == '0.3' and 'type' not in cleaned_fm
+
+    # P1-2: Extension keys inside existing verified[] entries are preserved (OKF v0.3 §4.1)
+    ext_doc = (
+        '---\n'
+        'type: concept\n'
+        'title: With Ext\n'
+        'verified:\n'
+        '  - by: human:alice\n'
+        '    at: "2026-06-20T09:00:00Z"\n'
+        '    x-acme-ticket: JIRA-42\n'
+        '    note: checked\n'
+        '---\n\nBody.\n'
+    )
+    stamped, _ = stamp_human_verification(ext_doc, actor='owner', rel_path='wiki/ext.md')
+    stamped_fm, _ = parse_frontmatter(stamped)
+    assert stamped_fm['verified'][0]['x-acme-ticket'] == 'JIRA-42'
+    assert stamped_fm['verified'][0]['note'] == 'checked'
+
+    # P1-3: Root README.md and uppercase INDEX.MD cannot be verified
+    (base / 'README.md').write_text('# Home\n', encoding='utf-8')
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'README.md',
+        'expected_sha256': hashlib.sha256(b'# Home\n').hexdigest(),
+    }).status_code == 422
+    (base / 'wiki' / 'INDEX.MD').write_text('# Upper\n', encoding='utf-8')
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'wiki/INDEX.MD',
+        'expected_sha256': hashlib.sha256(b'# Upper\n').hexdigest(),
+    }).status_code == 403 or client.post('/api/workspace/document/verify', json={
+        'path': 'wiki/INDEX.MD',
+        'expected_sha256': hashlib.sha256(b'# Upper\n').hexdigest(),
+    }).status_code == 422
+
+    # P1-6 + P2-1: clear_stale_after clears expired stale_after, preserves future stale_after, and handles blank commit_message/x-user-email
+    stale_doc = (
+        '---\n'
+        'type: concept\n'
+        'title: Stale Concept\n'
+        'stale_after: "2020-01-01T00:00:00Z"\n'
+        '---\n\nNeeds review.\n'
+    )
+    (base / 'wiki' / 'stale.md').write_text(stale_doc, encoding='utf-8')
+    res_stale = client.post(
+        '/api/workspace/document/verify',
+        headers={'x-user-email': '   '},
+        json={
+            'path': 'wiki/stale.md',
+            'expected_sha256': hashlib.sha256(stale_doc.encode()).hexdigest(),
+            'clear_stale_after': True,
+            'commit': True,
+            'commit_message': '   ',
+        },
+    )
+    assert res_stale.status_code == 200
+    assert res_stale.json()['okf']['stale'] is False
+    assert res_stale.json()['okf']['trust_tier'] == 'human-reviewed'
+    assert res_stale.json()['commit'] and res_stale.json()['commit_error'] is None
+    last_msg = subprocess.check_output(['git', '-C', str(base), 'log', '-1', '--pretty=%s']).decode().strip()
+    assert last_msg == 'Verify wiki/stale.md (OKF v0.3)'
+
+    # P2-1: Control chars in commit_message rejected (422)
+    assert client.post('/api/workspace/document/verify', json={
+        'path': 'wiki/stale.md',
+        'expected_sha256': res_stale.json()['sha256'],
+        'commit_message': 'bad\nmsg',
+    }).status_code == 422
+
+    # P0-4: FIFO inside workspace does not hang okf/status
+    fifo_path = base / 'wiki' / 'pipe.md'
+    os.mkfifo(fifo_path)
+    try:
+        st_fifo = client.get('/api/workspace/okf/status')
+        assert st_fifo.status_code == 200
+        assert all(i['path'] != 'wiki/pipe.md' for i in st_fifo.json()['items'])
+    finally:
+        fifo_path.unlink(missing_ok=True)
+
+

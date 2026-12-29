@@ -45,6 +45,12 @@ describe("workspace pilot", () => {
       expect(pilotRouteEnabled("workspace/document")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/document/move/preview")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/document/delete")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/document/verify")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/okf/status")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/okf/upgrade-bundle")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/okf", "DELETE")).toBe(false);
+      expect(pilotRouteEnabled("workspace/okf/unknown")).toBe(false);
+      expect(pilotRouteEnabled("workspace/document/verify/extra")).toBe(false);
       expect(pilotRouteEnabled("workspace/decisions")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/decisions/dec-1")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/decisions/dec-1/history")).toBe(["wiki", "routines"].includes(stage));

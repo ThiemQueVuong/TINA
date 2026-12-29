@@ -409,4 +409,307 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
     });
     expect(screen.queryByRole("button", { name: /Open replacement/i })).toBeNull();
   });
+
+  it("supports Phase 3 1-click Verify, OKF sidebar review filters, and kg/index.md OKF v0.3 bundle upgrade", async () => {
+    const docs: Record<string, { content: string; sha256: string }> = {
+      "README.md": { content: "# Space Home\n\nWelcome.", sha256: "1".repeat(64) },
+      "kg/entities/company/acme.md": {
+        content: [
+          "---",
+          "id: company/acme",
+          "type: company",
+          "title: Acme Corp",
+          "status: stable",
+          'generated: { by: "tina-agent/0.12", at: "2026-06-25T10:00:00Z" }',
+          "---",
+          "",
+          "Acme Corp notes.",
+        ].join("\n"),
+        sha256: "2".repeat(64),
+      },
+      "kg/entities/project/stale-plan.md": {
+        content: [
+          "---",
+          "id: project/stale-plan",
+          "type: project",
+          "title: Stale Plan",
+          "status: stable",
+          'stale_after: "2020-01-01T00:00:00Z"',
+          "---",
+          "",
+          "Needs refresh.",
+        ].join("\n"),
+        sha256: "3".repeat(64),
+      },
+    };
+    let bundleUpgraded = false;
+    let acmeVerified = false;
+    const verifiedCalls: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/attached")) {
+        return json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } });
+      }
+      if (url.includes("/api/workspace/active")) {
+        return json({
+          subject: "7",
+          active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+        });
+      }
+      if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+      if (url.includes("/api/workspace/tree")) return json({ files: Object.keys(docs) });
+      if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+      if (url.includes("/api/workspace/search")) return json({ hits: [] });
+      if (url.includes("/api/meetings")) return json({ meetings: [] });
+
+      if (url.includes("/api/workspace/okf/status")) {
+        return json({
+          bundle_version: bundleUpgraded ? "0.3" : null,
+          needs_bundle_upgrade: !bundleUpgraded,
+          writable: true,
+          counts: {
+            total_concepts: 2,
+            human_reviewed: acmeVerified ? 1 : 0,
+            machine_confirmed: 0,
+            needs_review: acmeVerified ? 0 : 1,
+            unverified: acmeVerified ? 1 : 2,
+            stale: 1,
+            deprecated: 0,
+            draft: 0,
+          },
+          items: [
+            {
+              path: "kg/entities/company/acme.md",
+              trust_tier: acmeVerified ? "human-reviewed" : "unverified",
+              lifecycle_status: "stable",
+              stale: false,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: !acmeVerified,
+              superseded_by: null,
+            },
+            {
+              path: "kg/entities/project/stale-plan.md",
+              trust_tier: "unverified",
+              lifecycle_status: "stable",
+              stale: true,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: false,
+              superseded_by: null,
+            },
+          ],
+          truncated: false,
+        });
+      }
+
+      if (url.includes("/api/workspace/okf/upgrade-bundle") && method === "POST") {
+        bundleUpgraded = true;
+        return json({
+          upgraded: true,
+          bundle_version: "0.3",
+          path: "kg/index.md",
+          commit: "abc1234",
+          commit_error: null,
+        });
+      }
+
+      if (url.includes("/api/workspace/document/verify") && method === "POST") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        verifiedCalls.push(body);
+        acmeVerified = true;
+        const verifiedContent = [
+          "---",
+          "id: company/acme",
+          "type: company",
+          "title: Acme Corp",
+          "status: stable",
+          "generated:",
+          "  by: tina-agent/0.12",
+          '  at: "2026-06-25T10:00:00Z"',
+          "verified:",
+          "- by: human:7",
+          '  at: "2026-06-26T10:00:00Z"',
+          "---",
+          "",
+          "Acme Corp notes.",
+        ].join("\n");
+        docs["kg/entities/company/acme.md"] = { content: verifiedContent, sha256: "9".repeat(64) };
+        return json({
+          path: body.path,
+          content: verifiedContent,
+          sha256: "9".repeat(64),
+          okf: { trust_tier: "human-reviewed", lifecycle_status: "stable", stale: false },
+          commit: "def5678",
+          commit_error: null,
+        });
+      }
+
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const p = parsedUrl.searchParams.get("path") || "README.md";
+        const entry = docs[p] ?? { content: "# Missing", sha256: "0".repeat(64) };
+        return json({ content: entry.content, sha256: entry.sha256, writable: true });
+      }
+      return json({});
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    // 1. Overview shows OKF v0.3 upgrade banner and 1-click upgrade clears it
+    const upgradeBtn = await screen.findByRole("button", { name: /Upgrade to OKF v0\.3/i });
+    fireEvent.click(upgradeBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /Upgrade to OKF v0\.3/i })).toBeNull();
+    });
+
+    // 2. Sidebar OKF filter chips filter ONLY the sidebar tree (keeping Overview & Connections Map intact!)
+    const staleChip = await screen.findByRole("button", { name: /Stale \(1\)/i });
+    fireEvent.click(staleChip);
+    await waitFor(() => {
+      expect(screen.getByRole("treeitem", { name: /Stale Plan/i })).toBeTruthy();
+      expect(screen.queryByRole("treeitem", { name: /Acme/i })).toBeNull();
+    });
+    // Overview table & Connections Map count stay unaffected by sidebar filter
+    expect(screen.getByRole("button", { name: /Connections Map/i }).textContent).toContain("3");
+
+    // Switch filter to Needs review (1) -> shows Acme Corp in sidebar, hides Stale Plan in sidebar
+    fireEvent.click(screen.getByRole("button", { name: /Needs review \(1\)/i }));
+    const acmeItem = await screen.findByRole("treeitem", { name: /Acme/i });
+    await waitFor(() => {
+      expect(screen.queryByRole("treeitem", { name: /Stale Plan/i })).toBeNull();
+    });
+
+    // 3. Open Acme Corp and click 1-click Verify -> flips badge to Human-reviewed and hides Verify button
+    fireEvent.click(acmeItem);
+    const verifyBtn = await screen.findByRole("button", { name: /^Verify$/i });
+    fireEvent.click(verifyBtn);
+
+    await waitFor(() => {
+      expect(verifiedCalls).toHaveLength(1);
+      expect(verifiedCalls[0].path).toBe("kg/entities/company/acme.md");
+      expect(screen.getByText("Human-reviewed")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Verify$/i })).toBeNull();
+    });
+
+    // 4. Stale page passes clear_stale_after: true on click and README.md does not show Verify button
+    fireEvent.click(screen.getByRole("button", { name: /^All$/i }));
+    const staleItem = await screen.findByRole("treeitem", { name: /Stale Plan/i });
+    fireEvent.click(staleItem);
+    const staleVerifyBtn = await screen.findByRole("button", { name: /^Verify$/i });
+    fireEvent.click(staleVerifyBtn);
+    await waitFor(() => {
+      expect(verifiedCalls).toHaveLength(2);
+      expect(verifiedCalls[1].path).toBe("kg/entities/project/stale-plan.md");
+      expect(verifiedCalls[1].clear_stale_after).toBe(true);
+    });
+
+    const readmeItem = await screen.findByRole("treeitem", { name: /Space Home/i });
+    fireEvent.click(readmeItem);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Space Home" })).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: /Verify/i })).toBeNull();
+  });
+
+  it("prevents stale Verify response from overwriting a newly selected page (async page-switch race)", async () => {
+    const docs: Record<string, { content: string; sha256: string }> = {
+      "README.md": { content: "# Space Home", sha256: "1".repeat(64) },
+      "kg/entities/company/page-a.md": {
+        content: "---\nid: company/page-a\ntype: company\ntitle: Page Alpha\n---\n\nAlpha original body.",
+        sha256: "a".repeat(64),
+      },
+      "kg/entities/company/page-b.md": {
+        content: "---\nid: company/page-b\ntype: company\ntitle: Page Beta\n---\n\nBeta untouched body.",
+        sha256: "b".repeat(64),
+      },
+    };
+    let resolveVerify!: (res: Response) => void;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/document/verify") && method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveVerify = resolve;
+        });
+      }
+      if (url.includes("/api/workspace/attached")) {
+        return Promise.resolve(json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } }));
+      }
+      if (url.includes("/api/workspace/active")) {
+        return Promise.resolve(
+          json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          }),
+        );
+      }
+      if (url.includes("/api/workspace/shared")) return Promise.resolve(json({ memberships: [] }));
+      if (url.includes("/api/workspace/tree")) return Promise.resolve(json({ files: Object.keys(docs) }));
+      if (url.includes("/api/workspace/purpose")) return Promise.resolve(json({ purpose: "Personal" }));
+      if (url.includes("/api/workspace/search")) return Promise.resolve(json({ hits: [] }));
+      if (url.includes("/api/meetings")) return Promise.resolve(json({ meetings: [] }));
+      if (url.includes("/api/workspace/okf/status")) {
+        return Promise.resolve(
+          json({
+            bundle_version: "0.3",
+            needs_bundle_upgrade: false,
+            writable: true,
+            counts: { total_concepts: 2, human_reviewed: 0, machine_confirmed: 0, needs_review: 2, unverified: 2, stale: 0, deprecated: 0, draft: 0 },
+            items: [],
+            truncated: false,
+          }),
+        );
+      }
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const p = parsedUrl.searchParams.get("path") || "README.md";
+        const entry = docs[p] ?? { content: "# Missing", sha256: "0".repeat(64) };
+        return Promise.resolve(json({ content: entry.content, sha256: entry.sha256, writable: true }));
+      }
+      return Promise.resolve(json({}));
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    // Open Page Alpha and trigger Verify (in-flight)
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Page A/i }));
+    await screen.findByRole("heading", { name: "Page Alpha" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Verify$/i }));
+
+    // Immediately switch to Page Beta while Page Alpha's Verify is still in flight
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Page B/i }));
+    await screen.findByRole("heading", { name: "Page Beta" });
+    expect(screen.getByTestId("mdx-doc").textContent).toContain("Beta untouched body.");
+
+    // Now Page Alpha's Verify resolves late -> MUST NOT overwrite Page Beta!
+    resolveVerify(
+      new Response(
+        JSON.stringify({
+          path: "kg/entities/company/page-a.md",
+          content: "---\nid: company/page-a\ntype: company\ntitle: Page Alpha\nverified:\n- by: human:7\n  at: '2026-06-26T10:00:00Z'\n---\n\nAlpha verified body.",
+          sha256: "9".repeat(64),
+          okf: { trust_tier: "human-reviewed", lifecycle_status: "stable", stale: false },
+          commit: "1112223",
+          commit_error: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Page Beta" })).toBeTruthy();
+      expect(screen.getByTestId("mdx-doc").textContent).toContain("Beta untouched body.");
+      expect(screen.getByTestId("mdx-doc").textContent).not.toContain("Alpha verified body.");
+    });
+  });
 });
