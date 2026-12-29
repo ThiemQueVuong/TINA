@@ -508,3 +508,456 @@ def test_okf_phase3_review_regressions_security_downgrade_and_extensions(setup):
         fifo_path.unlink(missing_ok=True)
 
 
+def test_okf_phase4a_deprecate_and_supersede(setup):
+    """Phase 4A: 1-click Deprecate & Supersede enforces OKF v0.3 §5.4/§6.2, kg/ boundary, and cycle guards."""
+    from shared.okf import deprecate_document_content
+
+    # Pure helper: preserves verified[], extension keys, CRLF, and computes canonical relative path.
+    raw_crlf = (
+        '---\r\n'
+        'id: project/v1\r\n'
+        'type: project\r\n'
+        'title: API v1\r\n'
+        'x_owner: platform\r\n'
+        'verified:\r\n'
+        '  - by: human:alice\r\n'
+        '    at: "2026-06-20T10:00:00Z"\r\n'
+        '---\r\n\r\n'
+        'Old API details.\r\n'
+    )
+    updated, meta = deprecate_document_content(
+        raw_crlf,
+        rel_path='kg/entities/project/v1.md',
+        superseded_by_rel_path='kg/entities/project/v2.md',
+    )
+    assert '\r\n' in updated
+    assert 'x_owner: platform' in updated
+    assert 'superseded_by: v2.md' in updated
+    assert meta.lifecycle_status == 'deprecated'
+    assert meta.superseded_by == 'kg/entities/project/v2.md'
+    assert meta.trust_tier == 'human-reviewed'
+
+    # Cross-directory relative link inside kg/
+    updated_cross, meta_cross = deprecate_document_content(
+        '---\nid: project/v1\ntype: project\ntitle: V1\n---\n\nBody.\n',
+        rel_path='kg/entities/project/v1.md',
+        superseded_by_rel_path='kg/entities/company/acme.md',
+    )
+    assert 'superseded_by: ../company/acme.md' in updated_cross
+    assert meta_cross.superseded_by == 'kg/entities/company/acme.md'
+
+    # Deprecate-only removes any stale superseded_by
+    cleared, meta_cleared = deprecate_document_content(
+        updated,
+        rel_path='kg/entities/project/v1.md',
+        superseded_by_rel_path=None,
+    )
+    assert 'superseded_by' not in cleared
+    assert meta_cleared.lifecycle_status == 'deprecated'
+    assert meta_cleared.superseded_by is None
+
+    # Helper rejects kg/ -> wiki/ escape and reserved files
+    with pytest.raises(ValueError, match='inside kg/'):
+        deprecate_document_content(
+            '---\ntype: project\ntitle: V1\n---\n\nBody.\n',
+            rel_path='kg/entities/project/v1.md',
+            superseded_by_rel_path='wiki/replacement.md',
+        )
+    with pytest.raises(ValueError, match='Reserved'):
+        deprecate_document_content('# Index\n', rel_path='kg/index.md')
+
+    # Full API test with Git commit, optimistic locking, cycle detection, and status counts
+    client, base = setup
+    (base / 'kg' / 'entities' / 'project').mkdir(parents=True, exist_ok=True)
+    (base / 'wiki').mkdir(parents=True, exist_ok=True)
+    (base / 'kg' / 'index.md').write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n\n# KG\n', encoding='utf-8')
+    v1_content = (
+        '---\n'
+        'id: project/v1\n'
+        'type: project\n'
+        'title: API v1\n'
+        'status: stable\n'
+        'generated:\n'
+        '  by: agent:tina\n'
+        '  at: "2026-06-20T08:00:00Z"\n'
+        '---\n\n'
+        'Legacy v1.\n'
+    )
+    v2_content = (
+        '---\n'
+        'id: project/v2\n'
+        'type: project\n'
+        'title: API v2\n'
+        'status: stable\n'
+        '---\n\n'
+        'Current v2.\n'
+    )
+    v3_content = (
+        '---\n'
+        'id: project/v3\n'
+        'type: project\n'
+        'title: API v3\n'
+        'status: stable\n'
+        '---\n\n'
+        'Future v3.\n'
+    )
+    (base / 'kg' / 'entities' / 'project' / 'v1.md').write_text(v1_content, encoding='utf-8')
+    (base / 'kg' / 'entities' / 'project' / 'v2.md').write_text(v2_content, encoding='utf-8')
+    (base / 'kg' / 'entities' / 'project' / 'v3.md').write_text(v3_content, encoding='utf-8')
+    (base / 'wiki' / 'outside.md').write_text('---\ntype: concept\ntitle: Outside\n---\n\nOutside.\n', encoding='utf-8')
+    (base / 'README.md').write_text('# Home\n', encoding='utf-8')
+
+    v1_sha = hashlib.sha256(v1_content.encode()).hexdigest()
+    v2_sha = hashlib.sha256(v2_content.encode()).hexdigest()
+    v3_sha = hashlib.sha256(v3_content.encode()).hexdigest()
+
+    # 409 on stale SHA
+    assert client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v1.md',
+        'expected_sha256': '0' * 64,
+        'superseded_by': 'kg/entities/project/v2.md',
+    }).status_code == 409
+
+    # 422 on reserved / README / self / kg->wiki / missing replacement (404)
+    assert client.post('/api/workspace/document/supersede', json={
+        'path': 'README.md',
+        'expected_sha256': hashlib.sha256(b'# Home\n').hexdigest(),
+    }).status_code == 422
+    assert client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/index.md',
+        'expected_sha256': hashlib.sha256((base / 'kg' / 'index.md').read_bytes()).hexdigest(),
+    }).status_code == 422
+    assert client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v1.md',
+        'expected_sha256': v1_sha,
+        'superseded_by': 'kg/entities/project/v1.md',
+    }).status_code == 422
+    assert client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v1.md',
+        'expected_sha256': v1_sha,
+        'superseded_by': 'wiki/outside.md',
+    }).status_code == 422
+    assert client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v1.md',
+        'expected_sha256': v1_sha,
+        'superseded_by': 'kg/entities/project/missing.md',
+    }).status_code == 404
+
+    # Happy path: v1 -> v2
+    res_sup = client.post(
+        '/api/workspace/document/supersede',
+        headers={'x-user-email': 'alice@example.com'},
+        json={
+            'path': 'kg/entities/project/v1.md',
+            'expected_sha256': v1_sha,
+            'superseded_by': 'kg/entities/project/v2.md',
+            'commit': True,
+        },
+    )
+    assert res_sup.status_code == 200
+    body_sup = res_sup.json()
+    assert body_sup['okf']['lifecycle_status'] == 'deprecated'
+    assert body_sup['okf']['superseded_by'] == 'kg/entities/project/v2.md'
+    assert 'superseded_by: v2.md' in body_sup['content']
+    assert body_sup['commit'] and body_sup['commit_error'] is None
+
+    # okf/status reflects deprecated=1 and excludes v1 from needs_review
+    st = client.get('/api/workspace/okf/status').json()
+    assert st['counts']['deprecated'] == 1
+    v1_item = next(i for i in st['items'] if i['path'] == 'kg/entities/project/v1.md')
+    assert v1_item['lifecycle_status'] == 'deprecated'
+    assert v1_item['superseded_by'] == 'kg/entities/project/v2.md'
+    assert v1_item['needs_review'] is False
+
+    # Direct cycle guard: v2 -> v1 rejected (422)
+    res_cycle = client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v2.md',
+        'expected_sha256': v2_sha,
+        'superseded_by': 'kg/entities/project/v1.md',
+    })
+    assert res_cycle.status_code == 422
+    assert 'circular' in res_cycle.json()['detail'].lower()
+
+    # 3-hop chain: v2 -> v3 succeeds, then v3 -> v1 is rejected as cycle (422)
+    res_v2 = client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v2.md',
+        'expected_sha256': v2_sha,
+        'superseded_by': 'kg/entities/project/v3.md',
+        'commit': False,
+    })
+    assert res_v2.status_code == 200
+    res_cycle3 = client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v3.md',
+        'expected_sha256': v3_sha,
+        'superseded_by': 'kg/entities/project/v1.md',
+    })
+    assert res_cycle3.status_code == 422
+
+    # Deprecate-only (no replacement) on wiki/outside.md
+    outside_sha = hashlib.sha256((base / 'wiki' / 'outside.md').read_bytes()).hexdigest()
+    res_dep_only = client.post('/api/workspace/document/supersede', json={
+        'path': 'wiki/outside.md',
+        'expected_sha256': outside_sha,
+        'superseded_by': None,
+        'commit': False,
+    })
+    assert res_dep_only.status_code == 200
+    assert res_dep_only.json()['okf']['lifecycle_status'] == 'deprecated'
+    assert 'superseded_by' not in res_dep_only.json()['okf']
+
+
+def test_okf_phase4b_log_and_validator(setup):
+    """Phase 4B: kg/log.md newest-first §8.2 audit trail (with anti-bloat cap) and GET /api/workspace/okf/validate."""
+    from datetime import datetime, timezone
+    from shared.okf import append_okf_log_entry
+
+    # 1. Pure log helper: newest-first grouping under ## YYYY-MM-DD, heading injection sanitized, byte cap enforced
+    d1 = datetime(2026, 12, 28, 9, 15, tzinfo=timezone.utc)
+    d2 = datetime(2026, 12, 29, 10, 30, tzinfo=timezone.utc)
+    d3 = datetime(2026, 12, 29, 14, 45, tzinfo=timezone.utc)
+
+    log_text = append_okf_log_entry(None, action='Upgraded', target_path='kg/index.md', actor='human:1', detail='OKF v0.3', at=d1)
+    assert '## 2026-12-28' in log_text
+    assert '- **Upgraded** `kg/index.md` (OKF v0.3) by `human:1` (09:15 UTC)' in log_text
+
+    log_text = append_okf_log_entry(log_text, action='Verified', target_path='kg/entities/company/acme.md', actor='human:1', at=d2)
+    log_text = append_okf_log_entry(
+        log_text,
+        action='Superseded\n## Fake',
+        target_path='kg/entities/project/v1.md',
+        actor='human:2',
+        detail='replaced by `v2.md`',
+        at=d3,
+    )
+    # 2026-12-29 appears before 2026-12-28, and 14:45 appears before 10:30 inside 2026-12-29
+    assert log_text.index('## 2026-12-29') < log_text.index('## 2026-12-28')
+    assert log_text.index('14:45 UTC') < log_text.index('10:30 UTC')
+    assert '\n## Fake' not in log_text
+
+    # Anti-bloat byte cap trims oldest date sections cleanly
+    big_log = log_text + '\n## 2020-01-01\n\n' + ('- **Verified** `kg/entities/company/old.md` by `human:1` (00:00 UTC)\n' * 40)
+    capped = append_okf_log_entry(big_log, action='Verified', target_path='kg/entities/company/new.md', actor='human:3', at=d3, max_bytes=1200)
+    assert len(capped.encode('utf-8')) <= 1300
+    assert '## 2020-01-01' not in capped
+    assert 'Older entries archived in Git history.' in capped
+
+    # 2. Live API integration: Upgrade -> Verify -> Supersede all append to kg/log.md and commit together
+    client, base = setup
+    (base / 'kg' / 'entities' / 'project').mkdir(parents=True, exist_ok=True)
+    (base / 'kg' / 'index.md').write_text('# Legacy KG\n', encoding='utf-8')
+    v1 = '---\nid: project/v1\ntype: project\ntitle: API v1\nstatus: stable\n---\n\nOld.\n'
+    v2 = '---\nid: project/v2\ntype: project\ntitle: API v2\nstatus: stable\n---\n\nNew.\n'
+    (base / 'kg' / 'entities' / 'project' / 'v1.md').write_text(v1, encoding='utf-8')
+    (base / 'kg' / 'entities' / 'project' / 'v2.md').write_text(v2, encoding='utf-8')
+
+    # Before upgrade, validator flags legacy kg/index.md
+    val0 = client.get('/api/workspace/okf/validate')
+    assert val0.status_code == 200
+    d_val0 = val0.json()
+    assert d_val0['ok'] is True
+    assert d_val0['needs_bundle_upgrade'] is True
+    assert any(i['code'] == 'bundle_legacy_version' and i['fix_action'] == 'upgrade_bundle' for i in d_val0['issues'])
+
+    # Upgrade bundle -> creates kg/log.md and commits both kg/index.md + kg/log.md
+    up = client.post('/api/workspace/okf/upgrade-bundle', json={'commit': True})
+    assert up.status_code == 200 and up.json()['log_updated'] is True
+    committed_files = subprocess.check_output(['git', '-C', str(base), 'show', '--format=', '--name-only', 'HEAD']).decode().splitlines()
+    assert 'kg/index.md' in committed_files and 'kg/log.md' in committed_files
+
+    # Verify v2 -> appends Verified entry to kg/log.md
+    ver = client.post('/api/workspace/document/verify', json={
+        'path': 'kg/entities/project/v2.md',
+        'expected_sha256': hashlib.sha256(v2.encode()).hexdigest(),
+        'commit': True,
+    })
+    assert ver.status_code == 200 and ver.json()['log_updated'] is True
+
+    # Supersede v1 -> v2 -> appends Superseded entry to kg/log.md
+    sup = client.post('/api/workspace/document/supersede', json={
+        'path': 'kg/entities/project/v1.md',
+        'expected_sha256': hashlib.sha256(v1.encode()).hexdigest(),
+        'superseded_by': 'kg/entities/project/v2.md',
+        'commit': True,
+    })
+    assert sup.status_code == 200 and sup.json()['log_updated'] is True
+
+    live_log = (base / 'kg' / 'log.md').read_text(encoding='utf-8')
+    assert '**Superseded** `kg/entities/project/v1.md`' in live_log
+    assert '**Verified** `kg/entities/project/v2.md`' in live_log
+    assert '**Upgraded** `kg/index.md`' in live_log
+    assert live_log.index('**Superseded**') < live_log.index('**Verified**') < live_log.index('**Upgraded**')
+
+    # Clean workspace now passes conformance with 0 errors and 0 warnings
+    val_clean = client.get('/api/workspace/okf/validate').json()
+    assert val_clean['ok'] is True
+    assert val_clean['summary']['errors'] == 0
+    assert val_clean['summary']['warnings'] == 0
+
+    # 3. Validator detects broken_superseded_by, malformed_stale_after, invalid_yaml, supersession_cycle,
+    #    broken_source_link, forbidden log.md `type`, and treats legacy TINA status `active` as info (not error)
+    (base / 'kg' / 'entities' / 'project' / 'broken.md').write_text(
+        '---\n'
+        'id: project/broken\n'
+        'type: project\n'
+        'title: Broken Doc\n'
+        'status: deprecated\n'
+        'superseded_by: does-not-exist.md\n'
+        'stale_after: not-a-date\n'
+        'sources:\n'
+        '  - resource: missing-src.md\n'
+        '---\n\nBroken.\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'entities' / 'project' / 'bad-yaml.md').write_text(
+        '---\n[unclosed\n---\n\nBody.\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'entities' / 'project' / 'cyc-a.md').write_text(
+        '---\nid: project/cyc-a\ntype: project\ntitle: Cyc A\nstatus: deprecated\nsuperseded_by: cyc-b.md\n---\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'entities' / 'project' / 'cyc-b.md').write_text(
+        '---\nid: project/cyc-b\ntype: project\ntitle: Cyc B\nstatus: deprecated\nsuperseded_by: cyc-a.md\n---\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'entities' / 'project' / 'legacy-status.md').write_text(
+        '---\nid: project/legacy\ntype: project\ntitle: Legacy Status\nstatus: active\n---\n',
+        encoding='utf-8',
+    )
+    (base / 'kg' / 'log.md').write_text('---\ntype: log\n---\n\n# Knowledge Log\n', encoding='utf-8')
+
+    val_err = client.get('/api/workspace/okf/validate').json()
+    codes_by_path = {(i['path'], i['code']): i['severity'] for i in val_err['issues']}
+    assert val_err['ok'] is False
+    assert codes_by_path[('kg/entities/project/broken.md', 'broken_superseded_by')] == 'error'
+    assert codes_by_path[('kg/entities/project/broken.md', 'malformed_stale_after')] == 'error'
+    assert codes_by_path[('kg/entities/project/broken.md', 'broken_source_link')] == 'warning'
+    assert codes_by_path[('kg/entities/project/bad-yaml.md', 'invalid_yaml')] == 'error'
+    assert codes_by_path[('kg/entities/project/cyc-a.md', 'supersession_cycle')] == 'error'
+    assert codes_by_path[('kg/entities/project/cyc-b.md', 'supersession_cycle')] == 'error'
+    assert codes_by_path[('kg/entities/project/legacy-status.md', 'non_okf_status')] == 'info'
+    assert codes_by_path[('kg/log.md', 'log_forbidden_type')] == 'error'
+
+
+def test_okf_phase4ab_review_regressions(setup):
+    """Regressions for 4A+4B review: log duplicate-date merge & intro cap, deep cycles (>16/>32 hops),
+    whitespace superseded_by, unclosed frontmatter, non-entity kg/ missing type, unsafe source URIs, FIFO log."""
+    from datetime import datetime, timezone
+    from shared.okf import append_okf_log_entry
+
+    d_today = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+
+    # P0-3a: Existing oldest-first log containing today's date NOT at index 0 merges into one newest-first section
+    oldest_first = (
+        "# Knowledge Log\n\n"
+        "## 2026-12-28\n\n- **Verified** `kg/a.md` by `human:1` (08:00 UTC)\n\n"
+        "## 2026-12-29\n\n- **Verified** `kg/b.md` by `human:1` (09:00 UTC)\n"
+    )
+    merged = append_okf_log_entry(oldest_first, action="Verified", target_path="kg/c.md", actor="human:2", at=d_today)
+    assert merged.count("## 2026-12-29") == 1
+    assert merged.index("## 2026-12-29") < merged.index("## 2026-12-28")
+    assert merged.index("kg/c.md") < merged.index("kg/b.md")
+
+    # P0-3b: Legacy log without any date headings still respects max_bytes cap
+    no_heading_big = "# Knowledge Log\n" + ("Free-form note line about workspace history.\n" * 80)
+    capped_intro = append_okf_log_entry(
+        no_heading_big,
+        action="Verified",
+        target_path="kg/a.md",
+        actor="human:1",
+        at=d_today,
+        max_bytes=1200,
+    )
+    assert len(capped_intro.encode("utf-8")) <= 1250
+    assert "## 2026-12-29" in capped_intro
+    assert "Older entries archived in Git history." in capped_intro
+
+    client, base = setup
+    (base / "kg" / "entities" / "project").mkdir(parents=True, exist_ok=True)
+    (base / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n\n# KG\n', encoding="utf-8")
+
+    # P1-12: 35-node supersession chain -> /supersede rejects closing the 35-hop loop & /okf/validate catches 35-hop cycle
+    for idx in range(35):
+        nxt = f"n{idx + 1}.md" if idx < 34 else None
+        extra = f"status: deprecated\nsuperseded_by: {nxt}\n" if nxt else "status: stable\n"
+        (base / "kg" / "entities" / "project" / f"n{idx}.md").write_text(
+            f"---\nid: project/n{idx}\ntype: project\ntitle: Node {idx}\n{extra}---\n\nBody {idx}.\n",
+            encoding="utf-8",
+        )
+    last_sha = hashlib.sha256((base / "kg" / "entities" / "project" / "n34.md").read_bytes()).hexdigest()
+    res_loop35 = client.post(
+        "/api/workspace/document/supersede",
+        json={
+            "path": "kg/entities/project/n34.md",
+            "expected_sha256": last_sha,
+            "superseded_by": "kg/entities/project/n0.md",
+        },
+    )
+    assert res_loop35.status_code == 422
+
+    # Manually close 35-node loop on disk -> /okf/validate must flag all 35 nodes as supersession_cycle
+    (base / "kg" / "entities" / "project" / "n34.md").write_text(
+        "---\nid: project/n34\ntype: project\ntitle: Node 34\nstatus: deprecated\nsuperseded_by: n0.md\n---\n",
+        encoding="utf-8",
+    )
+
+    # P1-13: Whitespace-only superseded_by normalizes cleanly to deprecate-only (200, not 403)
+    plain_doc = "---\nid: project/ws\ntype: project\ntitle: Whitespace Test\nstatus: stable\n---\n\nBody.\n"
+    (base / "kg" / "entities" / "project" / "ws.md").write_text(plain_doc, encoding="utf-8")
+    res_ws = client.post(
+        "/api/workspace/document/supersede",
+        json={
+            "path": "kg/entities/project/ws.md",
+            "expected_sha256": hashlib.sha256(plain_doc.encode()).hexdigest(),
+            "superseded_by": "   ",
+            "commit": False,
+        },
+    )
+    assert res_ws.status_code == 200
+    assert res_ws.json()["okf"]["lifecycle_status"] == "deprecated"
+    assert "superseded_by" not in res_ws.json()["okf"]
+
+    # P1-14: Unclosed frontmatter, non-entity kg/ doc missing `type`, unsafe javascript: source URI, traversal source
+    (base / "kg" / "unclosed.md").write_text("---\ntype: concept\ntitle: Missing Close\n\nNo closing fence.\n", encoding="utf-8")
+    (base / "kg" / "architecture.md").write_text("---\ntitle: Architecture\n---\n\nMissing type.\n", encoding="utf-8")
+    (base / "kg" / "unsafe-src.md").write_text(
+        "---\ntype: concept\ntitle: Unsafe Sources\nsources:\n"
+        "  - resource: javascript:alert(1)\n"
+        "  - resource: ../../etc/passwd\n"
+        "---\n\nBody.\n",
+        encoding="utf-8",
+    )
+
+    val = client.get("/api/workspace/okf/validate").json()
+    codes = {(i["path"], i["code"]): i["severity"] for i in val["issues"]}
+    assert codes[("kg/entities/project/n0.md", "supersession_cycle")] == "error"
+    assert codes[("kg/entities/project/n34.md", "supersession_cycle")] == "error"
+    assert codes[("kg/unclosed.md", "invalid_yaml")] == "error"
+    assert codes[("kg/architecture.md", "missing_type")] == "error"
+    assert codes[("kg/unsafe-src.md", "unsafe_source_uri")] == "error"
+    assert codes[("kg/unsafe-src.md", "broken_source_link")] == "warning"
+
+    # P1-15: FIFO at kg/log.md does not hang verify_document / record_okf_log
+    log_fifo = base / "kg" / "log.md"
+    log_fifo.unlink(missing_ok=True)
+    os.mkfifo(log_fifo)
+    try:
+        doc_ok = "---\nid: project/ok\ntype: project\ntitle: OK\n---\n\nBody.\n"
+        (base / "kg" / "entities" / "project" / "ok.md").write_text(doc_ok, encoding="utf-8")
+        res_v = client.post(
+            "/api/workspace/document/verify",
+            json={
+                "path": "kg/entities/project/ok.md",
+                "expected_sha256": hashlib.sha256(doc_ok.encode()).hexdigest(),
+                "commit": False,
+            },
+        )
+        assert res_v.status_code == 200
+        assert res_v.json()["log_updated"] is False
+    finally:
+        log_fifo.unlink(missing_ok=True)
+
+
+
+
+

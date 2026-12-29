@@ -20,7 +20,7 @@ export function pilotRouteEnabled(path: string, method?: string): boolean {
     const slug = path.slice("workspace/".length);
     return !RESERVED_WORKSPACE_SLUGS.has(slug);
   }
-  if (/^workspace\/(tree|file|search|document(?:\/(?:move(?:\/preview)?|delete|verify))?|okf\/(?:status|upgrade-bundle)|decisions(?:\/[^/]+(?:\/(?:history|resolve-drift))?)?|tasks\/sync-meetings|meetings\/[1-9]\d*\/sync-tasks|git(?:\/show)?|git-token|git-remote-status|push|pull|publish|init|active|attached|shared|purpose|new|upload|activate|deactivate|swap|rename|members(?:\/[^/]+(?:\/role)?)?|invites(?:\/[^/]+)?|shared\/(?:new|[^/]+\/active)|[^/]+\/(?:share-enable|leave|unshare|archive))$/.test(path)) return true;
+  if (/^workspace\/(tree|file|search|document(?:\/(?:move(?:\/preview)?|delete|verify|supersede))?|okf\/(?:status|upgrade-bundle|validate)|decisions(?:\/[^/]+(?:\/(?:history|resolve-drift))?)?|tasks\/sync-meetings|meetings\/[1-9]\d*\/sync-tasks|git(?:\/show)?|git-token|git-remote-status|push|pull|publish|init|active|attached|shared|purpose|new|upload|activate|deactivate|swap|rename|members(?:\/[^/]+(?:\/role)?)?|invites(?:\/[^/]+)?|shared\/(?:new|[^/]+\/active)|[^/]+\/(?:share-enable|leave|unshare|archive))$/.test(path)) return true;
   return stage === "routines" && /^routines(?:\/[^/]+(?:\/enabled)?)?$/.test(path);
 }
 

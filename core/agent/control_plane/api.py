@@ -1887,7 +1887,8 @@ def create_app(
                     "/api/workspace/push", "/api/workspace/pull", "/api/workspace/publish",
                     "/api/workspace/document", "/api/workspace/document/move",
                     "/api/workspace/document/move/preview", "/api/workspace/document/delete",
-                    "/api/workspace/document/verify", "/api/workspace/okf/upgrade-bundle",
+                    "/api/workspace/document/verify", "/api/workspace/document/supersede",
+                    "/api/workspace/okf/upgrade-bundle",
                     "/api/workspace/tasks/sync-meetings",
                 )
                 or re.fullmatch(r"/api/workspace/meetings/[1-9]\d*/sync-tasks", path) is not None

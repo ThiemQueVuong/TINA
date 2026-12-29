@@ -743,6 +743,102 @@ def stamp_human_verification(
     return rebuilt, meta
 
 
+def deprecate_document_content(
+    text: str,
+    *,
+    rel_path: str = "",
+    superseded_by_rel_path: str | None = None,
+    okf_version: str | None = OKF_VERSION,
+    workspace_root: Path | None = None,
+) -> tuple[str, OkfMetadata]:
+    """Mark an OKF v0.3 concept `status: deprecated` and optionally set canonical relative `superseded_by`.
+
+    Fails closed (raises ``ValueError``) on reserved `index.md`/`log.md`, invalid/non-mapping YAML
+    frontmatter, self-supersession, dotfile/non-Markdown targets, or crossing out of a `kg/` bundle.
+    Preserves unknown extension keys, existing provenance (`generated`, `verified`, `sources`), and body.
+    """
+    clean_src = posixpath.normpath(rel_path.replace("\\", "/").lstrip("/")) if rel_path else ""
+    if clean_src in (".", "..") or clean_src.startswith("../"):
+        clean_src = ""
+    if clean_src and is_reserved_okf_path(clean_src):
+        raise ValueError("Reserved index.md/log.md files cannot be deprecated as concepts.")
+
+    eol = "\r\n" if "\r\n" in text else "\n"
+    normalized = text.replace("\r\n", "\n")
+    match = _FRONTMATTER_RE.match(normalized)
+
+    if match is not None:
+        raw_fm = match.group(1) or ""
+        try:
+            loaded = yaml.safe_load(raw_fm)
+        except yaml.YAMLError as exc:
+            raise ValueError("Document frontmatter is not valid YAML.") from exc
+        if loaded is None:
+            fm: dict[str, Any] = {}
+        elif isinstance(loaded, dict):
+            fm = dict(loaded)
+        else:
+            raise ValueError("Document frontmatter must be a YAML mapping.")
+        body = normalized[match.end() :]
+    else:
+        fm = {}
+        body = normalized
+
+    if not isinstance(fm.get("type"), str) or not fm["type"].strip():
+        fm["type"] = "concept"
+    if not isinstance(fm.get("title"), str) or not fm["title"].strip():
+        fm["title"] = _extract_body_h1(body) or _humanize_stem(clean_src or "document.md")
+
+    fm["status"] = "deprecated"
+
+    if superseded_by_rel_path is not None and superseded_by_rel_path.strip():
+        clean_dst = posixpath.normpath(superseded_by_rel_path.replace("\\", "/").lstrip("/"))
+        if (
+            not clean_dst
+            or clean_dst in (".", "..")
+            or clean_dst.startswith("../")
+            or not clean_dst.lower().endswith(".md")
+            or any(part.startswith(".") for part in clean_dst.split("/"))
+            or is_reserved_okf_path(clean_dst)
+        ):
+            raise ValueError("Replacement must be a valid Markdown concept inside this workspace.")
+        if clean_src and clean_dst == clean_src:
+            raise ValueError("A document cannot supersede itself.")
+
+        src_in_kg = bool(clean_src == "kg" or clean_src.startswith("kg/"))
+        dst_in_kg = bool(clean_dst == "kg" or clean_dst.startswith("kg/"))
+        if src_in_kg and not dst_in_kg:
+            raise ValueError("A kg/ concept can only be superseded by another Markdown page inside kg/.")
+
+        if clean_src:
+            src_dir = posixpath.dirname(clean_src)
+            rel_link = posixpath.relpath(clean_dst, src_dir or ".")
+            resolved = resolve_bundle_path(
+                rel_link,
+                source_rel_path=clean_src,
+                workspace_root=workspace_root,
+            )
+            if resolved != clean_dst:
+                raise ValueError("Replacement path could not be resolved cleanly within the OKF bundle.")
+            fm["superseded_by"] = rel_link
+        else:
+            fm["superseded_by"] = clean_dst
+    else:
+        fm.pop("superseded_by", None)
+
+    serialized_fm = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
+    if match is not None:
+        rebuilt = f"---\n{serialized_fm}\n---\n{body}"
+    else:
+        body_clean = body.lstrip("\n")
+        rebuilt = f"---\n{serialized_fm}\n---\n\n{body_clean}" if body_clean else f"---\n{serialized_fm}\n---\n"
+    if eol == "\r\n":
+        rebuilt = rebuilt.replace("\n", "\r\n")
+
+    meta = extract_okf_metadata(fm, rel_path=clean_src, okf_version=okf_version, workspace_root=workspace_root)
+    return rebuilt, meta
+
+
 def upgrade_bundle_index_content(existing_text: str | None) -> tuple[str, bool]:
     """Ensure `kg/index.md` carries OKF v0.3+ bundle-root frontmatter without adding `type` (§8.1).
 
@@ -810,4 +906,389 @@ def upgrade_bundle_index_content(existing_text: str | None) -> tuple[str, bool]:
     if eol == "\r\n":
         rebuilt = rebuilt.replace("\n", "\r\n")
     return rebuilt, True
+
+
+_LOG_DATE_HEADING_RE = re.compile(r"^##[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*$", re.MULTILINE)
+_TINA_LEGACY_STATUSES = frozenset({"active", "in-progress", "open", "completed", "on-hold", "upcoming"})
+_LOG_TRUNCATION_FOOTER = "_Older entries archived in Git history._\n"
+
+
+def _sanitize_log_fragment(value: Any, *, max_len: int = 160, strip_backticks: bool = False) -> str:
+    raw = str(value or "")
+    cleaned = _CONTROL_CHAR_RE.sub(" ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if strip_backticks:
+        cleaned = cleaned.replace("`", "")
+    return cleaned[:max_len]
+
+
+def append_okf_log_entry(
+    existing_text: str | None,
+    *,
+    action: str,
+    target_path: str,
+    actor: str,
+    detail: str | None = None,
+    at: datetime | None = None,
+    max_bytes: int = 200_000,
+) -> str:
+    """Append a newest-first OKF v0.3 §8.2 entry to `kg/log.md` grouped under `## YYYY-MM-DD`.
+
+    Preserves existing frontmatter (without adding `type`), sanitizes inputs against heading
+    injection, and trims oldest date sections when the file would exceed `max_bytes`.
+    """
+    now_dt = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    time_hm = now_dt.strftime("%H:%M")
+
+    clean_action = _sanitize_log_fragment(action, max_len=40, strip_backticks=True) or "Updated"
+    clean_path = _sanitize_log_fragment(target_path, max_len=240, strip_backticks=True) or "kg/index.md"
+    clean_actor = _sanitize_log_fragment(actor, max_len=80, strip_backticks=True) or "human:unknown"
+    clean_detail = _sanitize_log_fragment(detail, max_len=240, strip_backticks=False) if detail else ""
+
+    detail_part = f" ({clean_detail})" if clean_detail else ""
+    bullet = f"- **{clean_action}** `{clean_path}`{detail_part} by `{clean_actor}` ({time_hm} UTC)"
+
+    eol = "\r\n" if (existing_text and "\r\n" in existing_text) else "\n"
+    if existing_text is None or not existing_text.strip():
+        prefix = ""
+        body = "# Knowledge Log\n\n"
+    else:
+        normalized = existing_text.replace("\r\n", "\n")
+        fm_match = _FRONTMATTER_RE.match(normalized)
+        if fm_match is not None:
+            prefix = normalized[: fm_match.end()]
+            body = normalized[fm_match.end() :]
+        else:
+            prefix = ""
+            body = normalized
+
+    # Strip previous truncation marker so re-trimming stays idempotent.
+    body_clean = body.replace(f"\n{_LOG_TRUNCATION_FOOTER}", "\n").replace(_LOG_TRUNCATION_FOOTER, "")
+    cap = max(1024, int(max_bytes))
+
+    matches = list(_LOG_DATE_HEADING_RE.finditer(body_clean))
+    if not matches:
+        intro = body_clean.rstrip()
+        intro_lines = intro.splitlines() if intro else ["# Knowledge Log"]
+        sections: list[tuple[str, str]] = [(today_iso, bullet)]
+    else:
+        intro = body_clean[: matches[0].start()].rstrip()
+        intro_lines = intro.splitlines() if intro else []
+        raw_sections: list[tuple[str, str]] = []
+        for idx, m in enumerate(matches):
+            sec_date = m.group(1)
+            sec_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body_clean)
+            sec_content = body_clean[m.end() : sec_end].strip("\n")
+            raw_sections.append((sec_date, sec_content))
+
+        # Merge into any existing `today_iso` section (even if not first) and place newest-first at top.
+        today_parts: list[str] = [bullet]
+        other_sections: list[tuple[str, str]] = []
+        for sec_date, sec_content in raw_sections:
+            if sec_date == today_iso:
+                cleaned_part = sec_content.strip("\n")
+                if cleaned_part:
+                    today_parts.append(cleaned_part)
+            else:
+                other_sections.append((sec_date, sec_content))
+        sections = [(today_iso, "\n".join(today_parts)), *other_sections]
+
+    def _render(intro_ls: list[str], sec_list: list[tuple[str, str]], *, truncated: bool) -> str:
+        intro_text = "\n".join(intro_ls).rstrip()
+        intro_block = f"{intro_text}\n\n" if intro_text else ""
+        parts = [f"## {d}\n\n{c.strip()}\n" for d, c in sec_list if c.strip()]
+        out = intro_block + "\n".join(parts)
+        if truncated:
+            out = out.rstrip("\n") + f"\n\n{_LOG_TRUNCATION_FOOTER}"
+        return out
+
+    trimmed = False
+    rebuilt_body = _render(intro_lines, sections, truncated=False)
+
+    # 1. Trim oldest date sections first.
+    while len((prefix + rebuilt_body).encode("utf-8")) > cap and len(sections) > 1:
+        sections.pop()
+        trimmed = True
+        rebuilt_body = _render(intro_lines, sections, truncated=True)
+
+    # 2. If a single date section still exceeds cap, trim oldest bullets from its tail.
+    if len((prefix + rebuilt_body).encode("utf-8")) > cap and sections:
+        sec_date, sec_text = sections[0]
+        lines = sec_text.splitlines()
+        while (
+            len(lines) > 1
+            and len((prefix + _render(intro_lines, [(sec_date, "\n".join(lines))], truncated=True)).encode("utf-8")) > cap
+        ):
+            lines.pop()
+            trimmed = True
+        sections = [(sec_date, "\n".join(lines))]
+        rebuilt_body = _render(intro_lines, sections, truncated=trimmed)
+
+    # 3. If a free-form intro pushes the file over cap (e.g. legacy log with no date headings), trim intro lines.
+    if len((prefix + rebuilt_body).encode("utf-8")) > cap and len(intro_lines) > 1:
+        while (
+            len(intro_lines) > 1
+            and len((prefix + _render(intro_lines, sections, truncated=True)).encode("utf-8")) > cap
+        ):
+            intro_lines.pop()
+            trimmed = True
+        rebuilt_body = _render(intro_lines, sections, truncated=trimmed)
+
+    rebuilt = prefix + rebuilt_body
+    if eol == "\r\n":
+        rebuilt = rebuilt.replace("\n", "\r\n")
+    return rebuilt
+
+
+def validate_okf_document(
+    text: str,
+    *,
+    rel_path: str,
+    bundle_version: str | None = OKF_VERSION,
+    workspace_root: Path | None = None,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], OkfMetadata | None]:
+    """Validate one Markdown file against OKF v0.3 rules (§3, §5, §6, §8).
+
+    Returns ``(issues, meta)`` where each issue has ``severity`` (``error``|``warning``|``info``),
+    ``code``, ``path``, ``message``, and ``fix_action``.
+    """
+    clean_rel = posixpath.normpath(rel_path.replace("\\", "/").lstrip("/"))
+    issues: list[dict[str, Any]] = []
+
+    def _add(severity: str, code: str, message: str, fix_action: str | None = "open_page") -> None:
+        issues.append(
+            {
+                "severity": severity,
+                "code": code,
+                "path": clean_rel,
+                "message": message,
+                "fix_action": fix_action,
+            }
+        )
+
+    normalized = text.replace("\r\n", "\n") if isinstance(text, str) else ""
+    fm_match = _FRONTMATTER_RE.match(normalized)
+    fm: dict[str, Any] = {}
+    if fm_match is not None:
+        try:
+            loaded = yaml.safe_load(fm_match.group(1) or "")
+        except yaml.YAMLError:
+            _add("error", "invalid_yaml", "Frontmatter YAML could not be parsed.")
+            return issues, None
+        if loaded is None:
+            fm = {}
+        elif isinstance(loaded, dict):
+            fm = loaded
+        else:
+            _add("error", "invalid_yaml", "Frontmatter must be a YAML mapping.")
+            return issues, None
+    elif re.match(r"\A---[ \t]*(?:\n|\Z)", normalized):
+        _add(
+            "error",
+            "invalid_yaml",
+            "Frontmatter opening `---` has no closing delimiter (or exceeds 32 KB).",
+        )
+        return issues, None
+
+    # Reserved bundle files: index.md (§8.1) & log.md (§8.2)
+    if is_reserved_okf_path(clean_rel):
+        base_name = posixpath.basename(clean_rel).lower()
+        if "type" in fm:
+            if clean_rel == "kg/index.md":
+                _add(
+                    "error",
+                    "index_forbidden_type",
+                    "Bundle root kg/index.md must not declare a `type` field (OKF v0.3 §8.1).",
+                    fix_action="upgrade_bundle",
+                )
+            elif base_name == "index.md":
+                _add(
+                    "error",
+                    "index_forbidden_type",
+                    "Reserved index.md file must not declare a `type` field (OKF v0.3 §8.1).",
+                )
+            else:
+                _add(
+                    "error",
+                    "log_forbidden_type",
+                    "Reserved log.md file must not declare a `type` field (OKF v0.3 §8.2).",
+                )
+        if clean_rel == "kg/index.md":
+            raw_ver = fm.get("okf_version")
+            if not is_okf_version_at_least(raw_ver, (0, 3)):
+                _add(
+                    "warning",
+                    "bundle_legacy_version",
+                    'Bundle root kg/index.md is missing `okf_version: "0.3"`.',
+                    fix_action="upgrade_bundle",
+                )
+        return issues, None
+
+    meta = extract_okf_metadata(
+        fm,
+        rel_path=clean_rel,
+        okf_version=bundle_version,
+        workspace_root=workspace_root,
+        now=now,
+    )
+    is_kg_concept = clean_rel.startswith("kg/")
+    has_type = isinstance(fm.get("type"), str) and bool(fm["type"].strip())
+    if not (is_kg_concept or has_type or meta.has_okf_fields):
+        return issues, None
+
+    if is_kg_concept and not has_type:
+        _add("error", "missing_type", "Knowledge concept under kg/ is missing a required `type` field (OKF v0.3 §4.1).")
+
+    if not isinstance(fm.get("title"), str) or not fm["title"].strip():
+        _add("warning", "missing_title", "Concept is missing a `title` in frontmatter.")
+
+    # §5.2 generated
+    raw_gen = fm.get("generated")
+    if raw_gen is not None and not (isinstance(raw_gen, str) and not raw_gen.strip()):
+        if not isinstance(raw_gen, dict):
+            _add("error", "malformed_generated", "`generated` must be a mapping with `by` and `at`.")
+        else:
+            raw_gen_at = raw_gen.get("at")
+            if raw_gen_at is not None and not (isinstance(raw_gen_at, str) and not raw_gen_at.strip()):
+                if parse_rfc3339(raw_gen_at) is None:
+                    _add(
+                        "error",
+                        "malformed_generated",
+                        "`generated.at` is not a valid RFC 3339 timestamp with timezone offset.",
+                    )
+
+    # §5.3 verified
+    raw_ver_list = fm.get("verified")
+    if raw_ver_list is not None and not (isinstance(raw_ver_list, str) and not raw_ver_list.strip()):
+        if isinstance(raw_ver_list, dict):
+            ver_items = [raw_ver_list]
+        elif isinstance(raw_ver_list, list):
+            ver_items = raw_ver_list
+        else:
+            ver_items = []
+            _add("warning", "malformed_verified", "`verified` must be a list of `{by, at}` verification events.")
+        bad_ver = 0
+        for entry in ver_items:
+            if not isinstance(entry, dict):
+                bad_ver += 1
+                continue
+            by_val = entry.get("by")
+            at_val = entry.get("at")
+            if not isinstance(by_val, str) or not by_val.strip() or parse_rfc3339(at_val) is None:
+                bad_ver += 1
+        if bad_ver:
+            _add(
+                "warning",
+                "malformed_verified",
+                f"{bad_ver} `verified[]` entry(ies) are missing a valid `by` actor or RFC 3339 `at` timestamp.",
+            )
+
+    # §5.5 stale_after
+    if meta.stale_malformed:
+        _add(
+            "error",
+            "malformed_stale_after",
+            "`stale_after` is not a valid RFC 3339 timestamp (treated as stale by OKF v0.3 §5.5).",
+        )
+    elif meta.is_stale:
+        _add(
+            "warning",
+            "stale_document",
+            f"Concept review due since {meta.stale_after or 'past date'} (`stale_after`).",
+            fix_action="verify_page",
+        )
+
+    # §5.4 status & superseded_by
+    if meta.lifecycle_status == "unknown" and meta.raw_status:
+        if meta.raw_status.lower() in _TINA_LEGACY_STATUSES:
+            _add(
+                "info",
+                "non_okf_status",
+                f"Uses workspace status `{meta.raw_status}` (standard OKF v0.3 statuses are draft, stable, deprecated).",
+            )
+        else:
+            _add(
+                "warning",
+                "unknown_status",
+                f"Unrecognized `status: {meta.raw_status}` (expected draft, stable, or deprecated).",
+            )
+
+    if meta.raw_superseded_by is not None:
+        if meta.lifecycle_status != "deprecated":
+            _add(
+                "warning",
+                "superseded_without_deprecated",
+                "`superseded_by` is set but `status` is not `deprecated` (OKF v0.3 §5.4).",
+            )
+        elif meta.superseded_by is None:
+            _add(
+                "error",
+                "broken_superseded_by",
+                f"`superseded_by: {meta.raw_superseded_by}` is invalid, self-referential, reserved, or escapes the bundle.",
+            )
+        elif workspace_root is not None and not _is_safe_regular_file(workspace_root, meta.superseded_by):
+            _add(
+                "error",
+                "broken_superseded_by",
+                f"`superseded_by` target `{meta.superseded_by}` does not exist in this workspace.",
+            )
+
+    # §5.1 sources
+    raw_sources = fm.get("sources")
+    if raw_sources is not None and not (isinstance(raw_sources, str) and not raw_sources.strip()):
+        if isinstance(raw_sources, dict):
+            src_items = [raw_sources]
+        elif isinstance(raw_sources, list):
+            src_items = raw_sources
+        else:
+            src_items = []
+            _add("warning", "invalid_source", "`sources` must be a list of source entries with `resource`.")
+        for idx, item in enumerate(src_items):
+            if not isinstance(item, dict) or not isinstance(item.get("resource"), str) or not item["resource"].strip():
+                _add("warning", "invalid_source", f"`sources[{idx}]` is missing a non-empty `resource` field.")
+                continue
+            res_str = item["resource"].strip()
+            if re.match(r"^(?:javascript|data|vbscript):", res_str, re.IGNORECASE):
+                _add(
+                    "error",
+                    "unsafe_source_uri",
+                    f"`sources[{idx}].resource` uses an unsafe URI scheme.",
+                )
+                continue
+            if not _URI_SCHEME_RE.match(res_str) and not res_str.startswith("//"):
+                resolved_src = resolve_bundle_path(
+                    res_str,
+                    source_rel_path=clean_rel,
+                    okf_version=bundle_version,
+                    workspace_root=workspace_root,
+                )
+                if resolved_src is None:
+                    _add(
+                        "warning",
+                        "broken_source_link",
+                        f"`sources[{idx}].resource` (`{res_str}`) is not a safe in-bundle path.",
+                    )
+                elif (
+                    res_str.split("#", 1)[0].split("?", 1)[0].lower().endswith(".md")
+                    and workspace_root is not None
+                    and not _is_safe_regular_file(workspace_root, resolved_src)
+                ):
+                    _add(
+                        "warning",
+                        "broken_source_link",
+                        f"`sources[{idx}].resource` (`{res_str}`) does not point to an existing Markdown file.",
+                    )
+
+    if meta.stale_verifications_count > 0 and not meta.current_verifications:
+        _add(
+            "info",
+            "needs_reverification",
+            "Edited after last verification (`generated.at > verified.at`); re-verify to restore trust.",
+            fix_action="verify_page",
+        )
+
+    return issues, meta
+
 

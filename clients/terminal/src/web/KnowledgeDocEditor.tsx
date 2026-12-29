@@ -15,11 +15,15 @@ import { DocMetaContext, DocNavContext, type DocNavigate } from "../ui-kit/docLi
 import {
   CATEGORY_BY_ID,
   categorizePath,
+  formatOkfDateInput,
   friendlyPageTitle,
+  isOkfConceptPath,
   parseDocumentClean,
+  parseOkfRfc3339Ms,
   patchFrontmatterField,
   updateCleanDocumentBody,
   updateCleanDocumentTitle,
+  upsertFrontmatterField,
 } from "./knowledgeFriendly";
 import styles from "./knowledgeView.module.css";
 
@@ -114,6 +118,12 @@ export function KnowledgeDocEditor({
     let count = 0;
     if (parsed.displayTitle !== initialParsed.displayTitle) count += 1;
     if ((parsed.fieldMap.status ?? "") !== (initialParsed.fieldMap.status ?? "")) count += 1;
+    if (
+      (parsed.okf.staleAfter ?? "") !== (initialParsed.okf.staleAfter ?? "") ||
+      parsed.okf.staleMalformed !== initialParsed.okf.staleMalformed
+    ) {
+      count += 1;
+    }
     if (parsed.bodyWithoutLeadingH1 !== initialParsed.bodyWithoutLeadingH1) count += 1;
     return Math.max(1, count);
   }, [isDirty, parsed, initialParsed]);
@@ -131,7 +141,36 @@ export function KnowledgeDocEditor({
   const showStatusControl =
     !isRawMode &&
     parsed.hasFrontmatter &&
-    (category === "projects" || category === "tasks" || Boolean(parsed.fieldMap.status));
+    (category === "projects" ||
+      category === "tasks" ||
+      Boolean(parsed.fieldMap.status) ||
+      Boolean(initialParsed.fieldMap.status));
+
+  const showStaleControl = !isRawMode && isOkfConceptPath(path);
+  const staleDateValue = useMemo(() => formatOkfDateInput(parsed.okf.staleAfter), [parsed.okf.staleAfter]);
+  const [staleDateInput, setStaleDateInput] = useState<string>(staleDateValue);
+  useEffect(() => {
+    setStaleDateInput(staleDateValue);
+  }, [staleDateValue, path]);
+
+  const handleClearStaleDate = () => {
+    setStaleDateInput("");
+    const stripped = patchFrontmatterField(draft, "stale_after", "");
+    if (!initialParsed.hasFrontmatter && parsed.hasFrontmatter) {
+      const afterStrip = parseDocumentClean(stripped, path);
+      const remainingKeys = afterStrip.fields.map(([k]) => k.toLowerCase());
+      if (remainingKeys.every((k) => k === "title")) {
+        const cleanBody = afterStrip.bodyWithoutLeadingH1;
+        const headingTitle = (afterStrip.explicitTitle || "").trim();
+        const rebuiltPlain = initialParsed.hasLeadingH1 && headingTitle
+          ? `# ${headingTitle}\n\n${cleanBody}`
+          : cleanBody;
+        onDraftChange(rebuiltPlain === initialContent ? initialContent : rebuiltPlain);
+        return;
+      }
+    }
+    onDraftChange(stripped);
+  };
 
   const setEditorText = (nextText: string) => {
     if (isRawMode) {
@@ -303,7 +342,14 @@ export function KnowledgeDocEditor({
                     aria-label="Page status"
                     className={styles.statusSelect}
                     value={currentStatus}
-                    onChange={(e) => onDraftChange(patchFrontmatterField(draft, "status", e.target.value))}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      let nextDraft = patchFrontmatterField(draft, "status", nextStatus);
+                      if (nextStatus !== "deprecated" && parsed.okf.rawSupersededBy) {
+                        nextDraft = patchFrontmatterField(nextDraft, "superseded_by", "");
+                      }
+                      onDraftChange(nextDraft);
+                    }}
                   >
                     {options.map((opt) => (
                       <option key={opt || "none"} value={opt}>
@@ -314,6 +360,52 @@ export function KnowledgeDocEditor({
                 </label>
               );
             })()}
+            {showStaleControl && (
+              <div className={styles.staleControlWrap}>
+                <label className={styles.statusSelectWrap}>
+                  <span>Review by</span>
+                  <input
+                    type="date"
+                    min="1000-01-01"
+                    max="9999-12-31"
+                    aria-label="Review due date"
+                    className={styles.dateInput}
+                    value={staleDateInput}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setStaleDateInput(val);
+                      if (!val) return;
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
+                      const nextIso = `${val}T00:00:00Z`;
+                      if (parseOkfRfc3339Ms(nextIso) === null) return;
+                      onDraftChange(upsertFrontmatterField(draft, path, "stale_after", nextIso));
+                    }}
+                  />
+                </label>
+                {parsed.okf.staleMalformed && (
+                  <span
+                    className={styles.okfPillWarn}
+                    title={
+                      parsed.okf.staleAfter
+                        ? `Malformed stale_after value: ${parsed.okf.staleAfter}`
+                        : "Malformed stale_after value"
+                    }
+                  >
+                    Invalid date
+                  </span>
+                )}
+                {(staleDateValue || staleDateInput || parsed.okf.staleMalformed) && (
+                  <button
+                    type="button"
+                    className={styles.tinyBtn}
+                    aria-label="Clear review due date"
+                    onClick={handleClearStaleDate}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <input

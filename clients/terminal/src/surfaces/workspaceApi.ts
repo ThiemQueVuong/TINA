@@ -507,8 +507,30 @@ export interface DocumentVerifyResult {
   content: string;
   sha256: string;
   okf: WorkspaceOkfSummary;
+  log_updated?: boolean;
   commit: string | null;
   commit_error: string | null;
+}
+
+function assertDocumentVerifyResult(raw: unknown, endpoint: string): DocumentVerifyResult {
+  const data = raw as Partial<DocumentVerifyResult> | null | undefined;
+  if (!data || typeof data.content !== "string" || typeof data.sha256 !== "string" || !data.sha256) {
+    throw new ApiError(200, "Malformed document response from server.", endpoint);
+  }
+  const okf = (data.okf && typeof data.okf === "object" ? data.okf : {
+    trust_tier: "unverified",
+    lifecycle_status: "stable",
+    stale: false,
+  }) as WorkspaceOkfSummary;
+  return {
+    path: typeof data.path === "string" ? data.path : "",
+    content: data.content,
+    sha256: data.sha256,
+    okf,
+    log_updated: Boolean(data.log_updated),
+    commit: typeof data.commit === "string" ? data.commit : null,
+    commit_error: typeof data.commit_error === "string" ? data.commit_error : null,
+  };
 }
 
 export async function verifyWorkspaceDocument(opts: {
@@ -520,7 +542,7 @@ export async function verifyWorkspaceDocument(opts: {
   clear_stale_after?: boolean;
 }): Promise<DocumentVerifyResult> {
   const cleanMsg = opts.commit_message?.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200);
-  return getJson(`/api/workspace/document/verify`, {
+  const raw = await getJson<unknown>(`/api/workspace/document/verify`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -532,6 +554,32 @@ export async function verifyWorkspaceDocument(opts: {
       ...(opts.clear_stale_after ? { clear_stale_after: true } : {}),
     }),
   });
+  return assertDocumentVerifyResult(raw, "/api/workspace/document/verify");
+}
+
+export async function supersedeWorkspaceDocument(opts: {
+  path: string;
+  expected_sha256: string;
+  superseded_by?: string | null;
+  slug?: string;
+  commit?: boolean;
+  commit_message?: string;
+}): Promise<DocumentVerifyResult> {
+  const cleanMsg = opts.commit_message?.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200);
+  const cleanTarget = opts.superseded_by?.replace(/[\x00-\x1f\x7f]+/g, "").trim() || null;
+  const raw = await getJson<unknown>(`/api/workspace/document/supersede`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: opts.path,
+      expected_sha256: opts.expected_sha256,
+      superseded_by: cleanTarget,
+      slug: opts.slug ?? null,
+      commit: opts.commit ?? true,
+      ...(cleanMsg ? { commit_message: cleanMsg } : {}),
+    }),
+  });
+  return assertDocumentVerifyResult(raw, "/api/workspace/document/supersede");
 }
 
 export interface WorkspaceOkfStatusItem {
@@ -590,6 +638,7 @@ export interface OkfBundleUpgradeResult {
   upgraded: boolean;
   bundle_version: string;
   path: string;
+  log_updated?: boolean;
   commit: string | null;
   commit_error: string | null;
 }
@@ -606,6 +655,81 @@ export async function upgradeWorkspaceOkfBundle(opts?: {
       commit: opts?.commit ?? true,
     }),
   });
+}
+
+export interface WorkspaceOkfValidationIssue {
+  severity: "error" | "warning" | "info";
+  code: string;
+  path: string;
+  message: string;
+  fix_action: "upgrade_bundle" | "open_page" | "verify_page" | null;
+}
+
+export interface WorkspaceOkfValidationResult {
+  ok: boolean;
+  bundle_version: string | null;
+  needs_bundle_upgrade: boolean;
+  writable: boolean;
+  files_checked: number;
+  truncated: boolean;
+  issues_truncated: boolean;
+  summary: {
+    errors: number;
+    warnings: number;
+    info: number;
+  };
+  issues: WorkspaceOkfValidationIssue[];
+}
+
+export async function validateWorkspaceOkfBundle(opts?: {
+  slug?: string;
+}): Promise<WorkspaceOkfValidationResult> {
+  const qs = opts?.slug ? `?slug=${encodeURIComponent(opts.slug)}` : "";
+  const endpoint = `/api/workspace/okf/validate${qs}`;
+  const raw = await getJson<Partial<WorkspaceOkfValidationResult> | null>(endpoint);
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.issues)) {
+    throw new ApiError(200, "Malformed OKF validation response from server.", endpoint);
+  }
+  const safeCount = (v: unknown, fallback = 0): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+  };
+  const issues: WorkspaceOkfValidationIssue[] = [];
+  for (const item of raw.issues) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Partial<WorkspaceOkfValidationIssue>;
+    if (typeof rec.path !== "string" || typeof rec.message !== "string") continue;
+    const severity: WorkspaceOkfValidationIssue["severity"] =
+      rec.severity === "error" || rec.severity === "warning" || rec.severity === "info"
+        ? rec.severity
+        : "info";
+    const fixAction: WorkspaceOkfValidationIssue["fix_action"] =
+      rec.fix_action === "upgrade_bundle" || rec.fix_action === "open_page" || rec.fix_action === "verify_page"
+        ? rec.fix_action
+        : null;
+    issues.push({
+      severity,
+      code: typeof rec.code === "string" ? rec.code : "unknown",
+      path: rec.path,
+      message: rec.message,
+      fix_action: fixAction,
+    });
+  }
+  const errors = safeCount(raw.summary?.errors, issues.filter((i) => i.severity === "error").length);
+  const warnings = safeCount(raw.summary?.warnings, issues.filter((i) => i.severity === "warning").length);
+  const info = safeCount(raw.summary?.info, issues.filter((i) => i.severity === "info").length);
+  const truncated = Boolean(raw.truncated);
+  return {
+    ok: Boolean(raw.ok) && errors === 0 && !truncated,
+    bundle_version: typeof raw.bundle_version === "string" ? raw.bundle_version : null,
+    needs_bundle_upgrade: Boolean(raw.needs_bundle_upgrade),
+    writable: Boolean(raw.writable),
+    files_checked: safeCount(raw.files_checked, 0),
+    truncated,
+    issues_truncated: Boolean(raw.issues_truncated),
+    summary: { errors, warnings, info },
+    issues,
+  };
 }
 
 export async function syncMeetingTasksToWorkspace(opts?: {

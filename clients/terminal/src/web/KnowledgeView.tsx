@@ -17,6 +17,7 @@ import {
   type ChangeEvent,
   type DragEvent,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { WebIcon } from "./Icons";
@@ -48,7 +49,9 @@ import {
   categorizePath,
   ensureEntityFrontmatterForPath,
   fileExtensionBadge,
+  formatOkfDateInput,
   friendlyPageTitle,
+  isOkfConceptPath,
   needsNoteTitleHydration,
   friendlyRoleLabel,
   friendlyWorkspaceLabel,
@@ -104,9 +107,11 @@ import {
   searchWorkspaceContent,
   setSharedActive,
   shareEnableWorkspace,
+  supersedeWorkspaceDocument,
   unshareWorkspace,
   upgradeWorkspaceOkfBundle,
   uploadWorkspaceFiles,
+  validateWorkspaceOkfBundle,
   verifyWorkspaceDocument,
   writeWorkspacePurpose,
   type ActiveMount,
@@ -119,6 +124,7 @@ import {
   type WorkspaceDocument,
   type WorkspaceMember,
   type WorkspaceOkfStatus,
+  type WorkspaceOkfValidationResult,
   type WorkspaceSearchHit,
 } from "../surfaces/workspaceApi";
 import styles from "./knowledgeView.module.css";
@@ -646,10 +652,19 @@ export function KnowledgeView({
   // ── Global status banners & OKF v0.3 review workflow ─────────────────
   const [busy, setBusy] = useState(false);
   const [verifyingDocKey, setVerifyingDocKey] = useState<string | null>(null);
+  const [supersedingDocKey, setSupersedingDocKey] = useState<string | null>(null);
+  const [supersedeOpen, setSupersedeOpen] = useState(false);
+  const [supersedeTarget, setSupersedeTarget] = useState("");
+  const [supersedeQuery, setSupersedeQuery] = useState("");
+  const [supersedeError, setSupersedeError] = useState<string | null>(null);
   const [upgradingBundleWsId, setUpgradingBundleWsId] = useState<string | null>(null);
   const [okfStatus, setOkfStatus] = useState<WorkspaceOkfStatus | null>(null);
   const [okfFilter, setOkfFilter] = useState<"all" | "needs_review" | "stale" | "deprecated">("all");
   const okfRequestRef = useRef(0);
+  const [okfValidation, setOkfValidation] = useState<WorkspaceOkfValidationResult | null>(null);
+  const [okfValidationLoading, setOkfValidationLoading] = useState(false);
+  const [okfValidationError, setOkfValidationError] = useState<string | null>(null);
+  const okfValidateReqRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -671,6 +686,25 @@ export function KnowledgeView({
   useEffect(() => {
     setCreateWsError(null);
   }, [createWsOpen]);
+  useEffect(() => {
+    setSupersedeError(null);
+  }, [supersedeOpen]);
+  useEffect(() => {
+    setSupersedeOpen(false);
+    setSupersedeError(null);
+  }, [selectedWsId, selectedPath]);
+
+  const supersedeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    if (!supersedeOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !supersedingDocKey) {
+        setSupersedeOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [supersedeOpen, supersedingDocKey]);
 
   const openLifecycleModal = useCallback((next: SpaceLifecycleModal) => {
     setLifecycleModal(next);
@@ -813,6 +847,7 @@ export function KnowledgeView({
   const activeTreeWorkspace = useRef(activeWs);
   const activeDocKeyRef = useRef(`${activeWs.slug ?? ""}/${selectedPath ?? ""}`);
   const editingRef = useRef(editing);
+  const activeTabRef = useRef(activeTab);
   useLayoutEffect(() => {
     const previous = activeTreeWorkspace.current;
     if (previous.id !== activeWs.id || previous.slug !== activeWs.slug || previous.slotSlug !== activeWs.slotSlug) {
@@ -822,7 +857,8 @@ export function KnowledgeView({
     activeTreeWorkspace.current = activeWs;
     activeDocKeyRef.current = `${activeWs.slug ?? ""}/${selectedPath ?? ""}`;
     editingRef.current = editing;
-  }, [activeWs, selectedPath, editing]);
+    activeTabRef.current = activeTab;
+  }, [activeWs, selectedPath, editing, activeTab]);
   const doc = loadedDocKey === `${activeWs.slug ?? ""}/${selectedPath}` ? documentValue : null;
 
   const isUnsaved = editing && doc !== null && draft !== doc.content;
@@ -1013,8 +1049,11 @@ export function KnowledgeView({
     setDiffsBySha({});
     setDiffErrorsBySha({});
     okfRequestRef.current += 1;
+    okfValidateReqRef.current += 1;
     setOkfFilter("all");
     setOkfStatus(null);
+    setOkfValidation(null);
+    setOkfValidationError(null);
     void loadTreeAndMeta(activeWs, Boolean(pendingDeepLinkRef.current?.doc));
   }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1194,16 +1233,37 @@ export function KnowledgeView({
     setGitLoading(false);
   }, []);
 
+  const loadOkfValidation = useCallback(async (ws: WorkspaceEntry) => {
+    const req = ++okfValidateReqRef.current;
+    setOkfValidationLoading(true);
+    setOkfValidationError(null);
+    try {
+      const opts = ws.slug ? { slug: ws.slug } : undefined;
+      const result = await validateWorkspaceOkfBundle(opts);
+      if (req !== okfValidateReqRef.current) return;
+      setOkfValidation(result);
+    } catch (err) {
+      if (req !== okfValidateReqRef.current) return;
+      setOkfValidationError(presentError(err).headline);
+    } finally {
+      if (req === okfValidateReqRef.current) setOkfValidationLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab === "sync" && activeWs) {
       void loadGitAndSync(activeWs);
+      void loadOkfValidation(activeWs);
       return () => {
         gitRequestRef.current += 1;
+        okfValidateReqRef.current += 1;
       };
     }
     gitRequestRef.current += 1;
+    okfValidateReqRef.current += 1;
     setGitLoading(false);
-  }, [activeTab, activeWs, loadGitAndSync]);
+    setOkfValidationLoading(false);
+  }, [activeTab, activeWs, loadGitAndSync, loadOkfValidation]);
 
   // Refresh after inline Ask Tina commits edits
   const handleWorkspaceMutated = useCallback(() => {
@@ -1216,8 +1276,9 @@ export function KnowledgeView({
     invalidateDocLinkCaches();
     setGraphRefreshKey((k) => k + 1);
     void loadTreeAndMeta(activeWs, true);
+    if (activeTabRef.current === "sync") void loadOkfValidation(activeWs);
     if (selectedPath) void loadDocument(selectedPath, activeWs.slug, activeWs.id);
-  }, [activeWs, selectedPath, loadTreeAndMeta, loadDocument]);
+  }, [activeWs, selectedPath, loadTreeAndMeta, loadDocument, loadOkfValidation]);
 
   // ── In-place [[wikilink]] navigation ─────────────────────────────────
   const handleDocNavigate: DocNavigate = useCallback(
@@ -1394,6 +1455,7 @@ export function KnowledgeView({
 
   const currentDocKey = `${activeWs?.slug ?? ""}/${selectedPath ?? ""}`;
   const verifyingCurrentDoc = Boolean(selectedPath && verifyingDocKey === currentDocKey);
+  const supersedingCurrentDoc = Boolean(selectedPath && supersedingDocKey === currentDocKey);
   const upgradingCurrentBundle = Boolean(activeWs && upgradingBundleWsId === activeWs.id);
 
   const handleVerifyDoc = useCallback(async () => {
@@ -1429,6 +1491,9 @@ export function KnowledgeView({
         }
       }
       if (sameWs) {
+        if (res.log_updated) {
+          setFiles((prev) => (prev.includes("kg/log.md") ? prev : [...prev, "kg/log.md"].sort()));
+        }
         const okfReq = ++okfRequestRef.current;
         void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
           .then((next) => {
@@ -1465,6 +1530,7 @@ export function KnowledgeView({
       await loadTreeAndMeta(targetWs, true);
       const curWs = activeTreeWorkspace.current;
       if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+        if (activeTabRef.current === "sync") void loadOkfValidation(targetWs);
         setNotice(
           res.commit_error ||
             (res.upgraded
@@ -1480,7 +1546,7 @@ export function KnowledgeView({
     } finally {
       setUpgradingBundleWsId((prev) => (prev === targetWs.id ? null : prev));
     }
-  }, [activeWs, upgradingBundleWsId, loadTreeAndMeta]);
+  }, [activeWs, upgradingBundleWsId, loadTreeAndMeta, loadOkfValidation]);
 
   const handleCreateDoc = async (e: FormEvent) => {
     e.preventDefault();
@@ -2237,6 +2303,110 @@ export function KnowledgeView({
     if (meeting && answer) return meetingTitles.get(meeting) || "Meeting note";
     return friendlyPageTitle(path);
   }, [selectedPath, parsedDoc, featuredPath, featuredContent, resolvedTitles, activeWs?.id, activeWs?.slug, meetingTitles]);
+
+  const deprecatedPathsSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of okfStatus?.items ?? []) {
+      if (item.lifecycle_status === "deprecated") set.add(item.path);
+    }
+    return set;
+  }, [okfStatus]);
+
+  const supersedeCandidates = useMemo(() => {
+    if (!selectedPath) return [];
+    const inKg = selectedPath.startsWith("kg/");
+    const q = supersedeQuery.trim().toLowerCase();
+    return files
+      .filter((f) => {
+        if (f === selectedPath) return false;
+        if (!isOkfConceptPath(f)) return false;
+        if (inKg && !f.startsWith("kg/")) return false;
+        return true;
+      })
+      .map((f) => ({
+        path: f,
+        label: libraryPageTitle(f),
+        category: CATEGORY_BY_ID[categorizePath(f)].singular,
+        deprecated: deprecatedPathsSet.has(f),
+      }))
+      .filter((c) => !q || c.label.toLowerCase().includes(q) || c.path.toLowerCase().includes(q) || c.category.toLowerCase().includes(q))
+      .sort((a, b) => Number(a.deprecated) - Number(b.deprecated) || a.label.localeCompare(b.label));
+  }, [selectedPath, files, supersedeQuery, libraryPageTitle, deprecatedPathsSet]);
+
+  const openSupersedeDialog = useCallback(() => {
+    setPageMenuOpen(false);
+    if (editingRef.current) return;
+    const existing = parsedDoc?.okf.supersededByPath ?? "";
+    setSupersedeTarget(existing && files.includes(existing) ? existing : "");
+    setSupersedeQuery("");
+    setSupersedeError(null);
+    setSupersedeOpen(true);
+  }, [parsedDoc, files]);
+
+  const handleConfirmSupersede = useCallback(async () => {
+    if (!selectedPath || !doc?.writable || !doc.sha256 || !activeWs || !parsedDoc || editingRef.current) return;
+    const targetWs = activeWs;
+    const targetPath = selectedPath;
+    const startDocKey = `${targetWs.slug ?? ""}/${targetPath}`;
+    if (supersedingDocKey === startDocKey) return;
+    const startDocReq = docRequest.current;
+    const chosenReplacement = supersedeTarget.trim() || null;
+    setSupersedingDocKey(startDocKey);
+    setSupersedeError(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const titleLabel = friendlyPageTitle(targetPath, doc.content);
+      const replacementLabel = chosenReplacement ? libraryPageTitle(chosenReplacement) : null;
+      const res = await supersedeWorkspaceDocument({
+        path: targetPath,
+        expected_sha256: doc.sha256,
+        superseded_by: chosenReplacement,
+        slug: targetWs.slug,
+        commit: true,
+        commit_message: replacementLabel
+          ? `Supersede ${titleLabel} with ${replacementLabel} (OKF v0.3)`
+          : `Deprecate ${titleLabel} (OKF v0.3)`,
+      });
+      invalidateDocLinkCaches();
+      setGraphRefreshKey((k) => k + 1);
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
+      if (sameWs && activeDocKeyRef.current === startDocKey && docRequest.current === startDocReq) {
+        setDoc({ content: res.content, sha256: res.sha256, writable: doc.writable });
+        if (!editingRef.current) setDraft(res.content);
+        setSupersedeOpen(false);
+      }
+      if (sameWs) {
+        if (res.log_updated) {
+          setFiles((prev) => (prev.includes("kg/log.md") ? prev : [...prev, "kg/log.md"].sort()));
+        }
+        const okfReq = ++okfRequestRef.current;
+        void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+          .then((next) => {
+            const nowWs = activeTreeWorkspace.current;
+            const stillSameWs =
+              nowWs.id === targetWs.id && nowWs.slug === targetWs.slug && nowWs.slotSlug === targetWs.slotSlug;
+            if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
+          })
+          .catch(() => {});
+        const baseNotice = replacementLabel
+          ? `Deprecated "${titleLabel}" and linked replacement "${replacementLabel}".`
+          : `Marked "${titleLabel}" as deprecated.`;
+        setNotice(res.commit_error || baseNotice);
+      }
+    } catch (err) {
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
+      if (sameWs && activeDocKeyRef.current === startDocKey && docRequest.current === startDocReq) {
+        setSupersedeError(presentError(err).headline);
+      }
+    } finally {
+      setSupersedingDocKey((prev) => (prev === startDocKey ? null : prev));
+    }
+  }, [selectedPath, doc, activeWs, parsedDoc, supersedingDocKey, supersedeTarget, libraryPageTitle]);
 
   const categoryTreeNodes = useMemo<UiTreeNode[]>(
     () =>
@@ -3025,14 +3195,13 @@ export function KnowledgeView({
               !editing &&
               !isFilePreview &&
               parsedDoc &&
-              /^(?:kg|wiki|notes|sources|concepts|docs)\//i.test(selectedPath) &&
-              !/(?:^|\/)(?:index|log)\.md$/i.test(selectedPath) &&
+              isOkfConceptPath(selectedPath) &&
               parsedDoc.okf.lifecycleStatus !== "deprecated" &&
               (parsedDoc.okf.trustTier !== "human-reviewed" || parsedDoc.okf.isStale) && (
                 <button
                   type="button"
                   className={styles.btn}
-                  disabled={busy || verifyingCurrentDoc}
+                  disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
                   data-u437-tip={
                     parsedDoc.okf.isStale
                       ? "Re-verify and clear expired review date (OKF v0.3)"
@@ -3056,7 +3225,7 @@ export function KnowledgeView({
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={verifyingCurrentDoc}
+                disabled={verifyingCurrentDoc || supersedingCurrentDoc}
                 data-u437-tip="Edit page"
                 onClick={() => {
                   setDraft(doc.content);
@@ -3089,6 +3258,27 @@ export function KnowledgeView({
                         <span>Rename or move</span>
                       </button>
                     )}
+                    {doc?.writable &&
+                      Boolean(doc.sha256) &&
+                      !editing &&
+                      !isFilePreview &&
+                      parsedDoc &&
+                      isOkfConceptPath(selectedPath) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={styles.pageMenuItem}
+                          disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
+                          onClick={openSupersedeDialog}
+                        >
+                          <WebIcon name="alertTriangle" size={13} />
+                          <span>
+                            {parsedDoc.okf.lifecycleStatus === "deprecated"
+                              ? "Update replacement page"
+                              : "Deprecate or supersede"}
+                          </span>
+                        </button>
+                      )}
                     <button
                       type="button"
                       role="menuitem"
@@ -3437,7 +3627,9 @@ export function KnowledgeView({
                                 className={styles.okfPillWarn}
                                 title={
                                   parsedDoc.okf.staleMalformed
-                                    ? `Malformed stale_after value: ${parsedDoc.okf.staleAfter ?? ""}`
+                                    ? parsedDoc.okf.staleAfter
+                                      ? `Malformed stale_after value: ${parsedDoc.okf.staleAfter}`
+                                      : "Malformed stale_after value"
                                     : `Review due since ${parsedDoc.okf.staleAfter ?? ""}`
                                 }
                               >
@@ -3449,6 +3641,35 @@ export function KnowledgeView({
                             )}
                             {parsedDoc.okf.lifecycleStatus === "draft" && (
                               <span className={styles.okfPillMuted}>Draft</span>
+                            )}
+                            {parsedDoc.okf.staleAfter && !parsedDoc.okf.isStale && !parsedDoc.okf.staleMalformed && (
+                              <span
+                                className={styles.humanMetaPill}
+                                title={`Scheduled OKF review date: ${parsedDoc.okf.staleAfter}`}
+                              >
+                                <span className={styles.humanMetaLabel}>Review by</span>
+                                <span>{formatOkfDateInput(parsedDoc.okf.staleAfter) || parsedDoc.okf.staleAfter}</span>
+                              </span>
+                            )}
+                            {parsedDoc.okf.sources.length > 0 && (
+                              <button
+                                type="button"
+                                className={styles.okfSourceBtnPill}
+                                onClick={() => {
+                                  setContextView("sources");
+                                  setCopilotOpen(false);
+                                  requestAnimationFrame(() => {
+                                    contextRef.current?.focus({ preventScroll: true });
+                                    contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                                  });
+                                }}
+                              >
+                                <WebIcon name="link" size={11} />
+                                <span>
+                                  {parsedDoc.okf.sources.length}{" "}
+                                  {parsedDoc.okf.sources.length === 1 ? "source" : "sources"}
+                                </span>
+                              </button>
                             )}
                             {humanMeta
                               .filter((m) => !(
@@ -3568,14 +3789,19 @@ export function KnowledgeView({
                   </div>
                 </div>
 
-                {showOutlineRail && (
+                {showOutlineRail && (() => {
+                  const okfSources = parsedDoc?.okf.sources ?? [];
+                  const hasContextSources = Boolean(selectedSource?.meeting || okfSources.length > 0);
+                  const effectiveContextView =
+                    contextView === "sources" && !hasContextSources ? "outline" : contextView;
+                  return (
                   <aside ref={contextRef} tabIndex={-1} className={styles.outlineRail} aria-label="Page context">
                     <div className={styles.contextActions}>
-                      {selectedSource?.meeting ? (
+                      {hasContextSources ? (
                         <div className={styles.contextTabs}>
                           <LucianSlidingTabs<"outline" | "sources">
                             ariaLabel="Page context view"
-                            value={contextView === "sources" ? "sources" : "outline"}
+                            value={effectiveContextView === "sources" ? "sources" : "outline"}
                             onChange={(next) => setContextView(next)}
                             tabs={CONTEXT_RAIL_TABS}
                           />
@@ -3584,8 +3810,8 @@ export function KnowledgeView({
                         <button
                           type="button"
                           className={styles.contextButton}
-                          aria-pressed={contextView === "outline"}
-                          onClick={() => setContextView(contextView === "outline" ? null : "outline")}
+                          aria-pressed={effectiveContextView === "outline"}
+                          onClick={() => setContextView(effectiveContextView === "outline" ? null : "outline")}
                         >
                           Outline
                         </button>
@@ -3599,14 +3825,85 @@ export function KnowledgeView({
                         Ask Tina
                       </button>
                     </div>
-                    {contextView === "sources" && selectedSource?.meeting && (
-                      <section className={styles.outlineSection} aria-label="Transcript sources">
-                        {selectedSource.answer
-                          ? <MeetingSourceList meeting={selectedSource.meeting} check={checkedSource} />
-                          : <p className={styles.sourceHint}>Open the source meeting to browse its transcript.</p>}
-                      </section>
+                    {effectiveContextView === "sources" && hasContextSources && (
+                      <div className={styles.contextContent}>
+                        {selectedSource?.meeting && (
+                          <section className={styles.outlineSection} aria-label="Transcript sources">
+                            {selectedSource.answer
+                              ? <MeetingSourceList meeting={selectedSource.meeting} check={checkedSource} />
+                              : <p className={styles.sourceHint}>Open the source meeting to browse its transcript.</p>}
+                          </section>
+                        )}
+                        {okfSources.length > 0 && (
+                          <section className={styles.outlineSection} aria-label="Document sources">
+                            <div className={styles.outlineHead}>Document sources ({okfSources.length})</div>
+                            <div className={styles.okfSourceList}>
+                              {okfSources.map((src, idx) => {
+                                const bundleExists = Boolean(src.bundlePath && files.includes(src.bundlePath));
+                                const metaBits = [
+                                  src.author,
+                                  src.lastModified
+                                    ? formatOkfDateInput(src.lastModified) || src.lastModified
+                                    : null,
+                                ].filter(Boolean);
+                                const showRawUri =
+                                  !src.externalHref &&
+                                  (!src.bundlePath || !bundleExists) &&
+                                  (Boolean(src.bundlePath) || src.resource !== src.label);
+                                return (
+                                  <div key={`${src.id ?? src.resource}-${idx}`} className={styles.okfSourceCard}>
+                                    <div className={styles.okfSourceHead}>
+                                      {src.id && <span className={styles.okfSourceId}>{src.id}</span>}
+                                      {src.externalHref ? (
+                                        <a
+                                          href={src.externalHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className={styles.okfSourceLink}
+                                          title={src.externalHref}
+                                        >
+                                          <span>{src.label}</span>
+                                          <WebIcon name="externalLink" size={11} />
+                                        </a>
+                                      ) : src.bundlePath && bundleExists ? (
+                                        <button
+                                          type="button"
+                                          className={styles.okfSourceLink}
+                                          title={src.bundlePath}
+                                          onClick={() => handleDocNavigate({ path: src.bundlePath! })}
+                                        >
+                                          <WebIcon name="link" size={11} />
+                                          <span>{src.title || libraryPageTitle(src.bundlePath)}</span>
+                                        </button>
+                                      ) : (
+                                        <span className={styles.okfSourcePlain}>
+                                          {src.label}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {metaBits.length > 0 && (
+                                      <div className={styles.okfSourceMeta}>
+                                        {metaBits.map((bit, bIdx) => (
+                                          <span key={bIdx}>{bit}</span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {src.description && <p className={styles.okfSourceDesc}>{src.description}</p>}
+                                    {showRawUri && (
+                                      <span className={styles.okfSourceUri}>
+                                        {src.resource}
+                                        {src.bundlePath && !bundleExists ? " (not found)" : ""}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </section>
+                        )}
+                      </div>
                     )}
-                    {(contextView === "outline" || (selectedSource?.meeting && contextView !== "sources")) && (
+                    {(effectiveContextView === "outline" || (hasContextSources && effectiveContextView !== "sources")) && (
                       <div className={styles.contextContent}>
                         {outlineHeadings.length > 0 && (
                           <div className={styles.outlineSection}>
@@ -3643,7 +3940,8 @@ export function KnowledgeView({
                       </div>
                     )}
                   </aside>
-                )}
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -4025,6 +4323,188 @@ export function KnowledgeView({
                         );
                       }}
                     />
+                  </>
+                )}
+              </section>
+
+              {/* Section 3B: OKF v0.3 Knowledge Health & Audit Log */}
+              <section className={styles.card} aria-label="Knowledge Health">
+                <div className={styles.cardHead}>
+                  <div>
+                    <h3 className={styles.cardTitle}>
+                      <WebIcon name="shield" size={15} />
+                      <span>Knowledge Health (OKF v0.3)</span>
+                    </h3>
+                    <div className={styles.cardSub}>
+                      {okfValidationLoading && !okfValidation
+                        ? "Checking OKF v0.3 conformance…"
+                        : okfValidationError && !okfValidation
+                          ? "Could not validate knowledge bundle"
+                          : okfValidation
+                            ? `${okfValidation.bundle_version ? `OKF v${okfValidation.bundle_version}` : "Legacy bundle"} · ${okfValidation.files_checked} page(s) checked · ${okfValidation.summary.errors} error(s) · ${okfValidation.summary.warnings} warning(s)`
+                            : "Validate YAML metadata, lifecycle links, and sources."}
+                    </div>
+                  </div>
+                  <div className={styles.inlineForm} style={{ gap: 6 }}>
+                    {files.includes("kg/log.md") && (
+                      <button
+                        type="button"
+                        className={styles.btn}
+                        onClick={() => openPage("kg/log.md")}
+                      >
+                        <WebIcon name="fileText" size={13} />
+                        <span>Knowledge Log</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      disabled={okfValidationLoading}
+                      onClick={() => void loadOkfValidation(activeWs)}
+                    >
+                      <WebIcon name="refresh" size={13} />
+                      <span>{okfValidationLoading ? "Checking…" : "Re-check"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {okfValidationError && (
+                  <div className={styles.activityErrorBox} role="alert">
+                    <div className={styles.activityErrorCopy}>
+                      <div className={styles.dangerRowTitle}>Validation check failed</div>
+                      <p className={styles.cardSub}>{okfValidationError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={() => void loadOkfValidation(activeWs)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {okfValidation && (
+                  <>
+                    <div className={styles.okfHealthSummary}>
+                      {okfValidation.ok &&
+                        !okfValidation.truncated &&
+                        okfValidation.summary.errors === 0 &&
+                        okfValidation.summary.warnings === 0 && (
+                          <span className={styles.okfPillHuman}>OKF v0.3 Valid</span>
+                        )}
+                      {okfValidation.truncated && (
+                        <span className={styles.okfSevWarn}>Partial check (scan limit reached)</span>
+                      )}
+                      {okfValidation.summary.errors > 0 && (
+                        <span className={styles.okfSevError}>
+                          {okfValidation.summary.errors} error{okfValidation.summary.errors === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {okfValidation.summary.warnings > 0 && (
+                        <span className={styles.okfSevWarn}>
+                          {okfValidation.summary.warnings} warning{okfValidation.summary.warnings === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {okfValidation.summary.info > 0 && (
+                        <span className={styles.okfSevInfo}>{okfValidation.summary.info} info</span>
+                      )}
+                      {okfValidation.needs_bundle_upgrade && okfValidation.writable && !activeWs.readOnly && (
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnPrimary}`}
+                          disabled={upgradingCurrentBundle}
+                          onClick={() => void handleUpgradeOkfBundle()}
+                        >
+                          {upgradingCurrentBundle ? "Upgrading…" : "Upgrade to OKF v0.3"}
+                        </button>
+                      )}
+                    </div>
+
+                    {okfValidation.issues.length === 0 ? (
+                      <p className={styles.cardSub}>
+                        {okfValidation.truncated
+                          ? `Checked the first ${okfValidation.files_checked} knowledge page(s) with no issues found; remaining files were skipped due to scan limits.`
+                          : `All ${okfValidation.files_checked} checked knowledge page(s) conform to OKF v0.3.`}
+                      </p>
+                    ) : (
+                      <>
+                        <div className={styles.okfIssueList} role="list" aria-label="OKF conformance issues">
+                          {okfValidation.issues.map((issue, idx) => {
+                            const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
+                            const issueLabel = issue.path
+                              ? devView
+                                ? issue.path
+                                : libraryPageTitle(issue.path)
+                              : "Workspace";
+                            return (
+                              <div
+                                key={`${issue.path}-${issue.code}-${idx}`}
+                                className={styles.okfIssueRow}
+                                role="listitem"
+                              >
+                                <div className={styles.okfIssueBody}>
+                                  <div className={styles.okfIssueHead}>
+                                    <span
+                                      className={
+                                        issue.severity === "error"
+                                          ? styles.okfSevError
+                                          : issue.severity === "warning"
+                                            ? styles.okfSevWarn
+                                            : styles.okfSevInfo
+                                      }
+                                    >
+                                      {issue.severity}
+                                    </span>
+                                    {canOpenIssue ? (
+                                      <button
+                                        type="button"
+                                        className={styles.okfSourceLink}
+                                        title={issue.path}
+                                        onClick={() => openPage(issue.path)}
+                                      >
+                                        {issueLabel}
+                                      </button>
+                                    ) : (
+                                      <span className={styles.okfSourcePlain} title={issue.path || undefined}>
+                                        {issueLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className={styles.okfIssueMsg}>{issue.message}</span>
+                                </div>
+                                {issue.fix_action === "upgrade_bundle" &&
+                                okfValidation.writable &&
+                                !activeWs.readOnly ? (
+                                  <button
+                                    type="button"
+                                    className={styles.tinyBtn}
+                                    disabled={upgradingCurrentBundle}
+                                    onClick={() => void handleUpgradeOkfBundle()}
+                                  >
+                                    Fix
+                                  </button>
+                                ) : canOpenIssue ? (
+                                  <button
+                                    type="button"
+                                    className={styles.tinyBtn}
+                                    onClick={() => openPage(issue.path)}
+                                  >
+                                    {issue.fix_action === "verify_page" ? "Review" : "Open"}
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {okfValidation.issues_truncated && (
+                          <p className={styles.cardSub}>
+                            Showing the first {okfValidation.issues.length} issues. Resolve top issues and click
+                            Re-check to inspect the rest.
+                          </p>
+                        )}
+                      </>
+                    )}
                   </>
                 )}
               </section>
@@ -4671,6 +5151,147 @@ export function KnowledgeView({
                   {busy ? "Moving…" : "Save changes"}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal 2B: Deprecate or Supersede Page (OKF v0.3 §5.4) ── */}
+      {supersedeOpen && selectedPath && (
+        <div
+          className={styles.modalBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Deprecate or supersede page"
+          onClick={() => {
+            if (!supersedingCurrentDoc) setSupersedeOpen(false);
+          }}
+        >
+          <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+            <h3 className={styles.modalTitle}>
+              {parsedDoc?.okf.lifecycleStatus === "deprecated"
+                ? "Update replacement page"
+                : "Deprecate or supersede page"}
+            </h3>
+            <p className={styles.cardSub}>
+              Marks <strong>{openPageTitle}</strong> as deprecated (OKF v0.3) so Tina prioritizes newer pages while
+              keeping history and links intact.
+              {selectedPath.startsWith("kg/") && " Choose another page inside kg/ as its replacement, or deprecate without one."}
+            </p>
+
+            <input
+              type="search"
+              className={styles.input}
+              aria-label="Search replacement pages"
+              placeholder="Search replacement pages…"
+              value={supersedeQuery}
+              onChange={(e) => setSupersedeQuery(e.target.value)}
+              autoFocus
+            />
+
+            {(() => {
+              const pinnedSelected =
+                supersedeTarget &&
+                files.includes(supersedeTarget) &&
+                !supersedeCandidates.some((c) => c.path === supersedeTarget)
+                  ? [
+                      {
+                        path: supersedeTarget,
+                        label: libraryPageTitle(supersedeTarget),
+                        category: CATEGORY_BY_ID[categorizePath(supersedeTarget)].singular,
+                        deprecated: deprecatedPathsSet.has(supersedeTarget),
+                      },
+                    ]
+                  : [];
+              const visibleOptions = [
+                { path: "", label: "No replacement (deprecate only)", category: "None", deprecated: false },
+                ...pinnedSelected,
+                ...supersedeCandidates,
+              ];
+              const handleRadioKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+                let nextIdx: number | null = null;
+                if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+                  nextIdx = (idx + 1) % visibleOptions.length;
+                } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+                  nextIdx = (idx - 1 + visibleOptions.length) % visibleOptions.length;
+                } else if (e.key === "Home") {
+                  nextIdx = 0;
+                } else if (e.key === "End") {
+                  nextIdx = visibleOptions.length - 1;
+                }
+                if (nextIdx !== null) {
+                  e.preventDefault();
+                  setSupersedeTarget(visibleOptions[nextIdx].path);
+                  supersedeRadioRefs.current[nextIdx]?.focus();
+                }
+              };
+              const hasActiveInList = visibleOptions.some((o) => o.path === supersedeTarget);
+              return (
+                <div className={styles.supersedeList} role="radiogroup" aria-label="Replacement page">
+                  {visibleOptions.map((opt, idx) => {
+                    const active = supersedeTarget === opt.path;
+                    const tabIdx = active || (!hasActiveInList && idx === 0) ? 0 : -1;
+                    return (
+                      <button
+                        key={opt.path || "__none__"}
+                        ref={(el) => {
+                          supersedeRadioRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        tabIndex={tabIdx}
+                        className={`${styles.supersedeOption} ${active ? styles.supersedeOptionActive : ""}`}
+                        onClick={() => setSupersedeTarget(opt.path)}
+                        onKeyDown={(e) => handleRadioKeyDown(e, idx)}
+                      >
+                        <span className={styles.supersedeOptionTitle}>
+                          <strong>{opt.label}</strong>
+                          {devView && opt.path && <span>{opt.path}</span>}
+                        </span>
+                        <span className={opt.deprecated ? styles.okfPillWarn : styles.wsTag}>
+                          {opt.deprecated ? "Deprecated" : opt.category}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {supersedeCandidates.length === 0 && (
+                    <p className={styles.cardSub} style={{ padding: "8px 10px" }}>
+                      No matching replacement pages in this scope.
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {supersedeError && (
+              <div className={`${styles.alert} ${styles.alertDanger}`} role="alert">
+                <span>{supersedeError}</span>
+              </div>
+            )}
+
+            <div className={styles.inlineForm} style={{ justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className={styles.btn}
+                disabled={supersedingCurrentDoc}
+                onClick={() => setSupersedeOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                disabled={busy || supersedingCurrentDoc}
+                onClick={() => void handleConfirmSupersede()}
+              >
+                {supersedingCurrentDoc
+                  ? "Saving…"
+                  : supersedeTarget
+                    ? "Deprecate & link replacement"
+                    : "Mark as deprecated"}
+              </button>
             </div>
           </div>
         </div>

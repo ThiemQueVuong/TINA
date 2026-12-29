@@ -1,11 +1,15 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, cleanup } from "@testing-library/react";
 import { KnowledgeView } from "../KnowledgeView";
 import {
+  formatOkfDateInput,
+  isOkfConceptPath,
   parseDocumentClean,
   parseOkfMetadata,
   parseOkfRfc3339Ms,
   resolveOkfBundlePath,
+  safeExternalHttpUrl,
+  upsertFrontmatterField,
 } from "../knowledgeFriendly";
 
 vi.mock("../../ui-kit/MdxDoc", () => ({
@@ -711,5 +715,610 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       expect(screen.getByTestId("mdx-doc").textContent).toContain("Beta untouched body.");
       expect(screen.getByTestId("mdx-doc").textContent).not.toContain("Alpha verified body.");
     });
+  });
+
+  it("parses OKF v0.3 sources[] safely, formats stale_after dates, and upserts frontmatter on plain notes", () => {
+    const fm = [
+      "type: project",
+      "title: Release Spec",
+      "sources:",
+      "  - id: src-1",
+      "    resource: https://example.com/rfc/42",
+      "    title: External RFC",
+      "    author: Jane Doe",
+      '    last_modified: "2026-07-01T12:00:00Z"',
+      "    description: Primary architecture spec",
+      "  - id: src-2",
+      "    resource: ../company/acme.md",
+      "  - id: src-xss",
+      "    resource: javascript:alert(1)",
+      "    title: Untrusted Link",
+      "  - resource: meeting:116",
+    ].join("\n");
+
+    const meta = parseOkfMetadata(fm, "kg/entities/project/release-spec.md");
+    expect(meta.sourcesCount).toBe(4);
+    expect(meta.sources).toHaveLength(4);
+    expect(meta.sources[0]).toMatchObject({
+      id: "src-1",
+      title: "External RFC",
+      author: "Jane Doe",
+      externalHref: "https://example.com/rfc/42",
+      bundlePath: null,
+    });
+    expect(meta.sources[1]).toMatchObject({
+      id: "src-2",
+      externalHref: null,
+      bundlePath: "kg/entities/company/acme.md",
+    });
+    expect(meta.sources[2].externalHref).toBeNull();
+    expect(meta.sources[2].bundlePath).toBeNull();
+    expect(meta.sources[3].externalHref).toBeNull();
+    expect(meta.sources[3].bundlePath).toBeNull();
+
+    expect(safeExternalHttpUrl("https://example.com/a?x=1")).toBe("https://example.com/a?x=1");
+    expect(safeExternalHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(safeExternalHttpUrl("data:text/html,<script>")).toBeNull();
+    expect(formatOkfDateInput("2027-03-15T00:00:00Z")).toBe("2027-03-15");
+    expect(formatOkfDateInput("not-a-date")).toBe("");
+    expect(isOkfConceptPath("kg/entities/project/a.md")).toBe(true);
+    expect(isOkfConceptPath("kg/index.md")).toBe(false);
+    expect(isOkfConceptPath("README.md")).toBe(false);
+
+    const plainNote = "# Sprint Notes\n\nBody text.\n";
+    const withStale = upsertFrontmatterField(plainNote, "notes/sprint.md", "stale_after", "2027-03-15T00:00:00Z");
+    const reparsed = parseDocumentClean(withStale, "notes/sprint.md", Date.UTC(2027, 0, 1));
+    expect(reparsed.hasFrontmatter).toBe(true);
+    expect(reparsed.okf.staleAfter).toBe("2027-03-15T00:00:00Z");
+    expect(reparsed.okf.isStale).toBe(false);
+  });
+
+  it("supports Phase 4A: OKF sources[] context panel, stale_after editor date picker, and 1-click Deprecate & Supersede", async () => {
+    const docs: Record<string, { content: string; sha256: string }> = {
+      "README.md": { content: "# Space Home", sha256: "1".repeat(64) },
+      "wiki/outside.md": {
+        content: "---\ntype: concept\ntitle: Outside Wiki\n---\n\nOutside kg bundle.",
+        sha256: "2".repeat(64),
+      },
+      "kg/entities/project/api-v1.md": {
+        content: [
+          "---",
+          "id: project/api-v1",
+          "type: project",
+          "title: API v1",
+          "status: stable",
+          "sources:",
+          "  - id: rfc-1",
+          "    resource: https://example.com/api-v1",
+          "    title: API v1 Spec",
+          "    author: Platform Team",
+          '    last_modified: "2026-06-15T09:00:00Z"',
+          "  - id: ref-v2",
+          "    resource: api-v2.md",
+          "    title: Draft v2 Notes",
+          "  - id: bad-uri",
+          "    resource: javascript:alert(1)",
+          "    title: Malicious URI",
+          "---",
+          "",
+          "Legacy API v1 details.",
+        ].join("\n"),
+        sha256: "a".repeat(64),
+      },
+      "kg/entities/project/api-v2.md": {
+        content: "---\nid: project/api-v2\ntype: project\ntitle: API v2\nstatus: stable\n---\n\nCurrent API v2 details.",
+        sha256: "b".repeat(64),
+      },
+    };
+    const saveCalls: Array<Record<string, unknown>> = [];
+    const supersedeCalls: Array<Record<string, unknown>> = [];
+    let v1Deprecated = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/attached")) {
+        return json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } });
+      }
+      if (url.includes("/api/workspace/active")) {
+        return json({
+          subject: "7",
+          active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+        });
+      }
+      if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+      if (url.includes("/api/workspace/tree")) return json({ files: Object.keys(docs) });
+      if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+      if (url.includes("/api/workspace/search")) return json({ hits: [] });
+      if (url.includes("/api/meetings")) return json({ meetings: [] });
+      if (url.includes("/api/workspace/okf/status")) {
+        return json({
+          bundle_version: "0.3",
+          needs_bundle_upgrade: false,
+          writable: true,
+          counts: {
+            total_concepts: 2,
+            human_reviewed: 0,
+            machine_confirmed: 0,
+            needs_review: v1Deprecated ? 1 : 2,
+            unverified: 2,
+            stale: 0,
+            deprecated: v1Deprecated ? 1 : 0,
+            draft: 0,
+          },
+          items: [
+            {
+              path: "kg/entities/project/api-v1.md",
+              trust_tier: "unverified",
+              lifecycle_status: v1Deprecated ? "deprecated" : "stable",
+              stale: false,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: !v1Deprecated,
+              superseded_by: v1Deprecated ? "kg/entities/project/api-v2.md" : null,
+            },
+            {
+              path: "kg/entities/project/api-v2.md",
+              trust_tier: "unverified",
+              lifecycle_status: "stable",
+              stale: false,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: true,
+              superseded_by: null,
+            },
+          ],
+          truncated: false,
+        });
+      }
+
+      if (url.includes("/api/workspace/document/supersede") && method === "POST") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        supersedeCalls.push(body);
+        v1Deprecated = true;
+        const nextContent = [
+          "---",
+          "id: project/api-v1",
+          "type: project",
+          "title: API v1",
+          "status: deprecated",
+          "superseded_by: api-v2.md",
+          "---",
+          "",
+          "Legacy API v1 details.",
+        ].join("\n");
+        docs["kg/entities/project/api-v1.md"] = { content: nextContent, sha256: "d".repeat(64) };
+        return json({
+          path: body.path,
+          content: nextContent,
+          sha256: "d".repeat(64),
+          okf: {
+            trust_tier: "unverified",
+            lifecycle_status: "deprecated",
+            stale: false,
+            superseded_by: "kg/entities/project/api-v2.md",
+          },
+          commit: "sup1234",
+          commit_error: null,
+        });
+      }
+
+      if (url.includes("/api/workspace/document") && method === "PUT") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        saveCalls.push(body);
+        const targetPath = String(body.path || "");
+        const nextContent = String(body.content || "");
+        docs[targetPath] = { content: nextContent, sha256: "c".repeat(64) };
+        return json({ sha256: "c".repeat(64), commit: "sav1234", commit_error: null });
+      }
+
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const p = parsedUrl.searchParams.get("path") || "README.md";
+        const entry = docs[p] ?? { content: "# Missing", sha256: "0".repeat(64) };
+        return json({ content: entry.content, sha256: entry.sha256, writable: true });
+      }
+      return json({});
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    // 1. Open API v1 and inspect OKF sources[] in right context rail
+    fireEvent.click(await screen.findByRole("treeitem", { name: /API V1/i }));
+    await screen.findByRole("heading", { name: "API v1" });
+
+    const sourcesPill = await screen.findByRole("button", { name: /3 sources/i });
+    fireEvent.click(sourcesPill);
+
+    const docSources = await screen.findByRole("region", { name: "Document sources" });
+    const extLink = within(docSources).getByRole("link", { name: /API v1 Spec/i });
+    expect(extLink.getAttribute("href")).toBe("https://example.com/api-v1");
+    expect(extLink.getAttribute("rel")).toContain("noopener");
+    // Untrusted javascript: URI MUST NOT render as an anchor link
+    expect(within(docSources).queryByRole("link", { name: /Malicious URI/i })).toBeNull();
+    expect(within(docSources).getByText("Malicious URI")).toBeTruthy();
+
+    // Clicking internal bundle source navigates directly to API v2
+    fireEvent.click(within(docSources).getByRole("button", { name: /Draft v2 Notes/i }));
+    await screen.findByRole("heading", { name: "API v2" });
+
+    // Navigate back to API v1 to test stale_after editor date picker
+    fireEvent.click(screen.getByRole("treeitem", { name: /API V1/i }));
+    await screen.findByRole("heading", { name: "API v1" });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    const dateInput = (await screen.findByLabelText("Review due date")) as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: "2099-03-15" } });
+    expect(dateInput.value).toBe("2099-03-15");
+
+    // Save -> puts RFC 3339 stale_after into YAML frontmatter and displays "Review by 2099-03-15" pill
+    const saveButtons = screen.getAllByRole("button", { name: /Save changes/i });
+    fireEvent.click(saveButtons[saveButtons.length - 1]);
+    await waitFor(() => {
+      expect(saveCalls).toHaveLength(1);
+      expect(String(saveCalls[0].content)).toContain('stale_after: "2099-03-15T00:00:00Z"');
+    });
+    expect(await screen.findByText("2099-03-15")).toBeTruthy();
+
+    // 3. Open Page actions -> Deprecate or supersede -> enforce kg/ boundary -> select API v2 -> confirm
+    fireEvent.click(screen.getByRole("button", { name: "Page actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Deprecate or supersede/i }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Deprecate or supersede page" });
+    // wiki/outside.md MUST NOT be offered as a replacement for a kg/ concept
+    expect(within(dialog).queryByText(/Outside Wiki/i)).toBeNull();
+    const v2Option = within(dialog).getByRole("radio", { name: /API V2/i });
+    fireEvent.click(v2Option);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Deprecate & link replacement/i }));
+
+    await waitFor(() => {
+      expect(supersedeCalls).toHaveLength(1);
+      expect(supersedeCalls[0]).toMatchObject({
+        path: "kg/entities/project/api-v1.md",
+        expected_sha256: "c".repeat(64),
+        superseded_by: "kg/entities/project/api-v2.md",
+      });
+      expect(screen.getByText("Deprecated concept")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Open replacement/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Deprecated \(1\)/i })).toBeTruthy();
+    });
+  });
+
+  it("supports Phase 4B: OKF Health card in Activity & Settings, Quick Fix bundle upgrade, issue jump, and Knowledge Log button", async () => {
+    let upgraded = false;
+    const docs: Record<string, { content: string; sha256: string }> = {
+      "README.md": { content: "# Space Home", sha256: "1".repeat(64) },
+      "kg/index.md": { content: "# Knowledge Graph", sha256: "2".repeat(64) },
+      "kg/log.md": {
+        content: "# Knowledge Log\n\n## 2026-12-29\n\n- **Verified** `kg/entities/project/broken.md` by `human:7` (10:00 UTC)\n",
+        sha256: "3".repeat(64),
+      },
+      "kg/entities/project/broken.md": {
+        content: "---\nid: project/broken\ntype: project\ntitle: Broken Plan\nstatus: deprecated\nsuperseded_by: missing.md\n---\n\nOld body.",
+        sha256: "4".repeat(64),
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/attached")) {
+        return json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } });
+      }
+      if (url.includes("/api/workspace/active")) {
+        return json({
+          subject: "7",
+          active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+        });
+      }
+      if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+      if (url.includes("/api/workspace/tree")) return json({ files: Object.keys(docs) });
+      if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+      if (url.includes("/api/workspace/search")) return json({ hits: [] });
+      if (url.includes("/api/meetings")) return json({ meetings: [] });
+      if (url.includes("/api/workspace/git-remote-status")) return json({ configured: false, remote: null });
+      if (url.includes("/api/workspace/git-token")) return json({ set: false, masked: null });
+      if (url.includes("/api/workspace/git")) return json({ branch: "main", commits: [] });
+      if (url.includes("/api/workspace/okf/status")) {
+        return json({
+          bundle_version: upgraded ? "0.3" : null,
+          needs_bundle_upgrade: !upgraded,
+          writable: true,
+          counts: { total_concepts: 1, human_reviewed: 0, machine_confirmed: 0, needs_review: 0, unverified: 1, stale: 0, deprecated: 1, draft: 0 },
+          items: [],
+          truncated: false,
+        });
+      }
+      if (url.includes("/api/workspace/okf/upgrade-bundle") && method === "POST") {
+        upgraded = true;
+        return json({ upgraded: true, bundle_version: "0.3", path: "kg/index.md", log_updated: true, commit: "abc1234", commit_error: null });
+      }
+      if (url.includes("/api/workspace/okf/validate")) {
+        const issues = [
+          {
+            severity: "error",
+            code: "broken_superseded_by",
+            path: "kg/entities/project/broken.md",
+            message: "`superseded_by` target `kg/entities/project/missing.md` does not exist in this workspace.",
+            fix_action: "open_page",
+          },
+          ...(!upgraded
+            ? [
+                {
+                  severity: "warning",
+                  code: "bundle_legacy_version",
+                  path: "kg/index.md",
+                  message: 'Bundle root kg/index.md is missing `okf_version: "0.3"`.',
+                  fix_action: "upgrade_bundle",
+                },
+              ]
+            : []),
+        ];
+        return json({
+          ok: false,
+          bundle_version: upgraded ? "0.3" : null,
+          needs_bundle_upgrade: !upgraded,
+          writable: true,
+          files_checked: 3,
+          truncated: false,
+          issues_truncated: false,
+          summary: { errors: 1, warnings: upgraded ? 0 : 1, info: 0 },
+          issues,
+        });
+      }
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const p = parsedUrl.searchParams.get("path") || "README.md";
+        const entry = docs[p] ?? { content: "# Missing", sha256: "0".repeat(64) };
+        return json({ content: entry.content, sha256: entry.sha256, writable: true });
+      }
+      return json({});
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    // Open Activity & Settings -> Knowledge Health card loads /api/workspace/okf/validate
+    fireEvent.click(await screen.findByRole("button", { name: /Activity & Settings/i }));
+    const healthCard = await screen.findByRole("region", { name: "Knowledge Health" });
+    expect(await within(healthCard).findByText("1 error")).toBeTruthy();
+    expect(within(healthCard).getByRole("button", { name: /Knowledge Log/i })).toBeTruthy();
+
+    // Click quick Fix on legacy kg/index.md warning -> upgrades bundle and clears warning
+    fireEvent.click(within(healthCard).getByRole("button", { name: /^Fix$/i }));
+    await waitFor(() => {
+      expect(within(healthCard).queryByRole("button", { name: /^Fix$/i })).toBeNull();
+      expect(within(healthCard).getByText(/OKF v0\.3 · 3 page\(s\) checked · 1 error\(s\) · 0 warning\(s\)/i)).toBeTruthy();
+    });
+
+    // Click Open on broken_superseded_by issue -> navigates directly to Broken Plan in reader
+    fireEvent.click(within(healthCard).getByRole("button", { name: /^Open$/i }));
+    expect(await screen.findByRole("heading", { name: "Broken Plan" })).toBeTruthy();
+  });
+
+  it("regression (4A+4B review): guards parser edge cases, hides Deprecate while editing, clears superseded_by on status change, handles Clear on plain note, updates kg/log.md tree, Escape/arrows, and truncated health", async () => {
+    // 1. Parser regressions (P1-10, P1-11, P1-12)
+    expect(isOkfConceptPath("kg/.hidden/secret.md")).toBe(false);
+    expect(isOkfConceptPath("kg/entities/.draft.md")).toBe(false);
+    expect(safeExternalHttpUrl("https://trusted.com@evil.com/spec")).toBeNull();
+    expect(safeExternalHttpUrl("https://user:pass@example.com")).toBeNull();
+    expect(safeExternalHttpUrl("http:///evil.com")).toBeNull();
+    expect(safeExternalHttpUrl("https://example.com/\u202eevil")).toBeNull();
+    expect(formatOkfDateInput("9999-12-31T23:00:00-05:00")).toBe("");
+
+    // H2-titled hash note preserves real H2 title (not hash slug) & key==="title" does not duplicate
+    const hashNote = "## Q3 Market Analysis\n\nSummary.\n";
+    const withReview = upsertFrontmatterField(
+      hashNote,
+      "notes/research/2026-06-01-deadbeef.md",
+      "stale_after",
+      "2027-05-01T00:00:00Z",
+    );
+    expect(withReview).toContain("title: Q3 Market Analysis");
+    expect(withReview).not.toContain("Deadbeef");
+    const titleUpsert = upsertFrontmatterField("# Plain\n\nBody.\n", "notes/plain.md", "title", "New Title");
+    expect(titleUpsert.match(/^title:/gm)).toHaveLength(1);
+
+    // 2. UI regressions: P0-1, P1-2, P1-3, P1-5, P1-6, P1-7, P1-8, P1-9
+    const docs: Record<string, { content: string; sha256: string }> = {
+      "README.md": { content: "# Space Home", sha256: "1".repeat(64) },
+      "notes/plain-note.md": { content: "# Plain Note\n\nOriginal plain body.\n", sha256: "2".repeat(64) },
+      "kg/entities/project/old-api.md": {
+        content: [
+          "---",
+          "id: project/old-api",
+          "type: project",
+          "title: Old API",
+          "status: deprecated",
+          "superseded_by: new-api.md",
+          "sources:",
+          "  - id: s1",
+          "    resource: https://example.com/spec",
+          "    title: Spec",
+          "---",
+          "",
+          "Old API body.",
+        ].join("\n"),
+        sha256: "3".repeat(64),
+      },
+      "kg/entities/project/new-api.md": {
+        content: "---\nid: project/new-api\ntype: project\ntitle: New API\nstatus: stable\n---\n\nNew API body.",
+        sha256: "4".repeat(64),
+      },
+    };
+    const savedBodies: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/attached")) {
+        return json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } });
+      }
+      if (url.includes("/api/workspace/active")) {
+        return json({
+          subject: "7",
+          active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+        });
+      }
+      if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+      if (url.includes("/api/workspace/tree")) return json({ files: Object.keys(docs) });
+      if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+      if (url.includes("/api/workspace/search")) return json({ hits: [] });
+      if (url.includes("/api/meetings")) return json({ meetings: [] });
+      if (url.includes("/api/workspace/git-remote-status")) return json({ configured: false, remote: null });
+      if (url.includes("/api/workspace/git-token")) return json({ set: false, masked: null });
+      if (url.includes("/api/workspace/git")) return json({ branch: "main", commits: [], changes: [] });
+      if (url.includes("/api/workspace/okf/status")) {
+        return json({
+          bundle_version: "0.3",
+          needs_bundle_upgrade: false,
+          writable: true,
+          counts: { total_concepts: 2, human_reviewed: 0, machine_confirmed: 0, needs_review: 1, unverified: 2, stale: 0, deprecated: 1, draft: 0 },
+          items: [],
+          truncated: false,
+        });
+      }
+      if (url.includes("/api/workspace/okf/validate")) {
+        return json({
+          ok: false,
+          bundle_version: "0.3",
+          needs_bundle_upgrade: false,
+          writable: true,
+          files_checked: 500,
+          truncated: true,
+          issues_truncated: true,
+          summary: { errors: 1, warnings: 2, info: 0 },
+          issues: [
+            {
+              severity: "error",
+              code: "missing_file_issue",
+              path: "kg/nonexistent.md",
+              message: "Missing file should not render broken Open button.",
+              fix_action: "open_page",
+            },
+            {
+              severity: "warning",
+              code: "stale_document",
+              path: "kg/entities/project/new-api.md",
+              message: "Concept review due.",
+              fix_action: "verify_page",
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/workspace/document/verify") && method === "POST") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        const nextContent =
+          "---\nid: project/new-api\ntype: project\ntitle: New API\nstatus: stable\nverified:\n- by: human:7\n  at: '2026-12-29T10:00:00Z'\n---\n\nNew API body.";
+        docs["kg/entities/project/new-api.md"] = { content: nextContent, sha256: "9".repeat(64) };
+        docs["kg/log.md"] = { content: "# Knowledge Log\n", sha256: "8".repeat(64) };
+        return json({
+          path: body.path,
+          content: nextContent,
+          sha256: "9".repeat(64),
+          okf: { trust_tier: "human-reviewed", lifecycle_status: "stable", stale: false },
+          log_updated: true,
+          commit: "ver9999",
+          commit_error: null,
+        });
+      }
+      if (url.includes("/api/workspace/document") && method === "PUT") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        const p = String(body.path || "");
+        const content = String(body.content || "");
+        savedBodies.push(content);
+        docs[p] = { content, sha256: "7".repeat(64) };
+        return json({ sha256: "7".repeat(64), commit: "sav7777", commit_error: null });
+      }
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const p = parsedUrl.searchParams.get("path") || "README.md";
+        const entry = docs[p] ?? { content: "# Missing", sha256: "0".repeat(64) };
+        return json({ content: entry.content, sha256: entry.sha256, writable: true });
+      }
+      return json({});
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    // P1-9: Plain note -> set Review by date -> Clear restores clean state without stub frontmatter
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Plain Note/i }));
+    await screen.findByRole("heading", { name: "Plain Note" });
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    const dateInput = (await screen.findByLabelText("Review due date")) as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: "2027-06-15" } });
+    expect(dateInput.value).toBe("2027-06-15");
+    fireEvent.click(screen.getByRole("button", { name: "Clear review due date" }));
+    expect(dateInput.value).toBe("");
+    // Cancel works cleanly without unsaved-draft prompt (draft === initialContent)
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    await screen.findByRole("heading", { name: "Plain Note" });
+
+    // P0-1 & P1-3 & P1-5: Open Old API (has sources[] + status: deprecated + superseded_by)
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Old API/i }));
+    await screen.findByRole("heading", { name: "Old API" });
+
+    // Switch right rail to Sources tab, then Edit -> menu MUST NOT show "Update replacement page" while editing (P0-1)
+    fireEvent.click(await screen.findByRole("button", { name: /1 source/i }));
+    await screen.findByRole("region", { name: "Document sources" });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Page actions" }));
+    expect(screen.queryByRole("menuitem", { name: /Update replacement page|Deprecate or supersede/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Page actions" }));
+
+    // P1-3: Change status from deprecated -> stable removes orphaned superseded_by on save
+    const statusSelect = await screen.findByLabelText("Page status");
+    fireEvent.change(statusSelect, { target: { value: "stable" } });
+    const saveBtns = screen.getAllByRole("button", { name: /Save changes/i });
+    fireEvent.click(saveBtns[saveBtns.length - 1]);
+    await waitFor(() => {
+      expect(savedBodies).toHaveLength(1);
+      expect(savedBodies[0]).toContain("status: stable");
+      expect(savedBodies[0]).not.toContain("superseded_by");
+    });
+
+    // P1-8: Open Deprecate modal on New API, verify ArrowDown changes selection and Escape closes modal
+    fireEvent.click(await screen.findByRole("treeitem", { name: /New API/i }));
+    await screen.findByRole("heading", { name: "New API" });
+    fireEvent.click(screen.getByRole("button", { name: "Page actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Deprecate or supersede/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Deprecate or supersede page" });
+    const radios = within(dialog).getAllByRole("radio");
+    expect(radios[0].getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(radios[0], { key: "ArrowDown" });
+    expect(radios[1].getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Deprecate or supersede page" })).toBeNull();
+    });
+
+    // P1-2: Verify creates kg/log.md (log_updated: true) -> Knowledge Log button appears immediately in Activity & Settings
+    fireEvent.click(await screen.findByRole("button", { name: /^Verify$/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Human-reviewed")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
+    const healthCard = await screen.findByRole("region", { name: "Knowledge Health" });
+    // P1-2: Knowledge Log button is visible without manual reload
+    expect(await within(healthCard).findByRole("button", { name: /Knowledge Log/i })).toBeTruthy();
+    // P1-6 & P2-2: Truncated health NEVER shows "OKF v0.3 Valid", shows both error & warning badges + truncation notice
+    expect(within(healthCard).queryByText("OKF v0.3 Valid")).toBeNull();
+    expect(within(healthCard).getByText(/Partial check/i)).toBeTruthy();
+    expect(within(healthCard).getByText("1 error")).toBeTruthy();
+    expect(within(healthCard).getByText("2 warnings")).toBeTruthy();
+    expect(within(healthCard).getByText(/Showing the first 2 issues/i)).toBeTruthy();
+    // P1-7 & P2-5: Non-existent path renders no Open button; verify_page renders "Review"
+    expect(within(healthCard).queryByRole("button", { name: /^Open$/i })).toBeNull();
+    expect(within(healthCard).getByRole("button", { name: /^Review$/i })).toBeTruthy();
   });
 });

@@ -15,13 +15,17 @@ from shared.adapters import WorkspaceBusyError, parse_entity, workspace_write_lo
 from shared.document_links import rewrite_links
 from shared.okf import (
     OKF_VERSION,
+    append_okf_log_entry,
+    deprecate_document_content,
     extract_okf_metadata,
+    human_actor,
     is_okf_version_at_least,
     is_reserved_okf_path,
     parse_frontmatter as okf_parse_frontmatter,
     read_bundle_okf_version,
     stamp_human_verification,
     upgrade_bundle_index_content,
+    validate_okf_document,
 )
 
 _VERIFIABLE_ROOTS = frozenset({'kg', 'wiki', 'notes', 'sources', 'concepts', 'docs'})
@@ -53,6 +57,12 @@ class DocumentVerify(DocumentChange):
     commit: bool = True
     commit_message: str | None = Field(default=None, min_length=1, max_length=200, pattern=r'^[^\x00-\x1f\x7f]+$')
     clear_stale_after: bool = False
+
+
+class DocumentSupersede(DocumentChange):
+    superseded_by: str | None = Field(default=None, min_length=1, max_length=500, pattern=r'^[^\x00-\x1f\x7f]+$')
+    commit: bool = True
+    commit_message: str | None = Field(default=None, min_length=1, max_length=200, pattern=r'^[^\x00-\x1f\x7f]+$')
 
 
 class OkfBundleUpgrade(BaseModel):
@@ -106,6 +116,50 @@ def register(app, subject_of, read_target, private_write_target, reader):
         if target is None or any(p.is_symlink() for p in [raw, *raw.parents] if base in p.parents):
             raise HTTPException(400, 'Invalid document path')
         return target
+
+    def record_okf_log(
+        resolved_base: Path,
+        *,
+        action: str,
+        target_path: str,
+        actor: str,
+        detail: str | None = None,
+    ) -> bool:
+        """Best-effort OKF v0.3 §8.2 append to `kg/log.md` when `kg/` is a real bundle directory."""
+        kg_dir = resolved_base / 'kg'
+        if kg_dir.is_symlink() or not kg_dir.is_dir():
+            return False
+        log_target = reader._workspace_child(resolved_base, 'kg/log.md')
+        if log_target is None or log_target.is_symlink():
+            return False
+        existing_text: str | None = None
+        try:
+            try:
+                fd = os.open(log_target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                fd = None
+            if fd is not None:
+                with os.fdopen(fd, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        return False
+                    raw = stream.read(500001)
+                if len(raw) > 500000:
+                    return False
+                existing_text = raw.decode('utf-8')
+            updated_log = append_okf_log_entry(
+                existing_text,
+                action=action,
+                target_path=target_path,
+                actor=actor,
+                detail=detail,
+            )
+            log_bytes = updated_log.encode('utf-8')
+            if len(log_bytes) > 500000:
+                return False
+            atomic_write(log_target, log_bytes)
+            return True
+        except (OSError, UnicodeDecodeError, ValueError):
+            return False
 
     def move_plan(base, body):
         source, destination = target_for(base, body.path), target_for(base, body.destination)
@@ -377,15 +431,23 @@ def register(app, subject_of, read_target, private_write_target, reader):
                     raise HTTPException(413, 'Document is too large')
                 validate_content(rel_posix, updated_bytes)
                 atomic_write(target, updated_bytes)
+                log_updated = record_okf_log(
+                    resolved_base,
+                    action='Verified',
+                    target_path=rel_posix,
+                    actor=human_actor(subject),
+                    detail='cleared expired review date' if body.clear_stale_after and not meta.is_stale else None,
+                )
                 commit_sha, commit_error = None, None
                 if body.commit:
                     from llm.ports import commit_workspace_paths
                     msg = (body.commit_message or '').strip() or f'Verify {rel_posix} (OKF v{OKF_VERSION})'
                     author_name = (request.headers.get('x-user-email') or '').strip() or subject
+                    commit_paths = [rel_posix, 'kg/log.md'] if log_updated else [rel_posix]
                     try:
                         commit_sha = commit_workspace_paths(
                             resolved_base,
-                            [rel_posix],
+                            commit_paths,
                             message=msg[:200],
                             author=(author_name, f'{subject}@tina.local'),
                         )
@@ -396,6 +458,7 @@ def register(app, subject_of, read_target, private_write_target, reader):
                     'content': updated_text,
                     'sha256': sha(updated_bytes),
                     'okf': meta.to_summary_dict(),
+                    'log_updated': log_updated,
                     'commit': commit_sha,
                     'commit_error': commit_error,
                 }
@@ -403,6 +466,168 @@ def register(app, subject_of, read_target, private_write_target, reader):
             raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
         except OSError as exc:
             raise HTTPException(503, 'Could not verify document; reload before retrying') from exc
+
+    def _has_supersession_cycle(
+        resolved_base: Path,
+        *,
+        source_rel: str,
+        target_rel: str,
+        bundle_version: str | None,
+    ) -> bool:
+        """Walk up to 64 hops of `superseded_by` safely (O_NOFOLLOW/S_ISREG); fail closed if depth exceeded."""
+        visited: set[str] = {source_rel}
+        cur = target_rel
+        for _ in range(64):
+            if cur in visited:
+                return True
+            visited.add(cur)
+            safe = reader._workspace_child(resolved_base, cur)
+            if safe is None:
+                return False
+            try:
+                fd = os.open(safe, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                return False
+            try:
+                with os.fdopen(fd, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        return False
+                    raw = stream.read(4096)
+                    if (
+                        len(raw) == 4096
+                        and raw.startswith(b'---')
+                        and _CLOSING_FM_BYTES_RE.search(raw.replace(b'\r\n', b'\n')[3:]) is None
+                    ):
+                        raw += stream.read(32768 - len(raw))
+            except OSError:
+                return False
+            fm, _ = okf_parse_frontmatter(raw.decode('utf-8', errors='replace'))
+            meta = extract_okf_metadata(
+                fm,
+                rel_path=cur,
+                okf_version=bundle_version,
+                workspace_root=resolved_base,
+            )
+            if meta.lifecycle_status != 'deprecated' or not meta.superseded_by:
+                return False
+            cur = meta.superseded_by
+        # Fail closed when supersession chain exceeds 64 hops so deep chains cannot smuggle cycles.
+        return True
+
+    @app.post('/api/workspace/document/supersede')
+    def supersede_document(request: Request, body: DocumentSupersede):
+        """Mark a concept `status: deprecated` and optionally point `superseded_by` to a replacement."""
+        base = private_write_target(request, body.slug)
+        subject = str(subject_of(request))
+        try:
+            with workspace_write_lock(base):
+                resolved_base = base.resolve()
+                target = target_for(resolved_base, body.path)
+                rel_posix = target.relative_to(resolved_base).as_posix()
+                if is_reserved_okf_path(rel_posix):
+                    raise HTTPException(422, 'Reserved index.md/log.md files cannot be deprecated as concepts')
+                if rel_posix.split('/', 1)[0] not in _VERIFIABLE_ROOTS:
+                    raise HTTPException(
+                        422,
+                        'Only knowledge documents under kg/, wiki/, notes/, sources/, concepts/, or docs/ can be deprecated',
+                    )
+                if not target.is_file():
+                    raise HTTPException(404, 'Document not found')
+                raw = target.read_bytes()
+                if len(raw) > 500000:
+                    raise HTTPException(413, 'Document is too large')
+                if sha(raw) != body.expected_sha256:
+                    raise HTTPException(409, 'Document changed. Reload before deprecating.')
+                try:
+                    text = raw.decode('utf-8')
+                except UnicodeDecodeError as exc:
+                    raise HTTPException(415, 'Deprecation requires a UTF-8 Markdown document') from exc
+
+                bundle_version = read_bundle_okf_version(resolved_base)
+                raw_superseded_by = (body.superseded_by or '').strip() or None
+                replacement_rel: str | None = None
+                if raw_superseded_by is not None:
+                    replacement = target_for(resolved_base, raw_superseded_by)
+                    replacement_rel = replacement.relative_to(resolved_base).as_posix()
+                    if is_reserved_okf_path(replacement_rel):
+                        raise HTTPException(422, 'Reserved index.md/log.md files cannot be used as a replacement')
+                    if replacement_rel.split('/', 1)[0] not in _VERIFIABLE_ROOTS:
+                        raise HTTPException(
+                            422,
+                            'Replacement must be a knowledge document under kg/, wiki/, notes/, sources/, concepts/, or docs/',
+                        )
+                    if replacement_rel == rel_posix:
+                        raise HTTPException(422, 'A document cannot supersede itself')
+                    if not replacement.is_file():
+                        raise HTTPException(404, 'Replacement document not found')
+                    if rel_posix.startswith('kg/') and not replacement_rel.startswith('kg/'):
+                        raise HTTPException(
+                            422,
+                            'A kg/ concept can only be superseded by another Markdown page inside kg/',
+                        )
+                    if _has_supersession_cycle(
+                        resolved_base,
+                        source_rel=rel_posix,
+                        target_rel=replacement_rel,
+                        bundle_version=bundle_version,
+                    ):
+                        raise HTTPException(422, 'Replacement target creates a circular supersession chain')
+
+                try:
+                    updated_text, meta = deprecate_document_content(
+                        text,
+                        rel_path=rel_posix,
+                        superseded_by_rel_path=replacement_rel,
+                        okf_version=bundle_version,
+                        workspace_root=resolved_base,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                updated_bytes = updated_text.encode('utf-8')
+                if len(updated_bytes) > 500000:
+                    raise HTTPException(413, 'Document is too large')
+                validate_content(rel_posix, updated_bytes)
+                atomic_write(target, updated_bytes)
+                log_updated = record_okf_log(
+                    resolved_base,
+                    action='Superseded' if replacement_rel else 'Deprecated',
+                    target_path=rel_posix,
+                    actor=human_actor(subject),
+                    detail=f'replaced by {replacement_rel}' if replacement_rel else None,
+                )
+                commit_sha, commit_error = None, None
+                if body.commit:
+                    from llm.ports import commit_workspace_paths
+                    default_msg = (
+                        f'Supersede {rel_posix} with {replacement_rel} (OKF v{OKF_VERSION})'
+                        if replacement_rel
+                        else f'Deprecate {rel_posix} (OKF v{OKF_VERSION})'
+                    )
+                    msg = (body.commit_message or '').strip() or default_msg
+                    author_name = (request.headers.get('x-user-email') or '').strip() or subject
+                    commit_paths = [rel_posix, 'kg/log.md'] if log_updated else [rel_posix]
+                    try:
+                        commit_sha = commit_workspace_paths(
+                            resolved_base,
+                            commit_paths,
+                            message=msg[:200],
+                            author=(author_name, f'{subject}@tina.local'),
+                        )
+                    except Exception:
+                        commit_error = 'Deprecation saved, but local Git commit failed. No remote was changed.'
+                return {
+                    'path': rel_posix,
+                    'content': updated_text,
+                    'sha256': sha(updated_bytes),
+                    'okf': meta.to_summary_dict(),
+                    'log_updated': log_updated,
+                    'commit': commit_sha,
+                    'commit_error': commit_error,
+                }
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
+        except OSError as exc:
+            raise HTTPException(503, 'Could not deprecate document; reload before retrying') from exc
 
     @app.get('/api/workspace/okf/status')
     def okf_status(request: Request, slug: str | None = None):
@@ -605,14 +830,22 @@ def register(app, subject_of, read_target, private_write_target, reader):
                     raise HTTPException(413, 'kg/index.md is too large')
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write(target, updated_bytes)
+                log_updated = record_okf_log(
+                    resolved_base,
+                    action='Upgraded',
+                    target_path='kg/index.md',
+                    actor=human_actor(subject),
+                    detail=f'OKF v{OKF_VERSION}',
+                )
                 commit_sha, commit_error = None, None
                 if req.commit:
                     from llm.ports import commit_workspace_paths
                     author_name = (request.headers.get('x-user-email') or '').strip() or subject
+                    commit_paths = ['kg/index.md', 'kg/log.md'] if log_updated else ['kg/index.md']
                     try:
                         commit_sha = commit_workspace_paths(
                             resolved_base,
-                            ['kg/index.md'],
+                            commit_paths,
                             message=f'Upgrade knowledge graph index to OKF v{OKF_VERSION}',
                             author=(author_name, f'{subject}@tina.local'),
                         )
@@ -622,6 +855,7 @@ def register(app, subject_of, read_target, private_write_target, reader):
                     'upgraded': True,
                     'bundle_version': read_bundle_okf_version(resolved_base) or OKF_VERSION,
                     'path': 'kg/index.md',
+                    'log_updated': log_updated,
                     'commit': commit_sha,
                     'commit_error': commit_error,
                 }
@@ -629,3 +863,170 @@ def register(app, subject_of, read_target, private_write_target, reader):
             raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
         except OSError as exc:
             raise HTTPException(503, 'Could not upgrade kg/index.md; retry shortly') from exc
+
+    @app.get('/api/workspace/okf/validate')
+    def validate_okf_bundle(request: Request, slug: str | None = None):
+        """Run bounded OKF v0.3 conformance checks across the workspace and return actionable issues."""
+        raw_base = read_target(request, slug)
+        try:
+            base = reader._guard_under_root(raw_base)
+        except ValueError:
+            base = raw_base.resolve()
+        try:
+            private_write_target(request, slug)
+            writable = True
+        except HTTPException:
+            writable = False
+
+        bundle_version = read_bundle_okf_version(base)
+        kg_dir = base / 'kg'
+        has_kg = not kg_dir.is_symlink() and kg_dir.is_dir()
+        needs_bundle_upgrade = bool(has_kg and not is_okf_version_at_least(bundle_version, (0, 3)))
+
+        all_issues: list[dict] = []
+        supersedes_graph: dict[str, str] = {}
+        seen_kg_index = False
+        files_checked = 0
+        max_scan = 500
+        max_dirs = 2000
+        max_entries = 10000
+        max_depth = 12
+        scanned = 0
+        dirs_seen = 0
+        entries_seen = 0
+        truncated = False
+        scan_roots = ('kg', 'wiki', 'notes', 'sources', 'concepts', 'docs')
+
+        for root_name in scan_roots:
+            if truncated:
+                break
+            root_dir = base / root_name
+            if root_dir.is_symlink() or not root_dir.is_dir():
+                continue
+            for directory, folders, filenames in os.walk(root_dir):
+                dirs_seen += 1
+                if dirs_seen > max_dirs:
+                    truncated = True
+                    break
+                cur_dir = Path(directory)
+                rel_dir_parts = cur_dir.relative_to(base).parts
+                if len(rel_dir_parts) > max_depth:
+                    folders[:] = []
+                    truncated = True
+                    continue
+                folders[:] = sorted(
+                    name for name in folders
+                    if not name.startswith('.') and not (cur_dir / name).is_symlink()
+                )
+                for name in sorted(filenames):
+                    entries_seen += 1
+                    if entries_seen > max_entries:
+                        truncated = True
+                        break
+                    if not name.endswith('.md') or name.startswith('.'):
+                        continue
+                    file_path = cur_dir / name
+                    if file_path.is_symlink():
+                        continue
+                    if scanned >= max_scan:
+                        truncated = True
+                        break
+                    scanned += 1
+                    rel_posix = file_path.relative_to(base).as_posix()
+                    safe = reader._workspace_child(base, rel_posix)
+                    if safe is None:
+                        continue
+                    try:
+                        fd = os.open(safe, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    except OSError:
+                        continue
+                    try:
+                        with os.fdopen(fd, 'rb') as stream:
+                            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                                continue
+                            raw = stream.read(4096)
+                            if (
+                                len(raw) == 4096
+                                and raw.startswith(b'---')
+                                and _CLOSING_FM_BYTES_RE.search(raw.replace(b'\r\n', b'\n')[3:]) is None
+                            ):
+                                raw += stream.read(32768 - len(raw))
+                    except OSError:
+                        continue
+                    if rel_posix == 'kg/index.md':
+                        seen_kg_index = True
+                    text = raw.decode('utf-8', errors='replace')
+                    doc_issues, meta = validate_okf_document(
+                        text,
+                        rel_path=rel_posix,
+                        bundle_version=bundle_version,
+                        workspace_root=base,
+                    )
+                    if doc_issues or meta is not None or is_reserved_okf_path(rel_posix):
+                        files_checked += 1
+                    all_issues.extend(doc_issues)
+                    if meta is not None and meta.lifecycle_status == 'deprecated' and meta.superseded_by:
+                        supersedes_graph[rel_posix] = meta.superseded_by
+                if truncated:
+                    break
+
+        if has_kg and not seen_kg_index:
+            all_issues.append(
+                {
+                    'severity': 'warning',
+                    'code': 'bundle_legacy_version',
+                    'path': 'kg/index.md',
+                    'message': 'Bundle root kg/index.md is missing (upgrade adds OKF v0.3 metadata).',
+                    'fix_action': 'upgrade_bundle',
+                }
+            )
+
+        # Detect circular supersession chains of any length across scanned documents.
+        cycle_nodes: set[str] = set()
+        for start in sorted(supersedes_graph):
+            if start in cycle_nodes:
+                continue
+            path_seen: dict[str, int] = {}
+            trail: list[str] = []
+            cur: str | None = start
+            while cur is not None and cur in supersedes_graph:
+                if cur in path_seen:
+                    for node in trail[path_seen[cur] :]:
+                        cycle_nodes.add(node)
+                    break
+                path_seen[cur] = len(trail)
+                trail.append(cur)
+                cur = supersedes_graph.get(cur)
+        for node in sorted(cycle_nodes):
+            all_issues.append(
+                {
+                    'severity': 'error',
+                    'code': 'supersession_cycle',
+                    'path': node,
+                    'message': f'`superseded_by` chain starting at `{node}` forms a cycle.',
+                    'fix_action': 'open_page',
+                }
+            )
+
+        severity_order = {'error': 0, 'warning': 1, 'info': 2}
+        all_issues.sort(key=lambda it: (severity_order.get(it['severity'], 3), it['path'], it['code']))
+
+        summary = {
+            'errors': sum(1 for it in all_issues if it['severity'] == 'error'),
+            'warnings': sum(1 for it in all_issues if it['severity'] == 'warning'),
+            'info': sum(1 for it in all_issues if it['severity'] == 'info'),
+        }
+        max_issues = 200
+        issues_truncated = len(all_issues) > max_issues
+
+        return {
+            'ok': summary['errors'] == 0 and not truncated,
+            'bundle_version': bundle_version,
+            'needs_bundle_upgrade': needs_bundle_upgrade,
+            'writable': writable,
+            'files_checked': files_checked,
+            'truncated': truncated,
+            'issues_truncated': issues_truncated,
+            'summary': summary,
+            'issues': all_issues[:max_issues],
+        }
