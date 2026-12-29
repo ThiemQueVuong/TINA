@@ -206,3 +206,55 @@ def test_agent_proxy_blocks_path_traversal_and_strips_authorization():
     ok = client.get("/agent/sessions", headers={**AUTH, "authorization": "Bearer client-token"})
     assert ok.status_code == 200
     assert "authorization" not in downstream.last["headers"]
+
+
+def test_okf_export_streams_zip_and_relays_okf_headers():
+    """Phase 4D P1-1: GET /agent/workspace/okf/export relays ZIP bytes and X-OKF-Export-* headers."""
+    client, downstream = _client(
+        FakeDownstream(
+            status_code=200,
+            content_type="application/zip",
+            stream_chunks=[b"PK\x05\x06" + b"\x00" * 18],
+            extra_headers={
+                "content-disposition": 'attachment; filename="tina-okf-personal-20261230.zip"',
+                "cache-control": "no-store",
+                "x-okf-export-count": "42",
+                "x-okf-export-truncated": "true",
+            },
+        )
+    )
+    r = client.get("/agent/workspace/okf/export?scope=kg", headers=AUTH)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/zip"
+    assert r.headers["x-okf-export-count"] == "42"
+    assert r.headers["x-okf-export-truncated"] == "true"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.content.startswith(b"PK\x05\x06")
+    assert downstream.last["url"] == "http://agent-api/api/workspace/okf/export"
+    assert downstream.last["headers"]["x-user-id"] == "7"
+
+
+def test_okf_import_enforces_body_size_cap_before_downstream():
+    """Phase 4D P0-3 & P1-1: POST /agent/workspace/okf/import rejects >16MB early with 413 and streams valid uploads."""
+    client, downstream = _client(
+        FakeDownstream(status_code=200, stream_chunks=[b'{"total_imported":1}'])
+    )
+    # Oversized declared Content-Length fails 413 before any downstream hop
+    r_big = client.post(
+        "/agent/workspace/okf/import?mode=merge",
+        headers={**AUTH, "content-length": str(20 * 1024 * 1024)},
+        content=b"small",
+    )
+    assert r_big.status_code == 413
+    assert downstream.last is None
+
+    # Valid small import streams verbatim to agent-api
+    r_ok = client.post(
+        "/agent/workspace/okf/import?mode=merge",
+        headers=AUTH,
+        files={"file": ("okf.zip", b"PK\x05\x06" + b"\x00" * 18, "application/zip")},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json() == {"total_imported": 1}
+    assert downstream.last["url"] == "http://agent-api/api/workspace/okf/import"
+    assert downstream.last["headers"]["x-user-id"] == "7"

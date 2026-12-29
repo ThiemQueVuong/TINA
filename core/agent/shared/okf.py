@@ -909,7 +909,16 @@ def upgrade_bundle_index_content(existing_text: str | None) -> tuple[str, bool]:
 
 
 _LOG_DATE_HEADING_RE = re.compile(r"^##[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*$", re.MULTILINE)
-_TINA_LEGACY_STATUSES = frozenset({"active", "in-progress", "open", "completed", "on-hold", "upcoming"})
+_TINA_LEGACY_STATUSES = frozenset({
+    "active",
+    "in-progress",
+    "in_progress",
+    "open",
+    "completed",
+    "done",
+    "on-hold",
+    "upcoming",
+})
 _LOG_TRUNCATION_FOOTER = "_Older entries archived in Git history._\n"
 
 
@@ -1290,5 +1299,194 @@ def validate_okf_document(
         )
 
     return issues, meta
+
+
+_IMPORT_WORKSPACE_ROOTS = frozenset({"kg", "wiki", "notes", "sources", "concepts", "docs"})
+_NON_WRAPPER_IMPORT_DIRS = _IMPORT_WORKSPACE_ROOTS | frozenset({"entities"})
+_UNSAFE_URI_SCHEME_RE = re.compile(r"^(?:javascript|data|vbscript):", re.IGNORECASE)
+_MAX_IMPORT_PATH_LEN = 500
+_MAX_IMPORT_SEG_BYTES = 200
+_MAX_IMPORT_DEPTH = 12
+
+
+def is_unsafe_uri_scheme(value: str) -> bool:
+    """Return True for executable/inline URI schemes disallowed in OKF provenance links."""
+    if not isinstance(value, str):
+        return False
+    compact = re.sub(r"[\x00-\x20\x7f]+", "", value)
+    return bool(_UNSAFE_URI_SCHEME_RE.match(compact))
+
+
+def project_okf_sources(
+    sources: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    *,
+    max_items: int = 20,
+) -> list[dict[str, str]]:
+    """Project raw YAML `sources[]` entries into explicit, bounded, JSON-safe string dicts.
+
+    Drops non-string/NaN/Inf/binary extension fields and strips unsafe `javascript:`/`data:`/`vbscript:`
+    URIs so malformed frontmatter can never break JSON serialization or leak unsafe links.
+    """
+    field_caps = (
+        ("id", 160),
+        ("title", 240),
+        ("author", 160),
+        ("last_modified", 64),
+        ("description", 400),
+    )
+    projected: list[dict[str, str]] = []
+    for entry in sources[:max_items]:
+        if not isinstance(entry, dict):
+            continue
+        raw_res = entry.get("resource")
+        if not isinstance(raw_res, str):
+            continue
+        res = raw_res.strip()
+        if not res or is_unsafe_uri_scheme(res):
+            continue
+        out: dict[str, str] = {"resource": res[:1000]}
+        for key, cap in field_caps:
+            val = entry.get(key)
+            if isinstance(val, str):
+                cleaned = val.strip()
+                if cleaned:
+                    out[key] = cleaned[:cap]
+            elif key == "last_modified" and isinstance(val, (datetime, date)):
+                out[key] = val.isoformat()[:cap]
+        projected.append(out)
+    return projected
+
+
+def normalize_okf_import_archive_path(raw_name: str) -> str | None:
+    """Validate and normalize one zip entry filename for OKF `.md` bundle import.
+
+    Rejects absolute paths, drive letters, backslashes, control characters, path traversal (`..`),
+    macOS metadata (`__MACOSX`), dotfiles/dot-directories (`.git`, `.obsidian`, `.DS_Store`),
+    non-Markdown files, over-long segments/paths, and paths exceeding the workspace depth ceiling.
+    Returns a clean POSIX relative path with lowercase `.md` suffix, or ``None``.
+    """
+    if not isinstance(raw_name, str):
+        return None
+    if not raw_name or "\\" in raw_name or _CONTROL_CHAR_RE.search(raw_name):
+        return None
+    if raw_name.startswith("/") or raw_name.endswith("/"):
+        return None
+    # Reject Windows drive letters like `C:foo.md` or `C:/foo.md`.
+    if len(raw_name) >= 2 and raw_name[1] == ":" and raw_name[0].isalpha():
+        return None
+    parts = [p for p in raw_name.split("/") if p != ""]
+    while parts and parts[0] == ".":
+        parts.pop(0)
+    if not parts or len(parts) > _MAX_IMPORT_DEPTH:
+        return None
+    for part in parts:
+        if part in (".", "..") or part.startswith(".") or part == "__MACOSX":
+            return None
+        if len(part.encode("utf-8")) > _MAX_IMPORT_SEG_BYTES:
+            return None
+    if not parts[-1].lower().endswith(".md"):
+        return None
+    if not parts[-1].endswith(".md"):
+        parts[-1] = parts[-1][:-3] + ".md"
+    normalized = "/".join(parts)
+    if len(normalized) > _MAX_IMPORT_PATH_LEN:
+        return None
+    return normalized
+
+
+def plan_okf_import_mapping(raw_names: list[str]) -> tuple[dict[str, str], int]:
+    """Map zip entry names to safe workspace-relative POSIX paths for OKF v0.3 import.
+
+    - Strips a single shared top-level wrapper folder (e.g. `my-vault/index.md` -> `index.md`)
+      unless that folder is already a workspace root (`kg`, `wiki`, `notes`, ...) or `entities`.
+    - Enters full-workspace mode only when there is no top-level `index.md` and either
+      `kg/index.md` is present or every entry lives under known workspace roots / `README.md`.
+    - Otherwise treats the archive as a standalone OKF v0.3 bundle (`index.md`, `entities/...`,
+      concepts) and places files under `kg/<path>`.
+    - Never overwrites `kg/log.md` directly (the import itself appends an OKF §8.2 entry).
+    - Deduplicates destinations case-insensitively and blocks file-vs-directory prefix collisions.
+    Returns ``(mapping_raw_to_dest, skipped_count)``.
+    """
+    normalized_pairs: list[tuple[str, str]] = []
+    skipped = 0
+    for raw in raw_names:
+        norm = normalize_okf_import_archive_path(raw)
+        if norm is None:
+            skipped += 1
+            continue
+        normalized_pairs.append((raw, norm))
+
+    if not normalized_pairs:
+        return {}, skipped
+
+    # Strip a single common non-root wrapper folder (common in Obsidian/GitHub zip exports).
+    first_segments = {norm.split("/", 1)[0] for _, norm in normalized_pairs if "/" in norm}
+    all_have_slash = all("/" in norm for _, norm in normalized_pairs)
+    if all_have_slash and len(first_segments) == 1:
+        wrapper = next(iter(first_segments))
+        if wrapper.lower() not in _NON_WRAPPER_IMPORT_DIRS:
+            prefix = f"{wrapper}/"
+            normalized_pairs = [(raw, norm[len(prefix) :]) for raw, norm in normalized_pairs]
+
+    has_root_index = any(norm.lower() == "index.md" for _, norm in normalized_pairs)
+    has_kg_index = any(norm.lower() == "kg/index.md" for _, norm in normalized_pairs)
+    has_any_kg_dir = any("/" in norm and norm.split("/", 1)[0].lower() == "kg" for _, norm in normalized_pairs)
+    all_under_workspace_roots = all(
+        norm.lower() == "readme.md" or ("/" in norm and norm.split("/", 1)[0].lower() in _IMPORT_WORKSPACE_ROOTS)
+        for _, norm in normalized_pairs
+    )
+    has_kg_root = (not has_root_index) and (has_kg_index or (has_any_kg_dir and all_under_workspace_roots))
+
+    # First pass: compute canonical candidate destinations and filter bounds/case duplicates.
+    candidates: list[tuple[str, str]] = []
+    seen_dests_lower: set[str] = set()
+    for raw, norm in normalized_pairs:
+        if has_kg_root:
+            if norm.lower() == "readme.md":
+                dest = "README.md"
+            elif "/" in norm and norm.split("/", 1)[0].lower() in _IMPORT_WORKSPACE_ROOTS:
+                top, rest = norm.split("/", 1)
+                dest = f"{top.lower()}/{rest}"
+            else:
+                skipped += 1
+                continue
+        else:
+            dest = f"kg/{norm}"
+
+        if dest.lower() == "kg/index.md":
+            dest = "kg/index.md"
+        if dest.lower() == "kg/log.md":
+            skipped += 1
+            continue
+        if len(dest) > _MAX_IMPORT_PATH_LEN or len(dest.split("/")) > _MAX_IMPORT_DEPTH:
+            skipped += 1
+            continue
+        dest_low = dest.lower()
+        if dest_low in seen_dests_lower:
+            skipped += 1
+            continue
+        seen_dests_lower.add(dest_low)
+        candidates.append((raw, dest))
+
+    # Second pass: reject file-vs-directory prefix collisions (e.g. `kg/foo.md` + `kg/foo.md/bar.md`).
+    file_set_lower = {dest.lower() for _, dest in candidates}
+    dir_prefixes_lower: set[str] = set()
+    for _, dest in candidates:
+        parts = dest.lower().split("/")
+        for i in range(1, len(parts)):
+            dir_prefixes_lower.add("/".join(parts[:i]))
+
+    mapping: dict[str, str] = {}
+    for raw, dest in candidates:
+        dest_low = dest.lower()
+        parts = dest_low.split("/")
+        collides_parent = any("/".join(parts[:i]) in file_set_lower for i in range(1, len(parts)))
+        if dest_low in dir_prefixes_lower or collides_parent:
+            skipped += 1
+            continue
+        mapping[raw] = dest
+
+    return mapping, skipped
+
 
 

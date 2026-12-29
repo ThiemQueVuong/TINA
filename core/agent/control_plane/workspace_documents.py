@@ -1,15 +1,24 @@
 """Explicit owner Markdown edits with content preconditions and path-only local commits."""
+import errno
 import hashlib
+import io
 import os
 import re
 import stat
 import tempfile
 import json
 import difflib
+import zipfile
+import zlib
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from shared.adapters import WorkspaceBusyError, parse_entity, workspace_write_lock
 from shared.document_links import rewrite_links
@@ -21,7 +30,10 @@ from shared.okf import (
     human_actor,
     is_okf_version_at_least,
     is_reserved_okf_path,
+    okf_rank_key,
     parse_frontmatter as okf_parse_frontmatter,
+    plan_okf_import_mapping,
+    project_okf_sources,
     read_bundle_okf_version,
     stamp_human_verification,
     upgrade_bundle_index_content,
@@ -30,6 +42,71 @@ from shared.okf import (
 
 _VERIFIABLE_ROOTS = frozenset({'kg', 'wiki', 'notes', 'sources', 'concepts', 'docs'})
 _CLOSING_FM_BYTES_RE = re.compile(rb'\n---[ \t]*\n')
+
+
+def _read_regular_nofollow(base: Path, rel_path: str, *, max_bytes: int) -> tuple[str, bytes | None]:
+    """Read a regular file under ``base`` segment-by-segment with ``O_NOFOLLOW`` and ``O_NONBLOCK``.
+
+    Never resolves symlinks before opening, closing intra-workspace symlink bypasses (`README.md -> .git/config`)
+    and FIFO blocking hangs while capping bytes read in memory to ``max_bytes + 1``.
+    Returns ``(status, data)`` where status is ``'ok' | 'invalid' | 'symlink' | 'not_found' | 'not_regular' | 'too_large'``.
+    """
+    if not isinstance(rel_path, str) or not rel_path or '\\' in rel_path or '\x00' in rel_path:
+        return 'invalid', None
+    raw_parts = rel_path.split('/')
+    if any(p in ('', '.', '..') for p in raw_parts):
+        return 'invalid', None
+    try:
+        root_fd = os.open(base, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    except OSError:
+        return 'not_found', None
+    cur_fd = root_fd
+    try:
+        for seg in raw_parts[:-1]:
+            try:
+                next_fd = os.open(
+                    seg,
+                    os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0),
+                    dir_fd=cur_fd,
+                )
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    return 'symlink', None
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                    return 'not_found', None
+                return 'invalid', None
+            os.close(cur_fd)
+            cur_fd = next_fd
+        try:
+            leaf_fd = os.open(
+                raw_parts[-1],
+                os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
+                dir_fd=cur_fd,
+            )
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return 'symlink', None
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                return 'not_found', None
+            return 'invalid', None
+        try:
+            st = os.fstat(leaf_fd)
+            if not stat.S_ISREG(st.st_mode):
+                os.close(leaf_fd)
+                return 'not_regular', None
+        except OSError:
+            os.close(leaf_fd)
+            return 'invalid', None
+        try:
+            with os.fdopen(leaf_fd, 'rb') as stream:
+                data = stream.read(max_bytes + 1)
+        except OSError:
+            return 'invalid', None
+        if len(data) > max_bytes:
+            return 'too_large', None
+        return 'ok', data
+    finally:
+        os.close(cur_fd)
 
 
 def sha(content):
@@ -342,14 +419,17 @@ def register(app, subject_of, read_target, private_write_target, reader):
             raise HTTPException(503, 'Could not delete document; reload before retrying') from exc
     @app.get('/api/workspace/document')
     def read(request: Request, path: str, slug: str | None = None):
-        base = read_target(request, slug)
-        target = reader._workspace_child(base, path)
-        if target is None:
+        raw_base = read_target(request, slug)
+        try:
+            base = reader._guard_under_root(raw_base)
+        except ValueError:
+            base = raw_base.resolve()
+        status, content = _read_regular_nofollow(base, path, max_bytes=500000)
+        if status in ('invalid', 'symlink'):
             raise HTTPException(400, 'Invalid document path')
-        if not target.is_file():
+        if status in ('not_found', 'not_regular') or content is None:
             raise HTTPException(404, 'Document not found')
-        content = target.read_bytes()
-        if len(content) > 500000:
+        if status == 'too_large':
             raise HTTPException(413, 'Document is too large')
         try:
             private_write_target(request, slug)
@@ -360,7 +440,25 @@ def register(app, subject_of, read_target, private_write_target, reader):
             text = content.decode('utf-8')
         except UnicodeDecodeError as exc:
             raise HTTPException(415, 'This viewer supports UTF-8 text documents only') from exc
-        return {'content': text, 'sha256': sha(content), 'writable': writable}
+        resp_payload = {'content': text, 'sha256': sha(content), 'writable': writable}
+        try:
+            if path.lower().endswith('.md') and not is_reserved_okf_path(path):
+                bundle_ver = read_bundle_okf_version(base)
+                fm, _ = okf_parse_frontmatter(text)
+                meta = extract_okf_metadata(
+                    fm,
+                    rel_path=path,
+                    okf_version=bundle_ver,
+                    workspace_root=base,
+                )
+                okf_dict = meta.to_summary_dict()
+                safe_sources = project_okf_sources(meta.sources, max_items=20)
+                if safe_sources:
+                    okf_dict['sources'] = safe_sources
+                resp_payload['okf'] = okf_dict
+        except Exception:  # noqa: BLE001 — metadata enrichment must never block document reads
+            pass
+        return resp_payload
 
     @app.put('/api/workspace/document')
     def write(request: Request, body: DocumentWrite):
@@ -1030,3 +1128,525 @@ def register(app, subject_of, read_target, private_write_target, reader):
             'summary': summary,
             'issues': all_issues[:max_issues],
         }
+
+    @app.get('/api/workspace/okf/search')
+    def okf_search(
+        request: Request,
+        q: str = Query(min_length=1, max_length=200),
+        slug: str | None = None,
+        include_deprecated: bool = False,
+        limit: int = Query(15, ge=1, le=50),
+    ):
+        """OKF v0.3-aware full-text search ranking human-reviewed > machine-confirmed > unverified."""
+        clean_q = q.strip()
+        if not clean_q:
+            raise HTTPException(422, 'Enter search text')
+        raw_base = read_target(request, slug)
+        try:
+            base = reader._guard_under_root(raw_base)
+        except ValueError:
+            base = raw_base.resolve()
+
+        bundle_version = read_bundle_okf_version(base)
+        q_lower = clean_q.lower()
+        tokens = [tok for tok in re.split(r'\s+', q_lower) if len(tok) >= 2] or [q_lower]
+
+        max_scan = 500
+        max_dirs = 2000
+        max_entries = 10000
+        max_depth = 12
+        max_file_bytes = 500_000
+        scanned = 0
+        dirs_seen = 0
+        entries_seen = 0
+        hard_stop = False
+        depth_pruned = False
+        oversized_skipped = False
+        scan_roots = ('kg', 'wiki', 'notes', 'sources', 'concepts', 'docs')
+
+        ranked: list[tuple[tuple[int, int, int], int, str, dict]] = []
+
+        for root_name in scan_roots:
+            if hard_stop:
+                break
+            root_dir = base / root_name
+            if root_dir.is_symlink() or not root_dir.is_dir():
+                continue
+            for directory, folders, filenames in os.walk(root_dir):
+                dirs_seen += 1
+                if dirs_seen > max_dirs:
+                    hard_stop = True
+                    break
+                cur_dir = Path(directory)
+                if len(cur_dir.relative_to(base).parts) > max_depth:
+                    folders[:] = []
+                    depth_pruned = True
+                    continue
+                folders[:] = sorted(
+                    name for name in folders
+                    if not name.startswith('.') and not (cur_dir / name).is_symlink()
+                )
+                for name in sorted(filenames):
+                    entries_seen += 1
+                    if entries_seen > max_entries:
+                        hard_stop = True
+                        break
+                    if not name.endswith('.md') or name.startswith('.'):
+                        continue
+                    file_path = cur_dir / name
+                    if file_path.is_symlink():
+                        continue
+                    rel_posix = file_path.relative_to(base).as_posix()
+                    if is_reserved_okf_path(rel_posix):
+                        continue
+                    if scanned >= max_scan:
+                        hard_stop = True
+                        break
+                    scanned += 1
+                    read_status, raw = _read_regular_nofollow(base, rel_posix, max_bytes=max_file_bytes)
+                    if read_status == 'too_large':
+                        oversized_skipped = True
+                        continue
+                    if read_status != 'ok' or raw is None:
+                        continue
+                    text = raw.decode('utf-8', errors='replace')
+                    fm, body = okf_parse_frontmatter(text)
+                    meta = extract_okf_metadata(
+                        fm,
+                        rel_path=rel_posix,
+                        okf_version=bundle_version,
+                        workspace_root=base,
+                    )
+                    if meta.lifecycle_status == 'deprecated' and not include_deprecated:
+                        continue
+
+                    title = fm.get('title') if isinstance(fm.get('title'), str) and fm['title'].strip() else Path(rel_posix).stem.replace('-', ' ').title()
+                    tags_raw = fm.get('tags')
+                    tags_text = ' '.join(str(t) for t in tags_raw) if isinstance(tags_raw, list) else str(tags_raw or '')
+                    desc_text = str(fm.get('description') or '')
+                    haystack = f'{rel_posix}\n{title}\n{tags_text}\n{desc_text}\n{body}'.lower()
+
+                    score = 0
+                    if q_lower in haystack:
+                        score += 6
+                    if q_lower in str(title).lower():
+                        score += 5
+                    if q_lower in rel_posix.lower():
+                        score += 3
+                    matched_tokens = sum(1 for tok in tokens if tok in haystack)
+                    if matched_tokens == 0:
+                        continue
+                    score += matched_tokens * 2
+                    if matched_tokens == len(tokens) and len(tokens) > 1:
+                        score += 3
+
+                    snippet = ''
+                    for line in body.splitlines():
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        low = stripped.lower()
+                        if q_lower in low or any(tok in low for tok in tokens):
+                            snippet = stripped[:240]
+                            break
+                    if not snippet:
+                        snippet = (desc_text or body.strip().replace('\n', ' '))[:240]
+
+                    hit = {
+                        'path': rel_posix,
+                        'title': str(title).strip()[:160],
+                        'snippet': snippet,
+                        'matches': matched_tokens,
+                        'trust_tier': meta.trust_tier,
+                        'lifecycle_status': meta.lifecycle_status,
+                        'stale': meta.is_stale,
+                        'stale_malformed': meta.stale_malformed,
+                        'stale_after': meta.stale_after,
+                        'superseded_by': meta.superseded_by,
+                        'verified_before_last_change': bool(
+                            meta.stale_verifications_count > 0 and not meta.current_verifications
+                        ),
+                        'sources_count': len(meta.sources),
+                    }
+                    ranked.append((okf_rank_key(meta), -score, rel_posix, hit))
+                if hard_stop:
+                    break
+
+        truncated = hard_stop or depth_pruned or oversized_skipped
+        ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+        return {
+            'query': clean_q,
+            'bundle_version': bundle_version,
+            'include_deprecated': include_deprecated,
+            'total_matches': len(ranked),
+            'truncated': truncated,
+            'hits': [row[3] for row in ranked[:limit]],
+        }
+
+    @app.get('/api/workspace/okf/export')
+    def export_okf_bundle(
+        request: Request,
+        slug: str | None = None,
+        scope: Literal['kg', 'all'] = 'kg',
+    ):
+        """Export a portable OKF v0.3 `.zip` bundle (Obsidian / Claude Code / OKF tools compatible)."""
+        raw_base = read_target(request, slug)
+        try:
+            base = reader._guard_under_root(raw_base)
+        except ValueError:
+            base = raw_base.resolve()
+
+        max_files = 1000
+        max_file_bytes = 500_000
+        max_total_bytes = 25_000_000
+        max_dirs = 2000
+        max_entries = 10_000
+        max_depth = 12
+        exported_count = 0
+        total_bytes = 0
+        dirs_seen = 0
+        entries_seen = 0
+        hard_stop = False
+        depth_pruned = False
+        oversized_skipped = False
+        index_arcname = 'index.md' if scope == 'kg' else 'kg/index.md'
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED) as zf:
+            def _write_member(arcname: str, data: bytes) -> bool:
+                nonlocal exported_count, total_bytes, hard_stop
+                if exported_count >= max_files or total_bytes + len(data) > max_total_bytes:
+                    hard_stop = True
+                    return False
+                zf.writestr(arcname, data)
+                exported_count += 1
+                total_bytes += len(data)
+                return True
+
+            # Write valid OKF v0.3 `index.md` / `kg/index.md` FIRST so even truncated exports stay valid.
+            idx_status, idx_raw = _read_regular_nofollow(base, 'kg/index.md', max_bytes=max_file_bytes)
+            index_bytes: bytes | None = None
+            if idx_status == 'ok' and idx_raw is not None:
+                try:
+                    upgraded, _ = upgrade_bundle_index_content(idx_raw.decode('utf-8'))
+                    index_bytes = upgraded.encode('utf-8')
+                except (UnicodeDecodeError, ValueError):
+                    index_bytes = idx_raw
+            else:
+                if idx_status == 'too_large':
+                    oversized_skipped = True
+                default_index, _ = upgrade_bundle_index_content(None)
+                index_bytes = default_index.encode('utf-8')
+            _write_member(index_arcname, index_bytes)
+
+            scan_roots = ('kg',) if scope == 'kg' else ('kg', 'wiki', 'notes', 'sources', 'concepts', 'docs')
+
+            if scope == 'all':
+                readme_status, readme_bytes = _read_regular_nofollow(base, 'README.md', max_bytes=max_file_bytes)
+                if readme_status == 'too_large':
+                    oversized_skipped = True
+                elif readme_status == 'ok' and readme_bytes is not None:
+                    _write_member('README.md', readme_bytes)
+
+            for root_name in scan_roots:
+                if hard_stop:
+                    break
+                root_dir = base / root_name
+                if root_dir.is_symlink() or not root_dir.is_dir():
+                    continue
+                for directory, folders, filenames in os.walk(root_dir):
+                    dirs_seen += 1
+                    if dirs_seen > max_dirs:
+                        hard_stop = True
+                        break
+                    cur_dir = Path(directory)
+                    if len(cur_dir.relative_to(base).parts) > max_depth:
+                        folders[:] = []
+                        depth_pruned = True
+                        continue
+                    folders[:] = sorted(
+                        name for name in folders
+                        if not name.startswith('.') and not (cur_dir / name).is_symlink()
+                    )
+                    for name in sorted(filenames):
+                        entries_seen += 1
+                        if entries_seen > max_entries:
+                            hard_stop = True
+                            break
+                        if not name.endswith('.md') or name.startswith('.'):
+                            continue
+                        file_path = cur_dir / name
+                        if file_path.is_symlink():
+                            continue
+                        rel_posix = file_path.relative_to(base).as_posix()
+                        if rel_posix == 'kg/index.md':
+                            continue
+                        read_status, data = _read_regular_nofollow(base, rel_posix, max_bytes=max_file_bytes)
+                        if read_status == 'too_large':
+                            oversized_skipped = True
+                            continue
+                        if read_status != 'ok' or data is None:
+                            continue
+                        arcname = rel_posix[3:] if (scope == 'kg' and rel_posix.startswith('kg/')) else rel_posix
+                        if not _write_member(arcname, data):
+                            break
+                    if hard_stop:
+                        break
+
+        truncated = hard_stop or depth_pruned or oversized_skipped
+        safe_slug = re.sub(r'[^a-zA-Z0-9_-]+', '-', (slug or 'personal').strip()).strip('-')[:48] or 'personal'
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%d')
+        suffix = '-full' if scope == 'all' else ''
+        filename = f'tina-okf-{safe_slug}{suffix}-{stamp}.zip'
+        return Response(
+            content=buf.getvalue(),
+            media_type='application/zip',
+            headers={
+                'Content-Disposition': f'attachment; filename="{filename}"',
+                'Cache-Control': 'no-store',
+                'X-OKF-Export-Count': str(exported_count),
+                'X-OKF-Export-Truncated': 'true' if truncated else 'false',
+            },
+        )
+
+    @app.post('/api/workspace/okf/import')
+    async def import_okf_bundle(
+        request: Request,
+        slug: str | None = None,
+        mode: Literal['merge', 'overwrite'] = 'merge',
+        commit: bool = True,
+    ):
+        """Import a portable OKF v0.3 `.zip` bundle (from Obsidian, Claude Code, or TINA export)."""
+        # Authorize BEFORE reading any upload bytes so unauthenticated/unauthorized callers cannot DoS disk/RAM.
+        base = private_write_target(request, slug)
+        subject = str(subject_of(request))
+        author_name = (request.headers.get('x-user-email') or '').strip() or subject
+
+        max_upload_bytes = 15 * 1024 * 1024
+        max_body_bytes = max_upload_bytes + 1024 * 1024  # allow multipart envelope overhead
+        declared_len = (request.headers.get('content-length') or '').strip()
+        if declared_len.isdigit() and int(declared_len) > max_body_bytes:
+            raise HTTPException(413, 'OKF bundle archive exceeds 15 MB limit')
+
+        body_chunks: list[bytes] = []
+        body_bytes = 0
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            body_bytes += len(chunk)
+            if body_bytes > max_body_bytes:
+                raise HTTPException(413, 'OKF bundle archive exceeds 15 MB limit')
+            body_chunks.append(chunk)
+
+        if body_bytes == 0:
+            raise HTTPException(400, 'Uploaded archive is empty')
+
+        raw_body = b''.join(body_chunks)
+        ctype = (request.headers.get('content-type') or '').lower()
+        if 'multipart/form-data' in ctype:
+            sent = False
+
+            async def _bounded_receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {'type': 'http.request', 'body': raw_body, 'more_body': False}
+                return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+            bounded_req = Request(request.scope, _bounded_receive)
+            try:
+                form = await bounded_req.form()
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(400, 'Invalid multipart upload') from exc
+            try:
+                uploaded = form.get('file')
+                if not isinstance(uploaded, StarletteUploadFile):
+                    raise HTTPException(422, 'Missing file field in multipart upload')
+                raw_zip = await uploaded.read(max_upload_bytes + 1)
+            finally:
+                try:
+                    await form.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            raw_zip = raw_body
+
+        if not raw_zip:
+            raise HTTPException(400, 'Uploaded archive is empty')
+        if len(raw_zip) > max_upload_bytes:
+            raise HTTPException(413, 'OKF bundle archive exceeds 15 MB limit')
+
+        def _apply_okf_import() -> dict:
+            max_zip_entries = 3000
+            max_md_files = 1000
+            max_file_bytes = 500_000
+            max_total_uncompressed = 25_000_000
+
+            try:
+                zf = zipfile.ZipFile(io.BytesIO(raw_zip), mode='r')
+            except (zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+                raise HTTPException(400, 'File is not a valid ZIP archive') from exc
+
+            try:
+                try:
+                    infos = zf.infolist()
+                except (zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+                    raise HTTPException(400, 'File is not a valid ZIP archive') from exc
+                if len(infos) > max_zip_entries:
+                    raise HTTPException(413, f'ZIP archive has too many entries (max {max_zip_entries})')
+
+                eligible_infos: dict[str, zipfile.ZipInfo] = {}
+                skipped_other = 0
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    if info.flag_bits & 0x1:
+                        raise HTTPException(422, 'Encrypted ZIP archives are not supported')
+                    # Reject symlinks inside zip archives (`S_IFLNK == 0o120000`).
+                    unix_mode = (info.external_attr >> 16) & 0o170000
+                    if unix_mode == stat.S_IFLNK:
+                        skipped_other += 1
+                        continue
+                    if info.filename in eligible_infos:
+                        skipped_other += 1
+                        continue
+                    eligible_infos[info.filename] = info
+
+                mapping, map_skipped = plan_okf_import_mapping(list(eligible_infos.keys()))
+                skipped_other += map_skipped
+                if not mapping:
+                    raise HTTPException(422, 'No valid OKF Markdown files found inside ZIP archive')
+                if len(mapping) > max_md_files:
+                    raise HTTPException(413, f'Archive contains too many Markdown files (max {max_md_files})')
+
+                # Decompress with strict per-file and total uncompressed ceilings (zip-bomb defense).
+                staged_files: list[tuple[str, bytes]] = []
+                total_uncompressed = 0
+                skipped_invalid: list[dict[str, str]] = []
+                for raw_name, dest_rel in sorted(mapping.items(), key=lambda kv: kv[1]):
+                    info = eligible_infos[raw_name]
+                    if info.file_size > max_file_bytes:
+                        skipped_invalid.append({'path': dest_rel, 'reason': 'File exceeds 500 KB limit'})
+                        continue
+                    try:
+                        with zf.open(info, 'r') as entry_stream:
+                            data = entry_stream.read(max_file_bytes + 1)
+                    except NotImplementedError as exc:
+                        raise HTTPException(422, 'ZIP archive uses an unsupported compression method') from exc
+                    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, RuntimeError) as exc:
+                        raise HTTPException(400, 'ZIP archive is corrupted or unreadable') from exc
+                    # Account actual inflated bytes BEFORE per-file size rejection so forged `file_size=0`
+                    # headers cannot bypass the 25 MB decompression budget.
+                    total_uncompressed += len(data)
+                    if total_uncompressed > max_total_uncompressed:
+                        raise HTTPException(413, 'Uncompressed OKF bundle exceeds 25 MB limit')
+                    if len(data) > max_file_bytes:
+                        skipped_invalid.append({'path': dest_rel, 'reason': 'File exceeds 500 KB limit'})
+                        continue
+                    try:
+                        text = data.decode('utf-8')
+                    except UnicodeDecodeError:
+                        skipped_invalid.append({'path': dest_rel, 'reason': 'File is not valid UTF-8'})
+                        continue
+                    if dest_rel.lower() == 'kg/index.md':
+                        try:
+                            text, _ = upgrade_bundle_index_content(text)
+                            data = text.encode('utf-8')
+                            if len(data) > max_file_bytes:
+                                skipped_invalid.append({'path': dest_rel, 'reason': 'Upgraded kg/index.md exceeds 500 KB'})
+                                continue
+                        except ValueError as exc:
+                            skipped_invalid.append({'path': dest_rel, 'reason': str(exc)})
+                            continue
+                    staged_files.append((dest_rel, data))
+            finally:
+                zf.close()
+
+            imported: list[str] = []
+            overwritten: list[str] = []
+            skipped_existing: list[str] = []
+            try:
+                with workspace_write_lock(base):
+                    resolved_base = base.resolve()
+                    for dest_rel, data in staged_files:
+                        try:
+                            target = target_for(resolved_base, dest_rel)
+                        except HTTPException as exc:
+                            skipped_invalid.append({'path': dest_rel, 'reason': str(exc.detail)})
+                            continue
+                        rel_posix = target.relative_to(resolved_base).as_posix()
+                        # Check parent components for existing non-directory collisions (regular file or symlink).
+                        parent_conflict = False
+                        cur = resolved_base
+                        for part in Path(rel_posix).parts[:-1]:
+                            cur = cur / part
+                            if cur.is_symlink() or (cur.exists() and not cur.is_dir()):
+                                parent_conflict = True
+                                break
+                        if parent_conflict:
+                            skipped_invalid.append({'path': rel_posix, 'reason': 'Parent path conflicts with an existing file'})
+                            continue
+                        existed = target.exists()
+                        if existed and mode == 'merge':
+                            skipped_existing.append(rel_posix)
+                            continue
+                        if existed and (target.is_symlink() or not target.is_file()):
+                            skipped_invalid.append({'path': rel_posix, 'reason': 'Target path is not a regular file'})
+                            continue
+                        try:
+                            validate_content(rel_posix, data)
+                        except HTTPException as exc:
+                            skipped_invalid.append({'path': rel_posix, 'reason': str(exc.detail)})
+                            continue
+                        try:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            atomic_write(target, data)
+                        except OSError:
+                            skipped_invalid.append({'path': rel_posix, 'reason': 'Could not write file path'})
+                            continue
+                        if existed:
+                            overwritten.append(rel_posix)
+                        else:
+                            imported.append(rel_posix)
+
+                    written_paths = imported + overwritten
+                    log_updated = False
+                    commit_sha, commit_error = None, None
+                    if written_paths:
+                        log_updated = record_okf_log(
+                            resolved_base,
+                            action='Imported',
+                            target_path='kg/index.md' if any(p.startswith('kg/') for p in written_paths) else written_paths[0],
+                            actor=human_actor(subject),
+                            detail=f'{len(written_paths)} file(s), mode={mode}',
+                        )
+                        if commit:
+                            from llm.ports import commit_workspace_paths
+                            commit_paths = [*written_paths, 'kg/log.md'] if log_updated else written_paths
+                            try:
+                                commit_sha = commit_workspace_paths(
+                                    resolved_base,
+                                    commit_paths,
+                                    message=f'Import OKF v{OKF_VERSION} bundle ({len(written_paths)} file(s))',
+                                    author=(author_name, f'{subject}@tina.local'),
+                                )
+                            except Exception:
+                                commit_error = 'Bundle imported, but local Git commit failed. No remote was changed.'
+                    return {
+                        'imported': imported,
+                        'overwritten': overwritten,
+                        'skipped_existing': skipped_existing,
+                        'skipped_invalid': skipped_invalid,
+                        'skipped_other': skipped_other,
+                        'total_imported': len(written_paths),
+                        'mode': mode,
+                        'log_updated': log_updated,
+                        'commit': commit_sha,
+                        'commit_error': commit_error,
+                    }
+            except WorkspaceBusyError as exc:
+                raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
+            except OSError as exc:
+                raise HTTPException(503, 'Could not import OKF bundle; retry shortly') from exc
+
+        return await run_in_threadpool(_apply_okf_import)

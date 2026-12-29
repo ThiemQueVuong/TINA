@@ -6,10 +6,39 @@ import { canUseWorkspacePilot } from "../../auth/workspacePilot";
 
 export const dynamic = "force-dynamic";
 
+const OKF_GET_ROUTES = new Set(["status", "validate", "export", "search"]);
+const OKF_POST_ROUTES = new Set(["upgrade-bundle", "import"]);
+const BINARY_ZIP_MIME_RE = /^application\/(?:zip|x-zip-compressed|octet-stream)(?:\s*;|$)/i;
+
 /** Meetings-only mode: the workspace KG is an agent surface — refused at the edge (404). */
 async function refusedResponse(seg: string[], method?: string): Promise<Response | null> {
-  if (!meetingsOnly() && !seg.some(part => !part || part === "." || part === ".." || /[/%\\?#]/.test(part))
-      && (await canUseWorkspacePilot(["workspace", ...seg].join("/"), method))) return null;
+  if (!meetingsOnly() && !seg.some(part => !part || part === "." || part === ".." || /[/%\\?#]/.test(part))) {
+    if (seg[0] === "okf") {
+      const m = (method || "GET").toUpperCase();
+      if (seg.length !== 2) {
+        return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "Content-Type": "application/json" } });
+      }
+      const action = seg[1];
+      if (OKF_GET_ROUTES.has(action)) {
+        if (m !== "GET") {
+          return new Response(JSON.stringify({ error: "method_not_allowed" }), {
+            status: 405,
+            headers: { "Content-Type": "application/json", Allow: "GET" },
+          });
+        }
+      } else if (OKF_POST_ROUTES.has(action)) {
+        if (m !== "POST") {
+          return new Response(JSON.stringify({ error: "method_not_allowed" }), {
+            status: 405,
+            headers: { "Content-Type": "application/json", Allow: "POST" },
+          });
+        }
+      } else {
+        return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "Content-Type": "application/json" } });
+      }
+    }
+    if (await canUseWorkspacePilot(["workspace", ...seg].join("/"), method)) return null;
+  }
   return new Response(JSON.stringify({ error: "not_found", detail: "agent endpoints are disabled in meetings mode" }), { status: 404, headers: { "Content-Type": "application/json" } });
 }
 
@@ -22,12 +51,36 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ seg: string
   if (refused) return refused;
   try {
     const apiKey = await resolveApiKey();
+    const reqHeaders: Record<string, string> = { "Accept-Encoding": "identity" };
+    if (apiKey) reqHeaders["X-API-Key"] = apiKey;
     const upstream = await fetch(`${GATEWAY_URL}/agent/workspace/${seg.join("/")}${req.nextUrl.search}`, {
-      headers: apiKey ? { "X-API-Key": apiKey } : {},
+      headers: reqHeaders,
+      cache: "no-store",
     });
+    const contentType = upstream.headers.get("Content-Type") || "";
+    if (upstream.ok && BINARY_ZIP_MIME_RE.test(contentType)) {
+      const headers = new Headers();
+      headers.set("Content-Type", contentType || "application/zip");
+      headers.set("Cache-Control", "no-store");
+      headers.set("X-Content-Type-Options", "nosniff");
+      const hasEncoding = Boolean(upstream.headers.get("Content-Encoding"));
+      for (const h of [
+        "Content-Disposition",
+        "X-OKF-Export-Count",
+        "X-OKF-Export-Truncated",
+        ...(hasEncoding ? [] : ["Content-Length"]),
+      ]) {
+        const val = upstream.headers.get(h);
+        if (val) headers.set(h, val);
+      }
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers,
+      });
+    }
     return new Response(await upstream.text(), {
       status: upstream.status,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": upstream.headers.get("Content-Type") || "application/json" },
     });
   } catch (err) {
     console.error("[terminal-api] workspace read proxy failed", err);

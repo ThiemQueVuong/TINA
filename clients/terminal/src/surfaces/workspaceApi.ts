@@ -4,7 +4,8 @@
  *  `subject`: the gateway injects X-User-Id and agent-api derives the user's single workspace from it
  *  (P20). FAIL-LOUD (P18): a backend/network error THROWS (via apiClient) so the surface can show it —
  *  except a genuine 404 on a file read, which is a legit "no such file" → null. Proven in workspaceApi.test.ts. */
-import { ApiError, getJson } from "./apiClient";
+import { ApiError, getJson, readApiFailure } from "./apiClient";
+import { endpointLabel, track } from "@/app/analytics";
 
 // `kind` classifies the committing principal (server-side, D4 attribution): `you` = the caller's own
 // agent write · `member` = ANOTHER member's agent push to a shared workspace · `system` = platform/seed
@@ -729,6 +730,148 @@ export async function validateWorkspaceOkfBundle(opts?: {
     issues_truncated: Boolean(raw.issues_truncated),
     summary: { errors, warnings, info },
     issues,
+  };
+}
+
+const ZIP_EXPORT_MIME_RE = /^application\/(?:zip|x-zip-compressed|octet-stream)(?:\s*;|$)/i;
+
+function sanitizeZipDownloadFilename(rawName: string, fallbackSlug: string): string {
+  const fallback = `tina-okf-${fallbackSlug}.zip`;
+  const cleaned = rawName
+    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[/\\:*?"<>|]/g, "_")
+    .trim()
+    .replace(/^\.+/, "");
+  if (!cleaned || cleaned === "." || cleaned === "..") return fallback;
+  return /\.zip$/i.test(cleaned) ? cleaned : `${cleaned}.zip`;
+}
+
+function parseZipFilename(dispo: string, fallbackSlug: string): string {
+  const starMatch = dispo.match(/(?:^|[;\s])filename\*\s*=\s*(?:utf-8''|UTF-8'')([^;\r\n]+)/);
+  if (starMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(starMatch[1].trim().replace(/^"|"$/g, ""));
+      return sanitizeZipDownloadFilename(decoded, fallbackSlug);
+    } catch {
+      /* malformed percent-encoding falls through to plain filename= or fallback */
+    }
+  }
+  const plainMatch = dispo.match(/(?:^|[;\s])filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))/i);
+  const rawName = (plainMatch?.[1] ?? plainMatch?.[2] ?? "").trim();
+  return sanitizeZipDownloadFilename(rawName, fallbackSlug);
+}
+
+export interface OkfBundleExportResult {
+  blob: Blob;
+  filename: string;
+  count: number;
+  truncated: boolean;
+}
+
+export async function exportWorkspaceOkfZip(opts?: {
+  slug?: string;
+  scope?: "kg" | "all";
+}): Promise<OkfBundleExportResult> {
+  const qs = new URLSearchParams();
+  if (opts?.slug) qs.set("slug", opts.slug);
+  if (opts?.scope) qs.set("scope", opts.scope);
+  const endpoint = `/api/workspace/okf/export${qs.toString() ? `?${qs.toString()}` : ""}`;
+  const usage = (status: number, ok: boolean) =>
+    track("api_request", { endpoint: endpointLabel(endpoint), method: "GET", status, ok });
+  let r: Response;
+  try {
+    r = await fetch(endpoint, { method: "GET", cache: "no-store" });
+  } catch (e) {
+    usage(0, false);
+    throw new ApiError(0, e instanceof Error ? e.message : "network error", endpoint);
+  }
+  usage(r.status, r.ok);
+  if (!r.ok) throw await readApiFailure(r, endpoint);
+  const contentType = (r.headers.get("Content-Type") || "").trim();
+  if (!ZIP_EXPORT_MIME_RE.test(contentType)) {
+    throw new ApiError(200, "Unexpected response format when exporting OKF bundle.", endpoint);
+  }
+  const buf = await r.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    throw new ApiError(200, "Exported archive is empty or not a valid ZIP file.", endpoint);
+  }
+  const blob = new Blob([buf], { type: "application/zip" });
+  const dispo = r.headers.get("Content-Disposition") || "";
+  const fallbackSlug =
+    (opts?.slug || "personal").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "personal";
+  const filename = parseZipFilename(dispo, fallbackSlug);
+  const rawCountHeader = r.headers.get("X-OKF-Export-Count");
+  const rawCount = rawCountHeader !== null && rawCountHeader.trim() !== "" ? Number(rawCountHeader) : 0;
+  const count = Number.isFinite(rawCount) && rawCount >= 0 ? Math.floor(rawCount) : 0;
+  const truncated = (r.headers.get("X-OKF-Export-Truncated") || "").toLowerCase() === "true";
+  return { blob, filename, count, truncated };
+}
+
+export interface OkfBundleImportResult {
+  imported: string[];
+  overwritten: string[];
+  skipped_existing: string[];
+  skipped_invalid: Array<{ path: string; reason: string }>;
+  skipped_other: number;
+  total_imported: number;
+  mode: "merge" | "overwrite";
+  log_updated: boolean;
+  commit: string | null;
+  commit_error: string | null;
+}
+
+export async function importWorkspaceOkfZip(opts: {
+  file: File;
+  slug?: string;
+  mode?: "merge" | "overwrite";
+  commit?: boolean;
+}): Promise<OkfBundleImportResult> {
+  const qs = new URLSearchParams();
+  if (opts.slug) qs.set("slug", opts.slug);
+  if (opts.mode) qs.set("mode", opts.mode);
+  if (opts.commit === false) qs.set("commit", "false");
+  const endpoint = `/api/workspace/okf/import${qs.toString() ? `?${qs.toString()}` : ""}`;
+  const form = new FormData();
+  form.append("file", opts.file);
+  const raw = await getJson<Partial<OkfBundleImportResult> | null>(endpoint, {
+    method: "POST",
+    body: form,
+  });
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.imported) || !Array.isArray(raw.overwritten)) {
+    throw new ApiError(200, "Malformed OKF import response from server.", endpoint);
+  }
+  const safeStrList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  const imported = safeStrList(raw.imported);
+  const overwritten = safeStrList(raw.overwritten);
+  const skippedExisting = safeStrList(raw.skipped_existing);
+  const skippedInvalid = Array.isArray(raw.skipped_invalid)
+    ? raw.skipped_invalid
+        .filter((item): item is { path: string; reason: string } =>
+          Boolean(item && typeof item === "object" && typeof (item as { path?: unknown }).path === "string"),
+        )
+        .map((item) => ({
+          path: item.path,
+          reason: typeof item.reason === "string" ? item.reason : "Invalid file",
+        }))
+    : [];
+  const safeCount = (v: unknown, fallback: number): number => {
+    if (v === null || v === undefined || v === "" || typeof v === "boolean") return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+  };
+  return {
+    imported,
+    overwritten,
+    skipped_existing: skippedExisting,
+    skipped_invalid: skippedInvalid,
+    skipped_other: safeCount(raw.skipped_other, 0),
+    total_imported: safeCount(raw.total_imported, imported.length + overwritten.length),
+    mode: raw.mode === "overwrite" ? "overwrite" : "merge",
+    log_updated: Boolean(raw.log_updated),
+    commit: typeof raw.commit === "string" ? raw.commit : null,
+    commit_error: typeof raw.commit_error === "string" ? raw.commit_error : null,
   };
 }
 

@@ -2,7 +2,7 @@
  *  error throws, a malformed git body throws (never reaches GitSection as a fake GitState), and a 404
  *  file read is the one legit "empty" → null. */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { readWorkspaceFile, listWorkspaceTree, readWorkspaceGit, readAttachedWorkspaces, swapWorkspace, renameWorkspace, publishWorkspace, readActiveSet, activateWorkspace, deactivateWorkspace } from "../workspaceApi";
+import { readWorkspaceFile, listWorkspaceTree, readWorkspaceGit, readAttachedWorkspaces, swapWorkspace, renameWorkspace, publishWorkspace, readActiveSet, activateWorkspace, deactivateWorkspace, exportWorkspaceOkfZip, importWorkspaceOkfZip } from "../workspaceApi";
 import { ApiError } from "../apiClient";
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -161,5 +161,94 @@ describe("workspaceApi — scoped (no subject) + fail-loud", () => {
   it("FAIL-LOUD: a genuine backend error still throws (e.g. 400 invalid subject)", async () => {
     mock(false, 400, { detail: "invalid subject" });
     await expect(deactivateWorkspace("seed")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  // ── Phase 4D OKF v0.3 .zip export & import ─────────────────────────────────
+  it("exportWorkspaceOkfZip parses RFC 5987 filename*, enforces .zip + PK magic, and rejects HTML/empty 200s", async () => {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0x00, 0x00]);
+    globalThis.fetch = vi.fn(async () =>
+      new Response(zipBytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": "attachment; filename*=UTF-8''K%E1%BA%BF%20ho%E1%BA%A1ch.zip",
+          "X-OKF-Export-Count": "7",
+          "X-OKF-Export-Truncated": "true",
+        },
+      }),
+    ) as unknown as typeof fetch;
+
+    const ok = await exportWorkspaceOkfZip({ slug: "team-a", scope: "all" });
+    expect(ok.filename).toBe("Kế hoạch.zip");
+    expect(ok.count).toBe(7);
+    expect(ok.truncated).toBe(true);
+    expect(ok.blob.size).toBe(6);
+
+    // Hostile non-zip/dot filename falls back or enforces .zip suffix
+    globalThis.fetch = vi.fn(async () =>
+      new Response(zipBytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": 'attachment; filename="payload.html"',
+        },
+      }),
+    ) as unknown as typeof fetch;
+    expect((await exportWorkspaceOkfZip()).filename).toBe("payload.html.zip");
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(zipBytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": 'attachment; filename=".."',
+        },
+      }),
+    ) as unknown as typeof fetch;
+    expect((await exportWorkspaceOkfZip({ slug: "demo" })).filename).toBe("tina-okf-demo.zip");
+
+    // P0-8: 200 OK HTML login page or non-PK binary MUST throw ApiError
+    globalThis.fetch = vi.fn(async () =>
+      new Response("<html>login</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    ) as unknown as typeof fetch;
+    await expect(exportWorkspaceOkfZip()).rejects.toBeInstanceOf(ApiError);
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(new Uint8Array([0x00, 0x01, 0x02, 0x03]), {
+        status: 200,
+        headers: { "Content-Type": "application/zip" },
+      }),
+    ) as unknown as typeof fetch;
+    await expect(exportWorkspaceOkfZip()).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("importWorkspaceOkfZip sends FormData, guards safeCount against null, and rejects malformed payloads", async () => {
+    fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        imported: ["kg/a.md"],
+        overwritten: ["kg/b.md"],
+        skipped_existing: [],
+        skipped_invalid: [],
+        skipped_other: null,
+        total_imported: null,
+        mode: "overwrite",
+        log_updated: true,
+      }),
+    }) as unknown as Response);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const fakeFile = new File([new Uint8Array([0x50, 0x4b, 0x05, 0x06])], "okf.zip", { type: "application/zip" });
+    const res = await importWorkspaceOkfZip({ file: fakeFile, slug: "team-a", mode: "overwrite", commit: false });
+    expect(lastUrl()).toBe("/api/workspace/okf/import?slug=team-a&mode=overwrite&commit=false");
+    const init = fetchMock.mock.calls.at(-1)![1] as RequestInit;
+    expect(init.body).toBeInstanceOf(FormData);
+    expect((init.body as FormData).get("file")).toBe(fakeFile);
+    expect(res.total_imported).toBe(2); // null falls back to imported + overwritten
+    expect(res.skipped_other).toBe(0);
+
+    mock(true, 200, { unexpected: true });
+    await expect(importWorkspaceOkfZip({ file: fakeFile })).rejects.toBeInstanceOf(ApiError);
   });
 });

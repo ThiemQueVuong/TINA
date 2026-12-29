@@ -82,8 +82,10 @@ import {
   deactivateWorkspace,
   deleteWorkspace,
   deleteWorkspaceDocument,
+  exportWorkspaceOkfZip,
   getGitToken,
   gitRemoteStatus,
+  importWorkspaceOkfZip,
   leaveWorkspace,
   listSharedMemberships,
   listWorkspaceMembers,
@@ -658,6 +660,13 @@ export function KnowledgeView({
   const [supersedeQuery, setSupersedeQuery] = useState("");
   const [supersedeError, setSupersedeError] = useState<string | null>(null);
   const [upgradingBundleWsId, setUpgradingBundleWsId] = useState<string | null>(null);
+  const [exportingBundleWsIds, setExportingBundleWsIds] = useState<Set<string>>(() => new Set());
+  const exportingBundleWsRef = useRef<Set<string>>(new Set());
+  const [importingBundleWsIds, setImportingBundleWsIds] = useState<Set<string>>(() => new Set());
+  const importingBundleWsRef = useRef<Set<string>>(new Set());
+  const [okfExportAll, setOkfExportAll] = useState(false);
+  const [okfImportOverwrite, setOkfImportOverwrite] = useState(false);
+  const okfImportInputRef = useRef<HTMLInputElement>(null);
   const [okfStatus, setOkfStatus] = useState<WorkspaceOkfStatus | null>(null);
   const [okfFilter, setOkfFilter] = useState<"all" | "needs_review" | "stale" | "deprecated">("all");
   const okfRequestRef = useRef(0);
@@ -693,6 +702,13 @@ export function KnowledgeView({
     setSupersedeOpen(false);
     setSupersedeError(null);
   }, [selectedWsId, selectedPath]);
+  useEffect(() => {
+    setOkfExportAll(false);
+    setOkfImportOverwrite(false);
+  }, [selectedWsId]);
+  useEffect(() => {
+    if (activeTab !== "sync") setOkfImportOverwrite(false);
+  }, [activeTab]);
 
   const supersedeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   useEffect(() => {
@@ -987,9 +1003,9 @@ export function KnowledgeView({
   }, [canGoBack, canGoForward, goHistory]);
 
   // ── Load file list & space metadata ──────────────────────────────────
-  const loadTreeAndMeta = useCallback(async (ws: WorkspaceEntry, keepSelection = true) => {
+  const loadTreeAndMeta = useCallback(async (ws: WorkspaceEntry, keepSelection = true): Promise<boolean> => {
     const active = activeTreeWorkspace.current;
-    if (ws.id !== active.id || ws.slug !== active.slug || ws.slotSlug !== active.slotSlug) return;
+    if (ws.id !== active.id || ws.slug !== active.slug || ws.slotSlug !== active.slotSlug) return false;
     const request = ++treeRequest.current;
     setTreeLoading(true);
     setError(null);
@@ -1003,7 +1019,7 @@ export function KnowledgeView({
           : readWorkspacePurpose(opts).catch(() => ""),
         readWorkspaceOkfStatus(opts).catch(() => null),
       ]);
-      if (request !== treeRequest.current) return;
+      if (request !== treeRequest.current) return false;
       setFiles(treeFiles);
       setLoadedTreeId(ws.id);
       if (okfReq === okfRequestRef.current) setOkfStatus(nextOkfStatus);
@@ -1023,12 +1039,14 @@ export function KnowledgeView({
           return null; // Land on the friendly Library Overview!
         });
       }
+      return true;
     } catch (err) {
-      if (request !== treeRequest.current) return;
+      if (request !== treeRequest.current) return false;
       setFiles([]);
       setLoadedTreeId(ws.id);
       setSelectedPath(null);
       setError(presentError(err).headline);
+      return false;
     } finally {
       if (request === treeRequest.current) setTreeLoading(false);
     }
@@ -1456,7 +1474,17 @@ export function KnowledgeView({
   const currentDocKey = `${activeWs?.slug ?? ""}/${selectedPath ?? ""}`;
   const verifyingCurrentDoc = Boolean(selectedPath && verifyingDocKey === currentDocKey);
   const supersedingCurrentDoc = Boolean(selectedPath && supersedingDocKey === currentDocKey);
+  const selectedPathRef = useRef<string | null>(selectedPath);
+  selectedPathRef.current = selectedPath;
   const upgradingCurrentBundle = Boolean(activeWs && upgradingBundleWsId === activeWs.id);
+  const exportingCurrentBundle = Boolean(activeWs && exportingBundleWsIds.has(activeWs.id));
+  const importingCurrentBundle = Boolean(activeWs && importingBundleWsIds.has(activeWs.id));
+  const canImportOkfBundle = Boolean(
+    activeWs &&
+      activeWs.kind !== "global" &&
+      !activeWs.readOnly &&
+      (okfValidation ? okfValidation.writable : okfStatus?.writable === true),
+  );
 
   const handleVerifyDoc = useCallback(async () => {
     if (!selectedPath || !doc?.writable || !doc.sha256 || !activeWs || !parsedDoc) return;
@@ -1547,6 +1575,177 @@ export function KnowledgeView({
       setUpgradingBundleWsId((prev) => (prev === targetWs.id ? null : prev));
     }
   }, [activeWs, upgradingBundleWsId, loadTreeAndMeta, loadOkfValidation]);
+
+  const handleExportOkfBundle = useCallback(async () => {
+    if (
+      !activeWs ||
+      activeWs.kind === "global" ||
+      exportingBundleWsRef.current.has(activeWs.id) ||
+      importingBundleWsRef.current.has(activeWs.id)
+    ) {
+      return;
+    }
+    const targetWs = activeWs;
+    const scope = okfExportAll ? "all" : "kg";
+    exportingBundleWsRef.current.add(targetWs.id);
+    setExportingBundleWsIds(new Set(exportingBundleWsRef.current));
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await exportWorkspaceOkfZip({ slug: targetWs.slug, scope });
+      if (typeof window !== "undefined" && typeof URL.createObjectURL === "function") {
+        const blobUrl = URL.createObjectURL(res.blob);
+        try {
+          const link = document.createElement("a");
+          link.href = blobUrl;
+          link.download = res.filename;
+          link.rel = "noopener";
+          link.style.display = "none";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+        } finally {
+          window.setTimeout(() => {
+            if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(blobUrl);
+          }, 60_000);
+        }
+      }
+      const curWs = activeTreeWorkspace.current;
+      if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+        const countText = res.count > 0 ? `${res.count} file(s) ` : "";
+        const truncText = res.truncated ? " (archive truncated at export limit)" : "";
+        setNotice(`Exported ${countText}as ${res.filename}${truncText}.`);
+      }
+    } catch (err) {
+      const curWs = activeTreeWorkspace.current;
+      if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+        setError(presentError(err).headline);
+      }
+    } finally {
+      exportingBundleWsRef.current.delete(targetWs.id);
+      setExportingBundleWsIds(new Set(exportingBundleWsRef.current));
+    }
+  }, [activeWs, okfExportAll]);
+
+  const handleImportOkfZipChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file || !activeWs || !canImportOkfBundle || importingBundleWsRef.current.has(activeWs.id)) {
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        setNotice(null);
+        setError("OKF bundle archive exceeds 15 MB limit.");
+        return;
+      }
+      const targetWs = activeWs;
+      const mode = okfImportOverwrite ? "overwrite" : "merge";
+      if (
+        mode === "overwrite" &&
+        typeof window !== "undefined" &&
+        typeof window.confirm === "function" &&
+        !window.confirm(
+          `Overwrite existing pages in "${targetWs.name}" from "${file.name}"? Existing files with matching paths will be replaced.`,
+        )
+      ) {
+        return;
+      }
+      importingBundleWsRef.current.add(targetWs.id);
+      setImportingBundleWsIds(new Set(importingBundleWsRef.current));
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await importWorkspaceOkfZip({
+          file,
+          slug: targetWs.slug,
+          mode,
+          commit: true,
+        });
+        const mutatedPaths = new Set([...res.imported, ...res.overwritten]);
+        if (res.log_updated) mutatedPaths.add("kg/log.md");
+        const cachePrefix = `${targetWs.id}:${targetWs.slug ?? ""}:`;
+        for (const p of mutatedPaths) {
+          titleHydrateAttemptedRef.current.delete(`${cachePrefix}${p}`);
+        }
+        if (mutatedPaths.size > 0) {
+          setResolvedTitles((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const p of mutatedPaths) {
+              const key = `${cachePrefix}${p}`;
+              if (key in next) {
+                delete next[key];
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+          setTitleHydrationEpoch((n) => n + 1);
+          setFeaturedDoc((prev) =>
+            prev && prev.workspace === targetWs.id && prev.slug === targetWs.slug && mutatedPaths.has(prev.path)
+              ? null
+              : prev,
+          );
+        }
+        invalidateDocLinkCaches();
+        setGraphRefreshKey((k) => k + 1);
+        const treeReloaded = await loadTreeAndMeta(targetWs, true);
+        const curWs = activeTreeWorkspace.current;
+        if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+          if (activeTabRef.current === "sync") {
+            void loadOkfValidation(targetWs);
+            void loadGitAndSync(targetWs);
+          }
+          const curPath = selectedPathRef.current;
+          let openPageWarn = "";
+          if (curPath && mutatedPaths.has(curPath)) {
+            if (editingRef.current) {
+              openPageWarn = ` Open draft "${friendlyPageTitle(curPath)}" was updated on disk — reload before saving.`;
+            } else {
+              void loadDocument(curPath, targetWs.slug, targetWs.id);
+            }
+          }
+          const parts: string[] = [];
+          if (res.imported.length > 0) parts.push(`${res.imported.length} new`);
+          if (res.overwritten.length > 0) parts.push(`${res.overwritten.length} overwritten`);
+          const skippedParts: string[] = [];
+          if (res.skipped_existing.length > 0) skippedParts.push(`${res.skipped_existing.length} already existed`);
+          if (res.skipped_invalid.length > 0) {
+            const sample = res.skipped_invalid
+              .slice(0, 2)
+              .map((it) => `${it.path}: ${it.reason}`)
+              .join("; ");
+            skippedParts.push(`${res.skipped_invalid.length} skipped invalid (${sample})`);
+          }
+          if (res.skipped_other > 0 && res.total_imported === 0) {
+            skippedParts.push(`${res.skipped_other} non-Markdown/ignored`);
+          }
+          let msg: string;
+          if (parts.length > 0) {
+            msg = `Imported ${parts.join(", ")} page(s)${skippedParts.length ? ` (${skippedParts.join(", ")})` : ""}.`;
+          } else if (res.skipped_existing.length > 0) {
+            msg = `No new pages imported (${skippedParts.join(", ")} — enable Overwrite to replace).`;
+          } else {
+            msg = `No pages imported${skippedParts.length ? ` (${skippedParts.join(", ")})` : ""}.`;
+          }
+          if (treeReloaded) {
+            setNotice(`${msg}${openPageWarn}${res.commit_error ? ` ${res.commit_error}` : ""}`);
+          }
+        }
+      } catch (err) {
+        const curWs = activeTreeWorkspace.current;
+        if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+          setError(presentError(err).headline);
+        }
+      } finally {
+        if (mode === "overwrite") setOkfImportOverwrite(false);
+        importingBundleWsRef.current.delete(targetWs.id);
+        setImportingBundleWsIds(new Set(importingBundleWsRef.current));
+      }
+    },
+    [activeWs, canImportOkfBundle, okfImportOverwrite, loadTreeAndMeta, loadOkfValidation, loadGitAndSync, loadDocument],
+  );
 
   const handleCreateDoc = async (e: FormEvent) => {
     e.preventDefault();
@@ -4506,6 +4705,72 @@ export function KnowledgeView({
                       </>
                     )}
                   </>
+                )}
+
+                {activeWs.kind !== "global" && (
+                  <div className={styles.okfBundleBox}>
+                    <div className={styles.okfBundleHead}>
+                      <div>
+                        <h4 className={styles.okfBundleTitle}>Portable OKF v0.3 Bundle</h4>
+                        <div className={styles.cardSub}>
+                          Export or import .zip bundles compatible with Obsidian, Claude Code, and OKF tools.
+                        </div>
+                      </div>
+                      <div className={styles.okfBundleBar}>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={exportingCurrentBundle || importingCurrentBundle}
+                          aria-busy={exportingCurrentBundle}
+                          onClick={() => void handleExportOkfBundle()}
+                        >
+                          <WebIcon name="download" size={13} />
+                          <span>{exportingCurrentBundle ? "Exporting…" : "Export OKF (.zip)"}</span>
+                        </button>
+                        {canImportOkfBundle && (
+                          <>
+                            <input
+                              ref={okfImportInputRef}
+                              type="file"
+                              accept=".zip,application/zip,application/x-zip-compressed"
+                              aria-label="Import OKF zip bundle"
+                              hidden
+                              tabIndex={-1}
+                              onChange={(e) => void handleImportOkfZipChange(e)}
+                            />
+                            <button
+                              type="button"
+                              className={styles.btn}
+                              disabled={importingCurrentBundle}
+                              aria-busy={importingCurrentBundle}
+                              onClick={() => okfImportInputRef.current?.click()}
+                            >
+                              <WebIcon name="upload" size={13} />
+                              <span>{importingCurrentBundle ? "Importing…" : "Import OKF (.zip)"}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className={styles.okfBundleOptions}>
+                      <LucianCheckbox
+                        checked={okfExportAll}
+                        disabled={exportingCurrentBundle || importingCurrentBundle}
+                        onChange={(e) => setOkfExportAll(e.target.checked)}
+                      >
+                        Include all space pages
+                      </LucianCheckbox>
+                      {canImportOkfBundle && (
+                        <LucianCheckbox
+                          checked={okfImportOverwrite}
+                          disabled={importingCurrentBundle}
+                          onChange={(e) => setOkfImportOverwrite(e.target.checked)}
+                        >
+                          Overwrite existing pages on import
+                        </LucianCheckbox>
+                      )}
+                    </div>
+                  </div>
                 )}
               </section>
 

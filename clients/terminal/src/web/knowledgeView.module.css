@@ -1540,6 +1540,43 @@ button.okfSourceLink:hover {
   border: 1px solid var(--tw-line);
 }
 
+.okfBundleBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--tw-line-soft);
+}
+
+.okfBundleHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.okfBundleTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tw-text);
+}
+
+.okfBundleBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.okfBundleOptions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
 .pageTitle {
   margin: 0;
   font-family: var(--tw-font-display);

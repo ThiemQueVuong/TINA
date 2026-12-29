@@ -16,11 +16,18 @@ export function pilotRouteEnabled(path: string, method?: string): boolean {
   if (path.split("/").some(seg => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(seg))) return false;
   if (/^(chat(?:\/(?:reset|stop|approval))?|sessions(?:\/[^/]+\/history)?|models(?:\/(?:test|catalog|openai\/catalog))?|dictation\/(?:polish|translate)|meeting\/(?:process|jitsi-hosts|relay-health)|meeting-translations\/[^/]+(?:\/stream)?|translation-glossary(?:\/terms)?|discussion-reviews\/[^/]+|workspace\/meeting-knowledge\/[^/]+(?:\/(?:ask|apply|recap|detect-drift|facts\/review|answers\/[^/]+|source-profiles(?:\/remove)?|voice-drafts(?:\/[^/]+\/review)?))?)$/.test(path)) return true;
   if (stage === "chat") return false;
-  if (method?.toUpperCase() === "DELETE" && /^workspace\/[^/]+$/.test(path)) {
+  const upperMethod = method?.toUpperCase();
+  if (upperMethod === "DELETE" && /^workspace\/[^/]+$/.test(path)) {
     const slug = path.slice("workspace/".length);
     return !RESERVED_WORKSPACE_SLUGS.has(slug);
   }
-  if (/^workspace\/(tree|file|search|document(?:\/(?:move(?:\/preview)?|delete|verify|supersede))?|okf\/(?:status|upgrade-bundle|validate)|decisions(?:\/[^/]+(?:\/(?:history|resolve-drift))?)?|tasks\/sync-meetings|meetings\/[1-9]\d*\/sync-tasks|git(?:\/show)?|git-token|git-remote-status|push|pull|publish|init|active|attached|shared|purpose|new|upload|activate|deactivate|swap|rename|members(?:\/[^/]+(?:\/role)?)?|invites(?:\/[^/]+)?|shared\/(?:new|[^/]+\/active)|[^/]+\/(?:share-enable|leave|unshare|archive))$/.test(path)) return true;
+  if (/^workspace\/okf\/(?:status|validate|export|search)$/.test(path)) {
+    return !upperMethod || upperMethod === "GET";
+  }
+  if (/^workspace\/okf\/(?:upgrade-bundle|import)$/.test(path)) {
+    return !upperMethod || upperMethod === "POST";
+  }
+  if (/^workspace\/(tree|file|search|document(?:\/(?:move(?:\/preview)?|delete|verify|supersede))?|decisions(?:\/[^/]+(?:\/(?:history|resolve-drift))?)?|tasks\/sync-meetings|meetings\/[1-9]\d*\/sync-tasks|git(?:\/show)?|git-token|git-remote-status|push|pull|publish|init|active|attached|shared|purpose|new|upload|activate|deactivate|swap|rename|members(?:\/[^/]+(?:\/role)?)?|invites(?:\/[^/]+)?|shared\/(?:new|[^/]+\/active)|[^/]+\/(?:share-enable|leave|unshare|archive))$/.test(path)) return true;
   return stage === "routines" && /^routines(?:\/[^/]+(?:\/enabled)?)?$/.test(path);
 }
 

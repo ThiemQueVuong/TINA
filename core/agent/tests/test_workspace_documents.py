@@ -958,6 +958,349 @@ def test_okf_phase4ab_review_regressions(setup):
         log_fifo.unlink(missing_ok=True)
 
 
+def test_okf_phase4d_export_import_and_search(setup):
+    """Phase 4D: portable OKF v0.3 .zip export/import (zip-slip/symlink/merge/overwrite) and OKF-ranked search."""
+    import io
+    import stat
+    import zipfile
+
+    client, base = setup
+    (base / "kg" / "entities" / "project").mkdir(parents=True, exist_ok=True)
+    (base / "wiki").mkdir(parents=True, exist_ok=True)
+    (base / ".secret").mkdir(parents=True, exist_ok=True)
+    (base / ".secret" / "token.md").write_text("SECRET_TOKEN", encoding="utf-8")
+    (base / "kg" / "index.md").write_text("# Legacy KG\n", encoding="utf-8")
+    (base / "kg" / "entities" / "project" / "human-spec.md").write_text(
+        "---\n"
+        "id: project/human-spec\n"
+        "type: project\n"
+        "title: Payment Gateway\n"
+        "status: stable\n"
+        "verified:\n"
+        "  - by: human:7\n"
+        '    at: "2026-07-01T10:00:00Z"\n'
+        "sources:\n"
+        "  - id: rfc-1\n"
+        "    resource: https://example.com/pay\n"
+        "---\n\nPayment gateway architecture reviewed by humans.\n",
+        encoding="utf-8",
+    )
+    (base / "kg" / "entities" / "project" / "unverified-spec.md").write_text(
+        "---\n"
+        "id: project/unverified-spec\n"
+        "type: project\n"
+        "title: Payment Gateway Draft\n"
+        "status: stable\n"
+        "---\n\nPayment gateway architecture draft notes.\n",
+        encoding="utf-8",
+    )
+    (base / "kg" / "entities" / "project" / "old-spec.md").write_text(
+        "---\n"
+        "id: project/old-spec\n"
+        "type: project\n"
+        "title: Payment Gateway Legacy\n"
+        "status: deprecated\n"
+        "superseded_by: human-spec.md\n"
+        "---\n\nPayment gateway old architecture.\n",
+        encoding="utf-8",
+    )
+    (base / "wiki" / "guide.md").write_text("# Onboarding Guide\n\nPayment gateway setup.\n", encoding="utf-8")
+
+    # 1. GET /api/workspace/document returns enriched okf summary including sources[]
+    doc_res = client.get("/api/workspace/document?path=kg/entities/project/human-spec.md")
+    assert doc_res.status_code == 200
+    doc_body = doc_res.json()
+    assert doc_body["okf"]["trust_tier"] == "human-reviewed"
+    assert doc_body["okf"]["sources"][0]["resource"] == "https://example.com/pay"
+
+    # 2. GET /api/workspace/okf/search ranks human-reviewed first and hides deprecated by default
+    sr = client.get("/api/workspace/okf/search?q=payment+gateway")
+    assert sr.status_code == 200
+    sr_body = sr.json()
+    paths = [h["path"] for h in sr_body["hits"]]
+    assert paths[0] == "kg/entities/project/human-spec.md"
+    assert "kg/entities/project/old-spec.md" not in paths
+    assert sr_body["hits"][0]["trust_tier"] == "human-reviewed"
+    assert sr_body["hits"][0]["sources_count"] == 1
+
+    # include_deprecated=true includes deprecated page ranked AFTER active pages, with superseded_by
+    sr_dep = client.get("/api/workspace/okf/search?q=payment+gateway&include_deprecated=true").json()
+    dep_paths = [h["path"] for h in sr_dep["hits"]]
+    assert dep_paths[-1] == "kg/entities/project/old-spec.md"
+    assert sr_dep["hits"][-1]["superseded_by"] == "kg/entities/project/human-spec.md"
+
+    # 3. GET /api/workspace/okf/export?scope=kg produces portable OKF v0.3 zip without dotfiles or mutating disk
+    exp_kg = client.get("/api/workspace/okf/export?scope=kg")
+    assert exp_kg.status_code == 200
+    assert exp_kg.headers["content-type"] == "application/zip"
+    assert "tina-okf-personal-" in exp_kg.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(exp_kg.content), "r") as zf:
+        names = set(zf.namelist())
+        assert "index.md" in names
+        assert "entities/project/human-spec.md" in names
+        assert "wiki/guide.md" not in names
+        assert not any(".secret" in n for n in names)
+        idx_text = zf.read("index.md").decode("utf-8")
+        assert 'okf_version: \'0.3\'' in idx_text or 'okf_version: "0.3"' in idx_text
+    # Live kg/index.md on disk was NOT mutated by export
+    assert (base / "kg" / "index.md").read_text(encoding="utf-8") == "# Legacy KG\n"
+
+    # Export scope=all includes kg/ + wiki/
+    exp_all = client.get("/api/workspace/okf/export?scope=all")
+    assert exp_all.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exp_all.content), "r") as zf:
+        all_names = set(zf.namelist())
+        assert "kg/index.md" in all_names
+        assert "wiki/guide.md" in all_names
+
+    # 4. POST /api/workspace/okf/import — Obsidian/wrapper zip with traversal, symlink, dotfiles, invalid entity, and valid concept
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("obsidian-vault/index.md", "# Exported Vault\n")
+        zf.writestr(
+            "obsidian-vault/entities/project/imported-a.md",
+            "---\nid: project/imported-a\ntype: project\ntitle: Imported A\nstatus: stable\n---\n\nHello from Obsidian.\n",
+        )
+        zf.writestr(
+            "obsidian-vault/entities/project/human-spec.md",
+            "---\nid: project/human-spec\ntype: project\ntitle: Overwrite Attempt\n---\n\nChanged.\n",
+        )
+        zf.writestr("obsidian-vault/entities/project/bad-entity.md", "# Missing frontmatter\n")
+        zf.writestr("obsidian-vault/.obsidian/workspace.json", "{}")
+        zf.writestr("__MACOSX/._index.md", "junk")
+        zf.writestr("../escape.md", "evil")
+        zf.writestr("obsidian-vault/log.md", "# Attempt overwrite log\n")
+        # Symlink zip entry must be ignored safely
+        sym_info = zipfile.ZipInfo("obsidian-vault/entities/project/sym.md")
+        sym_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(sym_info, "/etc/passwd")
+
+    # Merge mode: adds imported-a.md, preserves existing human-spec.md & kg/index.md, skips bad-entity.md & traversal/dotfiles/symlink
+    imp_merge = client.post(
+        "/api/workspace/okf/import?mode=merge",
+        files={"file": ("vault.zip", zip_buf.getvalue(), "application/zip")},
+    )
+    assert imp_merge.status_code == 200
+    mb = imp_merge.json()
+    assert mb["imported"] == ["kg/entities/project/imported-a.md"]
+    assert mb["overwritten"] == []
+    assert "kg/entities/project/human-spec.md" in mb["skipped_existing"]
+    assert "kg/index.md" in mb["skipped_existing"]
+    assert any(item["path"] == "kg/entities/project/bad-entity.md" for item in mb["skipped_invalid"])
+    assert mb["log_updated"] is True
+    assert mb["commit"] and mb["commit_error"] is None
+    assert not (base.parent / "escape.md").exists()
+    assert not (base / "kg" / "entities" / "project" / "sym.md").exists()
+    assert "Imported" in (base / "kg" / "log.md").read_text(encoding="utf-8")
+
+    # Overwrite mode: overwrites human-spec.md and upgrades kg/index.md to OKF v0.3
+    imp_over = client.post(
+        "/api/workspace/okf/import?mode=overwrite",
+        files={"file": ("vault.zip", zip_buf.getvalue(), "application/zip")},
+    )
+    assert imp_over.status_code == 200
+    ob = imp_over.json()
+    assert "kg/entities/project/human-spec.md" in ob["overwritten"]
+    assert "kg/index.md" in ob["overwritten"]
+    assert "okf_version" in (base / "kg" / "index.md").read_text(encoding="utf-8")
+
+    # Corrupt non-zip file returns 400
+    bad_zip = client.post(
+        "/api/workspace/okf/import",
+        files={"file": ("not-a-zip.zip", b"not a zip archive", "application/zip")},
+    )
+    assert bad_zip.status_code == 400
+
+
+def test_okf_phase4d_review_regressions(setup):
+    """Phase 4D review regressions: P0-1, P0-3, P0-5, P0-6, P1-3, P1-4, P1-5, P2-1."""
+    import io
+    import struct
+    import zipfile
+    from shared.okf import plan_okf_import_mapping
+
+    client, base = setup
+    (base / ".git").mkdir(exist_ok=True)
+    (base / ".git" / "config").write_text("[core]\n\tsecret = TOP_SECRET\n", encoding="utf-8")
+    (base / "kg" / "entities" / "project").mkdir(parents=True, exist_ok=True)
+    (base / "wiki").mkdir(parents=True, exist_ok=True)
+    (base / "wiki" / "sibling.md").write_text("# Sibling Wiki\n\nAlpha marker.\n", encoding="utf-8")
+
+    # P0-1: Intra-workspace symlinks MUST NOT bypass O_NOFOLLOW in document read, export, or search
+    (base / "README.md").symlink_to(base / ".git" / "config")
+    (base / "kg" / "link.md").symlink_to(base / ".git" / "config")
+    assert client.get("/api/workspace/document?path=kg/link.md").status_code == 400
+    assert client.get("/api/workspace/document?path=README.md").status_code == 400
+
+    exp_sym = client.get("/api/workspace/okf/export?scope=all")
+    assert exp_sym.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exp_sym.content), "r") as zf:
+        assert "README.md" not in zf.namelist()
+        assert "kg/link.md" not in zf.namelist()
+        assert "kg/index.md" in zf.namelist()
+
+    # P0-6: YAML .nan / .inf / !!binary / javascript: URI in sources[] must NOT 500 or leak unsafe links
+    (base / "kg" / "entities" / "project" / "tricky-sources.md").write_text(
+        "---\n"
+        "id: project/tricky-sources\n"
+        "type: project\n"
+        "title: Tricky Sources\n"
+        "status: stable\n"
+        "sources:\n"
+        "  - id: s1\n"
+        "    resource: https://example.com/ok\n"
+        "    weight: .nan\n"
+        "    score: .inf\n"
+        "    blob: !!binary R0lGODlh\n"
+        "    title: Safe RFC\n"
+        "  - id: xss\n"
+        "    resource: javascript:alert(1)\n"
+        "    title: Evil\n"
+        "---\n\nAlpha marker body.\n",
+        encoding="utf-8",
+    )
+    doc_tricky = client.get("/api/workspace/document?path=kg/entities/project/tricky-sources.md")
+    assert doc_tricky.status_code == 200
+    sources_out = doc_tricky.json()["okf"]["sources"]
+    assert len(sources_out) == 1
+    assert sources_out[0] == {"resource": "https://example.com/ok", "id": "s1", "title": "Safe RFC"}
+
+    # P1-5 & P2-1: Oversized .md (>500KB) flags truncated=True on export & search; deep dir in kg/ does NOT abort wiki/
+    deep_dir = base / "kg" / "/".join(f"d{i}" for i in range(13))
+    deep_dir.mkdir(parents=True, exist_ok=True)
+    (deep_dir / "too-deep.md").write_text("# Deep\n", encoding="utf-8")
+    (base / "wiki" / "oversized.md").write_text("# Big\n" + ("x" * 505_000), encoding="utf-8")
+
+    exp_trunc = client.get("/api/workspace/okf/export?scope=all")
+    assert exp_trunc.status_code == 200
+    assert exp_trunc.headers["x-okf-export-truncated"] == "true"
+    with zipfile.ZipFile(io.BytesIO(exp_trunc.content), "r") as zf:
+        names = set(zf.namelist())
+        assert "kg/index.md" in names
+        assert "wiki/sibling.md" in names
+        assert "wiki/oversized.md" not in names
+
+    sr_trunc = client.get("/api/workspace/okf/search?q=Alpha+marker")
+    assert sr_trunc.status_code == 200
+    sr_body = sr_trunc.json()
+    assert sr_body["truncated"] is True
+    assert any(h["path"] == "wiki/sibling.md" for h in sr_body["hits"])
+
+    # P0-3: Unauthorized slug returns 403 before reading body
+    assert client.post(
+        "/api/workspace/okf/import?slug=foreign",
+        files={"file": ("v.zip", b"not-even-zip", "application/zip")},
+    ).status_code == 403
+
+    # P0-5: Encrypted ZIP returns 422 (not 500)
+    enc_buf = io.BytesIO()
+    with zipfile.ZipFile(enc_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("index.md", "# Enc\n")
+    raw_enc = bytearray(enc_buf.getvalue())
+    # Flip bit 0 (encrypted) in both Local File Header (offset 6) and Central Directory Header
+    raw_enc[6] |= 0x01
+    cd_pos = raw_enc.find(b"PK\x01\x02")
+    assert cd_pos != -1
+    raw_enc[cd_pos + 8] |= 0x01
+    assert client.post(
+        "/api/workspace/okf/import",
+        files={"file": ("enc.zip", bytes(raw_enc), "application/zip")},
+    ).status_code == 422
+
+    # P0-5: Corrupt CRC inside valid Central Directory returns 400 (not 500)
+    crc_buf = io.BytesIO()
+    with zipfile.ZipFile(crc_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("notes/good.md", "# Hello World\n" * 10)
+    raw_crc = bytearray(crc_buf.getvalue())
+    # Corrupt one byte inside the local file compressed data (right after local header + filename)
+    fname_len = struct.unpack_from("<H", raw_crc, 26)[0]
+    extra_len = struct.unpack_from("<H", raw_crc, 28)[0]
+    data_off = 30 + fname_len + extra_len
+    raw_crc[data_off] ^= 0xFF
+    assert client.post(
+        "/api/workspace/okf/import",
+        files={"file": ("crc.zip", bytes(raw_crc), "application/zip")},
+    ).status_code == 400
+
+    # P0-5: Zip-bomb (>25 MB total inflated from ~35 KB compressed) hits 413; forged file_size=0 rejected (400/413, never 500)
+    bomb_buf = io.BytesIO()
+    payload_500k = ("A" * 500_000).encode("utf-8")
+    with zipfile.ZipFile(bomb_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i in range(55):  # 55 * 500KB = 27.5MB > 25MB cap, compresses to ~35 KB
+            zf.writestr(f"notes/f{i:02d}.md", payload_500k)
+    assert client.post(
+        "/api/workspace/okf/import",
+        files={"file": ("bomb.zip", bomb_buf.getvalue(), "application/zip")},
+    ).status_code == 413
+
+    raw_bomb = bytearray(bomb_buf.getvalue())
+    pos = 0
+    while True:
+        pos = raw_bomb.find(b"PK\x01\x02", pos)
+        if pos == -1:
+            break
+        struct.pack_into("<I", raw_bomb, pos + 24, 0)
+        pos += 4
+    assert client.post(
+        "/api/workspace/okf/import",
+        files={"file": ("forged-bomb.zip", bytes(raw_bomb), "application/zip")},
+    ).status_code in (400, 413)
+
+    # P1-3 & P1-4: Mapping unit checks (entities/ preserved, kg/ subfolder inside standalone bundle preserved,
+    # case dedupe, README.MD/KG/Index.md normalized, file-vs-dir collision & depth > 12 rejected)
+    m_ent, _ = plan_okf_import_mapping(["entities/project/a.md", "entities/person/b.md"])
+    assert m_ent == {
+        "entities/project/a.md": "kg/entities/project/a.md",
+        "entities/person/b.md": "kg/entities/person/b.md",
+    }
+    m_subkg, _ = plan_okf_import_mapping(["index.md", "entities/project/a.md", "kg/sub.md"])
+    assert m_subkg == {
+        "index.md": "kg/index.md",
+        "entities/project/a.md": "kg/entities/project/a.md",
+        "kg/sub.md": "kg/kg/sub.md",
+    }
+    m_case, sk_case = plan_okf_import_mapping(["KG/Index.md", "README.MD", "wiki/Note.md", "wiki/note.md"])
+    assert m_case["KG/Index.md"] == "kg/index.md"
+    assert m_case["README.MD"] == "README.md"
+    assert len(m_case) == 3 and sk_case == 1
+
+    m_col, sk_col = plan_okf_import_mapping([
+        "foo.md",
+        "foo.md/bar.md",
+        "/".join(f"d{i}" for i in range(13)) + "/deep.md",
+        "ok.md",
+    ])
+    assert m_col == {"ok.md": "kg/ok.md"}
+    assert sk_col == 3
+
+    # P1-4: Existing file on disk colliding with import parent directory is skipped cleanly (200, not 503)
+    (base / "kg" / "blocker.md").write_text("# Blocker\n", encoding="utf-8")
+    col_buf = io.BytesIO()
+    with zipfile.ZipFile(col_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("blocker.md/child.md", "# Collides with disk file\n")
+        zf.writestr("good-after-collision.md", "# Still Imported\n")
+    col_res = client.post(
+        "/api/workspace/okf/import",
+        files={"file": ("col.zip", col_buf.getvalue(), "application/zip")},
+    )
+    assert col_res.status_code == 200
+    cb = col_res.json()
+    assert cb["imported"] == ["kg/good-after-collision.md"]
+    assert any(item["path"] == "kg/blocker.md/child.md" for item in cb["skipped_invalid"])
+
+    # P1-3: TINA export(scope=kg) round-trips cleanly back into import
+    exp_rt = client.get("/api/workspace/okf/export?scope=kg")
+    assert exp_rt.status_code == 200
+    rt_res = client.post(
+        "/api/workspace/okf/import?mode=merge",
+        files={"file": ("roundtrip.zip", exp_rt.content, "application/zip")},
+    )
+    assert rt_res.status_code == 200
+    assert rt_res.json()["skipped_invalid"] == []
+
+
+
+
 
 
 

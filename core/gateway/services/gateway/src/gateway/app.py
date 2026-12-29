@@ -508,13 +508,50 @@ def create_app(
         headers[TRACE_HEADER] = get_trace_id() or ""
         return headers, None
 
+    async def _read_bounded_body(
+        request: Request,
+        max_bytes: Optional[int],
+    ) -> Tuple[Optional[bytes], Optional[Response]]:
+        if max_bytes is None:
+            return await request.body(), None
+        declared = (request.headers.get("content-length") or "").strip()
+        if declared.isdigit() and int(declared) > max_bytes:
+            return None, Response(
+                content=json.dumps({"detail": "Request body exceeds upload size limit"}),
+                status_code=413,
+                media_type="application/json",
+            )
+        chunks: List[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                return None, Response(
+                    content=json.dumps({"detail": "Request body exceeds upload size limit"}),
+                    status_code=413,
+                    media_type="application/json",
+                )
+            chunks.append(chunk)
+        return b"".join(chunks), None
+
     # --- the REST proxy: faithful carve of main.forward_request for client (non-admin) routes.
-    async def _forward(method: str, url: str, request: Request, *, api_key: Optional[str] = None) -> Response:
+    async def _forward(
+        method: str,
+        url: str,
+        request: Request,
+        *,
+        api_key: Optional[str] = None,
+        max_body_bytes: Optional[int] = None,
+    ) -> Response:
         headers, error = await _authorize(method, request, api_key=api_key)
         if error is not None:
             return error
 
-        content = await request.body()
+        content, size_err = await _read_bounded_body(request, max_body_bytes)
+        if size_err is not None or content is None:
+            return size_err or Response(status_code=413)
         # A public gateway must not LEAK its own 500 for an UPSTREAM fault: map a slow upstream → 504 and
         # an unreachable/transport-failed upstream → 502, so a client can tell "backend down" from
         # "gateway broke" (and get a retryable signal). Timeout is a subclass of RequestError → catch it first.
@@ -562,7 +599,15 @@ def create_app(
         # MCP transport's session binding, and a forward that eats them breaks the handshake.
         passthrough = {
             k: resp_headers[k]
-            for k in ("content-range", "accept-ranges", "content-disposition", "x-voice-audio-cache", "cache-control") + _MCP_HEADERS
+            for k in (
+                "content-range",
+                "accept-ranges",
+                "content-disposition",
+                "x-voice-audio-cache",
+                "cache-control",
+                "x-okf-export-count",
+                "x-okf-export-truncated",
+            ) + _MCP_HEADERS
             if k in resp_headers
         }
         return Response(
@@ -1165,11 +1210,14 @@ def create_app(
         *,
         api_key: Optional[str] = None,
         read_timeout: Optional[float] = None,
+        max_body_bytes: Optional[int] = None,
     ) -> Response:
         headers, error = await _authorize(method, request, api_key=api_key)
         if error is not None:
             return error
-        content = await request.body()
+        content, size_err = await _read_bounded_body(request, max_body_bytes)
+        if size_err is not None or content is None:
+            return size_err or Response(status_code=413)
         params = dict(request.query_params) or None
 
         stack = AsyncExitStack()
@@ -1211,7 +1259,13 @@ def create_app(
         media_type = up_headers.get("content-type") or "application/json"
         relayed = {
             k: up_headers[k]
-            for k in _MCP_HEADERS + ("x-voice-audio-cache", "cache-control", "content-disposition")
+            for k in _MCP_HEADERS + (
+                "x-voice-audio-cache",
+                "cache-control",
+                "content-disposition",
+                "x-okf-export-count",
+                "x-okf-export-truncated",
+            )
             if k in up_headers
         }
         # Never let an intermediary buffer a relayed stream into uselessness.
@@ -1247,6 +1301,16 @@ def create_app(
                 return path_err or _invalid_path_param_response()
             if request.method == 'GET' and re.fullmatch(r'meeting-translations/[1-9]\d*/stream', safe_path):
                 return await _forward_stream_verbatim('GET', _agent(safe_path), request)
+            if request.method == 'GET' and safe_path == 'workspace/okf/export':
+                return await _forward_stream_verbatim('GET', _agent(safe_path), request, read_timeout=120.0)
+            if request.method == 'POST' and safe_path == 'workspace/okf/import':
+                return await _forward_stream_verbatim(
+                    'POST',
+                    _agent(safe_path),
+                    request,
+                    read_timeout=120.0,
+                    max_body_bytes=16 * 1024 * 1024,
+                )
             # Isolated model jobs have a server-side deadline; preserve JSON/errors past cold start.
             if request.method == 'POST' and (re.fullmatch(r'workspace/meeting-knowledge/[1-9]\d*/(?:ask|recap)', safe_path)
                                              or re.fullmatch(r'discussion-reviews/[1-9]\d*', safe_path)):

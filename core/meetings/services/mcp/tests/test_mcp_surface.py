@@ -25,6 +25,10 @@ EXPECTED_TOOLS = {
     "speak_in_meeting",
     "get_meeting_chat",
     "search_transcripts",
+    "list_knowledge_spaces",
+    "search_knowledge",
+    "read_knowledge_document",
+    "get_knowledge_health",
 }
 
 
