@@ -142,3 +142,5 @@ A rejected detail can be removed only by independently verifying the remaining s
 claims and its follow-up. Verifier outages and unsupported premises still fail closed.
 
 `voice_prices.py` owns bounded gold-price extraction and comparison. Rows quote the exact product/amount cell, buy/sell/spot column, scale/currency/unit header and price update text within an existing approved public excerpt. The quantity normalizer and independent API reviewer both gate deterministic spoken formatting; no supplier feed, conversion or private context is added.
+
+`okf.py` implements Open Knowledge Format (OKF) v0.3 frontmatter helpers: strict RFC 3339 timestamp parsing (rejecting naive date-times), dynamic trust tier derivation (`human-reviewed`, `machine-confirmed`, `unverified`) from `generated` and `verified` events, lifecycle checks (`status`, fail-closed `stale_after`, and path-traversal-safe `superseded_by` resolution inside `kg/`), and non-destructive ranking keys.

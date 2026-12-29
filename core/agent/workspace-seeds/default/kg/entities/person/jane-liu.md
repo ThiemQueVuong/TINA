@@ -7,6 +7,8 @@ role: VP Engineering
 company: Acme Corp
 resource: https://www.linkedin.com/in/example-jane-liu
 tags: [decision-maker, engineering]
+status: stable
+generated: { by: "tina-seed/0.3", at: "2026-06-12T09:00:00Z" }
 example: true   # SEEDED DEMO — shows the shape; not a real record
 ---
 

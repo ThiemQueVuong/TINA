@@ -64,3 +64,62 @@ def test_ensure_repo_falls_back_when_no_template(tmp_path, monkeypatch):
     _ensure_repo(ws)
     assert (ws / ".git").exists()
     assert "durable memory" in (ws / "CLAUDE.md").read_text()     # bare fallback memory root
+
+
+def test_shipped_workspace_seeds_conform_to_okf_v03_and_workspace_v1(tmp_path):
+    from pathlib import Path
+    import contracts
+    from shared.adapters import parse_entity
+    from shared.governance import revalidate_entities
+
+    seeds_root = Path(__file__).resolve().parents[1] / "workspace-seeds"
+    for name in ("default", "finos"):
+        seed = seeds_root / name
+        assert validate_seed(seed) == []
+
+        # Bundle-root kg/index.md declares OKF v0.3 metadata (quoted string, never a concept).
+        root_index = seed / "kg" / "index.md"
+        fm, body = parse_entity(root_index.read_text(encoding="utf-8"))
+        assert fm.get("okf_version") == "0.3"
+        assert isinstance(fm.get("title"), str) and fm["title"].strip()
+        assert isinstance(fm.get("description"), str) and fm["description"].strip()
+        assert "type" not in fm
+        assert "open-knowledge-format/open-knowledge-format" in body
+
+        # Subdirectory index.md files under kg/ remain frontmatter-free per OKF v0.3 §8.
+        for sub_index in (seed / "kg").rglob("index.md"):
+            if sub_index == root_index:
+                continue
+            assert not sub_index.read_text(encoding="utf-8").lstrip().startswith("---"), (
+                f"Subdirectory {sub_index} must not carry frontmatter under OKF v0.3"
+            )
+
+        # CLAUDE.md points to OKF v0.3 canonical spec.
+        claude_text = (seed / "CLAUDE.md").read_text(encoding="utf-8")
+        assert "OKF v0.3" in claude_text
+        assert "https://github.com/open-knowledge-format/open-knowledge-format" in claude_text
+
+        # Seeded workspace passes governance & workspace.v1 validation cleanly.
+        ws = tmp_path / f"ws-{name}"
+        seed_workspace(ws, seed)
+        entity_paths = [
+            p.relative_to(ws).as_posix()
+            for p in (ws / "kg" / "entities").rglob("*.md")
+            if p.name not in ("index.md", "log.md")
+        ]
+        assert entity_paths, f"expected seeded entities in {name}"
+        assert revalidate_entities(ws, entity_paths) == []
+        for rel in entity_paths:
+            efm, _ = parse_entity((ws / rel).read_text(encoding="utf-8"))
+            contracts.validate_entity_frontmatter(efm)
+
+    # Default demo entities illustrate OKF v0.3 provenance and generation metadata.
+    acme_fm, acme_body = parse_entity(
+        (seeds_root / "default" / "kg" / "entities" / "company" / "acme-corp.md").read_text(encoding="utf-8")
+    )
+    assert acme_fm["status"] == "stable"
+    assert acme_fm["generated"]["by"] == "tina-seed/0.3"
+    assert acme_fm["sources"][0]["id"] == "acme-intro"
+    source_target = (seeds_root / "default" / "kg" / acme_fm["sources"][0]["resource"].lstrip("/"))
+    assert source_target.is_file()
+    assert "[^acme-intro]" in acme_body

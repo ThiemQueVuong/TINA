@@ -29,36 +29,50 @@ write is a commit.
 ## The knowledge graph is an OKF bundle
 
 The `kg/` subtree follows the
-[Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) (OKF)
-v0.1 — Google's open, vendor-neutral standard for markdown knowledge. Each entity is one file at
-`kg/entities/<type>/<slug>.md` with YAML frontmatter:
+[Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) (OKF)
+v0.3 — an open, vendor-neutral standard for markdown knowledge. Each entity is one file at
+`kg/entities/<type>/<slug>.md` with YAML 1.2 frontmatter:
 
 ```markdown
 ---
 type: company            # OKF's only required key
 id: acme-corp            # TINA-required: stable slug, unique per type
 title: Acme Corp         # TINA-required: human title
-description: Design-partner prospect, met at OSFF.   # OKF recommended
-resource: https://acme.example.com                   # OKF recommended
+description: Design-partner prospect, met at OSFF.   # OKF optional
+resource: https://acme.example.com                   # OKF optional
 tags: [prospect]
-timestamp: 2026-07-02T14:00:00Z
+status: stable           # OKF v0.3 lifecycle: draft | stable | deprecated
+generated: { by: "tina-agent/0.12", at: "2026-07-02T14:00:00Z" }
+verified:
+  - { by: "human:jane", at: "2026-07-03T09:00:00Z" }
+sources:
+  - id: acme-intro
+    resource: /entities/meeting/2026-06-12-acme-intro.md
+    title: Acme intro call
 ---
 
 Body is plain markdown. Entities cross-reference each other with [[wikilinks]]
-by title — the knowledge graph emerges from the links.
+by title and attribute claims via OKF footnotes.[^acme-intro]
+
+[^acme-intro]: Acme intro call
 ```
 
-TINA's frontmatter contract (`type`/`id`/`title` required, per the
-`core/agent/contracts/workspace.v1/workspace.schema.json`)
-is a strict superset of OKF, which requires only `type` — so every workspace is a conformant bundle any
-OKF consumer can read, and `[[wikilinks]]` are a tolerated extension.
+TINA's frontmatter contract (`type`/`id`/`title` required, `additionalProperties: true` in
+`core/agent/contracts/workspace.v1/workspace.schema.json`) is a strict superset of OKF, which
+requires only `type` — so every workspace stays compatible with OKF v0.3 consumers while supporting
+v0.3 provenance (`sources`), dynamic trust tiers (`generated` + `verified`, where only
+`verified[].at >= generated.at` counts as current), lifecycle (`status`, `superseded_by`,
+`stale_after`), and `x-tina-*` extension keys. Legacy OKF v0.1 `timestamp` fields remain accepted
+for existing workspaces.
 
-Two **reserved filenames** carry no frontmatter and are not entities:
+Two **reserved filenames** are never treated as entities:
 
 - `index.md` — a per-directory listing (`- [Title](file.md) — description`) for progressive
-  disclosure; seeded workspaces ship them generated, and the agent maintains them as entities are
-  added or removed.
-- `log.md` — optional change history, newest first, grouped under `## YYYY-MM-DD` headings.
+  disclosure. In OKF v0.3, the **bundle-root `kg/index.md`** carries bundle metadata frontmatter
+  (`okf_version: "0.3"`, `title`, `description`, optional `license`, and no `type`), while
+  subdirectory `index.md` files carry no frontmatter.
+- `log.md` — optional change history (no frontmatter), newest first, grouped under `## YYYY-MM-DD`
+  headings.
 
 Because the bundle is just files in git, it is portable by construction: `tree` + `file` above read it
 over the API, and a `git clone` (or the swap endpoint below) moves the whole knowledge base between

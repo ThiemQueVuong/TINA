@@ -1173,6 +1173,71 @@
   color: var(--tw-text-4);
 }
 
+.okfPillHuman,
+.okfPillMachine,
+.okfPillWarn,
+.okfPillMuted {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--tw-line-soft);
+}
+
+.okfPillHuman {
+  color: var(--tw-mint-bright);
+  background: var(--tw-surface-teal);
+  border-color: color-mix(in srgb, var(--tw-mint) 36%, transparent);
+}
+
+.okfPillMachine {
+  color: var(--tw-text);
+  background: var(--tw-raised);
+  border-color: var(--tw-line-strong);
+}
+
+.okfPillWarn {
+  color: var(--tw-danger);
+  background: var(--tw-danger-bg);
+  border-color: color-mix(in srgb, var(--tw-danger) 35%, transparent);
+}
+
+.okfPillMuted {
+  color: var(--tw-text-3);
+  background: var(--tw-card);
+  border-color: var(--tw-line);
+}
+
+.okfNoticeBanner {
+  margin-block: 12px 20px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--tw-danger) 30%, var(--tw-line-soft));
+  border-inline-start: 3px solid var(--tw-danger);
+  background: var(--tw-danger-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.okfNoticeBanner strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--tw-text);
+}
+
+.okfNoticeBanner span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--tw-text-2);
+}
+
 .pageTitle {
   margin: 0;
   font-family: var(--tw-font-display);
@@ -1289,7 +1354,6 @@
   --t2: var(--tw-text-2);
   --t3: var(--tw-text-3);
   --accent: var(--tw-mint);
-  --blue: #7ab8f5;
   --green: var(--tw-mint);
   --danger: var(--tw-danger);
 }
@@ -3606,6 +3670,10 @@
   border-color: rgba(37, 99, 235, 0.25);
 }
 
+:global(html[data-theme="light"]) .okfPillWarn {
+  color: color-mix(in srgb, var(--tw-danger) 76%, var(--tw-text));
+}
+
 :global(html[data-theme="light"]) .treeRowActive,
 :global(html[data-theme="light"]) .tabBtnActive,
 :global(html[data-theme="light"]) .chipActive,
@@ -3779,9 +3847,16 @@
   --warn: var(--tet-gold-deep, #b45309);
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .okfPillHuman {
+  color: color-mix(in srgb, var(--tet-gold-deep) 80%, var(--tet-ink));
+  background: var(--tet-gold-soft);
+  border-color: var(--tet-gold-glow);
+}
+
 :global(html[data-ui-theme="tet-2027"]) .wsTagShared,
 :global(html[data-ui-theme="tet-2027"]) .chipActive,
 :global(html[data-ui-theme="tet-2027"]) .categoryPill,
+:global(html[data-ui-theme="tet-2027"]) .okfPillHuman,
 :global(html[data-ui-theme="tet-2027"]) .fileExtBadge,
 :global(html[data-ui-theme="tet-2027"]) .graphActiveFilterChip,
 :global(html[data-ui-theme="tet-2027"]) .graphToolBtnActive {

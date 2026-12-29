@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, PositiveInt, StrictBool, field_validator
 from typing import Literal, Annotated
 
-from shared.meeting_knowledge import digest, select_sources, sources_for, stale, validate_answer, wiki_page
+from shared.meeting_knowledge import digest, legacy_wiki_page, select_sources, sources_for, stale, validate_answer, wiki_page
 from shared.adapters import WorkspaceBusyError, parse_entity, workspace_write_lock
 from shared.document_links import wikilink_paths
 from shared.voice_knowledge import (voice_sources, current_history, validate_voice_answer, voice_route,
@@ -2105,7 +2105,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         current = scoped_sources(request, meeting_id, sources, answer.get('meeting_ids', []))
         if not answer['claims'] or stale(answer, current):
             raise HTTPException(409, 'Sources changed or evidence is missing. Ask again before saving.')
-        content = wiki_page(answer, meeting_id)
+        content = wiki_page(answer, meeting_id, verified_by=str(subject_of(request)))
+        legacy_content = legacy_wiki_page(answer, meeting_id)
         try:
             with workspace_write_lock(base):
                 request.state.knowledge_paths = {}
@@ -2113,7 +2114,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 existing = saved_page(request, base, meeting_id, answer_id)
                 if existing:
                     target = content_path(base, existing)
-                    if target is None or target.read_text() != content:
+                    existing_text = target.read_text() if target is not None else None
+                    if existing_text not in (content, legacy_content):
                         raise HTTPException(409, 'This Wiki page was edited. Existing content was kept.')
                     return {'path': existing}
                 directory = safe_dir(reader, base, f'wiki/meetings/{meeting_id}')
@@ -2126,7 +2128,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                     try:
                         os.link(temporary, target)
                     except FileExistsError:
-                        if target.is_symlink() or target.read_text() != content:
+                        if target.is_symlink() or target.read_text() not in (content, legacy_content):
                             raise HTTPException(409, 'This Wiki page was edited. Existing content was kept.')
                 finally:
                     temporary.unlink(missing_ok=True)

@@ -35,29 +35,49 @@ links) as clickable links, in chat and in docs alike. A plain-text mention of a 
 a dead end for the reader. Don't `[[link]]` things that have no entity doc — create the entity
 first, or use plain text.
 
-## `kg/` is an Open Knowledge Format bundle (OKF v0.1)
+## `kg/` is an Open Knowledge Format bundle (OKF v0.3)
 
-The knowledge graph follows the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf):
-plain markdown + YAML frontmatter, portable across tools. Our three required fields are a strict
-superset of OKF (which requires only `type`), so the bundle stays conformant. Beyond them, prefer
-OKF's recommended keys when you know the value:
+The knowledge graph follows [Open Knowledge Format v0.3](https://github.com/open-knowledge-format/open-knowledge-format):
+plain markdown + YAML 1.2 frontmatter, portable across tools. Our three required fields (`type`,
+`id`, `title`) are a strict superset of OKF (which requires only `type`), so the bundle stays
+conformant. Beyond them, prefer OKF v0.3's standard keys when you know the value:
 
-- `description:` — one-line summary of the entity.
-- `resource:` — URI of the external system-of-record (LinkedIn profile, GitHub repo, project page).
-- `tags:` — list of categorization strings.
-- `timestamp:` — ISO 8601 time you last updated the knowledge in the file.
+- **Core:** `description` (one-line summary), `resource` (canonical URI of the external system of
+  record), `tags` (YAML list of short strings).
+- **Provenance (`sources`):** list of `{ id, resource, title, author, last_modified }` entries;
+  cite individual claims with Markdown footnotes `[^id]` matching `sources[].id` instead of a
+  free-form `# Citations` list.
+- **Trust (`generated`, `verified`):**
+  - `generated: { by: "tina-agent/0.12", at: "2026-06-20T14:00:00Z" }` — actor and RFC 3339 time of
+    the last meaningful content change (replaces legacy v0.1 `timestamp` on new/edited docs).
+  - `verified: [{ by: "human:<id>", at: "2026-06-25T09:00:00Z" }]` — confirmations; only events
+    with `at >= generated.at` count as current (`human:` → `human-reviewed`; `process:` / `team:`
+    → `machine-confirmed`; none → `unverified`). Never forge a `human:` verification when an agent
+    writes or edits content.
+- **Lifecycle:** `status` (`draft | stable | deprecated`, default `stable`), `superseded_by`
+  (single path to the replacement concept, e.g. `/entities/decision/<new>.md`, used only with
+  `status: deprecated`), and `stale_after` (quoted RFC 3339 instant — set only when a real review
+  date is known).
+- **Extensions:** keep all unknown frontmatter keys untouched when editing a file. For custom
+  fields outside OKF's vocabulary, prefer `x-tina-*` (future OKF versions will never claim `x-`).
+  Quote version-like and timestamp strings (e.g. `okf_version: "0.3"`).
 
-**Reserved files** (no frontmatter, not entities):
+**Reserved files** (never concepts):
 
-- `index.md` — one per directory under `kg/`, a short listing of what's inside with relative
-  markdown links (progressive disclosure for readers/agents). When you add or remove an entity,
-  update the `index.md` of its type directory (and create the directory's `index.md` when you
-  create a new type directory).
-- `log.md` — optional chronological change history, newest first, grouped by ISO 8601 date.
+- `kg/index.md` (bundle root) — carries bundle metadata frontmatter (`okf_version: "0.3"`,
+  `title`, `description`, optional `license`; NO `type`) plus directory links. Always preserve its
+  existing frontmatter when updating listings.
+- Subdirectory `index.md` — one per directory under `kg/` (no frontmatter), listing what's inside
+  with relative markdown links (progressive disclosure). Update the type directory's `index.md`
+  when adding or removing an entity.
+- `log.md` — optional chronological change history (no frontmatter), newest first, grouped under
+  `## YYYY-MM-DD` headings.
 
-Bodies are normal markdown. `[[wikilinks]]` remain the primary cross-reference (an extension OKF
-consumers tolerate); use standard relative markdown links in `index.md` files and wherever a
-portable link helps.
+**Links & paths:** `[[wikilinks]]` remain the primary inline cross-reference for TINA entity chips;
+also use standard Markdown links `[Title](relative-path.md)` in `index.md` and wherever a portable
+OKF graph link helps. In OKF v0.3 path fields (`resource`, `sources[].resource`, `superseded_by`),
+paths starting with `/` resolve from the bundle root (`kg/`), while paths without a leading `/`
+resolve from the containing file's directory.
 
 ## The README is this workspace's dashboard
 

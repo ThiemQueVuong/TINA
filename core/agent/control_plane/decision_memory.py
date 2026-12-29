@@ -34,6 +34,7 @@ from shared.decision_drift import (
     slugify_decision_id,
 )
 from shared.gitenv import scrubbed_git_env
+from shared.okf import append_verification, build_generated, format_rfc3339_utc, human_actor
 
 DECISIONS_REL_DIR = 'kg/entities/decision'
 _ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,119}$')
@@ -302,7 +303,7 @@ def register_decision_memory(
         decision_id = body.id or slugify_decision_id(body.title)
         if not _ID_RE.fullmatch(decision_id):
             raise HTTPException(422, 'Invalid decision ID')
-        decided_at = body.decided_at or datetime.now(timezone.utc).isoformat()
+        decided_at = body.decided_at or format_rfc3339_utc()
         clean_seg = (body.segment_id or '').strip() or None
         ev = DecisionEvidenceRef(
             meeting_id=body.meeting_id,
@@ -343,6 +344,8 @@ def register_decision_memory(
                     decided_at=decided_at,
                     owner=subject,
                     evidence=[ev],
+                    generated=build_generated(human_actor(subject), at=decided_at),
+                    verified=append_verification([], actor=human_actor(subject), at=decided_at),
                     path=rel_path,
                 )
                 content = render_decision_markdown(decision)
@@ -431,7 +434,7 @@ def register_decision_memory(
         if body.current_evidence is not None:
             _assert_accessible_meeting(subject, body.current_evidence.meeting_id, slug=slug)
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = format_rfc3339_utc()
         try:
             with _portable_write_lock(base):
                 if not target.is_file():
@@ -451,7 +454,13 @@ def register_decision_memory(
                             'git_commit': None,
                         }
                     dismissed = list(dict.fromkeys([*existing.dismissed_drift_fingerprints, fp]))[:200]
-                    updated = existing.model_copy(update={'dismissed_drift_fingerprints': dismissed})
+                    updated = existing.model_copy(
+                        update={
+                            'dismissed_drift_fingerprints': dismissed,
+                            'generated': build_generated(human_actor(subject), at=now_iso),
+                            'verified': append_verification(existing.verified, actor=human_actor(subject), at=now_iso),
+                        }
+                    )
                     note = body.note or f'Giữ nguyên quyết định gốc và ẩn cảnh báo vênh ({fp}).'
                     combined_notes = _append_update_note(raw_existing_text, note, now_iso)
                     content = render_decision_markdown(updated, extra_notes=combined_notes)
@@ -501,6 +510,8 @@ def register_decision_memory(
                         'decided_at': now_iso,
                         'supersedes': f'{existing.platform}#{existing.meeting_id}@{existing.decided_at}',
                         'evidence': evidence,
+                        'generated': build_generated(human_actor(subject), at=now_iso),
+                        'verified': append_verification(existing.verified, actor=human_actor(subject), at=now_iso),
                     }
                 )
                 note = body.note or (

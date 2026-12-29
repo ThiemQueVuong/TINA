@@ -5,6 +5,12 @@ title: Acme Corp
 description: Mid-market logistics SaaS; evaluating the integration for their ops team.
 resource: https://example.com/acme
 tags: [prospect, logistics]
+status: stable
+generated: { by: "tina-seed/0.3", at: "2026-06-12T09:00:00Z" }
+sources:
+  - id: acme-intro
+    resource: /entities/meeting/2026-06-12-acme-intro.md
+    title: Acme intro call
 example: true   # SEEDED DEMO — shows the shape; not a real record
 ---
 
@@ -16,5 +22,7 @@ Mid-market logistics SaaS (~400 employees). Evaluating the integration to stream
 operations workflow. Primary contact is [[Jane Liu]].
 
 ## Notes
-- Buying committee: engineering ([[Jane Liu]]) + ops.
-- Budget approved for a Q3 pilot.
+- Buying committee: engineering ([[Jane Liu]]) + ops.[^acme-intro]
+- Budget approved for a Q3 pilot.[^acme-intro]
+
+[^acme-intro]: Acme intro call

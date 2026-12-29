@@ -304,7 +304,8 @@ def workspace_mcp_instructions(
             "For general writes, prefer patch_wiki for targeted edits on existing pages, or use create_wiki, "
             "update_wiki (mode='append' or 'replace' after read_wiki), move_wiki, or delete_wiki on "
             "writable workspaces only. Files under kg/entities/<type>/<slug>.md (except index.md/log.md) "
-            "must start with YAML frontmatter containing type, id, and title."
+            "must start with YAML frontmatter containing type, id, and title (follow OKF v0.3 conventions "
+            "and preserve okf_version frontmatter on bundle-root kg/index.md)."
         )
     )
     has_meetings = bool(set(effective_tools) & _MEETING_TOOLS)

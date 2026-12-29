@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from contracts import validate_entity_frontmatter
 from shared.adapters import render_entity, parse_entity, workspace_write_lock, WorkspaceBusyError
 from shared.models import WorkspaceWrite
+from shared.okf import append_verification, build_generated, build_source_entry, human_actor
 
 
 class VoiceActionDraft(BaseModel):
@@ -177,11 +178,17 @@ def review_draft(base, directory, draft, review, safe_directory, authorize):
                 frontmatter = {'type': current.kind, 'id': f'voice-{current.id}', 'title': review.title,
                     'owner': current.owner, 'source': 'meeting', 'meeting_id': current.meeting_id,
                     'voice_request_id': str(current.request_id), 'created': current.created_at,
-                    'reviewed_by': current.owner}
+                    'reviewed_by': current.owner,
+                    'generated': build_generated('tina-voice/0.12', at=current.created_at),
+                    'verified': append_verification([], actor=human_actor(current.owner), at=current.created_at),
+                    'sources': [build_source_entry(f'/meetings/{current.meeting_id}',
+                        source_id=f'meeting-{current.meeting_id}', title=f'Meeting {current.meeting_id}')]}
                 if current.kind == 'task':
                     frontmatter.update(state='open', status='open')
                     if review.assignee_label: frontmatter['assignee_label'] = review.assignee_label
                     if review.due: frontmatter['due'] = review.due.isoformat()
+                elif current.kind == 'decision':
+                    frontmatter['status'] = 'stable'
                 validate_entity_frontmatter(frontmatter)
                 text = render_entity(WorkspaceWrite(path=path, frontmatter=frontmatter,
                     body=review.details + f'\n\nSource: [Meeting {current.meeting_id}](/meetings/{current.meeting_id}).\n'))

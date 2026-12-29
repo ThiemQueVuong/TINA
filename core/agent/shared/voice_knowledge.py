@@ -733,6 +733,19 @@ def voice_sources(sources, question, history, now_ms, *, semantic=None, dictiona
         for i in list(fused):
             quote = unicodedata.normalize('NFKC', sources[i]['quote']).casefold()
             fused[i] += .02 * sum(entity in quote for entity in entities) / 61
+    for i in list(fused):
+        okf = sources[i].get('okf')
+        if not isinstance(okf, dict):
+            continue
+        if okf.get('lifecycle_status') == 'deprecated':
+            fused[i] *= 0.5
+        elif okf.get('stale'):
+            fused[i] *= 0.85
+        elif okf.get('trust_tier') == 'human-reviewed':
+            # Scale-invariant tie-breaker (~3%): breaks ties without letting dead-last rank leapfrog exact matches.
+            fused[i] *= 1.03
+        elif okf.get('trust_tier') == 'machine-confirmed':
+            fused[i] *= 1.01
     lexical = sorted(fused, key=lambda i: (-fused[i], -scores[i], -stamp(i), i))
     anchors = balanced(lexical,8)
     if followup:

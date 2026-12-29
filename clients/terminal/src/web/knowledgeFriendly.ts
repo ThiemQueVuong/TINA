@@ -285,15 +285,54 @@ export function friendlyEntityLaneLabel(type: string): string {
 const FRONTMATTER_RE = /^---(\r?\n)([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/;
 const LEADING_H1_RE = /^(\s*)#[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n|$)/;
 
+/** Strip a YAML 1.2 §6.6 trailing inline `# ...` comment outside quotes (only when at start or preceded by whitespace). */
+function stripYamlInlineComment(raw: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+        i += 1;
+      } else if (ch === "'" && quote === "'" && raw[i + 1] === "'") {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) {
+      return raw.slice(0, i).trimEnd();
+    }
+  }
+  return raw.trimEnd();
+}
+
 function unquoteYaml(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-  ) {
-    return trimmed.slice(1, -1).replace(/\\"/g, '"');
+  const trimmed = stripYamlInlineComment(raw).trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
   }
   return trimmed;
+}
+
+/** Parse a YAML scalar, distinguishing unquoted null/`~`/empty (`null`) from quoted `"null"` (`"null"`). */
+function parseYamlScalarValue(raw: string): string | null {
+  const stripped = stripYamlInlineComment(raw).trim();
+  if (!stripped) return null;
+  const isQuoted =
+    (stripped.startsWith('"') && stripped.endsWith('"') && stripped.length >= 2) ||
+    (stripped.startsWith("'") && stripped.endsWith("'") && stripped.length >= 2);
+  if (!isQuoted && /^(null|~)$/i.test(stripped)) {
+    return null;
+  }
+  return unquoteYaml(stripped);
 }
 
 export function formatYamlScalar(value: string): string {
@@ -317,11 +356,550 @@ export function formatYamlScalar(value: string): string {
   return needsQuotes ? JSON.stringify(clean) : clean;
 }
 
+export type OkfTrustTier = "human-reviewed" | "machine-confirmed" | "unverified";
+export type OkfLifecycleStatus = "draft" | "stable" | "deprecated" | "unknown";
+
+export interface OkfActorEvent {
+  by: string;
+  at: string;
+}
+
+export interface OkfDocMetadata {
+  hasOkfFields: boolean;
+  okfVersion: string | null;
+  generatedBy: string | null;
+  generatedAt: string | null;
+  verifiedEvents: OkfActorEvent[];
+  currentVerifications: OkfActorEvent[];
+  latestVerification: OkfActorEvent | null;
+  latestHumanVerification: OkfActorEvent | null;
+  hadHumanVerification: boolean;
+  verifiedBeforeLastChange: boolean;
+  trustTier: OkfTrustTier;
+  lifecycleStatus: OkfLifecycleStatus;
+  rawStatus: string | null;
+  staleAfter: string | null;
+  isStale: boolean;
+  staleMalformed: boolean;
+  rawSupersededBy: string | null;
+  supersededByPath: string | null;
+  sourcesCount: number;
+}
+
+const OKF_KNOWN_STATUSES = new Set<string>(["draft", "stable", "deprecated"]);
+const OKF_RESERVED_FILES = new Set<string>(["index.md", "log.md"]);
+const OKF_FULL_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const OKF_RFC3339_DT_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$/;
+const OKF_URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const OKF_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const OKF_ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+
+function isReservedOkfFile(docPath: string): boolean {
+  const clean = docPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const base = clean.split("/").pop()?.toLowerCase() ?? "";
+  return OKF_RESERVED_FILES.has(base);
+}
+
+/** Parse an OKF v0.3 RFC 3339 timestamp (`date-time` with offset or `full-date` as UTC midnight).
+ *  Rejects naive date-times without an explicit timezone offset (§5) and supports leap seconds (`:60`)
+ *  and lowercase `t` consistently across all JS engines. */
+export function parseOkfRfc3339Ms(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const dateOnly = OKF_FULL_DATE_RE.exec(s);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const m = Number(dateOnly[2]);
+    const d = Number(dateOnly[3]);
+    const dt = new Date(Date.UTC(y, m - 1, d, 0, 0, 0));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+    return dt.getTime();
+  }
+  const dtMatch = OKF_RFC3339_DT_RE.exec(s);
+  if (!dtMatch) return null;
+  const y = Number(dtMatch[1]);
+  const m = Number(dtMatch[2]);
+  const d = Number(dtMatch[3]);
+  const hh = Number(dtMatch[4]);
+  const mm = Number(dtMatch[5]);
+  const ss = Number(dtMatch[6]);
+  if (hh > 23 || mm > 59 || ss > 60) return null;
+  let offsetMs = 0;
+  if (dtMatch[9]) {
+    const sign = dtMatch[9] === "-" ? -1 : 1;
+    const offH = Number(dtMatch[10]);
+    const offM = Number(dtMatch[11]);
+    if (offH > 23 || offM > 59) return null;
+    offsetMs = sign * (offH * 60 + offM) * 60_000;
+  }
+  const checkDate = new Date(Date.UTC(y, m - 1, d));
+  if (checkDate.getUTCFullYear() !== y || checkDate.getUTCMonth() !== m - 1 || checkDate.getUTCDate() !== d) {
+    return null;
+  }
+  const fracRaw = dtMatch[7] ?? "";
+  const fracMs = fracRaw ? Number(fracRaw.slice(0, 3).padEnd(3, "0")) : 0;
+  const isLeap = ss === 60;
+  const baseUtc = isLeap
+    ? Date.UTC(y, m - 1, d, hh, mm, 59, 0) + 1000
+    : Date.UTC(y, m - 1, d, hh, mm, ss, fracMs);
+  const epochMs = baseUtc - offsetMs;
+  return Number.isFinite(epochMs) ? epochMs : null;
+}
+
+/** Resolve an OKF v0.3 in-bundle path field (`superseded_by`) safely without escaping `kg/` or workspace root.
+ *  Rejects external schemes (before and after percent-decoding), double-encoded traversal markers, dotfiles,
+ *  and (when `markdownOnly` is set) trailing slashes or non-`.md` targets. */
+export function resolveOkfBundlePath(
+  target: string,
+  sourceRelPath: string,
+  options?: { markdownOnly?: boolean },
+): string | null {
+  const raw = target.trim();
+  if (!raw || OKF_CONTROL_CHAR_RE.test(raw) || raw.includes("\\")) return null;
+  if (OKF_URI_SCHEME_RE.test(raw) || raw.startsWith("//")) return null;
+  const withoutFrag = raw.split("#", 1)[0].split("?", 1)[0].trim();
+  if (!withoutFrag) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(withoutFrag);
+  } catch {
+    return null;
+  }
+  if (
+    !decoded ||
+    OKF_CONTROL_CHAR_RE.test(decoded) ||
+    decoded.includes("\\") ||
+    OKF_URI_SCHEME_RE.test(decoded) ||
+    decoded.startsWith("//") ||
+    OKF_ENCODED_TRAVERSAL_RE.test(decoded)
+  ) {
+    return null;
+  }
+  if (options?.markdownOnly && (decoded.endsWith("/") || !decoded.toLowerCase().endsWith(".md"))) {
+    return null;
+  }
+
+  const cleanSource = sourceRelPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const inKg = !cleanSource || cleanSource === "kg" || cleanSource.startsWith("kg/");
+  const rootPrefix = inKg ? "kg" : "";
+
+  const normalizeInsideRoot = (parts: string[]): string | null => {
+    const stack: string[] = [];
+    for (const part of parts) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        if (stack.length === 0) return null; // Escapes bundle root
+        stack.pop();
+      } else {
+        stack.push(part);
+      }
+    }
+    if (stack.length === 0) return null;
+    // OKF v0.3 §3.2 rule 4: dotfiles and dot-directories are not part of the bundle.
+    if (stack.some((seg) => seg.startsWith("."))) return null;
+    const joined = stack.join("/");
+    return rootPrefix ? `${rootPrefix}/${joined}` : joined;
+  };
+
+  if (decoded.startsWith("/")) {
+    return normalizeInsideRoot(decoded.slice(1).split("/"));
+  }
+  const sourceInRoot = rootPrefix && cleanSource.startsWith(`${rootPrefix}/`)
+    ? cleanSource.slice(rootPrefix.length + 1)
+    : cleanSource;
+  const sourceParts = sourceInRoot ? sourceInRoot.split("/") : [];
+  sourceParts.pop(); // containing directory
+  return normalizeInsideRoot([...sourceParts, ...decoded.split("/")]);
+}
+
+function splitTopLevelYamlList(inner: string, sep: string): string[] {
+  const items: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | null = null;
+  let depth = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && quote === '"' && i + 1 < inner.length) {
+        cur += inner[++i];
+      } else if (ch === "'" && quote === "'" && inner[i + 1] === "'") {
+        cur += inner[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth += 1;
+      cur += ch;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+      continue;
+    }
+    if (ch === sep && depth === 0) {
+      items.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) items.push(cur.trim());
+  return items;
+}
+
+function parseInlineYamlMap(raw: string): Record<string, string | null> | null {
+  const s = stripYamlInlineComment(raw).trim();
+  if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  const inner = s.slice(1, -1).trim();
+  const out: Record<string, string | null> = {};
+  if (!inner) return out;
+  for (const pair of splitTopLevelYamlList(inner, ",")) {
+    const idx = pair.indexOf(":");
+    if (idx <= 0) continue;
+    const key = unquoteYaml(pair.slice(0, idx)).toLowerCase();
+    const val = parseYamlScalarValue(pair.slice(idx + 1));
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function lineIndentWidth(line: string): number {
+  let width = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === " ") width += 1;
+    else if (line[i] === "\t") width += 2;
+    else break;
+  }
+  return width;
+}
+
+function parseYamlSectionBlocks(rawFrontmatter: string): Map<string, { inline: string; childLines: string[] }> {
+  const sections = new Map<string, { inline: string; childLines: string[] }>();
+  let activeKey: string | null = null;
+  for (const line of rawFrontmatter.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    // Support PyYAML zero-indent block sequences (`verified:\n- by: ...`) as children of `activeKey`.
+    if (activeKey && /^-(?:[ \t]|$)/.test(line)) {
+      sections.get(activeKey)?.childLines.push(line);
+      continue;
+    }
+    if (!/^\s/.test(line)) {
+      const idx = line.indexOf(":");
+      if (idx > 0) {
+        const key = line.slice(0, idx).trim().toLowerCase();
+        const inline = stripYamlInlineComment(line.slice(idx + 1)).trim();
+        sections.set(key, { inline, childLines: [] });
+        activeKey = key;
+      } else {
+        activeKey = null;
+      }
+    } else if (activeKey) {
+      sections.get(activeKey)?.childLines.push(line);
+    }
+  }
+  return sections;
+}
+
+function parseYamlObjectSection(
+  section: { inline: string; childLines: string[] } | undefined,
+): Record<string, string | null> | null {
+  if (!section) return null;
+  if (section.inline) {
+    const inlineMap = parseInlineYamlMap(section.inline);
+    if (inlineMap) return inlineMap;
+    return null;
+  }
+  if (section.childLines.length === 0) return null;
+  let baseIndent: number | null = null;
+  const out: Record<string, string | null> = {};
+  for (const line of section.childLines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = lineIndentWidth(line);
+    if (baseIndent === null) {
+      if (/^-(?:[ \t]|$)/.test(trimmed)) return null;
+      baseIndent = indent;
+    }
+    // Only record keys at the object's base indent so nested extension mappings cannot overwrite parent fields.
+    if (indent !== baseIndent) continue;
+    const idx = trimmed.indexOf(":");
+    if (idx > 0) {
+      const k = unquoteYaml(trimmed.slice(0, idx)).toLowerCase();
+      const v = parseYamlScalarValue(trimmed.slice(idx + 1));
+      if (k) out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function parseYamlMapListSection(
+  section: { inline: string; childLines: string[] } | undefined,
+): Array<Record<string, string | null>> {
+  if (!section) return [];
+  const items: Array<Record<string, string | null>> = [];
+  if (section.inline) {
+    const bare = parseInlineYamlMap(section.inline);
+    if (bare) return [bare];
+    const trimmed = stripYamlInlineComment(section.inline).trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      for (const el of splitTopLevelYamlList(trimmed.slice(1, -1), ",")) {
+        const mapped = parseInlineYamlMap(el);
+        if (mapped) items.push(mapped);
+      }
+      return items;
+    }
+    return [];
+  }
+  if (section.childLines.length === 0) return [];
+
+  // Detect block-style bare mapping (OKF §5.2: `verified:\n  by: human:7\n  at: ...`).
+  const firstChild = section.childLines.find((l) => {
+    const t = l.trim();
+    return Boolean(t && !t.startsWith("#"));
+  });
+  if (!firstChild) return [];
+  const seqIndent = lineIndentWidth(firstChild);
+  if (!/^-(?:[ \t]|$)/.test(firstChild.trim())) {
+    const bareObj = parseYamlObjectSection(section);
+    return bareObj ? [bareObj] : [];
+  }
+
+  let current: Record<string, string | null> | null = null;
+  let itemFieldIndent: number | null = null;
+  for (const line of section.childLines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = lineIndentWidth(line);
+    const dashMatch = /^-(?:([ \t]+)(.*)|())$/.exec(trimmed);
+    if (indent === seqIndent && dashMatch) {
+      const rest = (dashMatch[2] ?? "").trim();
+      if (!rest) {
+        // Bare `-` item: fields begin on the following indented line.
+        current = {};
+        itemFieldIndent = null;
+        items.push(current);
+        continue;
+      }
+      const inlineItem = parseInlineYamlMap(rest);
+      if (inlineItem) {
+        items.push(inlineItem);
+        current = null;
+        itemFieldIndent = null;
+        continue;
+      }
+      current = {};
+      // Indentation of key after `- ` (e.g., `- by:` at col 0 -> indent 2 for continuation `  at:`).
+      itemFieldIndent = indent + 1 + (dashMatch[1]?.length ?? 1);
+      items.push(current);
+      const idx = rest.indexOf(":");
+      if (idx > 0) {
+        const k = unquoteYaml(rest.slice(0, idx)).toLowerCase();
+        const v = parseYamlScalarValue(rest.slice(idx + 1));
+        if (k) current[k] = v;
+      }
+      continue;
+    }
+    if (current && indent > seqIndent) {
+      if (itemFieldIndent === null) {
+        itemFieldIndent = indent;
+      }
+      // Only read fields at this sequence item's top indentation (skip nested extension mappings/lists).
+      if (indent !== itemFieldIndent) continue;
+      if (/^-(?:[ \t]|$)/.test(trimmed)) continue;
+      const idx = trimmed.indexOf(":");
+      if (idx > 0) {
+        const k = unquoteYaml(trimmed.slice(0, idx)).toLowerCase();
+        const v = parseYamlScalarValue(trimmed.slice(idx + 1));
+        if (k) current[k] = v;
+      }
+    }
+  }
+  return items;
+}
+
+/** Parse OKF v0.3 provenance, dynamic trust tier, and lifecycle fields from raw YAML frontmatter. */
+export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs: number = Date.now()): OkfDocMetadata {
+  const emptyMeta = (okfVersion: string | null = null): OkfDocMetadata => ({
+    hasOkfFields: false,
+    okfVersion,
+    generatedBy: null,
+    generatedAt: null,
+    verifiedEvents: [],
+    currentVerifications: [],
+    latestVerification: null,
+    latestHumanVerification: null,
+    hadHumanVerification: false,
+    verifiedBeforeLastChange: false,
+    trustTier: "unverified",
+    lifecycleStatus: "stable",
+    rawStatus: null,
+    staleAfter: null,
+    isStale: false,
+    staleMalformed: false,
+    rawSupersededBy: null,
+    supersededByPath: null,
+    sourcesCount: 0,
+  });
+
+  if (!rawFrontmatter.trim()) return emptyMeta();
+  const sections = parseYamlSectionBlocks(rawFrontmatter);
+  const okfVersion = parseYamlScalarValue(sections.get("okf_version")?.inline ?? "");
+
+  // OKF v0.3 §3.1: `index.md` and `log.md` are reserved bundle files, never concepts.
+  if (isReservedOkfFile(docPath)) {
+    return emptyMeta(okfVersion);
+  }
+
+  // 1. generated (fail closed if present with unparseable value or invalid `at`)
+  const genSec = sections.get("generated");
+  const genHasContent = Boolean(
+    genSec && (parseYamlScalarValue(genSec.inline) !== null || genSec.childLines.length > 0),
+  );
+  const genObj = parseYamlObjectSection(genSec);
+  const generatedBy = genObj?.by?.trim() || null;
+  const rawGenAt = genObj && Object.prototype.hasOwnProperty.call(genObj, "at") ? genObj.at : null;
+  const genAtPresent = rawGenAt !== null && rawGenAt.trim().length > 0;
+  const genAtMs = genAtPresent ? parseOkfRfc3339Ms(rawGenAt!) : null;
+  const genAtMalformed = Boolean((genHasContent && genObj === null) || (genAtPresent && genAtMs === null));
+  const generatedAt = genAtPresent ? rawGenAt!.trim() : null;
+
+  // 2. verified + dynamic trust tier (§5.2 & §5.3, sorted by `at` instant)
+  const rawVerifiedItems = parseYamlMapListSection(sections.get("verified"));
+  const verifiedPairs: Array<{ ms: number; ev: OkfActorEvent }> = [];
+  const currentPairs: Array<{ ms: number; ev: OkfActorEvent }> = [];
+  for (const item of rawVerifiedItems) {
+    const by = item.by?.trim() || "";
+    const at = item.at?.trim() || "";
+    if (!by || !at) continue;
+    const evMs = parseOkfRfc3339Ms(at);
+    if (evMs === null) continue;
+    const ev: OkfActorEvent = { by, at };
+    verifiedPairs.push({ ms: evMs, ev });
+    if (!genAtMalformed && (genAtMs === null || evMs >= genAtMs)) {
+      currentPairs.push({ ms: evMs, ev });
+    }
+  }
+  verifiedPairs.sort((a, b) => a.ms - b.ms);
+  currentPairs.sort((a, b) => a.ms - b.ms);
+  const verifiedEvents = verifiedPairs.map((p) => p.ev);
+  const currentVerifications = currentPairs.map((p) => p.ev);
+  const isHumanActor = (actor: string) => actor.startsWith("human:") && actor.slice(6).trim().length > 0;
+  const currentHumanEvents = currentVerifications.filter((ev) => isHumanActor(ev.by));
+  const latestVerification = currentVerifications.length > 0 ? currentVerifications[currentVerifications.length - 1] : null;
+  const latestHumanVerification = currentHumanEvents.length > 0 ? currentHumanEvents[currentHumanEvents.length - 1] : null;
+  const hadHumanVerification = verifiedEvents.some((ev) => isHumanActor(ev.by));
+
+  const trustTier: OkfTrustTier =
+    currentHumanEvents.length > 0
+      ? "human-reviewed"
+      : currentVerifications.length > 0
+        ? "machine-confirmed"
+        : "unverified";
+  const verifiedBeforeLastChange = verifiedEvents.length > 0 && currentVerifications.length === 0;
+
+  // 3. status (§5.4)
+  const statusVal = parseYamlScalarValue(sections.get("status")?.inline ?? "");
+  let lifecycleStatus: OkfLifecycleStatus = "stable";
+  let rawStatus: string | null = null;
+  if (statusVal !== null) {
+    const cleaned = statusVal.trim();
+    if (OKF_KNOWN_STATUSES.has(cleaned)) {
+      lifecycleStatus = cleaned as OkfLifecycleStatus;
+      rawStatus = cleaned;
+    } else if (cleaned) {
+      lifecycleStatus = "unknown";
+      rawStatus = cleaned;
+    }
+  }
+
+  // 4. stale_after (§5.5 — unparseable MUST NOT be treated as fresh)
+  const staleVal = parseYamlScalarValue(sections.get("stale_after")?.inline ?? "");
+  let staleAfter: string | null = null;
+  let isStale = false;
+  let staleMalformed = false;
+  if (staleVal !== null) {
+    const cleaned = staleVal.trim();
+    if (cleaned) {
+      staleAfter = cleaned;
+      const staleMs = parseOkfRfc3339Ms(cleaned);
+      if (staleMs === null) {
+        isStale = true;
+        staleMalformed = true;
+      } else {
+        isStale = nowMs >= staleMs;
+      }
+    }
+  }
+
+  // 5. superseded_by (§5.4 — only meaningful with status: deprecated; must target a distinct concept `.md`)
+  const supVal = parseYamlScalarValue(sections.get("superseded_by")?.inline ?? "");
+  const rawSupersededBy = supVal?.trim() || null;
+  let supersededByPath: string | null = null;
+  if (lifecycleStatus === "deprecated" && rawSupersededBy) {
+    const resolved = resolveOkfBundlePath(rawSupersededBy, docPath, { markdownOnly: true });
+    const cleanSelf = docPath.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (resolved && !isReservedOkfFile(resolved) && resolved !== cleanSelf) {
+      supersededByPath = resolved;
+    }
+  }
+
+  // 6. sources (§5.1)
+  const sourceItems = parseYamlMapListSection(sections.get("sources")).filter((s) => Boolean(s.resource?.trim()));
+
+  // §11.2 rule 1: empty lists/strings/nulls count as absent
+  const hasOkfFields = Boolean(
+    okfVersion ||
+      generatedBy ||
+      generatedAt ||
+      genAtMalformed ||
+      verifiedEvents.length > 0 ||
+      staleAfter !== null ||
+      (lifecycleStatus === "deprecated" && rawSupersededBy !== null) ||
+      sourceItems.length > 0 ||
+      (rawStatus !== null && OKF_KNOWN_STATUSES.has(rawStatus)),
+  );
+
+  return {
+    hasOkfFields,
+    okfVersion,
+    generatedBy,
+    generatedAt,
+    verifiedEvents,
+    currentVerifications,
+    latestVerification,
+    latestHumanVerification,
+    hadHumanVerification,
+    verifiedBeforeLastChange,
+    trustTier,
+    lifecycleStatus,
+    rawStatus,
+    staleAfter,
+    isStale,
+    staleMalformed,
+    rawSupersededBy,
+    supersededByPath,
+    sourcesCount: sourceItems.length,
+  };
+}
+
 export interface ParsedDocument {
   hasFrontmatter: boolean;
   rawFrontmatter: string;
   fields: Array<[string, string]>;
   fieldMap: Record<string, string>;
+  /** Parsed Open Knowledge Format (OKF) v0.3 trust, provenance, and lifecycle metadata. */
+  okf: OkfDocMetadata;
   body: string;
   /** Non-null when an explicit YAML title or leading `# H1` exists in the content. */
   explicitTitle: string | null;
@@ -333,7 +911,7 @@ export interface ParsedDocument {
   bodyWithoutLeadingH1: string;
 }
 
-export function parseDocumentClean(raw: string, path: string): ParsedDocument {
+export function parseDocumentClean(raw: string, path: string, nowMs?: number): ParsedDocument {
   const fmMatch = raw.match(FRONTMATTER_RE);
   const hasFrontmatter = Boolean(fmMatch);
   const rawFrontmatter = fmMatch ? fmMatch[2] : "";
@@ -343,8 +921,8 @@ export function parseDocumentClean(raw: string, path: string): ParsedDocument {
   const fieldMap: Record<string, string> = {};
   if (hasFrontmatter) {
     for (const line of rawFrontmatter.split(/\r?\n/)) {
-      // Only top-level scalar `key: value` lines (skip indented YAML lists/objects)
-      if (/^\s/.test(line) || line.trim().startsWith("#")) continue;
+      // Only top-level scalar `key: value` lines (skip indented lines, comments, and column-0 YAML sequence items)
+      if (/^\s|^-(?:[ \t]|$)/.test(line) || line.trim().startsWith("#")) continue;
       const idx = line.indexOf(":");
       if (idx > 0) {
         const key = line.slice(0, idx).trim();
@@ -384,11 +962,14 @@ export function parseDocumentClean(raw: string, path: string): ParsedDocument {
     ? body.slice(h1Match[0].length).replace(/^\r?\n/, "")
     : body.replace(/^\r?\n/, "");
 
+  const okf = parseOkfMetadata(rawFrontmatter, path, nowMs);
+
   return {
     hasFrontmatter,
     rawFrontmatter,
     fields,
     fieldMap,
+    okf,
     body,
     explicitTitle,
     displayTitle,

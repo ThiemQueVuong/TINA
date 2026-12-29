@@ -6,6 +6,8 @@ description: First scoping call with Acme Corp about the integration.
 date: 2026-06-12
 attendees: [Jane Liu]
 tags: [call, discovery]
+status: stable
+generated: { by: "tina-seed/0.3", at: "2026-06-12T09:00:00Z" }
 example: true   # SEEDED DEMO — shows the shape; not a real record
 ---
 

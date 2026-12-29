@@ -11,7 +11,8 @@ import contracts
 from shared.adapters import _git, parse_entity
 from shared.gitenv import scrubbed_git_env
 
-# index.md / log.md are OKF v0.1 reserved files — listings/history WITHOUT frontmatter, not entities.
+# index.md / log.md are OKF v0.3 reserved files (bundle-root kg/index.md may carry bundle metadata
+# frontmatter, subdirectory index.md and log.md have none; none are entities).
 _ENTITY_RE = re.compile(r"^kg/entities/(?!(?:.*/)?(?:index|log)\.md$).+\.md$")
 
 

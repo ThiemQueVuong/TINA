@@ -4,11 +4,13 @@ Seed workspaces planted into a fresh agent run. Each subdir is one named templat
 selects one by name (config `default_template`, default `default`), so adding a flavor is a new subdir —
 no code change. A subdir is a valid seed iff it carries `CLAUDE.md` (`validate_seed`).
 
-Every seed's `kg/` subtree is an [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf)
-(OKF) v0.1 bundle — markdown entities with YAML frontmatter, reserved `index.md` listings per
-directory. Our frontmatter contract (`agent/contracts/workspace.v1`, required `type`/`id`/`title`)
-is a strict superset of OKF's (required `type` only), so seeded workspaces are portable to any OKF
-consumer as-is.
+Every seed's `kg/` subtree is an [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format)
+(OKF) v0.3 bundle — markdown entities with YAML 1.2 frontmatter, bundle metadata frontmatter
+(`okf_version: "0.3"`) on root `kg/index.md`, and frontmatter-free `index.md` listings per
+subdirectory. Our frontmatter contract (`agent/contracts/workspace.v1`, required `type`/`id`/`title`,
+`additionalProperties: true`) is a strict superset of OKF's (required `type` only) and permits all
+OKF v0.3 provenance, trust, lifecycle, and `x-tina-*` extension fields, so seeded workspaces are
+portable to any OKF v0.3 consumer as-is.
 
 - `default/` — the baseline seed checked out into a new agent workspace before the first turn.
 - `finos/` — a FINOS-flavored knowledge-worker seed: the `default` baseline **plus** a pre-populated

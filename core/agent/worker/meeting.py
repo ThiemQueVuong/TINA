@@ -20,6 +20,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Callable, Iterator
+from urllib.parse import quote
 
 import contracts
 import yaml
@@ -38,6 +39,7 @@ from shared.agent_config import (
     DEFAULT_TAG_RULES,
 )
 from shared.adapters import workspace_write_lock
+from shared.okf import build_generated, build_source_entry, format_rfc3339_utc
 from worker.engine import _Stream, _ensure_repo, _principal_author
 
 log = logging.getLogger("agent_api.worker")
@@ -1052,6 +1054,7 @@ def meeting_doc_turn(
     for heading, entries in groups.items():
         if entries:
             sections.append(f"## {heading}\n\n" + "\n".join(f"- [[{entry}]]" for entry in entries))
+    wiki_refs: list[str] = []
     if graph_result is not None:
         raw_wiki_refs = [str(p).strip() for p in (getattr(graph_result, "wiki_references", ()) or ()) if str(p).strip()]
         wiki_refs = _validated_meeting_wiki_refs(workspace, raw_wiki_refs)
@@ -1067,18 +1070,36 @@ def meeting_doc_turn(
                 + "\n".join(f"- {_escape_md_line(item)}" for item in conflicts[:10])
             )
     body = "\n\n".join(sections)
+    actor_ver = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(model or "meeting-doc")).strip("-")[:64] or "meeting-doc"
+    okf_sources: list[dict[str, object]] = [
+        build_source_entry(
+            f"/meetings/{meeting_id}",
+            source_id=f"meeting-{meeting_id}",
+            title=title,
+        )
+    ]
+    for idx, ref in enumerate(wiki_refs[:8], start=1):
+        clean_ref = ref.lstrip("/")
+        if clean_ref.startswith("kg/"):
+            bundle_ref = "/" + quote(clean_ref[3:], safe="/")
+        else:
+            bundle_ref = f"workspace:{clean_ref}"
+        okf_sources.append(build_source_entry(bundle_ref, source_id=f"ref-{idx}"))
     frontmatter = {
         "type": "meeting",
         "id": document_id,
         "title": title,
+        "status": "stable",
         "meeting_id": meeting_id,
         "session_uid": session_uid,
         "platform": platform,
         "date": date,
+        "generated": build_generated(f"tina-meeting-doc/{actor_ver}", at=format_rfc3339_utc()),
+        "sources": okf_sources,
     }
     try:
         contracts.validate_entity_frontmatter(frontmatter)
-        serialized_frontmatter = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).strip()
+        serialized_frontmatter = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True, width=10_000).strip()
         content = f"---\n{serialized_frontmatter}\n---\n\n{body}\n"
         work = Path(work)
         _ensure_repo(work)

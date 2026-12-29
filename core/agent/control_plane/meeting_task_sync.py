@@ -21,6 +21,7 @@ from urllib.parse import quote
 import contracts
 from control_plane import workspace_membership as membership_mod
 from shared.adapters import WorkspaceBusyError, WorkspaceWrite, parse_entity, render_entity, workspace_write_lock
+from shared.okf import build_generated, build_source_entry
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +271,7 @@ def sync_meeting_action_items_at(
             segment_id = _sanitize_text(raw_item.get("segment_id"), max_len=120)
             start_ms = _clean_ms(raw_item.get("start_ms"))
 
+            link_url = f"/meetings/{meeting_id}?segment={quote(segment_id, safe='')}" if segment_id else f"/meetings/{meeting_id}"
             frontmatter: dict[str, Any] = {
                 "id": f"task/{slug}",
                 "type": "task",
@@ -282,6 +284,14 @@ def sync_meeting_action_items_at(
                 "source_action_id": source_id,
                 "created": now_iso,
                 "updated": now_iso,
+                "generated": build_generated("tina-agent/meeting-task-sync", at=now_iso),
+                "sources": [
+                    build_source_entry(
+                        link_url,
+                        source_id=f"meeting-{meeting_id}",
+                        title=clean_meeting_title,
+                    )
+                ],
             }
             if assignee:
                 frontmatter["assignee"] = assignee
@@ -293,7 +303,6 @@ def sync_meeting_action_items_at(
                 frontmatter["start_ms"] = start_ms
 
             contracts.validate_entity_frontmatter(frontmatter)
-            link_url = f"/meetings/{meeting_id}?segment={quote(segment_id, safe='')}" if segment_id else f"/meetings/{meeting_id}"
             safe_title_md = clean_meeting_title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
             body = f"Source: [{safe_title_md}]({link_url}).\n"
             rendered = render_entity(WorkspaceWrite(path=rel_path, frontmatter=frontmatter, body=body))

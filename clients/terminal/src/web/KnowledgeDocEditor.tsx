@@ -36,7 +36,17 @@ const EDITOR_MODE_TABS_DEV: ReadonlyArray<SlidingTabOption<EditorMode>> = [
   { id: "raw", label: "Raw" },
 ];
 
-const STATUS_OPTIONS = ["", "active", "in-progress", "open", "completed", "on-hold"] as const;
+const STATUS_OPTIONS = [
+  "",
+  "draft",
+  "stable",
+  "deprecated",
+  "active",
+  "in-progress",
+  "open",
+  "completed",
+  "on-hold",
+] as const;
 
 export function KnowledgeDocEditor({
   path,
@@ -280,23 +290,30 @@ export function KnowledgeDocEditor({
               <WebIcon name={catMeta.icon} size={12} />
               <span>{catMeta.singular}</span>
             </span>
-            {showStatusControl && (
-              <label className={styles.statusSelectWrap}>
-                <span>Status</span>
-                <select
-                  aria-label="Page status"
-                  className={styles.statusSelect}
-                  value={(parsed.fieldMap.status ?? "").toLowerCase()}
-                  onChange={(e) => onDraftChange(patchFrontmatterField(draft, "status", e.target.value))}
-                >
-                  {STATUS_OPTIONS.map((opt) => (
-                    <option key={opt || "none"} value={opt}>
-                      {opt ? opt.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "None"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            {showStatusControl && (() => {
+              const currentStatus = (parsed.fieldMap.status ?? "").trim().toLowerCase();
+              const options: string[] = [...STATUS_OPTIONS];
+              if (currentStatus && !options.includes(currentStatus)) {
+                options.push(currentStatus);
+              }
+              return (
+                <label className={styles.statusSelectWrap}>
+                  <span>Status</span>
+                  <select
+                    aria-label="Page status"
+                    className={styles.statusSelect}
+                    value={currentStatus}
+                    onChange={(e) => onDraftChange(patchFrontmatterField(draft, "status", e.target.value))}
+                  >
+                    {options.map((opt) => (
+                      <option key={opt || "none"} value={opt}>
+                        {opt ? opt.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "None"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })()}
           </div>
 
           <input

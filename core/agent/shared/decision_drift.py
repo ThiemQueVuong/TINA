@@ -25,6 +25,17 @@ import yaml
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from shared.okf import (
+    append_verification,
+    build_generated,
+    build_source_entry,
+    format_rfc3339_utc,
+    human_actor,
+    normalize_verified_entries,
+    parse_rfc3339,
+    resolve_bundle_path,
+)
+
 PlatformName = Literal['google_meet', 'teams', 'discord', 'zoom', 'local', 'unknown']
 DecisionStatus = Literal['proposed', 'decided', 'superseded', 'contested']
 ConflictKind = Literal['schedule_shift', 'budget_or_number_change', 'owner_change', 'polarity_reversal']
@@ -187,7 +198,25 @@ class CanonicalDecision(BaseModel):
     evidence: list[DecisionEvidenceRef] = Field(default_factory=list, max_length=8)
     dismissed_drift_fingerprints: list[str] = Field(default_factory=list, max_length=200)
     supersedes: str | None = None
+    superseded_by: str | None = Field(default=None, max_length=240)
+    generated: dict[str, str] | None = None
+    verified: list[dict[str, str]] = Field(default_factory=list, max_length=32)
+    stale_after: str | None = Field(default=None, max_length=64)
+    extra_frontmatter: dict[str, Any] = Field(default_factory=dict, exclude=True)
     path: str | None = None
+
+    @model_validator(mode='after')
+    def _validate_superseded_by(self) -> 'CanonicalDecision':
+        if self.superseded_by is not None:
+            cleaned = self.superseded_by.strip()
+            if not cleaned:
+                self.superseded_by = None
+            else:
+                resolved = resolve_bundle_path(cleaned, source_rel_path=self.path or 'kg/entities/decision/item.md')
+                if resolved is None or not resolved.endswith('.md'):
+                    raise ValueError('superseded_by must be a safe in-bundle Markdown path')
+                self.superseded_by = cleaned
+        return self
 
 
 class DecisionDriftAlert(BaseModel):
@@ -224,14 +253,48 @@ def slugify_decision_id(title: str) -> str:
     return f'dec-{slug or "item"}'
 
 
+_KNOWN_DECISION_FM_KEYS = frozenset({
+    'type', 'id', 'title', 'topic_key', 'value', 'status', 'x-tina-decision-status',
+    'platform', 'meeting_id', 'meeting_title', 'decided_at', 'owner', 'source',
+    'reviewed_by', 'created', 'generated', 'verified', 'sources', 'evidence',
+    'dismissed_drift_fingerprints', 'supersedes', 'superseded_by', 'stale_after',
+})
+
+
 def render_decision_markdown(decision: CanonicalDecision, *, extra_notes: str = '') -> str:
     """Render a Git-diffable Markdown decision document with structured YAML frontmatter."""
+    gen = (
+        dict(decision.generated)
+        if isinstance(decision.generated, dict) and decision.generated.get('by')
+        else build_generated(human_actor(decision.owner), at=decision.decided_at)
+    )
+    # Never fabricate human verification when `decision.verified` is empty (OKF v0.3 §5.3 & §7).
+    ver = normalize_verified_entries(decision.verified)
+    sources: list[dict[str, Any]] = []
+    for ev in decision.evidence:
+        sources.append(
+            build_source_entry(
+                ev.audio_url or f'/meetings/{ev.meeting_id}',
+                source_id=f'mtg-{ev.meeting_id}-{ev.fingerprint[:8]}',
+                title=ev.meeting_title or f'Meeting #{ev.meeting_id}',
+                author=human_actor(ev.speaker) if ev.speaker.strip() else None,
+            )
+        )
+    if not sources:
+        sources.append(
+            build_source_entry(
+                f'/meetings/{decision.meeting_id}',
+                source_id=f'mtg-{decision.meeting_id}',
+                title=decision.meeting_title or f'Meeting #{decision.meeting_id}',
+            )
+        )
+    fm_status = 'deprecated' if decision.status == 'superseded' else decision.status
     fm: dict[str, Any] = {
         'type': 'decision',
         'id': decision.id,
         'title': decision.title,
         'topic_key': decision.topic_key,
-        'status': decision.status,
+        'status': fm_status,
         'platform': decision.platform,
         'meeting_id': decision.meeting_id,
         'meeting_title': decision.meeting_title,
@@ -240,15 +303,29 @@ def render_decision_markdown(decision: CanonicalDecision, *, extra_notes: str = 
         'source': 'meeting',
         'reviewed_by': decision.owner,
         'created': decision.decided_at,
+        'generated': gen,
+        'sources': sources,
         'evidence': [ev.model_dump(mode='json') for ev in decision.evidence],
     }
+    if decision.status == 'superseded':
+        fm['x-tina-decision-status'] = 'superseded'
+    if ver:
+        fm['verified'] = ver
     if decision.value:
         fm['value'] = decision.value
     if decision.dismissed_drift_fingerprints:
         fm['dismissed_drift_fingerprints'] = list(dict.fromkeys(decision.dismissed_drift_fingerprints))
     if decision.supersedes:
         fm['supersedes'] = decision.supersedes
-    header = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False).strip()
+    if decision.superseded_by:
+        fm['superseded_by'] = decision.superseded_by
+    if decision.stale_after:
+        fm['stale_after'] = decision.stale_after
+    # Preserve unknown/extension frontmatter keys on round-trip (OKF v0.3 §4.1).
+    for ext_key, ext_val in (decision.extra_frontmatter or {}).items():
+        if isinstance(ext_key, str) and ext_key not in fm and ext_key not in _KNOWN_DECISION_FM_KEYS:
+            fm[ext_key] = ext_val
+    header = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
     lines = [
         '---',
         header,
@@ -376,21 +453,76 @@ def parse_decision_markdown(text: str, *, path: str | None = None) -> CanonicalD
     raw_value = fm.get('value')
     value = str(raw_value).strip()[:240] if isinstance(raw_value, (str, int, float)) and str(raw_value).strip() else None
 
+    raw_gen = fm.get('generated')
+    parsed_gen: dict[str, str] | None = None
+    if isinstance(raw_gen, dict) and isinstance(raw_gen.get('by'), str) and raw_gen['by'].strip():
+        parsed_gen = {'by': raw_gen['by'].strip()}
+        raw_gen_at = raw_gen.get('at')
+        if raw_gen_at is not None and not (isinstance(raw_gen_at, str) and not raw_gen_at.strip()):
+            gen_dt = parse_rfc3339(raw_gen_at)
+            if gen_dt is not None:
+                parsed_gen['at'] = (
+                    raw_gen_at.strip()
+                    if isinstance(raw_gen_at, str)
+                    else format_rfc3339_utc(gen_dt, keep_microseconds=bool(gen_dt.microsecond))
+                )
+            else:
+                # Preserve malformed timestamp string so fail-closed trust semantics survive round-trip.
+                parsed_gen['at'] = str(raw_gen_at).strip()
+    parsed_ver = normalize_verified_entries(fm.get('verified'))[:32]
+    raw_sup_by = fm.get('superseded_by')
+    superseded_by = str(raw_sup_by).strip()[:240] if isinstance(raw_sup_by, str) and raw_sup_by.strip() else None
+    if superseded_by and resolve_bundle_path(superseded_by, source_rel_path=path or 'kg/entities/decision/item.md') is None:
+        superseded_by = None
+    raw_stale = fm.get('stale_after')
+    stale_after: str | None = None
+    if raw_stale is not None and not isinstance(raw_stale, bool):
+        if isinstance(raw_stale, str):
+            stale_after = raw_stale.strip()[:64] or None
+        else:
+            stale_dt = parse_rfc3339(raw_stale)
+            if stale_dt is not None:
+                stale_after = (
+                    raw_stale.isoformat()
+                    if not isinstance(raw_stale, datetime) and hasattr(raw_stale, 'isoformat')
+                    else format_rfc3339_utc(stale_dt, keep_microseconds=bool(stale_dt.microsecond))
+                )
+            else:
+                stale_after = str(raw_stale).strip()[:64] or None
+    raw_status = fm.get('x-tina-decision-status') or fm.get('status')
+    if raw_status in ('proposed', 'decided', 'superseded', 'contested'):
+        mapped_status: DecisionStatus = raw_status
+    elif raw_status == 'deprecated':
+        mapped_status = 'superseded'
+    elif raw_status == 'draft':
+        mapped_status = 'proposed'
+    else:
+        mapped_status = 'decided'
+    extra_fm = {
+        k: v for k, v in fm.items()
+        if isinstance(k, str) and k not in _KNOWN_DECISION_FM_KEYS
+    }
+
     try:
         return CanonicalDecision(
             id=str(fm['id']).strip().lower(),
             title=str(fm['title']).strip(),
             topic_key=str(fm.get('topic_key') or fm['title']).strip(),
             value=value,
-            status=fm.get('status') if fm.get('status') in ('proposed', 'decided', 'superseded', 'contested') else 'decided',
+            status=mapped_status,
             platform=platform,
             meeting_id=meeting_id,
             meeting_title=meeting_title,
-            decided_at=str(fm.get('decided_at') or fm.get('created') or datetime.now(timezone.utc).isoformat()),
+            decided_at=str(fm.get('decided_at') or fm.get('created') or format_rfc3339_utc()),
             owner=str(fm.get('owner') or '0'),
             evidence=evidence,
             dismissed_drift_fingerprints=dismissed,
             supersedes=str(fm['supersedes']) if fm.get('supersedes') else None,
+            superseded_by=superseded_by,
+            generated=parsed_gen,
+            verified=parsed_ver,
+            stale_after=stale_after,
+            extra_frontmatter=extra_fm,
             path=path,
         )
     except Exception:

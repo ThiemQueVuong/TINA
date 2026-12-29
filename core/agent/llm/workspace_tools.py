@@ -26,6 +26,15 @@ from llm.task_tools import (
     TASK_WRITE_TOOLS,
     execute_task_tool,
 )
+from shared.okf import (
+    OKF_VERSION,
+    extract_okf_metadata,
+    is_reserved_okf_path,
+    okf_rank_key,
+    okf_summary_rank_key,
+    parse_frontmatter as _okf_parse_frontmatter,
+    read_bundle_okf_version,
+)
 
 MAX_BYTES = 32_000
 MAX_LIST_FILES = 100
@@ -229,7 +238,7 @@ WIKI_TOOLS: dict[str, dict] = {
         "description": (
             "Create a new Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ "
             "in a writable workspace. Files under kg/entities/<type>/<slug>.md (except index.md/log.md) "
-            "must include YAML frontmatter with type, id, and title."
+            "must include YAML frontmatter with type, id, and title (OKF v0.3 compatible)."
         ),
         "required": ("workspace", "path", "text"),
         "optional": (),
@@ -849,7 +858,15 @@ def _resolve_md_href(current_rel: str, href: str) -> str:
     return norm
 
 
-def _extract_entity_record(slug: str, rel: str, head: str) -> dict[str, Any]:
+def _extract_entity_record(
+    slug: str,
+    rel: str,
+    head: str,
+    *,
+    okf_version: str | None = OKF_VERSION,
+    workspace_root: Path | None = None,
+    is_global: bool = False,
+) -> dict[str, Any]:
     fm = _parse_frontmatter_dict(head)
     parts = rel.split("/")
     folder_type = parts[2] if len(parts) >= 4 and parts[0] == "kg" and parts[1] == "entities" else ""
@@ -860,25 +877,50 @@ def _extract_entity_record(slug: str, rel: str, head: str) -> dict[str, Any]:
     raw_title = fm.get("title")
     title = raw_title.strip()[:120] if isinstance(raw_title, str) and raw_title.strip() else extract_title(head, rel)
     raw_tags = fm.get("tags")
-    tags = [t.strip()[:60] for t in raw_tags if isinstance(t, str) and t.strip()][:12] if isinstance(raw_tags, list) else []
+    if isinstance(raw_tags, list):
+        tags = [t.strip()[:60] for t in raw_tags if isinstance(t, str) and t.strip()][:12]
+    elif isinstance(raw_tags, str) and raw_tags.strip():
+        # OKF v0.3 §11.2 rule 2: accept a single scalar tag string as a 1-item list without splitting.
+        tags = [raw_tags.strip()[:60]]
+    else:
+        tags = []
     raw_aliases = fm.get("aliases")
     aliases = (
         [a.strip()[:120] for a in raw_aliases if isinstance(a, str) and a.strip()][:12]
         if isinstance(raw_aliases, list)
         else []
     )
+    okf = extract_okf_metadata(fm, rel_path=rel, okf_version=okf_version, workspace_root=workspace_root)
     record: dict[str, Any] = {
         "workspace": slug,
         "path": rel,
         "type": entity_type or "entity",
         "id": entity_id,
         "title": title,
+        "trust_tier": okf.trust_tier,
     }
+    if okf.lifecycle_status != "stable":
+        record["status"] = okf.raw_status or okf.lifecycle_status
+    if okf.is_stale:
+        record["stale"] = True
+        if okf.stale_malformed:
+            record["stale_malformed"] = True
+    if okf.superseded_by and is_allowed_wiki_path(okf.superseded_by, is_global=is_global, writing=False):
+        record["superseded_by"] = okf.superseded_by
     if tags:
         record["tags"] = tags
     if aliases:
         record["aliases"] = aliases
     return record
+
+
+def _read_entity_frontmatter_head(directory: int, filename: str) -> str:
+    """Read YAML frontmatter head, expanding up to MAX_BYTES if closing `---` exceeds 4 KB."""
+    head = read_regular_file_head(directory, filename, max_bytes=4096)
+    normalized = head.replace("\r\n", "\n")
+    if normalized.startswith("---\n") and _FRONTMATTER_RE.match(normalized) is None:
+        return read_regular_file(directory, filename, max_bytes=MAX_BYTES)
+    return head
 
 
 def _atomic_replace_wiki_file(directory: int, filename: str, data: bytes) -> None:
@@ -1049,7 +1091,7 @@ def execute_wiki_tool(
         raw_limit = args.get("limit")
         limit = 50 if raw_limit is None else max(1, min(MAX_ENTITY_RESULTS, int(raw_limit)))
 
-        entities: list[dict[str, Any]] = []
+        matched_entities: list[tuple[tuple[int, int, int], int, dict[str, Any]]] = []
         counts_by_type: dict[str, int] = {}
         total_matched = 0
         scan_truncated = False
@@ -1059,6 +1101,9 @@ def execute_wiki_tool(
             if remaining_scan <= 0:
                 scan_truncated = True
                 break
+            mount_root = Path(mount["path"])
+            bundle_ver = read_bundle_okf_version(mount_root)
+            mount_is_global = mount.get("role") == "global"
             mount_cap = min(MAX_ENTITY_SCAN_FILES, remaining_scan)
             scanned = iter_workspace_files(mount, limit=mount_cap + 1, prefix="kg/entities/")
             if len(scanned) > mount_cap:
@@ -1070,10 +1115,17 @@ def execute_wiki_tool(
                     continue
                 try:
                     with wiki_parent(mount["path"], rel) as (directory, file):
-                        head = read_regular_file_head(directory, file, max_bytes=4096)
+                        head = _read_entity_frontmatter_head(directory, file)
                 except (OSError, ValueError):
                     continue
-                record = _extract_entity_record(slug, rel, head)
+                record = _extract_entity_record(
+                    slug,
+                    rel,
+                    head,
+                    okf_version=bundle_ver,
+                    workspace_root=mount_root,
+                    is_global=mount_is_global,
+                )
                 if type_filter and record["type"] != type_filter:
                     continue
                 if query_terms:
@@ -1088,10 +1140,12 @@ def execute_wiki_tool(
                     )
                     if not all(term in haystack for term in query_terms):
                         continue
+                matched_entities.append((okf_summary_rank_key(record), total_matched, record))
                 total_matched += 1
                 counts_by_type[record["type"]] = counts_by_type.get(record["type"], 0) + 1
-                if len(entities) < limit:
-                    entities.append(record)
+
+        matched_entities.sort(key=lambda item: (item[0], item[1]))
+        entities = [item[2] for item in matched_entities[:limit]]
 
         return {
             "workspace": target_slug,
@@ -1290,9 +1344,23 @@ def execute_wiki_tool(
                 raise ValueError(f"Use an authorized workspace slug ({available}) or '*'.")
             search_mounts = [resolved]
         terms = [t.lower() for t in re.split(r"\s+", query) if t]
-        matches = []
+        candidates: list[tuple[tuple[int, int, int], int, dict[str, Any]]] = []
+        scan_truncated = False
+        remaining_scan = MAX_TOTAL_SCAN_FILES
         for slug, mount in search_mounts:
-            for rel, _full_path in iter_workspace_files(mount, limit=MAX_SEARCH_FILES):
+            if remaining_scan <= 0:
+                scan_truncated = True
+                break
+            mount_root = Path(mount["path"])
+            bundle_ver = read_bundle_okf_version(mount_root)
+            mount_is_global = mount.get("role") == "global"
+            mount_cap = min(MAX_SEARCH_FILES, remaining_scan)
+            scanned = iter_workspace_files(mount, limit=mount_cap + 1)
+            if len(scanned) > mount_cap:
+                scan_truncated = True
+                scanned = scanned[:mount_cap]
+            remaining_scan -= len(scanned)
+            for rel, _full_path in scanned:
                 try:
                     with wiki_parent(mount["path"], rel) as (directory, file):
                         content = read_regular_file(directory, file, max_bytes=MAX_BYTES)
@@ -1308,10 +1376,37 @@ def execute_wiki_tool(
                     snippet = re.sub(r"\s+", " ", content[start : pos + 180]).strip()
                 else:
                     snippet = re.sub(r"\s+", " ", content[:200]).strip()
-                matches.append({"workspace": slug, "path": rel, "title": title, "snippet": snippet})
-                if len(matches) >= MAX_SEARCH_MATCHES:
-                    return {"query": query, "matches": matches, "truncated": True}
-        return {"query": query, "matches": matches, "truncated": False}
+                entry: dict[str, Any] = {
+                    "workspace": slug,
+                    "path": rel,
+                    "title": title,
+                    "snippet": snippet,
+                }
+                rank_key = (0, 0, 2)
+                if not is_reserved_okf_path(rel):
+                    fm, _ = _okf_parse_frontmatter(content)
+                    is_concept = isinstance(fm.get("type"), str) and bool(fm["type"].strip())
+                    if is_concept:
+                        okf = extract_okf_metadata(
+                            fm, rel_path=rel, okf_version=bundle_ver, workspace_root=mount_root
+                        )
+                        rank_key = okf_rank_key(okf)
+                        entry["trust_tier"] = okf.trust_tier
+                        if okf.lifecycle_status != "stable":
+                            entry["status"] = okf.raw_status or okf.lifecycle_status
+                        if okf.is_stale:
+                            entry["stale"] = True
+                            if okf.stale_malformed:
+                                entry["stale_malformed"] = True
+                        if okf.superseded_by and is_allowed_wiki_path(
+                            okf.superseded_by, is_global=mount_is_global, writing=False
+                        ):
+                            entry["superseded_by"] = okf.superseded_by
+                candidates.append((rank_key, len(candidates), entry))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        truncated = scan_truncated or len(candidates) > MAX_SEARCH_MATCHES
+        matches = [item[2] for item in candidates[:MAX_SEARCH_MATCHES]]
+        return {"query": query, "matches": matches, "truncated": truncated}
 
     resolved = resolve_mount(mounts, args.get("workspace"))
     mount = resolved[1] if resolved is not None else None

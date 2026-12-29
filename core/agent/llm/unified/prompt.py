@@ -259,7 +259,8 @@ def build_turn_prompts(
                     "- For general wiki writes, prefer patch_wiki for targeted edits on existing pages (after read_wiki), or call "
                     "create_wiki, update_wiki (call read_wiki first before replace), move_wiki, or delete_wiki on writable workspaces only. "
                     "Files under kg/entities/<type>/<slug>.md (except index.md/log.md) must start with YAML frontmatter "
-                    "containing non-empty string fields type, id, and title."
+                    "containing non-empty string fields type, id, and title (and follow OKF v0.3 conventions: keep "
+                    "unknown extension keys and preserve okf_version frontmatter on bundle-root kg/index.md)."
                 )
             )
         if {"list_meetings", "list_upcoming_schedule", "get_meeting_summary", "search_transcript", "get_transcript_window", "sync_meeting_tasks"} & tool_set:
