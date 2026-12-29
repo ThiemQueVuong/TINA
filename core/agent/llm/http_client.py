@@ -356,6 +356,40 @@ def compact_and_redact_tool_args(
             return nested
         return _scrub_str(str(node), max_str)
 
+    _MAX_TODO_ITEMS = 15
+    _MAX_TODO_CHARS = 4800
+
+    def _compact_todos_list(raw_list: list[Any]) -> list[Any] | None:
+        if not raw_list:
+            return []
+        if not all(isinstance(it, dict) and isinstance(it.get("content"), str) for it in raw_list):
+            return None
+        kept: list[Any] = []
+        todo_chars = 2
+        limit = min(len(raw_list), _MAX_TODO_ITEMS)
+        for j in range(limit):
+            rec = raw_list[j]
+            content = _scrub_str(rec["content"].strip(), 200)
+            if not content:
+                continue
+            raw_status = str(rec.get("status") or "pending").strip().lower()
+            status = raw_status if raw_status in ("pending", "in_progress", "completed") else "pending"
+            item: dict[str, str] = {"content": content, "status": status}
+            raw_active = rec.get("activeForm")
+            if isinstance(raw_active, str) and raw_active.strip():
+                item["activeForm"] = _scrub_str(raw_active.strip(), 160)
+            item_len = len(json.dumps(item, ensure_ascii=False, separators=(",", ":"))) + 2
+            if kept and todo_chars + item_len > _MAX_TODO_CHARS:
+                omitted = len(raw_list) - j
+                if omitted > 0:
+                    kept.append(f"…(+{omitted} more)")
+                return kept
+            kept.append(item)
+            todo_chars += item_len
+        if len(raw_list) > _MAX_TODO_ITEMS:
+            kept.append(f"…(+{len(raw_list) - _MAX_TODO_ITEMS} more)")
+        return kept
+
     out: dict[str, Any] = {}
     used = 2
     for idx, (k, v) in enumerate(args.items()):
@@ -363,6 +397,12 @@ def compact_and_redact_tool_args(
             out["…"] = f"+{len(args) - max_keys} more"
             break
         ks = _scrub_str(str(k), 80)
+        if ks == "todos" and isinstance(v, list):
+            todos_val = _compact_todos_list(v)
+            if todos_val is not None:
+                out[ks] = todos_val
+                used += len(json.dumps({ks: todos_val}, ensure_ascii=False, separators=(",", ":")))
+                continue
         val = "[redacted]" if is_sensitive_arg_key(ks) else _walk(v, max_depth - 1)
         entry_len = len(json.dumps({ks: val}, ensure_ascii=False, separators=(",", ":"), default=str))
         if used + entry_len > max_total_chars:

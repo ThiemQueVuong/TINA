@@ -195,7 +195,10 @@ describe("Strands plugin UI (3A: todos, background_tasks, skills, memory, contex
     const todoCards = screen.getAllByTestId("strands-todo-card");
     expect(todoCards).toHaveLength(1);
     expect(screen.getByTestId("strands-todo-count").textContent).toBe("2/5");
-    expect(screen.getByText("Preparing coaching scorecard")).toBeTruthy();
+    // Finished turn (streaming=false) shows imperative content + static paused icon (NO endless spinner)
+    expect(screen.getByText("Prepare coaching scorecard")).toBeTruthy();
+    expect(screen.queryByTestId("strands-todo-spinner")).toBeNull();
+    expect(screen.getByTestId("strands-todo-paused")).toBeTruthy();
 
     // Collapsed truncation toggle shows +1 more steps and expands cleanly
     const moreBtn = screen.getByRole("button", { name: "+1 more steps" });
@@ -220,5 +223,38 @@ describe("Strands plugin UI (3A: todos, background_tasks, skills, memory, contex
     expect(screen.getAllByTestId("strands-todo-card")).toHaveLength(1);
     expect(screen.getAllByTestId("strands-skill-badge")).toHaveLength(1);
     expect(screen.getAllByTestId("strands-bg-pill")).toHaveLength(1);
+  });
+
+  it("spins activeForm only while streaming and stops spinning once the turn finishes", () => {
+    const steps: ToolStepRecord[] = [
+      {
+        callId: "td_live",
+        tool: "todo_write",
+        args: {
+          todos: [
+            {
+              content: "Rà soát các cuộc họp gần đây",
+              activeForm: "Đang rà soát các cuộc họp gần đây",
+              status: "in_progress",
+            },
+            { content: "Tìm kiếm các task quá hạn", status: "pending" },
+          ],
+        },
+        status: "done",
+      },
+    ];
+
+    const { rerender } = render(
+      <AgentActivitySteps toolSteps={steps} streaming={true} hasAnswerText={false} />,
+    );
+    expect(screen.getByText("Đang rà soát các cuộc họp gần đây")).toBeTruthy();
+    expect(screen.getByTestId("strands-todo-spinner")).toBeTruthy();
+    expect(screen.queryByTestId("strands-todo-paused")).toBeNull();
+
+    // Once streaming stops, spinner halts and switches back to imperative content
+    rerender(<AgentActivitySteps toolSteps={steps} streaming={false} hasAnswerText={true} />);
+    expect(screen.getByText("Rà soát các cuộc họp gần đây")).toBeTruthy();
+    expect(screen.queryByTestId("strands-todo-spinner")).toBeNull();
+    expect(screen.getByTestId("strands-todo-paused")).toBeTruthy();
   });
 });

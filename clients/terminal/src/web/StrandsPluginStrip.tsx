@@ -4,7 +4,7 @@
  *  playbook badges for `skills`. Designed to sit quietly inside AgentActivitySteps across all
  *  chat surfaces (Ask Tina, Meeting SidePanel, Knowledge Copilot, Brief Assistant). */
 import { useId, useState } from "react";
-import { Check, Circle, Loader2 } from "lucide-react";
+import { Check, Circle, CircleDot, Loader2 } from "lucide-react";
 import type { ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon } from "./Icons";
 import styles from "./strandsPluginStrip.module.css";
@@ -393,7 +393,7 @@ export function StrandsPluginStrip({
               }
             >
               <span className={styles.badgeIcon} aria-hidden="true">
-                {skill.status === "running" ? (
+                {streaming && skill.status === "running" ? (
                   <Loader2 size={11} strokeWidth={1.9} className={styles.spin} />
                 ) : (
                   <WebIcon name="skills" size={11} />
@@ -421,7 +421,7 @@ export function StrandsPluginStrip({
               title={bg.detail ? `${bg.label}: ${bg.detail}` : bg.label}
             >
               <span className={styles.badgeIcon} aria-hidden="true">
-                {bg.status === "running" ? (
+                {streaming && bg.status === "running" ? (
                   <Loader2 size={11} strokeWidth={1.9} className={styles.spin} />
                 ) : bg.status === "error" ? (
                   <WebIcon name="close" size={11} />
@@ -480,8 +480,8 @@ export function StrandsPluginStrip({
 
             <ul id={listId} className={styles.todoList}>
               {visibleTodos.map((item, idx) => {
-                const label =
-                  item.status === "in_progress" && item.activeForm ? item.activeForm : item.content;
+                const isLiveStep = streaming && item.status === "in_progress";
+                const label = isLiveStep && item.activeForm ? item.activeForm : item.content;
                 return (
                   <li
                     key={`${idx}-${item.content.slice(0, 32)}`}
@@ -493,12 +493,15 @@ export function StrandsPluginStrip({
                           : styles.todoPending
                     }`}
                     data-todo-status={item.status}
+                    data-live={isLiveStep ? "true" : "false"}
                   >
                     <span className={styles.todoIcon} aria-hidden="true">
                       {item.status === "completed" ? (
                         <Check size={11} strokeWidth={2.2} />
+                      ) : isLiveStep ? (
+                        <Loader2 size={11} strokeWidth={2} className={styles.spin} data-testid="strands-todo-spinner" />
                       ) : item.status === "in_progress" ? (
-                        <Loader2 size={11} strokeWidth={2} className={styles.spin} />
+                        <CircleDot size={11} strokeWidth={2} data-testid="strands-todo-paused" />
                       ) : (
                         <Circle size={9} strokeWidth={1.8} />
                       )}

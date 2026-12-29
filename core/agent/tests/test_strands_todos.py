@@ -276,3 +276,97 @@ def test_todos_excluded_in_voice_sandbox_and_default_off(
     h2.prepare(ws, chat_root=None)
     assert list(h2.run_turn(ws, "Hi", allowed_tools=()))[-1]["ok"] is True
     assert TODO_WRITE_TOOL_NAME not in t_voice.seen_tools[0]
+
+
+def test_workspace_reader_history_prefers_ui_steps_so_plugins_and_todos_survive_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5 reload regression: when a turn mixes normal tools (`tool_calls`) and Strands plugins
+    (`skills`, `todo_write` stripped from `tool_calls`), `WorkspaceReader.history()` MUST project
+    `ui_steps` so plugin badges, all <=15 checklist items, and regular tool GenUI data survive."""
+    from control_plane.workspace_reader import WorkspaceReader
+
+    secret = "sk-live-reload-todo-secret-991"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    ws_root = tmp_path / "workspaces"
+    sys_dir = ws_root / ".system" / "u1"
+    uni_dir = sys_dir / ".claude" / "tina-unified"
+    sess_dir = sys_dir / ".claude" / "sessions"
+    uni_dir.mkdir(parents=True)
+    sess_dir.mkdir(parents=True)
+    (ws_root / "u1").mkdir(parents=True)
+
+    todos_12 = [
+        {
+            "content": f"Step {i + 1}: check decision {secret if i == 2 else ''}".strip(),
+            "activeForm": f"Checking step {i + 1}",
+            "status": "completed" if i < 4 else ("in_progress" if i == 4 else "pending"),
+        }
+        for i in range(12)
+    ]
+    ui_steps = [
+        {
+            "tool": "skills",
+            "ok": True,
+            "callId": "call_sk_1",
+            "args": {"skill_name": "meeting-coach"},
+            "summary": "Loaded skill 'meeting-coach'",
+        },
+        {
+            "tool": "list_tasks",
+            "ok": True,
+            "callId": "call_tk_1",
+            "args": {"status": "open"},
+            "summary": "listed 1 tasks",
+        },
+        {
+            "tool": "todo_write",
+            "ok": True,
+            "callId": "call_td_1",
+            "args": {"todos": todos_12},
+            "summary": "8 todos remaining",
+        },
+    ]
+    lines = [
+        json.dumps({"v": 1, "role": "user", "text": "Run /coach with 12-step plan", "ts": 1700000001}),
+        json.dumps({
+            "v": 1,
+            "role": "agent",
+            "provider": "gemini",
+            "dialect": "gemini",
+            "model": "gemini-3.1-flash-lite",
+            "text": "Plan complete.",
+            "ui_steps": ui_steps,
+            "tool_calls": [
+                {"call_id": "call_tk_1", "name": "list_tasks", "arguments": {"status": "open"}},
+            ],
+            "tool_results": [
+                {
+                    "call_id": "call_tk_1",
+                    "name": "list_tasks",
+                    "is_error": False,
+                    "content": json.dumps({
+                        "workspace": "private",
+                        "tasks": [{"id": "t1", "path": "kg/entities/task/t1.md", "title": "Ship fix", "status": "open"}],
+                    }),
+                }
+            ],
+            "ts": 1700000002,
+        }),
+    ]
+    sid = "unified-" + "a" * 32
+    (sess_dir / "main.session").write_text(sid, encoding="utf-8")
+    (uni_dir / f"{sid}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    turns = WorkspaceReader(ws_root).history("u1", "main")
+    assert len(turns) == 2
+    steps = turns[1].get("tool_steps") or []
+    assert [s["tool"] for s in steps] == ["skills", "list_tasks", "todo_write"]
+    # Regular tool still recovers GenUI data from matching tool_results when ui_steps omitted data
+    assert steps[1].get("data", {}).get("kind") == "task_list"
+    # All 12 todos preserved and secret redacted
+    reloaded_todos = steps[2]["args"]["todos"]
+    assert len(reloaded_todos) == 12
+    assert secret not in json.dumps(steps)
+    assert "[redacted]" in reloaded_todos[2]["content"]

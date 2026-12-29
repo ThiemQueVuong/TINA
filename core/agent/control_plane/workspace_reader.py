@@ -877,11 +877,49 @@ class WorkspaceReader:
                         ]
                         if thinking_chunks:
                             turn["thinking"] = "\n\n".join(thinking_chunks)[:8000]
-                    if raw_calls:
-                        res_by_id: dict[str, dict] = {}
-                        for tr in raw_results:
-                            if isinstance(tr.get("call_id"), str) and tr["call_id"]:
-                                res_by_id[tr["call_id"]] = tr
+                    res_by_id: dict[str, dict] = {}
+                    for tr in raw_results:
+                        if isinstance(tr.get("call_id"), str) and tr["call_id"]:
+                            res_by_id[tr["call_id"]] = tr
+                    if isinstance(obj.get("ui_steps"), list) and obj["ui_steps"]:
+                        ui_tool_steps: list[dict] = []
+                        for raw_st in obj["ui_steps"][:24]:
+                            if not isinstance(raw_st, dict):
+                                continue
+                            tname = str(raw_st.get("tool") or "").strip()
+                            if not tname:
+                                continue
+                            step_rec: dict = {
+                                "tool": tname,
+                                "ok": bool(raw_st.get("ok", True)),
+                            }
+                            cid = str(raw_st.get("callId") or "").strip()
+                            if cid:
+                                step_rec["callId"] = cid
+                            args = _compact_tool_args(raw_st.get("args"))
+                            if args:
+                                step_rec["args"] = args
+                            if isinstance(raw_st.get("summary"), str) and raw_st["summary"].strip():
+                                step_rec["summary"] = redact_secrets(raw_st["summary"].strip(), secrets)[:160]
+                            if step_rec["ok"]:
+                                ui_data = (
+                                    sanitize_stored_ui_data(tname, raw_st["data"], secrets)
+                                    if isinstance(raw_st.get("data"), dict)
+                                    else None
+                                )
+                                if ui_data is None and cid and cid in res_by_id:
+                                    matched = res_by_id[cid]
+                                    stored_ui = matched.get("ui_data")
+                                    if isinstance(stored_ui, dict):
+                                        ui_data = sanitize_stored_ui_data(tname, stored_ui, secrets)
+                                    if ui_data is None:
+                                        ui_data = project_tool_ui_data(tname, matched.get("content"), secrets)
+                                if ui_data is not None:
+                                    step_rec["data"] = ui_data
+                            ui_tool_steps.append(step_rec)
+                        if ui_tool_steps:
+                            turn["tool_steps"] = ui_tool_steps
+                    elif raw_calls:
                         tool_steps: list[dict] = []
                         for tc in raw_calls[:24]:
                             tname = str(tc.get("name") or "").strip()
@@ -889,7 +927,7 @@ class WorkspaceReader:
                                 continue
                             cid = str(tc.get("call_id") or "").strip()
                             matched = res_by_id.get(cid) if cid else None
-                            step_rec: dict = {
+                            step_rec = {
                                 "tool": tname,
                                 "ok": not bool(matched.get("is_error")) if matched else True,
                             }
@@ -916,33 +954,6 @@ class WorkspaceReader:
                             tool_steps.append(step_rec)
                         if tool_steps:
                             turn["tool_steps"] = tool_steps
-                    elif isinstance(obj.get("ui_steps"), list) and obj["ui_steps"]:
-                        ui_tool_steps: list[dict] = []
-                        for raw_st in obj["ui_steps"][:24]:
-                            if not isinstance(raw_st, dict):
-                                continue
-                            tname = str(raw_st.get("tool") or "").strip()
-                            if not tname:
-                                continue
-                            step_rec = {
-                                "tool": tname,
-                                "ok": bool(raw_st.get("ok", True)),
-                            }
-                            cid = str(raw_st.get("callId") or "").strip()
-                            if cid:
-                                step_rec["callId"] = cid
-                            args = _compact_tool_args(raw_st.get("args"))
-                            if args:
-                                step_rec["args"] = args
-                            if isinstance(raw_st.get("summary"), str) and raw_st["summary"].strip():
-                                step_rec["summary"] = redact_secrets(raw_st["summary"].strip(), secrets)[:160]
-                            if step_rec["ok"] and isinstance(raw_st.get("data"), dict):
-                                ui_data = sanitize_stored_ui_data(tname, raw_st["data"], secrets)
-                                if ui_data is not None:
-                                    step_rec["data"] = ui_data
-                            ui_tool_steps.append(step_rec)
-                        if ui_tool_steps:
-                            turn["tool_steps"] = ui_tool_steps
                     if clean_sources:
                         turn["sources"] = clean_sources
                     clean_usage = _safe_history_usage(obj.get("usage"))
