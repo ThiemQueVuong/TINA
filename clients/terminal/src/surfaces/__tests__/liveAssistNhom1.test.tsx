@@ -340,6 +340,7 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
       <LiveAssistRunningView
         meetingId="89"
         meetingTitle="Release Review"
+        locale="en"
         state={state}
         busy={false}
         error=""
@@ -360,9 +361,12 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     const filterGroup = screen.getByRole("group", { name: "Filter meeting items" });
     expect(within(filterGroup).getByRole("button", { name: /Needs review\s*4/i })).toBeTruthy();
 
-    // All types chip count matches typed items only (task + claim = 2, excluding standalone topic)
+    // All types chip count matches All count (task + claim + standalone topic = 3)
     const typeGroup = screen.getByRole("group", { name: "Filter by item type" });
-    expect(within(typeGroup).getByRole("button", { name: /All types\s*2/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /All types\s*3/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /Topics\s*1/i })).toBeTruthy();
+    // Open counts only lifecycle items (task = 1), excluding claims and standalone topics
+    expect(within(filterGroup).getByRole("button", { name: /Open\s*1/i })).toBeTruthy();
 
     // Agenda status-only proposal displays "Status → Completed" diff pill & header shows "Approval needed"
     const agendaHeader = document.querySelector('[data-item-id="ag-1"]') as HTMLElement;
@@ -613,6 +617,7 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
       <LiveAssistRunningView
         meetingId="92"
         meetingTitle="Weekly Infra"
+        locale="en"
         state={liveState}
         busy={false}
         error=""
@@ -633,16 +638,12 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     expect(screen.queryByRole("heading", { name: "Agenda" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Meeting items (2)" })).toBeTruthy();
 
-    // 1-click Export Markdown link + compact settings button
-    const exportLink = screen.getByRole("link", { name: "Export Markdown" }) as HTMLAnchorElement;
-    expect(exportLink.getAttribute("href")).toBe("/api/transcripts/by-id/92/state/export");
+    // Header omits redundant Export link (Export lives inside Meeting snapshot); keeps settings button
+    expect(screen.queryByRole("link", { name: "Export Markdown" })).toBeNull();
     expect(screen.getByRole("button", { name: "Advanced controls" })).toBeTruthy();
 
-    // 1-click Copy summary copies text and switches label to Copied
-    const copyBtn = screen.getByRole("button", { name: "Copy summary" });
-    fireEvent.click(copyBtn);
-    expect(writeText).toHaveBeenCalledWith("Tóm tắt cuộc họp tuần này.");
-    expect(screen.getByRole("button", { name: "Summary copied" })).toBeTruthy();
+    // Summary Copy button removed from summary header
+    expect(screen.queryByRole("button", { name: "Copy summary" })).toBeNull();
 
     // Clicking Quick check highlights the open question card
     const quickCheckBtn = screen.getByRole("button", { name: /Quick check:.*Có cần chạy lại migration không\?/i });
@@ -654,6 +655,7 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
       <LiveAssistRunningView
         meetingId="92"
         meetingTitle="Weekly Infra"
+        locale="en"
         state={{ ...liveState, readonly: true }}
         busy={false}
         error=""
@@ -665,7 +667,7 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     );
     expect(screen.queryByRole("button", { name: /Quick check:/i })).toBeNull();
     expect(screen.queryByRole("button", { name: "Set meeting goal" })).toBeNull();
-    expect(screen.getByText("Final snapshot")).toBeTruthy();
+    expect(screen.queryByText("Final snapshot")).toBeNull();
   });
 
   it("supports Gói 2: Add all tasks batch promote, clickable On Tasks Board jump, and 1-click Dismiss on tasks/questions", async () => {
@@ -982,5 +984,279 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
       expected_revision: 2,
       patch: { withdrawn: true },
     });
+  });
+
+  it("shows Incomplete snapshot, friendly labels, static readonly statuses, Topic headers, and synced counts", () => {
+    const state: LiveMeetingStateSnapshot = {
+      configured: true,
+      enabled: false,
+      can_configure: true,
+      readonly: true,
+      final: "incomplete",
+      revision: 12,
+      summaries: { meeting: "Summary text", current: "" },
+      items: [
+        {
+          id: "ag-1",
+          type: "agenda",
+          text: "Sprint Goal",
+          status: "completed",
+          revision: 2,
+          human: true,
+          provisional: false,
+          stale: false,
+          evidence: [],
+        },
+        {
+          id: "tp-linked",
+          type: "topic",
+          text: "Planning cadence",
+          status: "proposed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: ["ag-1"] },
+          evidence: [],
+        },
+        {
+          id: "t-1",
+          type: "task",
+          text: "Send sprint recap",
+          status: "proposed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { assignees_text: "Quang Thanh" },
+          evidence: [],
+        },
+        {
+          id: "c-1",
+          type: "claim",
+          text: "Planning is capped at 8 hours",
+          status: "proposed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: [] },
+          evidence: [],
+        },
+        {
+          id: "tp-free",
+          type: "topic",
+          text: "Standalone parking lot topic",
+          status: "proposed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: [] },
+          evidence: [],
+        },
+      ],
+      proposals: [],
+      links: [],
+      activity: [],
+    };
+
+    render(
+      <LiveAssistRunningView
+        meetingId="102"
+        meetingTitle="cdd-gnur-sqe"
+        state={state}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={vi.fn()}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+
+    // 1. Accurate snapshot status (no contradictory "Finalizing snapshot…")
+    expect(screen.getByText("Incomplete snapshot")).toBeTruthy();
+    expect(screen.queryByText("Finalizing snapshot…")).toBeNull();
+
+    // 2. Friendly detail key label (no raw "Assignees text:")
+    expect(screen.getByText("Assignee:")).toBeTruthy();
+    expect(screen.queryByText(/Assignees text/i)).toBeNull();
+
+    // 3. Static status pills instead of disabled comboboxes in readonly mode
+    expect(screen.queryAllByRole("combobox")).toHaveLength(0);
+    expect(screen.getByText("Completed")).toBeTruthy();
+    expect(screen.getByText("Proposed")).toBeTruthy();
+
+    // 4. Clean readonly meetings with <= 5 items tuck the filter bar behind outcome chips
+    expect(screen.queryByRole("group", { name: "Filter meeting items" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "1 open" }));
+
+    // Synced counts: All 3 === All types 3 (Tasks 1 + Claims 1 + Topics 1); Open 1 (task only); Needs review 0 hidden
+    const filterGroup = screen.getByRole("group", { name: "Filter meeting items" });
+    expect(within(filterGroup).getByRole("button", { name: /All\s*3/i })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: /Open\s*1/i })).toBeTruthy();
+    expect(within(filterGroup).queryByRole("button", { name: /Needs review/i })).toBeNull();
+    fireEvent.click(within(filterGroup).getByRole("button", { name: /All\s*3/i }));
+
+    const typeGroup = screen.getByRole("group", { name: "Filter by item type" });
+    expect(within(typeGroup).getByRole("button", { name: /All types\s*3/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /Tasks\s*1/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /Claims\s*1/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /Topics\s*1/i })).toBeTruthy();
+
+    // 5. Linked topic shows explicit "Topic" label prefix when Agenda expands
+    fireEvent.click(screen.getByRole("button", { name: /1\.\s*Sprint Goal/i }));
+    const linkedTopicEl = document.querySelector('[data-item-id="tp-linked"]') as HTMLElement;
+    expect(within(linkedTopicEl).getByText("Topic")).toBeTruthy();
+    expect(within(linkedTopicEl).getByText("Planning cadence")).toBeTruthy();
+
+    // 6. Filtering by Topics shows only standalone unlinked topics (matching Topics 1 pill)
+    fireEvent.click(within(typeGroup).getByRole("button", { name: /Topics\s*1/i }));
+    expect(screen.getByText("Standalone parking lot topic")).toBeTruthy();
+    expect(screen.queryByText("Planning cadence")).toBeNull();
+    expect(screen.queryByText("Send sprint recap")).toBeNull();
+  });
+
+  it("keeps Live Assist chrome in English for Vietnamese content by default, and supports explicit locale='vi'", () => {
+    const state: LiveMeetingStateSnapshot = {
+      configured: true,
+      enabled: false,
+      can_configure: true,
+      readonly: true,
+      final: "complete",
+      revision: 8,
+      goal: { text: "Thống nhất Sprint Goal và chốt các rủi ro hiện tại.", revision: 1 },
+      summaries: {
+        meeting: "Cuộc họp đã hoàn thành việc giải thích quy trình Sprint Planning.",
+        current: "Quang Thanh đã hướng dẫn quy trình chọn hạng mục từ Product Backlog.",
+      },
+      items: [
+        {
+          id: "ag-vi-1",
+          type: "agenda",
+          text: "Xác định mục tiêu chính của Sprint này",
+          status: "completed",
+          revision: 1,
+          human: true,
+          provisional: false,
+          stale: false,
+          evidence: [],
+        },
+        {
+          id: "tp-vi-1",
+          type: "topic",
+          text: "Khái niệm và quy trình Sprint Planning",
+          status: "proposed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: ["ag-vi-1"] },
+          evidence: [],
+        },
+        {
+          id: "q-vi-1",
+          type: "question",
+          text: "Tại sao Sprint này mang lại giá trị cho sản phẩm?",
+          status: "open",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: ["ag-vi-1"] },
+          evidence: [{ segment_id: "s-vi-1", speaker_name: "Quang Thanh", start_ms: 15000, quote: "Tại sao Sprint này quan trọng?" }],
+        },
+        {
+          id: "c-vi-1",
+          type: "claim",
+          text: "Thời gian tối đa cho Sprint Planning là 8 tiếng.",
+          status: "proposed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: ["ag-vi-1"] },
+          evidence: [],
+        },
+      ],
+      proposals: [],
+      links: [],
+      activity: [],
+    };
+
+    const { rerender } = render(
+      <LiveAssistRunningView
+        meetingId="116"
+        meetingTitle="Sprint Planning là gì?"
+        state={state}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={vi.fn()}
+        onRetryDraft={vi.fn()}
+        onLookupInternal={vi.fn()}
+        onJumpToSource={vi.fn()}
+      />,
+    );
+
+    // Default chrome stays in English even when meeting content is Vietnamese
+    expect(screen.getByText("Meeting goal")).toBeTruthy();
+    expect(screen.getByText("1 agenda done")).toBeTruthy();
+    expect(screen.queryByText("Final snapshot")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Export Markdown" })).toBeNull();
+    expect(screen.getByText("Snapshot")).toBeTruthy();
+    expect(screen.getByText("Meeting summary")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Current topic" })).toBeTruthy();
+    expect(screen.getByText("Completed")).toBeTruthy();
+
+    // Agenda 01 auto-expands because it contains an open linked question, with English inline preview counts
+    const agenda1Btn = screen.getByRole("button", { name: /1\.\s*Xác định mục tiêu/i });
+    expect(agenda1Btn.getAttribute("aria-expanded")).toBe("true");
+    expect(agenda1Btn.textContent).toContain("1 open question");
+    expect(agenda1Btn.textContent).toContain("1 claim");
+    expect(agenda1Btn.textContent).toContain("1 topic");
+    expect(screen.getByText("Topic")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check Wiki & Tasks" })).toBeTruthy();
+
+    // Filter bar is tucked away initially on clean readonly meetings with <= 5 items
+    expect(screen.queryByRole("group", { name: "Filter meeting items" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "1 open question" }));
+
+    const filterGroup = screen.getByRole("group", { name: "Filter meeting items" });
+    expect(within(filterGroup).getByRole("button", { name: /All\s*2/i })).toBeTruthy();
+    expect(within(filterGroup).queryByRole("button", { name: /Needs review/i })).toBeNull();
+    expect(within(filterGroup).getByRole("button", { name: /Open\s*1/i })).toBeTruthy();
+
+    const typeGroup = screen.getByRole("group", { name: "Filter by item type" });
+    expect(within(typeGroup).getByRole("button", { name: /All types\s*2/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /Questions\s*1/i })).toBeTruthy();
+    expect(within(typeGroup).getByRole("button", { name: /Claims\s*1/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /1.*Quang Thanh/i }));
+    expect(screen.getByRole("button", { name: "Jump" })).toBeTruthy();
+
+    // Explicit locale="vi" still renders Vietnamese chrome cleanly
+    rerender(
+      <LiveAssistRunningView
+        meetingId="116"
+        meetingTitle="Sprint Planning là gì?"
+        state={state}
+        locale="vi"
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={vi.fn()}
+        onRetryDraft={vi.fn()}
+        onLookupInternal={vi.fn()}
+        onJumpToSource={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Mục tiêu cuộc họp")).toBeTruthy();
+    expect(screen.getByText("1 agenda hoàn thành")).toBeTruthy();
+    expect(screen.queryByText("Bản chụp cuối")).toBeNull();
+    expect(screen.getByText("Bản chụp")).toBeTruthy();
   });
 });

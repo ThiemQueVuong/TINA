@@ -959,6 +959,10 @@ export function MeetingDetailView({
   const docTabsIdPrefix = useId();
   const docTabRefs = useRef<Partial<Record<"notes" | "skills" | "tasks" | "live-assist", HTMLButtonElement | null>>>({});
 
+  useEffect(() => {
+    docTabRefs.current[docTab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [docTab]);
+
   // ── Real data feeds: durable transcript + live WS stream + memory + discussion review + recordings ──
   const [memoryFacts, setMemoryFacts] = useState<MemoryFactDTO[]>([]);
   const [discussionSignals, setDiscussionSignals] = useState<DiscussionSignalSummary | null>(null);

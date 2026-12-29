@@ -324,12 +324,16 @@ describe("Post-Review Đợt B — CSS, Tooltip, Player, Live Assist, Center Pan
     expect(screen.queryByText(/question id:/i)).toBeNull();
     expect(screen.queryByText(/003ca4684c418d82f8b5683c/i)).toBeNull();
 
-    // Segmented control filters work cleanly
+    // Filter bar is tucked away on clean readonly meetings with <= 5 items until clicking an outcome chip
+    expect(screen.queryByRole("group", { name: "Filter meeting items" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^\d+\s+open/i }));
+
+    // Segmented control filters work cleanly; Needs review 0 is hidden
     const filterGroup = screen.getByRole("group", { name: "Filter meeting items" });
-    expect(within(filterGroup).getByRole("button", { name: /All/i }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(within(filterGroup).getByRole("button", { name: /Needs review/i }));
-    expect(screen.getByText("No meeting items match these filters.")).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: /Open/i }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(filterGroup).queryByRole("button", { name: /Needs review/i })).toBeNull();
     fireEvent.click(within(filterGroup).getByRole("button", { name: /All/i }));
+    expect(within(filterGroup).getByRole("button", { name: /All/i }).getAttribute("aria-pressed")).toBe("true");
 
     // Cited Answer chip expands inline quote and triggers Jump
     const citeChip = screen.getByRole("button", { name: /1.*Quang Thanh · 1:35/i });
@@ -338,18 +342,18 @@ describe("Post-Review Đợt B — CSS, Tooltip, Player, Live Assist, Center Pan
     fireEvent.click(screen.getByRole("button", { name: "Jump" }));
     expect(onJumpToSource).toHaveBeenCalledWith({ segmentId: "seg-9", startMs: 95_000 });
 
-    // Readonly StateItem: all question status selects disabled, no Edit buttons
-    const questionSelects = screen.getAllByLabelText("question status") as Array<HTMLButtonElement | HTMLSelectElement>;
-    expect(questionSelects.length).toBe(2);
-    expect(questionSelects.every((sel) => sel.disabled)).toBe(true);
+    // Readonly StateItem: static status pills instead of disabled comboboxes, no Edit buttons
+    const questionStatuses = screen.getAllByLabelText(/^question status:/i);
+    expect(questionStatuses.length).toBe(2);
+    expect(screen.queryAllByRole("combobox").length).toBe(0);
     expect(screen.queryByRole("button", { name: "Edit question" })).toBeNull();
     // Orphan singular agenda_id surfaces under Other meeting items instead of disappearing
     expect(screen.getByText("Orphaned singular agenda_id question")).toBeTruthy();
 
     // WCAG 4.1.2: Agenda status control is NOT nested inside <summary> or another <button>
-    const agendaSelect = screen.getByLabelText("Agenda status for Release review");
-    expect(agendaSelect.closest("summary")).toBeNull();
-    expect(agendaSelect.parentElement?.closest("button")).toBeNull();
+    const agendaStatus = screen.getByLabelText(/^Agenda status for Release review:/i);
+    expect(agendaStatus.closest("summary")).toBeNull();
+    expect(agendaStatus.parentElement?.closest("button")).toBeNull();
     expect(container.querySelector("summary select")).toBeNull();
     expect(container.querySelector("summary [role='combobox']")).toBeNull();
 

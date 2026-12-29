@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -8,10 +8,9 @@ import {
   CheckCircle2,
   ChevronRight,
   CircleDot,
-  Copy,
-  Download,
   FileText,
   Globe,
+  Hash,
   HelpCircle,
   KanbanSquare,
   Lightbulb,
@@ -30,6 +29,13 @@ import {
 } from "lucide-react";
 import { Select, type SelectOption } from "../ui-kit/Select";
 import { LiveMeetingState } from "./LiveMeetingState";
+import {
+  LIVE_ASSIST_COPY,
+  liveAssistDetailLabel,
+  liveAssistStatusLabel,
+  liveAssistTypeLabel,
+  type LiveAssistLocale,
+} from "./liveAssistCopy";
 import {
   LiveLookupTray,
   type LiveLookupEntry,
@@ -56,7 +62,7 @@ const itemStatuses: Record<string, string[]> = {
   decision: ["proposed", "tentative", "agreed", "contested", "unresolved", "deferred", "superseded"],
 };
 
-export type LiveAssistTypeCategory = "all" | "decisions" | "tasks" | "questions" | "suggestions" | "claims";
+export type LiveAssistTypeCategory = "all" | "decisions" | "tasks" | "questions" | "suggestions" | "claims" | "topics";
 
 type QuickAddKind = "agenda" | "task" | "question" | "decision";
 
@@ -94,6 +100,7 @@ const TYPE_CATEGORY_ORDER: ReadonlyArray<{
   { id: "questions", label: "Questions", bucketTitle: "Questions" },
   { id: "suggestions", label: "Suggestions", bucketTitle: "Suggestions" },
   { id: "claims", label: "Claims", bucketTitle: "Claims & context" },
+  { id: "topics", label: "Topics", bucketTitle: "Topics" },
 ];
 
 export function itemTypeCategory(type: string): Exclude<LiveAssistTypeCategory, "all"> {
@@ -101,6 +108,7 @@ export function itemTypeCategory(type: string): Exclude<LiveAssistTypeCategory, 
   if (type === "task" || type === "commitment") return "tasks";
   if (type === "question") return "questions";
   if (type === "suggestion") return "suggestions";
+  if (type === "topic") return "topics";
   return "claims";
 }
 
@@ -170,6 +178,23 @@ function titleCaseWord(raw: string): string {
   return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : "";
 }
 
+const DETAIL_FIELD_LABELS: Record<string, string> = {
+  assignees_text: "Assignee",
+  assignee: "Assignee",
+  owner: "Owner",
+  deadline_text: "Due",
+  deadline_date: "Due date",
+  due: "Due",
+  definition_of_done: "Done criteria",
+  deliverables: "Deliverables",
+  timezone: "Timezone",
+  tags: "Tags",
+};
+
+function detailFieldLabel(key: string): string {
+  return DETAIL_FIELD_LABELS[key.toLowerCase()] || titleCaseWord(key);
+}
+
 function formatEvidenceTimestamp(startMs?: number): string {
   if (typeof startMs !== "number" || !Number.isFinite(startMs) || startMs < 0) return "";
   if (startMs > 1e12) {
@@ -207,6 +232,9 @@ function ItemTypeIcon({ type }: { type: string }) {
   }
   if (type === "suggestion") {
     return <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" className={styles.stateItemIcon} data-tone="suggestion" />;
+  }
+  if (type === "topic") {
+    return <Hash size={13} strokeWidth={1.8} aria-hidden="true" className={styles.stateItemIcon} data-tone="neutral" />;
   }
   return <CircleDot size={13} strokeWidth={1.7} aria-hidden="true" className={styles.stateItemIcon} data-tone={tone} />;
 }
@@ -282,7 +310,10 @@ function needsReview(item: LiveMeetingItem, state: LiveMeetingStateSnapshot): bo
   return item.stale || item.details?.source_status === "stale" || (state.proposals || []).some((proposal) => proposal.item_id === item.id);
 }
 
+const LIFECYCLE_ITEM_TYPES = new Set(["task", "commitment", "question", "decision", "conclusion", "agreement"]);
+
 function isOpenItem(item: LiveMeetingItem): boolean {
+  if (!LIFECYCLE_ITEM_TYPES.has(item.type)) return false;
   return ["open", "proposed", "in_progress", "blocked", "uncertain", "tentative"].includes(item.status);
 }
 
@@ -304,12 +335,13 @@ function describeFreshnessError(code?: string): string {
   return FRESHNESS_ERROR_LABELS[code] || titleCaseWord(code);
 }
 
-function relativeSyncTime(timestamp: number | null, now: number): string {
-  if (!timestamp) return "Waiting for first sync";
+function relativeSyncTime(timestamp: number | null, now: number, locale: LiveAssistLocale): string {
+  if (!timestamp) return locale === "vi" ? "Chờ đồng bộ đầu tiên" : "Waiting for first sync";
   const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
-  if (seconds < 5) return "Synced just now";
-  if (seconds < 60) return `Synced ${seconds}s ago`;
-  return `Synced ${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 5) return locale === "vi" ? "Vừa đồng bộ" : "Synced just now";
+  if (seconds < 60) return locale === "vi" ? `Đồng bộ ${seconds} giây trước` : `Synced ${seconds}s ago`;
+  const mins = Math.floor(seconds / 60);
+  return locale === "vi" ? `Đồng bộ ${mins} phút trước` : `Synced ${mins}m ago`;
 }
 
 function evidenceStableKey(evidence: NonNullable<LiveMeetingItem["evidence"]>[number], index: number): string {
@@ -334,7 +366,7 @@ function describeProposalChanges(
   }
   if (proposal.patch.details) {
     for (const [key, value] of filterDisplayDetails(proposal.patch.details)) {
-      changes.push(`${titleCaseWord(key)}: ${value}`);
+      changes.push(`${detailFieldLabel(key)}: ${value}`);
     }
   }
   const proposedText = (proposal.patch.text || "").trim();
@@ -428,15 +460,20 @@ function ProposalCallout({
 
 function EvidencePreview({
   item,
+  locale,
   onJumpToSource,
+  trailingActions,
 }: {
   item: LiveMeetingItem;
+  locale: LiveAssistLocale;
   onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
+  trailingActions?: ReactNode;
 }) {
+  const copy = LIVE_ASSIST_COPY[locale];
   const popoverId = useId();
   const [openKey, setOpenKey] = useState<string | null>(null);
   const sources = item.evidence || [];
-  if (!sources.length) return null;
+  if (!sources.length) return trailingActions ? <>{trailingActions}</> : null;
   const keyed = sources.map((evidence, index) => ({ evidence, index, key: evidenceStableKey(evidence, index) }));
   const activeEntry = openKey !== null ? keyed.find((entry) => entry.key === openKey) ?? null : null;
   const active = activeEntry?.evidence ?? null;
@@ -478,6 +515,7 @@ function EvidencePreview({
             </button>
           );
         })}
+        {trailingActions}
       </div>
 
       {active && activeEntry && (
@@ -517,7 +555,7 @@ function EvidencePreview({
                 }
               >
                 <Play size={10} strokeWidth={2.2} aria-hidden="true" />
-                <span>Jump</span>
+                <span>{copy.jump}</span>
               </button>
             )}
           </div>
@@ -530,6 +568,7 @@ function EvidencePreview({
 
 function StateItem({
   item,
+  locale,
   busy,
   readonly,
   canVote,
@@ -553,6 +592,7 @@ function StateItem({
   registerWebLookupTrigger,
 }: {
   item: LiveMeetingItem;
+  locale: LiveAssistLocale;
   busy: boolean;
   readonly: boolean;
   canVote: boolean;
@@ -587,10 +627,11 @@ function StateItem({
       setText(item.text);
     }
   }, [readonly, item.stale, item.text]);
+  const copy = LIVE_ASSIST_COPY[locale];
   const statuses = itemStatuses[item.type];
   const statusOptions: ReadonlyArray<SelectOption> | undefined = statuses
     ? withCurrentStatusOption(
-        statuses.map((s) => ({ value: s, label: titleCaseWord(s) })),
+        statuses.map((s) => ({ value: s, label: liveAssistStatusLabel(s, locale) })),
         item.status,
       )
     : undefined;
@@ -675,28 +716,28 @@ function StateItem({
         <div className={styles.stateItemBody}>
           <div className={styles.stateItemBadges}>
             <span className={styles.typeBadge} data-tone={itemTypeTone(item.type)}>
-              {titleCaseWord(item.type)}
+              {liveAssistTypeLabel(item.type, locale)}
             </span>
             {!statusOptions && item.status && item.status !== "proposed" && (
               <span className={styles.statusBadge} data-tone={itemStatusTone(item.status)}>
-                {titleCaseWord(item.status)}
+                {liveAssistStatusLabel(item.status, locale)}
               </span>
             )}
             {item.provisional && !item.stale && (
               <span className={styles.groundBadge} data-tone="draft">
-                <span>Draft</span>
+                <span>{copy.draft}</span>
               </span>
             )}
             {item.stale && (
               <span className={styles.groundBadge} data-tone="stale">
                 <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
-                <span>Stale source</span>
+                <span>{copy.stale}</span>
               </span>
             )}
             {proposals.length > 0 && (
               <span className={styles.groundBadge} data-tone="stale">
                 <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
-                <span>Approval needed</span>
+                <span>{copy.approvalNeeded}</span>
               </span>
             )}
           </div>
@@ -735,7 +776,7 @@ function StateItem({
             <div className={styles.stateItemDetailRow}>
               {visibleDetails.map(([key, value]) => (
                 <span key={key} className={styles.stateItemDetailChip}>
-                  <span className={styles.stateItemDetailKey}>{titleCaseWord(key)}:</span>{" "}
+                  <span className={styles.stateItemDetailKey}>{liveAssistDetailLabel(key, locale)}:</span>{" "}
                   <span>{value}</span>
                 </span>
               ))}
@@ -776,115 +817,133 @@ function StateItem({
             canVote={canVote}
             onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
           />
-          <EvidencePreview item={item} onJumpToSource={onJumpToSource} />
-          {hasQuickActions && (
-            <div className={styles.stateItemQuickActions} role="group" aria-label="Quick actions">
-              {showInternalLookup && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onLookupInternal?.(item)}
-                  className={styles.quickActionChip}
-                >
-                  <BookOpen size={11} strokeWidth={1.8} aria-hidden="true" />
-                  <span>Check Wiki &amp; Tasks</span>
-                </button>
-              )}
-              {showWebLookup && (
-                <button
-                  ref={(node) => registerWebLookupTrigger?.(item.id, node)}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onOpenWebLookup?.(item)}
-                  className={styles.quickActionChip}
-                >
-                  <Globe size={11} strokeWidth={1.8} aria-hidden="true" />
-                  <span>Web Lookup</span>
-                </button>
-              )}
-              {showMarkAnswered && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void onAction("edit", {
-                      id: item.id,
-                      expected_revision: item.revision,
-                      patch: { status: "answered" },
-                    })
-                  }
-                  className={`${styles.quickActionChip} ${styles.quickActionChipAccent}`}
-                >
-                  <CheckCircle2 size={11} strokeWidth={1.9} aria-hidden="true" />
-                  <span>Mark answered</span>
-                </button>
-              )}
-              {showPromoteTask &&
-                (onTasksBoard ? (
-                  <button
-                    type="button"
-                    disabled={!onOpenBoardTask}
-                    title={onOpenBoardTask ? "Open task on Tasks Board" : "Already on Tasks Board"}
-                    onClick={() => onOpenBoardTask?.(boardTaskKey ?? undefined)}
-                    className={`${styles.quickActionChip} ${styles.quickActionChipDone} ${
-                      onOpenBoardTask ? styles.quickActionChipDoneInteractive : ""
-                    }`}
-                  >
-                    <Check size={11} strokeWidth={2.2} aria-hidden="true" />
-                    <span>On Tasks Board</span>
-                    {onOpenBoardTask && <ArrowUpRight size={11} strokeWidth={1.9} aria-hidden="true" />}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || anyPromotingToBoard}
-                    onClick={() => void onPromoteTaskToBoard?.(item, extractTaskMeta(item))}
-                    className={`${styles.quickActionChip} ${styles.quickActionChipAccent}`}
-                  >
-                    <KanbanSquare size={11} strokeWidth={1.8} aria-hidden="true" />
-                    <span>{promotingToBoard ? "Adding…" : "Add to Tasks Board"}</span>
-                  </button>
-                ))}
-              {showStallAction && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onAskSuggestion?.(item, "stall")}
-                  className={styles.quickActionChip}
-                >
-                  <Lightbulb size={11} strokeWidth={1.8} aria-hidden="true" />
-                  <span>Break stall</span>
-                </button>
-              )}
-              {showAngleAction && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onAskSuggestion?.(item, "angle")}
-                  className={styles.quickActionChip}
-                >
-                  <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
-                  <span>Ask angle</span>
-                </button>
-              )}
-            </div>
-          )}
+          <EvidencePreview
+            item={item}
+            locale={locale}
+            onJumpToSource={onJumpToSource}
+            trailingActions={
+              hasQuickActions ? (
+                <div className={styles.stateItemQuickActions} role="group" aria-label="Quick actions">
+                  {showInternalLookup && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onLookupInternal?.(item)}
+                      className={styles.quickActionChip}
+                    >
+                      <BookOpen size={11} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{copy.checkWikiTasks}</span>
+                    </button>
+                  )}
+                  {showWebLookup && (
+                    <button
+                      ref={(node) => registerWebLookupTrigger?.(item.id, node)}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onOpenWebLookup?.(item)}
+                      className={styles.quickActionChip}
+                    >
+                      <Globe size={11} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{copy.webLookup}</span>
+                    </button>
+                  )}
+                  {showMarkAnswered && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void onAction("edit", {
+                          id: item.id,
+                          expected_revision: item.revision,
+                          patch: { status: "answered" },
+                        })
+                      }
+                      className={`${styles.quickActionChip} ${styles.quickActionChipAccent}`}
+                    >
+                      <CheckCircle2 size={11} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{copy.markAnswered}</span>
+                    </button>
+                  )}
+                  {showPromoteTask &&
+                    (onTasksBoard ? (
+                      <button
+                        type="button"
+                        disabled={!onOpenBoardTask}
+                        title={onOpenBoardTask ? "Open task on Tasks Board" : "Already on Tasks Board"}
+                        onClick={() => onOpenBoardTask?.(boardTaskKey ?? undefined)}
+                        className={`${styles.quickActionChip} ${styles.quickActionChipDone} ${
+                          onOpenBoardTask ? styles.quickActionChipDoneInteractive : ""
+                        }`}
+                      >
+                        <Check size={11} strokeWidth={2.2} aria-hidden="true" />
+                        <span>{copy.onTasksBoard}</span>
+                        {onOpenBoardTask && <ArrowUpRight size={11} strokeWidth={1.9} aria-hidden="true" />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy || anyPromotingToBoard}
+                        onClick={() => void onPromoteTaskToBoard?.(item, extractTaskMeta(item))}
+                        className={`${styles.quickActionChip} ${styles.quickActionChipAccent}`}
+                      >
+                        <KanbanSquare size={11} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{promotingToBoard ? copy.adding : copy.addToTasksBoard}</span>
+                      </button>
+                    ))}
+                  {showStallAction && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAskSuggestion?.(item, "stall")}
+                      className={styles.quickActionChip}
+                    >
+                      <Lightbulb size={11} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{copy.breakStall}</span>
+                    </button>
+                  )}
+                  {showAngleAction && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAskSuggestion?.(item, "angle")}
+                      className={styles.quickActionChip}
+                    >
+                      <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{copy.askAngle}</span>
+                    </button>
+                  )}
+                </div>
+              ) : undefined
+            }
+          />
         </div>
         <div className={styles.stateItemControls}>
-          {statusOptions && (
-            <Select
-              ariaLabel={`${item.type} status`}
-              size="sm"
-              fieldClassName={styles.statusSelectField}
-              className={styles.statusSelectTrigger}
-              value={item.status}
-              disabled={busy || readonly || item.stale}
-              onValueChange={(nextStatus) =>
-                void onAction("edit", { id: item.id, expected_revision: item.revision, patch: { status: nextStatus } })
-              }
-              options={statusOptions}
-            />
-          )}
+          {statusOptions &&
+            (readonly || item.stale ? (
+              <span
+                className={styles.readonlyStatusPill}
+                data-tone={itemStatusTone(item.status)}
+                aria-label={`${item.type} status: ${liveAssistStatusLabel(item.status, locale)}`}
+              >
+                {itemStatusTone(item.status) === "done" && (
+                  <Check size={11.5} strokeWidth={2.2} aria-hidden="true" />
+                )}
+                <span>{liveAssistStatusLabel(item.status, locale)}</span>
+              </span>
+            ) : (
+              <Select
+                ariaLabel={`${item.type} status`}
+                size="sm"
+                fieldClassName={styles.statusSelectField}
+                className={styles.statusSelectTrigger}
+                value={item.status}
+                disabled={busy}
+                onValueChange={(nextStatus) =>
+                  void onAction("edit", { id: item.id, expected_revision: item.revision, patch: { status: nextStatus } })
+                }
+                options={statusOptions}
+              />
+            ))}
           {!editing && !readonly && !item.stale && (
             <button
               type="button"
@@ -933,6 +992,7 @@ export function LiveAssistRunningView({
   onRetryDraft,
   embedded = false,
   meetingsOnly = false,
+  locale,
   streamConnected = false,
   streamRevision,
   lookupEntries = [],
@@ -966,6 +1026,7 @@ export function LiveAssistRunningView({
   onRetryDraft: () => void;
   embedded?: boolean;
   meetingsOnly?: boolean;
+  locale?: LiveAssistLocale;
   streamConnected?: boolean;
   streamRevision?: number;
   lookupEntries?: LiveLookupEntry[];
@@ -994,6 +1055,8 @@ export function LiveAssistRunningView({
 }) {
   const idPrefix = useId();
   const rootRef = useRef<HTMLElement>(null);
+  const effectiveLocale: LiveAssistLocale = locale === "vi" ? "vi" : "en";
+  const copy = LIVE_ASSIST_COPY[effectiveLocale];
   const effectiveDraft: PlannedLiveAssistDraft = state.readonly
     ? { goal: null, agendaItems: [], agendaEdits: [] }
     : pendingDraft;
@@ -1008,11 +1071,12 @@ export function LiveAssistRunningView({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "review" | "open">("all");
   const [typeFilter, setTypeFilter] = useState<LiveAssistTypeCategory>("all");
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [otherLayout, setOtherLayout] = useState<"grouped" | "timeline">("grouped");
   const [claimsExpanded, setClaimsExpanded] = useState<boolean | null>(null);
+  const [topicsExpanded, setTopicsExpanded] = useState<boolean | null>(null);
   const [summarySlot, setSummarySlot] = useState<"meeting" | "current">("meeting");
   const [summaryOpen, setSummaryOpen] = useState(true);
-  const [summaryCopied, setSummaryCopied] = useState(false);
   const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
   const [promotingItemId, setPromotingItemId] = useState<string | null>(null);
   const [batchPromoteProgress, setBatchPromoteProgress] = useState<{ done: number; total: number } | null>(null);
@@ -1021,7 +1085,6 @@ export function LiveAssistRunningView({
   const [openAgendas, setOpenAgendas] = useState<Record<string, boolean>>({});
   const autoExpandedActiveRef = useRef<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
-  const summaryCopyTimerRef = useRef<number | null>(null);
   const webLookupTriggersRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const prevWebPreviewItemIdRef = useRef<string | null>(null);
 
@@ -1043,9 +1106,6 @@ export function LiveAssistRunningView({
     return () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
-      }
-      if (summaryCopyTimerRef.current !== null) {
-        window.clearTimeout(summaryCopyTimerRef.current);
       }
     };
   }, []);
@@ -1134,13 +1194,17 @@ export function LiveAssistRunningView({
     summaryProposals.length +
     goalProposals.length;
   const openCount = displayItems.filter(isOpenItem).length;
+  const openQuestionCount = displayItems.filter((item) => item.type === "question" && isOpenItem(item)).length;
+  const completedAgendaCount = agendas.filter((agenda) => agenda.status === "completed").length;
   const filterSegments: ReadonlyArray<{ id: "all" | "review" | "open"; label: string; count: number; warn?: boolean }> = [
-    { id: "all", label: "All", count: allCount },
-    { id: "review", label: "Needs review", count: reviewCount, warn: reviewCount > 0 },
-    { id: "open", label: "Open", count: openCount },
+    { id: "all", label: copy.filterAll, count: allCount },
+    ...(reviewCount > 0 || filter === "review"
+      ? [{ id: "review" as const, label: copy.filterReview, count: reviewCount, warn: reviewCount > 0 }]
+      : []),
+    { id: "open", label: copy.filterOpen, count: openCount },
   ];
 
-  // Category counts for type filter pills
+  // Category counts for type filter pills — covers every displayable item so All === All types.
   const categoryCounts = useMemo(() => {
     const counts: Record<Exclude<LiveAssistTypeCategory, "all">, number> = {
       decisions: 0,
@@ -1148,9 +1212,9 @@ export function LiveAssistRunningView({
       questions: 0,
       suggestions: 0,
       claims: 0,
+      topics: 0,
     };
     for (const item of displayItems) {
-      if (item.type === "topic") continue;
       counts[itemTypeCategory(item.type)] += 1;
     }
     return counts;
@@ -1159,6 +1223,14 @@ export function LiveAssistRunningView({
   const typedCategoryTotal = Object.values(categoryCounts).reduce((sum, count) => sum + count, 0);
   const activeCategoryDefs = TYPE_CATEGORY_ORDER.filter((cat) => categoryCounts[cat.id] > 0);
   const showTypeFilters = activeCategoryDefs.length >= 2;
+  const showFilterBar =
+    !state.readonly ||
+    displayItems.length > 5 ||
+    reviewCount > 0 ||
+    filtersExpanded ||
+    filter !== "all" ||
+    typeFilter !== "all" ||
+    query.trim().length > 0;
 
   useEffect(() => {
     if (typeFilter !== "all" && categoryCounts[typeFilter] === 0) {
@@ -1182,7 +1254,7 @@ export function LiveAssistRunningView({
       filter === "all" || (filter === "review" && needsReview(item, state)) || (filter === "open" && isOpenItem(item));
     if (!statusOk) return false;
     if (typeFilter === "all") return true;
-    return item.type !== "topic" && itemTypeCategory(item.type) === typeFilter;
+    return itemTypeCategory(item.type) === typeFilter;
   };
 
   const visibleAgendas = agendas.filter((agenda) => {
@@ -1217,6 +1289,7 @@ export function LiveAssistRunningView({
       questions: [],
       suggestions: [],
       claims: [],
+      topics: [],
     };
     for (const item of unlinkedItems) {
       buckets[itemTypeCategory(item.type)].push(item);
@@ -1237,6 +1310,12 @@ export function LiveAssistRunningView({
     nonClaimCount === 0 ||
     groupedUnlinked.claims.length < 3;
   const isClaimsOpen = claimsExpanded ?? defaultClaimsOpen;
+  const defaultTopicsOpen =
+    normalizedQuery.length > 0 ||
+    filter !== "all" ||
+    nonClaimCount === 0 ||
+    groupedUnlinked.topics.length < 3;
+  const isTopicsOpen = topicsExpanded ?? defaultTopicsOpen;
 
   // Inline Live Summary Band data
   const meetingSummary = (state.summaries?.meeting || "").trim();
@@ -1437,6 +1516,8 @@ export function LiveAssistRunningView({
         });
       } else if (itemTypeCategory(targetItem.type) === "claims") {
         setClaimsExpanded(true);
+      } else if (itemTypeCategory(targetItem.type) === "topics") {
+        setTopicsExpanded(true);
       }
     }
     setHighlightedItemId(targetId);
@@ -1479,6 +1560,7 @@ export function LiveAssistRunningView({
     <StateItem
       key={item.id}
       item={item}
+      locale={effectiveLocale}
       busy={busy}
       readonly={state.readonly}
       canVote={canVote}
@@ -1532,50 +1614,37 @@ export function LiveAssistRunningView({
 
   const pendingCount =
     (effectiveDraft.goal !== null ? 1 : 0) + effectiveDraft.agendaItems.length + effectiveDraft.agendaEdits.length;
-  const exportUrl = `/api/transcripts/by-id/${encodeURIComponent(meetingId)}/state/export`;
   const showLiveFocusStrip = !state.readonly && Boolean(activeAgenda || openQuestion);
+  const isIncompleteSnapshot = Boolean(state.readonly && state.final && state.final !== "complete");
   const syncLabel = state.readonly
-    ? state.final && state.final !== "complete"
-      ? "Finalizing snapshot…"
-      : "Final snapshot"
-    : relativeSyncTime(syncedAt, now);
+    ? isIncompleteSnapshot
+      ? copy.incompleteSnapshot
+      : null
+    : relativeSyncTime(syncedAt, now, effectiveLocale);
 
   const fastFreshness = state.freshness?.fast;
   const reasonFreshness = state.freshness?.reason;
   const failedFreshnessStages = [
     ...(fastFreshness?.status === "failed"
-      ? [{ role: "fast", label: "Extraction", reason: describeFreshnessError(fastFreshness.error) }]
+      ? [{ role: "fast", label: copy.freshnessStages.fast, reason: describeFreshnessError(fastFreshness.error) }]
       : []),
     ...(reasonFreshness?.status === "failed"
-      ? [{ role: "reason", label: "Reconciliation", reason: describeFreshnessError(reasonFreshness.error) }]
+      ? [{ role: "reason", label: copy.freshnessStages.reason, reason: describeFreshnessError(reasonFreshness.error) }]
       : []),
     ...(state.readonly && state.wiki === "failed"
-      ? [{ role: "publish", label: "Wiki publish", reason: "Could not save final snapshot to workspace Wiki" }]
+      ? [{ role: "publish", label: copy.freshnessStages.publish, reason: copy.freshnessStages.wikiFailedReason }]
       : []),
   ];
   const liveStageBadge =
     !state.readonly && state.enabled && failedFreshnessStages.length === 0
       ? fastFreshness?.status === "running"
-        ? "Extracting…"
+        ? copy.extracting
         : reasonFreshness?.status === "running"
-          ? "Reconciling…"
+          ? copy.reconciling
           : fastFreshness?.status === "waiting_for_previous" || reasonFreshness?.status === "waiting_for_previous"
-            ? "Catching up…"
+            ? copy.catchingUp
             : null
       : null;
-
-  const handleCopySummary = () => {
-    if (!activeSummaryText) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(activeSummaryText).catch(() => undefined);
-    }
-    setSummaryCopied(true);
-    if (summaryCopyTimerRef.current !== null) window.clearTimeout(summaryCopyTimerRef.current);
-    summaryCopyTimerRef.current = window.setTimeout(() => {
-      setSummaryCopied(false);
-      summaryCopyTimerRef.current = null;
-    }, 1800);
-  };
 
   return (
     <section
@@ -1584,11 +1653,56 @@ export function LiveAssistRunningView({
       className={embedded ? styles.rootEmbedded : styles.root}
     >
       <div className={styles.inner}>
-        <div className={styles.topBar}>
-          <div className={styles.goalCluster}>
+        <header className={styles.folioHead}>
+          <div className={styles.folioTopRow}>
+            <div className={styles.folioTitleGroup}>
+              <span className={styles.goalKicker}>{copy.goalKicker}</span>
+              {!state.readonly && goal && !goalEditing && (
+                <button
+                  type="button"
+                  aria-label="Edit meeting goal"
+                  title="Edit goal"
+                  disabled={busy}
+                  onClick={() => setGoalEditing(true)}
+                  className={styles.folioEditBtn}
+                >
+                  <Pencil size={12} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className={styles.folioActions}>
+              {!state.readonly && (
+                <button
+                  type="button"
+                  className={styles.folioActionLink}
+                  aria-expanded={addingItem}
+                  title="Add agenda, task, question, or decision"
+                  disabled={busy}
+                  onClick={() => setAddingItem((value) => !value)}
+                >
+                  <Plus size={13} strokeWidth={1.65} aria-hidden="true" />
+                  <span>{copy.add}</span>
+                </button>
+              )}
+              <LiveMeetingState
+                meetingId={meetingId}
+                meetingTitle={meetingTitle}
+                onSourceJump={onJumpToSource ? (segmentId) => onJumpToSource({ segmentId }) : undefined}
+                advanced={!state.readonly}
+                label={state.readonly ? copy.snapshotFull : undefined}
+                streamConnected={streamConnected}
+                streamRevision={streamRevision}
+                compact
+                compactLabel={state.readonly ? copy.snapshot : undefined}
+                locale={effectiveLocale}
+              />
+            </div>
+          </div>
+
+          <div className={styles.folioGoalRow}>
             {goalEditing && !state.readonly ? (
               <form className={styles.inlineForm} onSubmit={(event) => void saveGoal(event)}>
-                <strong className={styles.goalLabel}>Goal</strong>
                 <input
                   autoFocus
                   aria-label="Meeting goal text"
@@ -1606,29 +1720,14 @@ export function LiveAssistRunningView({
                   className={styles.textInput}
                 />
                 <button type="submit" disabled={busy} className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}>
-                  Save
+                  {copy.save}
                 </button>
                 <button type="button" disabled={busy} onClick={cancelGoal} className={styles.actionBtn}>
-                  Cancel
+                  {copy.cancel}
                 </button>
               </form>
             ) : goal ? (
-              <>
-                <strong className={styles.goalLabel}>Goal</strong>
-                <span className={styles.goalText}>{goal}</span>
-                {!state.readonly && (
-                  <button
-                    type="button"
-                    aria-label="Edit meeting goal"
-                    title="Edit goal"
-                    disabled={busy}
-                    onClick={() => setGoalEditing(true)}
-                    className={styles.iconBtn}
-                  >
-                    <Pencil size={12.5} strokeWidth={1.7} aria-hidden="true" />
-                  </button>
-                )}
-              </>
+              <p className={styles.goalHeadline}>{goal}</p>
             ) : !state.readonly ? (
               <button
                 type="button"
@@ -1637,57 +1736,119 @@ export function LiveAssistRunningView({
                 onClick={() => setGoalEditing(true)}
                 className={styles.subtleActionBtn}
               >
-                <Plus size={12.5} strokeWidth={1.9} aria-hidden="true" />
-                <span>Set goal</span>
+                <Plus size={12.5} strokeWidth={1.8} aria-hidden="true" />
+                <span>{copy.setGoal}</span>
               </button>
             ) : (
-              <span className={styles.readonlyTitle}>Live Assist notes</span>
+              <p className={styles.goalEmptyLine}>{copy.noGoalEmpty}</p>
             )}
           </div>
 
-          <div className={styles.topBarActions}>
-            {liveStageBadge && (
-              <span className={styles.freshnessLivePill} role="status">
-                <span className={styles.freshnessLiveDot} aria-hidden="true" />
-                <span>{liveStageBadge}</span>
+          <div className={styles.folioMetaRow}>
+            <div className={styles.outcomeChips}>
+              {agendas.length > 0 && completedAgendaCount > 0 && (
+                <span className={styles.outcomeText}>
+                  {copy.outcomeAgendasDone(completedAgendaCount)}
+                </span>
+              )}
+              {agendas.length === 0 && categoryCounts.tasks > 0 && (
+                <button
+                  type="button"
+                  className={styles.outcomeLinkBtn}
+                  data-tone="task"
+                  data-active={typeFilter === "tasks" ? "true" : undefined}
+                  aria-pressed={typeFilter === "tasks"}
+                  onClick={() => {
+                    setFiltersExpanded(true);
+                    setFilter("all");
+                    setTypeFilter(typeFilter === "tasks" ? "all" : "tasks");
+                  }}
+                >
+                  {copy.outcomeTasks(categoryCounts.tasks)}
+                </button>
+              )}
+              {openCount > 0 && (
+                <button
+                  type="button"
+                  className={styles.outcomeLinkBtn}
+                  data-tone={openQuestionCount > 0 ? "blue" : "mint"}
+                  data-active={filter === "open" ? "true" : undefined}
+                  aria-pressed={filter === "open"}
+                  onClick={() => {
+                    setFiltersExpanded(true);
+                    setTypeFilter("all");
+                    setFilter(filter === "open" ? "all" : "open");
+                  }}
+                >
+                  {openQuestionCount > 0 && openQuestionCount === openCount
+                    ? copy.outcomeOpenQuestions(openQuestionCount)
+                    : copy.outcomeOpen(openCount)}
+                </button>
+              )}
+              {agendas.length === 0 && categoryCounts.claims > 0 && (
+                <span className={styles.outcomeMuted}>
+                  {`${categoryCounts.claims} ${
+                    effectiveLocale === "vi"
+                      ? "nhận định"
+                      : categoryCounts.claims === 1
+                        ? "claim"
+                        : "claims"
+                  }`}
+                </span>
+              )}
+              {agendas.length === 0 && categoryCounts.topics > 0 && (
+                <span className={styles.outcomeMuted}>
+                  {`${categoryCounts.topics} ${
+                    effectiveLocale === "vi"
+                      ? "chủ đề"
+                      : categoryCounts.topics === 1
+                        ? "topic"
+                        : "topics"
+                  }`}
+                </span>
+              )}
+              {liveStageBadge && (
+                <span className={styles.freshnessLivePill} role="status">
+                  <span className={styles.freshnessLiveDot} aria-hidden="true" />
+                  <span>{liveStageBadge}</span>
+                </span>
+              )}
+            </div>
+
+            {syncLabel && (
+              <span
+                className={styles.outcomeSyncNote}
+                data-tone={isIncompleteSnapshot ? "warn" : undefined}
+              >
+                {syncLabel}
               </span>
             )}
-            <span className={styles.syncStamp}>{syncLabel}</span>
-            {!state.readonly && (
+          </div>
+        </header>
+        {failedFreshnessStages.length > 0 && (
+          <div role="alert" className={styles.freshnessErrorBanner}>
+            <div className={styles.freshnessErrorCopy}>
+              <AlertTriangle size={14} strokeWidth={1.9} aria-hidden="true" className={styles.freshnessErrorIcon} />
+              <span>
+                <strong>
+                  {failedFreshnessStages.map((stage) => stage.label).join(" & ")} {copy.pausedSuffix}
+                </strong>{" "}
+                {failedFreshnessStages.map((stage) => stage.reason).join(" · ")}
+              </span>
+            </div>
+            {state.can_configure && (
               <button
                 type="button"
-                className={styles.compactHeaderBtn}
-                aria-expanded={addingItem}
-                title="Add agenda, task, question, or decision"
                 disabled={busy}
-                onClick={() => setAddingItem((value) => !value)}
+                onClick={() => void onAction("retry", {})}
+                className={styles.freshnessRetryBtn}
               >
-                <Plus size={12.5} strokeWidth={1.9} aria-hidden="true" />
-                <span>Add</span>
+                <RefreshCw size={12} strokeWidth={2} aria-hidden="true" />
+                <span>{busy ? copy.retrying : copy.retry}</span>
               </button>
             )}
-            <a
-              href={exportUrl}
-              download={`meeting-${meetingId}-live-assist.md`}
-              className={styles.compactHeaderBtn}
-              aria-label="Export Markdown"
-              title="Export Live Assist state as Markdown"
-            >
-              <Download size={12.5} strokeWidth={1.85} aria-hidden="true" />
-              <span>Export</span>
-            </a>
-            <LiveMeetingState
-              meetingId={meetingId}
-              meetingTitle={meetingTitle}
-              onSourceJump={onJumpToSource ? (segmentId) => onJumpToSource({ segmentId }) : undefined}
-              advanced={!state.readonly}
-              label={state.readonly ? "Meeting snapshot" : undefined}
-              streamConnected={streamConnected}
-              streamRevision={streamRevision}
-              compact
-            />
           </div>
-        </div>
+        )}
         <ProposalCallout
           proposals={goalProposals}
           currentItem={{ text: state.goal?.text }}
@@ -1705,7 +1866,7 @@ export function LiveAssistRunningView({
                 className={styles.statusCellBtn}
                 onClick={() => handleFocusRelatedItem(activeAgenda.id)}
               >
-                <span className={styles.statusAccent}>Current:</span>{" "}
+                <span className={styles.statusAccent}>{copy.currentFocus}</span>{" "}
                 <span className={styles.statusValue}>{activeAgenda.text}</span>
               </button>
             )}
@@ -1715,7 +1876,7 @@ export function LiveAssistRunningView({
                 className={styles.statusCellBtn}
                 onClick={() => handleFocusRelatedItem(openQuestion.id)}
               >
-                <span className={styles.statusWarn}>Quick check:</span>{" "}
+                <span className={styles.statusWarn}>{copy.quickCheck}</span>{" "}
                 <span className={styles.statusValue}>{openQuestion.text}</span>
               </button>
             )}
@@ -1741,31 +1902,16 @@ export function LiveAssistRunningView({
                 <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" className={styles.summaryIcon} />
                 <span className={styles.summaryTitle}>
                   {activeSummarySlot === "current"
-                    ? "Current discussion"
+                    ? copy.currentDiscussion
                     : state.readonly
-                      ? "Meeting summary"
-                      : "Meeting so far"}
+                      ? copy.meetingSummary
+                      : copy.meetingSoFar}
                 </span>
               </button>
               {state.summaries?.stale && (
-                <span className={styles.summaryStaleTag}>Updating from new speech</span>
+                <span className={styles.summaryStaleTag}>{copy.updatingFromSpeech}</span>
               )}
               <div className={styles.headSpacer} />
-              {summaryOpen && activeSummaryText && (
-                <button
-                  type="button"
-                  className={styles.summaryCopyBtn}
-                  onClick={handleCopySummary}
-                  aria-label={summaryCopied ? "Summary copied" : "Copy summary"}
-                >
-                  {summaryCopied ? (
-                    <Check size={11.5} strokeWidth={2.2} aria-hidden="true" />
-                  ) : (
-                    <Copy size={11.5} strokeWidth={1.85} aria-hidden="true" />
-                  )}
-                  <span>{summaryCopied ? "Copied" : "Copy"}</span>
-                </button>
-              )}
               {hasBothSummaries && summaryOpen && (
                 <div className={styles.summaryTabs} role="group" aria-label="Summary view">
                   <button
@@ -1775,7 +1921,7 @@ export function LiveAssistRunningView({
                     aria-pressed={activeSummarySlot === "meeting"}
                     onClick={() => setSummarySlot("meeting")}
                   >
-                    {state.readonly ? "Summary" : "So far"}
+                    {state.readonly ? copy.summaryTab : copy.soFarTab}
                   </button>
                   <button
                     type="button"
@@ -1784,14 +1930,18 @@ export function LiveAssistRunningView({
                     aria-pressed={activeSummarySlot === "current"}
                     onClick={() => setSummarySlot("current")}
                   >
-                    Current topic
+                    {copy.currentTopicTab}
                   </button>
                 </div>
               )}
             </div>
             {summaryOpen && (
               <div id={summaryBodyId} className={styles.summaryBody}>
-                {activeSummaryText && <p className={styles.summaryText}>{activeSummaryText}</p>}
+                {activeSummaryText && (
+                  <p key={activeSummarySlot} className={styles.summaryText}>
+                    {activeSummaryText}
+                  </p>
+                )}
                 <ProposalCallout
                   proposals={summaryProposals}
                   currentItem={{ text: activeSummaryText }}
@@ -1822,31 +1972,6 @@ export function LiveAssistRunningView({
           onClearAll={onClearLookups}
         />
 
-        {failedFreshnessStages.length > 0 && (
-          <div role="alert" className={styles.freshnessErrorBanner}>
-            <div className={styles.freshnessErrorCopy}>
-              <AlertTriangle size={14} strokeWidth={1.9} aria-hidden="true" className={styles.freshnessErrorIcon} />
-              <span>
-                <strong>
-                  {failedFreshnessStages.map((stage) => stage.label).join(" & ")} paused:
-                </strong>{" "}
-                {failedFreshnessStages.map((stage) => stage.reason).join(" · ")}
-              </span>
-            </div>
-            {state.can_configure && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onAction("retry", {})}
-                className={styles.freshnessRetryBtn}
-              >
-                <RefreshCw size={12} strokeWidth={2} aria-hidden="true" />
-                <span>{busy ? "Retrying…" : "Retry"}</span>
-              </button>
-            )}
-          </div>
-        )}
-
         {error && (
           <div role="alert" className={styles.errorBanner}>
             {error}
@@ -1865,7 +1990,7 @@ export function LiveAssistRunningView({
               ))}
             </span>
             <button type="button" disabled={busy} onClick={onRetryDraft} className={styles.actionBtn}>
-              Retry sync
+              {copy.retrySync}
             </button>
           </div>
         )}
@@ -1888,7 +2013,7 @@ export function LiveAssistRunningView({
                       addInputRef.current?.focus();
                     }}
                   >
-                    {kind.label}
+                    {copy.quickAdd[kind.id].label}
                   </button>
                 ))}
               </div>
@@ -1907,7 +2032,7 @@ export function LiveAssistRunningView({
                       setAddText("");
                     }
                   }}
-                  placeholder={activeKindMeta.placeholder}
+                  placeholder={copy.quickAdd[activeKindMeta.id].placeholder}
                   aria-label={`New ${addKind} item`}
                   className={styles.textInput}
                 />
@@ -1916,7 +2041,7 @@ export function LiveAssistRunningView({
                   disabled={busy || !addText.trim()}
                   className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
                 >
-                  Add
+                  {copy.add}
                 </button>
                 <button
                   type="button"
@@ -1927,48 +2052,50 @@ export function LiveAssistRunningView({
                   }}
                   className={styles.actionBtn}
                 >
-                  Cancel
+                  {copy.cancel}
                 </button>
               </div>
             </form>
           );
         })()}
 
-        <div className={styles.filterRow}>
-          <div className={styles.searchWrap}>
-            <Search size={14} strokeWidth={1.8} className={styles.searchIcon} aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search agenda and notes"
-              placeholder="Search agenda and notes"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              className={styles.searchInput}
-            />
+        {showFilterBar && (
+          <div className={styles.filterRow}>
+            <div className={styles.searchWrap}>
+              <Search size={14} strokeWidth={1.8} className={styles.searchIcon} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label={copy.searchPlaceholder}
+                placeholder={copy.searchPlaceholder}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                className={styles.searchInput}
+              />
+            </div>
+            <div className={styles.segmentedControl} role="group" aria-label="Filter meeting items">
+              {filterSegments.map((seg) => {
+                const active = filter === seg.id;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    className={styles.segmentBtn}
+                    data-active={active ? "true" : undefined}
+                    aria-pressed={active}
+                    onClick={() => setFilter(seg.id)}
+                  >
+                    <span>{seg.label}</span>
+                    <span className={`${styles.segmentCount} ${seg.warn ? styles.segmentCountWarn : ""}`}>
+                      {seg.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className={styles.segmentedControl} role="group" aria-label="Filter meeting items">
-            {filterSegments.map((seg) => {
-              const active = filter === seg.id;
-              return (
-                <button
-                  key={seg.id}
-                  type="button"
-                  className={styles.segmentBtn}
-                  data-active={active ? "true" : undefined}
-                  aria-pressed={active}
-                  onClick={() => setFilter(seg.id)}
-                >
-                  <span>{seg.label}</span>
-                  <span className={`${styles.segmentCount} ${seg.warn ? styles.segmentCountWarn : ""}`}>
-                    {seg.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        )}
 
-        {showTypeFilters && (
+        {showFilterBar && showTypeFilters && (
           <div className={styles.typeFilterRow} role="group" aria-label="Filter by item type">
             <button
               type="button"
@@ -1977,7 +2104,7 @@ export function LiveAssistRunningView({
               aria-pressed={typeFilter === "all"}
               onClick={() => setTypeFilter("all")}
             >
-              <span>All types</span>
+              <span>{copy.allTypes}</span>
               <span className={styles.typeFilterCount}>{typedCategoryTotal}</span>
             </button>
             {activeCategoryDefs.map((cat) => {
@@ -1992,17 +2119,41 @@ export function LiveAssistRunningView({
                   aria-pressed={active}
                   onClick={() => setTypeFilter(cat.id)}
                 >
-                  <span>{cat.label}</span>
+                  <span>{copy.categories[cat.id].label}</span>
                   <span className={styles.typeFilterCount}>{categoryCounts[cat.id]}</span>
                 </button>
               );
             })}
+            {unlinkedItems.length > 0 && typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
+              <div className={styles.viewModeSwitch} role="group" aria-label="Items layout">
+                <button
+                  type="button"
+                  className={styles.viewModeBtn}
+                  data-active={otherLayout === "grouped" ? "true" : undefined}
+                  aria-pressed={otherLayout === "grouped"}
+                  onClick={() => setOtherLayout("grouped")}
+                >
+                  <Layers size={11.5} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{copy.grouped}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.viewModeBtn}
+                  data-active={otherLayout === "timeline" ? "true" : undefined}
+                  aria-pressed={otherLayout === "timeline"}
+                  onClick={() => setOtherLayout("timeline")}
+                >
+                  <List size={11.5} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{copy.timeline}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {visibleAgendas.length > 0 && (
           <div className={styles.sectionSubhead}>
-            <h2 className={styles.sectionTitle}>Agenda</h2>
+            <h2 className={styles.sectionTitle}>{copy.agenda}</h2>
             <span className={styles.bucketCount}>{visibleAgendas.length}</span>
             {onPromoteTaskToBoard && visibleAgendaUnpromotedTasks.length >= 2 && (
               <>
@@ -2016,8 +2167,8 @@ export function LiveAssistRunningView({
                   <KanbanSquare size={11.5} strokeWidth={1.85} aria-hidden="true" />
                   <span>
                     {batchPromoteProgress
-                      ? `Adding ${batchPromoteProgress.done}/${batchPromoteProgress.total}…`
-                      : `Add all tasks (${visibleAgendaUnpromotedTasks.length})`}
+                      ? copy.addingBatch(batchPromoteProgress.done, batchPromoteProgress.total)
+                      : copy.addAllTasks(visibleAgendaUnpromotedTasks.length)}
                   </span>
                 </button>
               </>
@@ -2030,8 +2181,8 @@ export function LiveAssistRunningView({
           !(filter === "review" && (summaryProposals.length > 0 || goalProposals.length > 0)) && (
           <p className={styles.emptyState}>
             {agendas.length || normalizedQuery || filter !== "all" || typeFilter !== "all"
-              ? "No meeting items match these filters."
-              : "Agenda items will appear here as the meeting progresses."}
+              ? copy.emptyFiltered
+              : copy.emptyDefault}
           </p>
         )}
         {visibleAgendas.map((agenda, index) => {
@@ -2054,10 +2205,19 @@ export function LiveAssistRunningView({
             (item) => item.type !== "topic" && !topics.some((topic) => topicFor(item, itemById) === topic.id),
           );
           const hasQueryChildMatch = Boolean(normalizedQuery) && allLinked.some((item) => itemMatchesText(item, normalizedQuery));
+          const agendaOpenQuestions = allLinked.filter((item) => item.type === "question" && isOpenItem(item)).length;
+          const agendaOpenTasks = allLinked.filter((item) => (item.type === "task" || item.type === "commitment") && isOpenItem(item)).length;
+          const agendaClaimsCount = allLinked.filter((item) => item.type === "claim").length;
+          const agendaTopicsCount = allLinked.filter((item) => item.type === "topic").length;
+          const hasOpenLinked = allLinked.some((item) => item.type !== "topic" && isOpenItem(item));
           const isOpen =
             openAgendas[agenda.id] ??
-            (agenda.id === activeAgenda?.id || hasQueryChildMatch || (filter === "review" && agendaHasReview));
+            (agenda.id === activeAgenda?.id ||
+              hasQueryChildMatch ||
+              (filter === "review" && agendaHasReview) ||
+              (state.readonly && hasOpenLinked));
           const panelId = `${idPrefix}-agenda-${index}`;
+          const indexLabel = String(index + 1).padStart(2, "0");
 
           const isEditingAgenda = editingAgendaId === agenda.id && !state.readonly && !agenda.stale;
 
@@ -2105,25 +2265,37 @@ export function LiveAssistRunningView({
                       aria-controls={panelId}
                       onClick={() => toggleAgendaOpen(agenda.id, isOpen)}
                     >
-                      <ChevronRight
-                        size={14}
-                        strokeWidth={1.8}
-                        aria-hidden="true"
-                        className={`${styles.agendaChevron} ${isOpen ? styles.agendaChevronOpen : ""}`}
-                      />
-                      <span className={styles.agendaSummaryText}>
-                        {index + 1}. {agenda.text}
+                      <span className={styles.agendaNum} aria-hidden="true">
+                        {indexLabel}
+                      </span>
+                      <span className={styles.agendaMain}>
+                        <span className={styles.agendaSummaryText}>
+                          <span className={styles.srOnly}>{index + 1}. </span>
+                          {agenda.text}
+                        </span>
+                        {(agendaOpenQuestions > 0 || agendaOpenTasks > 0 || agendaClaimsCount > 0 || agendaTopicsCount > 0) && (
+                          <span className={styles.agendaPreview}>
+                            {agendaOpenQuestions > 0 && (
+                              <span className={styles.agendaPreviewOpen}>{copy.agendaPreviewOpenQ(agendaOpenQuestions)}</span>
+                            )}
+                            {agendaOpenTasks > 0 && (
+                              <span className={styles.agendaPreviewOpen}>{copy.agendaPreviewOpenT(agendaOpenTasks)}</span>
+                            )}
+                            {agendaClaimsCount > 0 && <span>{copy.agendaPreviewClaims(agendaClaimsCount)}</span>}
+                            {agendaTopicsCount > 0 && <span>{copy.agendaPreviewTopics(agendaTopicsCount)}</span>}
+                          </span>
+                        )}
                       </span>
                     </button>
                     {!agenda.human && (
-                      <span className={styles.inferredPill} title="Auto-detected from meeting discussion">
-                        Auto
+                      <span className={styles.inferredPill} title={copy.autoPillTitle}>
+                        {copy.autoPill}
                       </span>
                     )}
                     {agendaProposals.length > 0 && (
                       <span className={styles.groundBadge} data-tone="stale">
                         <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
-                        <span>Approval needed</span>
+                        <span>{copy.approvalNeeded}</span>
                       </span>
                     )}
                     {!state.readonly && !agenda.stale && (
@@ -2141,18 +2313,44 @@ export function LiveAssistRunningView({
                         <Pencil size={12.5} strokeWidth={1.7} aria-hidden="true" />
                       </button>
                     )}
-                    <Select
-                      ariaLabel={`Agenda status for ${agenda.text}`}
-                      size="sm"
-                      fieldClassName={styles.statusSelectField}
-                      className={styles.statusSelectTrigger}
-                      value={agenda.status}
-                      disabled={busy || state.readonly}
-                      onValueChange={(nextStatus) =>
-                        void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: nextStatus } })
-                      }
-                      options={withCurrentStatusOption(AGENDA_STATUS_OPTIONS, agenda.status)}
-                    />
+                    {state.readonly || agenda.stale ? (
+                      itemStatusTone(agenda.status) === "done" ? (
+                        <span
+                          className={styles.agendaStatusInline}
+                          aria-label={`Agenda status for ${agenda.text}: ${liveAssistStatusLabel(agenda.status, effectiveLocale)}`}
+                        >
+                          <Check size={12.5} strokeWidth={2.3} aria-hidden="true" />
+                          <span>{liveAssistStatusLabel(agenda.status, effectiveLocale)}</span>
+                        </span>
+                      ) : (
+                        <span
+                          className={styles.readonlyStatusPill}
+                          data-tone={itemStatusTone(agenda.status)}
+                          aria-label={`Agenda status for ${agenda.text}: ${liveAssistStatusLabel(agenda.status, effectiveLocale)}`}
+                        >
+                          <span>{liveAssistStatusLabel(agenda.status, effectiveLocale)}</span>
+                        </span>
+                      )
+                    ) : (
+                      <Select
+                        ariaLabel={`Agenda status for ${agenda.text}`}
+                        size="sm"
+                        fieldClassName={styles.statusSelectField}
+                        className={styles.statusSelectTrigger}
+                        value={agenda.status}
+                        disabled={busy}
+                        onValueChange={(nextStatus) =>
+                          void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: nextStatus } })
+                        }
+                        options={withCurrentStatusOption(
+                          AGENDA_STATUS_OPTIONS.map((opt) => ({
+                            value: opt.value,
+                            label: liveAssistStatusLabel(opt.value, effectiveLocale),
+                          })),
+                          agenda.status,
+                        )}
+                      />
+                    )}
                   </>
                 )}
               </div>
@@ -2174,7 +2372,9 @@ export function LiveAssistRunningView({
                           data-item-id={topic.id}
                           data-highlighted={highlightedItemId === topic.id ? "true" : undefined}
                         >
-                          {topic.text}
+                          <Hash size={12} strokeWidth={1.9} aria-hidden="true" className={styles.topicIcon} />
+                          <span className={styles.topicLabel}>{copy.topicPrefix}</span>
+                          <span className={styles.topicText}>{topic.text}</span>
                         </div>
                         {topicItems.map(renderStateItem)}
                       </div>
@@ -2183,7 +2383,7 @@ export function LiveAssistRunningView({
                   {directItems.map(renderStateItem)}
                   {topics.length === 0 && directItems.length === 0 && (
                     <p className={styles.emptyAgendaNote}>
-                      {allLinked.length > 0 ? "No discussion items match these filters." : "No discussion items yet."}
+                      {allLinked.length > 0 ? copy.emptyAgendaFiltered : copy.emptyAgenda}
                     </p>
                   )}
                 </div>
@@ -2197,8 +2397,8 @@ export function LiveAssistRunningView({
             <div className={styles.otherHead}>
               <h3 className={styles.otherTitle}>
                 {agendas.length > 0
-                  ? `Other meeting items (${unlinkedItems.length})`
-                  : `Meeting items (${unlinkedItems.length})`}
+                  ? copy.otherMeetingItems(unlinkedItems.length)
+                  : copy.meetingItems(unlinkedItems.length)}
               </h3>
               <div className={styles.otherHeadActions}>
                 {!useGroupedBuckets && onPromoteTaskToBoard && unpromotedUnlinkedTasks.length >= 2 && (
@@ -2211,12 +2411,12 @@ export function LiveAssistRunningView({
                     <KanbanSquare size={11.5} strokeWidth={1.85} aria-hidden="true" />
                     <span>
                       {batchPromoteProgress
-                        ? `Adding ${batchPromoteProgress.done}/${batchPromoteProgress.total}…`
-                        : `Add all tasks (${unpromotedUnlinkedTasks.length})`}
+                        ? copy.addingBatch(batchPromoteProgress.done, batchPromoteProgress.total)
+                        : copy.addAllTasks(unpromotedUnlinkedTasks.length)}
                     </span>
                   </button>
                 )}
-                {typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
+                {!showTypeFilters && typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
                   <div className={styles.viewModeSwitch} role="group" aria-label="Items layout">
                     <button
                       type="button"
@@ -2226,7 +2426,7 @@ export function LiveAssistRunningView({
                       onClick={() => setOtherLayout("grouped")}
                     >
                       <Layers size={11.5} strokeWidth={1.8} aria-hidden="true" />
-                      <span>Grouped</span>
+                      <span>{copy.grouped}</span>
                     </button>
                     <button
                       type="button"
@@ -2236,7 +2436,7 @@ export function LiveAssistRunningView({
                       onClick={() => setOtherLayout("timeline")}
                     >
                       <List size={11.5} strokeWidth={1.8} aria-hidden="true" />
-                      <span>Timeline</span>
+                      <span>{copy.timeline}</span>
                     </button>
                   </div>
                 )}
@@ -2248,31 +2448,36 @@ export function LiveAssistRunningView({
                 {TYPE_CATEGORY_ORDER.map((cat) => {
                   const bucketItems = groupedUnlinked[cat.id];
                   if (!bucketItems.length) return null;
-                  if (cat.id === "claims") {
-                    const claimsPanelId = `${idPrefix}-claims-bucket`;
+                  if (cat.id === "claims" || cat.id === "topics") {
+                    const isClaimsBucket = cat.id === "claims";
+                    const expanded = isClaimsBucket ? isClaimsOpen : isTopicsOpen;
+                    const setExpanded = isClaimsBucket ? setClaimsExpanded : setTopicsExpanded;
+                    const bucketPanelId = `${idPrefix}-${cat.id}-bucket`;
                     return (
                       <div key={cat.id} className={styles.itemBucket}>
                         <button
                           type="button"
                           className={styles.bucketToggleBtn}
-                          aria-expanded={isClaimsOpen}
-                          aria-controls={claimsPanelId}
-                          onClick={() => setClaimsExpanded(!isClaimsOpen)}
+                          aria-expanded={expanded}
+                          aria-controls={bucketPanelId}
+                          onClick={() => setExpanded(!expanded)}
                         >
                           <ChevronRight
                             size={13}
                             strokeWidth={1.9}
                             aria-hidden="true"
-                            className={`${styles.agendaChevron} ${isClaimsOpen ? styles.agendaChevronOpen : ""}`}
+                            className={`${styles.agendaChevron} ${expanded ? styles.agendaChevronOpen : ""}`}
                           />
-                          <span className={styles.bucketTitle}>{cat.bucketTitle}</span>
+                          <span className={styles.bucketTitle}>{copy.categories[cat.id].bucket}</span>
                           <span className={styles.bucketCount}>{bucketItems.length}</span>
-                          {!isClaimsOpen && (
-                            <span className={styles.bucketHint}>Show claims</span>
+                          {!expanded && (
+                            <span className={styles.bucketHint}>
+                              {isClaimsBucket ? copy.showClaims : copy.showTopics}
+                            </span>
                           )}
                         </button>
-                        {isClaimsOpen && (
-                          <div id={claimsPanelId} className={styles.bucketItems}>
+                        {expanded && (
+                          <div id={bucketPanelId} className={styles.bucketItems}>
                             {bucketItems.map(renderStateItem)}
                           </div>
                         )}
@@ -2282,7 +2487,7 @@ export function LiveAssistRunningView({
                   return (
                     <div key={cat.id} className={styles.itemBucket}>
                       <div className={styles.bucketHead}>
-                        <span className={styles.bucketTitle}>{cat.bucketTitle}</span>
+                        <span className={styles.bucketTitle}>{copy.categories[cat.id].bucket}</span>
                         <span className={styles.bucketCount}>{bucketItems.length}</span>
                         {cat.id === "tasks" && onPromoteTaskToBoard && unpromotedBucketTasks.length >= 2 && (
                           <>
@@ -2296,8 +2501,8 @@ export function LiveAssistRunningView({
                               <KanbanSquare size={11.5} strokeWidth={1.85} aria-hidden="true" />
                               <span>
                                 {batchPromoteProgress
-                                  ? `Adding ${batchPromoteProgress.done}/${batchPromoteProgress.total}…`
-                                  : `Add all tasks (${unpromotedBucketTasks.length})`}
+                                  ? copy.addingBatch(batchPromoteProgress.done, batchPromoteProgress.total)
+                                  : copy.addAllTasks(unpromotedBucketTasks.length)}
                               </span>
                             </button>
                           </>

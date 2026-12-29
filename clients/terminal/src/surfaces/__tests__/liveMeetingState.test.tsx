@@ -73,13 +73,30 @@ it('sends revision-checked manual field edits and keeps draft on a conflict', as
 });
 
 it('exposes no edit controls after meeting end and keeps final export available', async () => {
-  fetchMock.mockImplementation((path: string) => Promise.resolve(path === '/api/admin/me' ? response({}, false) : response({ ...state, readonly: true, final: 'incomplete' })));
+  fetchMock.mockImplementation((path: string) => Promise.resolve(path === '/api/admin/me' ? response({}, false) : response({
+    ...state,
+    readonly: true,
+    final: 'incomplete',
+    goal: { text: '', source: 'unset', revision: 1 },
+    summaries: { meeting: 'Testing service behavior', meeting_provenance: { origin: 'model-reconciled', model: 'gemini-3.1-flash-lite' } },
+    items: [
+      ...state.items,
+      { id: 't1', type: 'task', text: 'Ship retry doc', status: 'proposed', revision: 1, provisional: false, human: false, stale: false, details: { assignees_text: 'Quang' }, evidence: [] },
+    ],
+  })));
   render(<LiveMeetingState meetingId="42" />);
   fireEvent.click(screen.getByRole('button', { name: 'Live State' }));
   await screen.findByText('Should we test retries?', { selector: 'summary span' });
   expect(screen.queryByText('Edit field')).toBeNull();
   expect(screen.queryByText('Pause assistant')).toBeNull();
-  expect(screen.getByText('Export current state').getAttribute('href')).toBe('/api/transcripts/by-id/42/state/export');
+  expect(screen.getByText('Incomplete snapshot')).toBeTruthy();
+  expect(screen.getByText('Task')).toBeTruthy();
+  expect(screen.queryByText('Action')).toBeNull();
+  expect(screen.queryByText(/model-reconciled/i)).toBeNull();
+  expect(screen.queryByText('unset')).toBeNull();
+  fireEvent.click(screen.getByText('Ship retry doc', { selector: 'summary span' }));
+  expect(screen.getByText(/Assignee: Quang/)).toBeTruthy();
+  expect(screen.getByText('Export').getAttribute('href')).toBe('/api/transcripts/by-id/42/state/export');
 });
 
 it('requires explicit opt-in before revealing a planned draft', async () => {
@@ -120,4 +137,20 @@ it('edits each summary with its own revision and requests earlier archive pages'
   const call = fetchMock.mock.calls.find(([path]) => String(path).endsWith('/edit'))!;
   expect(JSON.parse(call[1].body)).toEqual({ id: 'summary-current', expected_revision: 5, patch: { text: 'Human summary' } });
   await waitFor(() => expect(fetchMock.mock.calls.some(([path]) => String(path).includes('archive_offset=100'))).toBe(true));
+});
+
+it('localizes snapshot modal labels in Vietnamese mode', async () => {
+  fetchMock.mockImplementation((path: string) => Promise.resolve(path === '/api/admin/me' ? response({}, false) : response({
+    ...state,
+    readonly: true,
+    final: 'complete',
+    goal: { text: 'Thống nhất mục tiêu Sprint', source: 'host', revision: 1 },
+    summaries: { current: 'Đang rà soát tiến độ Sprint', meeting: 'Đã chốt các rủi ro chính' },
+    items: [{ id: 'q-vi', type: 'question', text: 'Rủi ro lớn nhất là gì?', status: 'open', revision: 1, provisional: false, human: false, stale: false, evidence: [] }],
+  })));
+  render(<LiveMeetingState meetingId="116" locale="vi" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Live State' }));
+  expect(await screen.findByText('Thảo luận hiện tại')).toBeTruthy();
+  expect(screen.getByText('Xử lý & hoạt động')).toBeTruthy();
+  expect(screen.getByText('Chủ cuộc họp')).toBeTruthy();
 });

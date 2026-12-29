@@ -5,14 +5,23 @@ import { useMeetingDialogEscape } from './useMeetingDialogEscape';
 import type { LiveMeetingEvidence, LiveMeetingStateSnapshot as State } from './liveMeetingStateApi';
 import { mergeLiveMeetingState, readAllLiveMeetingState, readLiveMeetingState } from './liveMeetingStateApi';
 import styles from './meetingToolDialogs.module.css';
+import {
+  LIVE_ASSIST_COPY,
+  liveAssistDetailLabel,
+  liveAssistStatusLabel,
+  liveAssistTypeLabel,
+  type LiveAssistLocale,
+} from './liveAssistCopy';
 const statuses: Record<string, string[]> = { question: ['open', 'answered', 'deferred', 'withdrawn'], agenda: ['pending', 'in_progress', 'completed', 'deferred', 'uncertain'], task: ['proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'], conclusion: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'], decision: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'] };
 const statusText = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ');
 const isImmutableReadonly = (latest: State | null) =>
   Boolean(latest?.readonly && (!latest.configured || !latest.final || latest.final === 'complete'));
 
-export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label, compact = false, streamConnected = false, streamRevision }: {
-  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string; compact?: boolean; streamConnected?: boolean; streamRevision?: number;
+export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label, compact = false, compactLabel, locale = 'en', streamConnected = false, streamRevision }: {
+  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string; compact?: boolean; compactLabel?: string; locale?: LiveAssistLocale; streamConnected?: boolean; streamRevision?: number;
 }) {
+  const modalCopy = LIVE_ASSIST_COPY[locale].snapshotModal;
+  const copy = LIVE_ASSIST_COPY[locale];
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -357,13 +366,12 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   ] as const;
   const meetingState = data?.configured && <>
     <section className={`${styles.card} ${styles.stack}`}>
-      <h3>{data.readonly ? 'Meeting summary' : 'Meeting so far'}</h3>
-      <p className={styles.summaryText}>{data.summaries?.meeting || 'Awaiting reconciliation'}</p>
-      {data.summaries?.meeting_provenance && <small>{data.summaries.meeting_provenance.origin}{data.summaries.meeting_provenance.model && ` · ${data.summaries.meeting_provenance.model}`}</small>}
+      <h3>{data.readonly ? copy.meetingSummary : copy.meetingSoFar}</h3>
+      <p className={styles.summaryText}>{data.summaries?.meeting || modalCopy.awaitingReconciliation}</p>
       {!data.readonly && <div><button className={styles.button} onClick={() => setDraft({ id: 'summary-meeting', type: 'summary', revision: data.summaries?.meeting_revision || 0, text: data.summaries?.meeting || '' })}>Edit meeting summary</button></div>}
-      <p className={styles.goal}><strong>Goal</strong>{data.goal?.text || 'Not supplied'}</p>
-      {data.goal && (data.goal.tentative || data.goal.source || data.goal.stale) && <small>
-        {[data.goal.tentative && 'Tentative inference', data.goal.source, data.goal.stale && 'Stale source'].filter(Boolean).join(' · ')}
+      <p className={styles.goal}><strong>{copy.goal}</strong>{data.goal?.text || modalCopy.goalNotSupplied}</p>
+      {data.goal && (data.goal.tentative || (data.goal.source && data.goal.source !== 'unset') || data.goal.stale) && <small>
+        {[data.goal.tentative && 'Tentative inference', data.goal.source && data.goal.source !== 'unset' ? (data.goal.source === 'host' ? modalCopy.sourceHost : statusText(data.goal.source)) : null, data.goal.stale && 'Stale source'].filter(Boolean).join(' · ')}
       </small>}
       {renderEvidence(data.goal?.evidence || [])}
       {!data.readonly && <div><button className={styles.button} onClick={() => setDraft({ id: 'goal', revision: data.goal?.revision || 0, text: data.goal?.text || '' })}>Edit goal</button></div>}
@@ -384,14 +392,14 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
         <button type="button" className={styles.button} onClick={() => { const current = draft.id === 'summary-current' ? { revision: data.summaries?.current_revision || 0 } : draft.id === 'summary-meeting' ? { revision: data.summaries?.meeting_revision || 0 } : draft.id === 'goal' ? data.goal : data.items?.find(i => i.id === draft.id); if (current) setDraft({ ...draft, revision: current.revision }); }}>Use latest revision, keep draft</button>
       </div>
     </form>}
-    {[{ title: 'Captured items', items: (data.items || []).slice(-100), recent: true }, { title: 'Earlier items', items: (data.items || []).slice(0, -100), recent: false }].filter(group => group.items.length).map(group => {
+    {[{ title: modalCopy.capturedItems, items: (data.items || []).slice(-100), recent: true }, { title: modalCopy.earlierItems, items: (data.items || []).slice(0, -100), recent: false }].filter(group => group.items.length).map(group => {
       const contents = <div className={styles.itemList}>
         {group.items.filter(item => group.recent || `${item.type} ${item.text} ${item.status}`.toLocaleLowerCase().includes(archiveQuery.toLocaleLowerCase())).map(item =>
           <details key={item.id} className={styles.item}>
             <summary>
-              <span className={styles.itemType}>{item.type === 'task' ? 'Action' : statusText(item.type)}</span>
+              <span className={styles.itemType}>{liveAssistTypeLabel(item.type, locale)}</span>
               <span className={styles.itemTitle}>{item.text}</span>
-              <span className={`${styles.chip} ${['completed', 'agreed', 'answered'].includes(item.status) ? styles.active : ''}`}>{statusText(item.status)}</span>
+              <span className={`${styles.chip} ${['completed', 'agreed', 'answered'].includes(item.status) ? styles.active : ''}`}>{liveAssistStatusLabel(item.status, locale)}</span>
             </summary>
             <div className={styles.detailsBody}>
               <small>{[
@@ -400,7 +408,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
                 item.provenance?.origin || (item.human ? 'human-edited' : 'model-derived'), item.provenance?.model,
                 item.last_editor && `Last edited by ${item.last_editor}`,
               ].filter(Boolean).join(' · ')}</small>
-              {Object.entries(item.details || {}).map(([key, value]) => <p key={key}><small>{key.replaceAll('_', ' ')}: {Array.isArray(value) ? value.join(', ') : value}{item.manual_fields?.includes(`details.${key}`) ? ' · human-edited' : ''}</small></p>)}
+              {Object.entries(item.details || {}).map(([key, value]) => <p key={key}><small>{liveAssistDetailLabel(key, locale)}: {Array.isArray(value) ? value.join(', ') : value}{item.manual_fields?.includes(`details.${key}`) ? ' · human-edited' : ''}</small></p>)}
               {renderEvidence(item.evidence)}
               {!data.readonly && <div className={styles.row}>
                 <button className={styles.button} onClick={() => setDraft({ id: item.id, revision: item.revision, text: item.text, details: item.details || {}, type: item.type })}>Edit field</button>
@@ -419,10 +427,9 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           </details>;
     })}
     <details className={styles.panel} open={!data.readonly || undefined}>
-      <summary>Current discussion</summary>
+      <summary>{modalCopy.currentDiscussion}</summary>
       <div className={styles.detailsBody}>
         <p className={styles.summaryText}>{data.summaries?.current || 'Awaiting reconciliation'}</p>
-        {data.summaries?.current_provenance && <small>{data.summaries.current_provenance.origin}{data.summaries.current_provenance.model && ` · ${data.summaries.current_provenance.model}`}</small>}
         {!data.readonly && <div><button className={styles.button} onClick={() => setDraft({ id: 'summary-current', type: 'summary', revision: data.summaries?.current_revision || 0, text: data.summaries?.current || '' })}>Edit discussion summary</button></div>}
       </div>
     </details>
@@ -457,7 +464,13 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   return <>
     <button
       type="button"
-      className={compact ? `${styles.trigger} ${styles.triggerCompact}` : styles.trigger}
+      className={
+        compact
+          ? compactLabel
+            ? `${styles.trigger} ${styles.triggerCompact} ${styles.triggerCompactLabeled}`
+            : `${styles.trigger} ${styles.triggerCompact}`
+          : styles.trigger
+      }
       aria-haspopup="dialog"
       aria-label={compact ? title : undefined}
       title={compact ? title : undefined}
@@ -466,13 +479,13 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       }}
     >
       <DialogIcon size={compact ? 14 : 16} aria-hidden="true" />
-      {!compact && title}
+      {compact ? compactLabel : title}
     </button>
     <dialog ref={dialog} onClose={() => { setOpened(false); resetTransientUi(); }} aria-labelledby={titleId} className={`${styles.dialog} ${advanced ? styles.advanced : ''}`}>
       {opened && <>
       <header className={styles.header}>
         <span className={styles.headerIcon}><DialogIcon size={20} aria-hidden="true" /></span>
-        <div><h2 id={titleId}>{title}</h2><p>{meetingTitle && `${meetingTitle} · `}{advanced ? 'Live Assist' : 'Final meeting snapshot'}</p></div>
+        <div><h2 id={titleId}>{title}</h2><p>{meetingTitle && `${meetingTitle} · `}{advanced ? modalCopy.subtitleLive : modalCopy.subtitleFinal}</p></div>
         <form method="dialog"><button className={`${styles.button} ${styles.quiet} ${styles.iconButton}`} aria-label={`Close ${title}`}><X size={19} aria-hidden="true" /></button></form>
       </header>
       <div className={styles.body} ref={body}>
@@ -482,8 +495,8 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
         {data?.configured && !data.enabled && !data.readonly && <p className={styles.notice}>Assistant is paused. Recorded finalized speech will be processed on re-enable.</p>}
         {data?.configured && <>
           {data.readonly && <div className={styles.row}>
-            {data.final && <span className={`${styles.chip} ${data.final === 'complete' ? styles.active : ''}`}>{data.final === 'complete' ? 'Finalized' : `Finalization ${data.final}`}</span>}
-            <span className={styles.chip}>Read only</span>
+            {data.final && <span className={`${styles.chip} ${data.final === 'complete' ? styles.active : ''}`}>{data.final === 'complete' ? modalCopy.finalized : data.final === 'incomplete' ? copy.incompleteSnapshot : `Finalization ${data.final}`}</span>}
+            <span className={styles.chip}>{modalCopy.readOnly}</span>
             {!!data.participants?.length && <span className={styles.meta}>{data.participants.map(p => `${p.name}${p.status === 'unknown' ? ' (unconfirmed)' : ''}`).join(', ')}</span>}
           </div>}
           {(advanced || !data.readonly) && <fieldset disabled={busy || !data.enabled}>
@@ -539,7 +552,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
             ? <details className={styles.panel}><summary>Meeting state</summary><div className={styles.detailsBody}>{meetingState}</div></details>
             : meetingState}
           <details className={styles.panel}>
-            <summary>{advanced ? 'Processing details' : 'Processing and activity'}</summary>
+            <summary>{advanced ? modalCopy.processingDetails : modalCopy.processingAndActivity}</summary>
             <div className={styles.detailsBody}>
               <p className={styles.status} role="status">{stages.flatMap(stage => {
                 const value = data.freshness?.[stage.role];
@@ -556,7 +569,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           </details>
         </>}
         {operator && data?.configured && <details className={styles.panel}>
-          <summary>Operator diagnostics</summary>
+          <summary>{modalCopy.operatorDiagnostics}</summary>
           <div className={styles.detailsBody}>
             <div className={styles.row}><button className={styles.button} onClick={() => void diagnostics()}>Load profiler</button><button className={styles.button} onClick={() => void diagnostics(true)}>Retry failed jobs</button>
               <a href={`/api/admin/meeting-state/${encodeURIComponent(meetingId)}`} download={`meeting-state-${meetingId}.json`}>Export trace</a>
@@ -573,8 +586,8 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           })}>{data.enabled ? 'Pause assistant' : data.configured ? 'Resume assistant' : 'Enable assistant'}</button>
           {data.configured && data.enabled && <span className={styles.meta}>{busy ? 'Saving changes…' : 'Changes save automatically'}</span>}
         </>}
-        {data?.configured && <a className={styles.button} href={`${base}/export`} download="meeting-state.md"><Download size={16} aria-hidden="true" />Export current state</a>}
-        <form method="dialog"><button className={styles.button}>{advanced ? 'Done' : 'Close'}</button></form>
+        {data?.configured && <a className={styles.button} href={`${base}/export`} download="meeting-state.md"><Download size={16} aria-hidden="true" />{copy.export}</a>}
+        <form method="dialog"><button className={styles.button}>{advanced ? modalCopy.done : modalCopy.close}</button></form>
       </footer>
       </>}
     </dialog>

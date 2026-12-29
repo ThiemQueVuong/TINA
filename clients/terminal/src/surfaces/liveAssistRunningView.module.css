@@ -1,5 +1,5 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: TINA tokens · built: the project · v2.0.0 */
-/* critique: 3-row decluttered chrome, exception-only item badges, typed icons, 1-click Copy/Export, inline summary & proposals on flat hairline surfaces */
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: TINA tokens · built: the project · redesign: full (header) · v2.0.0 */
+/* critique: dropped redundant header Export button and empty left gutter; locked Meeting goal, prose and meta row flush to the x=0 folio spine matching Meeting summary and Agenda */
 
 .root,
 .rootEmbedded {
@@ -24,19 +24,252 @@
 }
 
 .inner {
-  max-width: 960px;
+  max-width: 720px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-3, 12px);
+  gap: 18px;
 }
 
-.topBar {
+.folioHead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding-top: var(--space-1, 4px);
+}
+
+.folioTopRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-3, 12px);
+  min-height: 28px;
+}
+
+.folioTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+}
+
+.folioEditBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small, 6px);
+  background: transparent;
+  color: var(--t3);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.folioEditBtn:hover:not(:disabled) {
+  background: var(--subtle);
+  color: var(--t1);
+}
+
+.folioEditBtn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.folioEditBtn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.folioEditBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.folioGoalRow {
+  min-width: 0;
+}
+
+.folioActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 4px);
+  flex: none;
+}
+
+.folioHead .folioActions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 var(--space-2, 8px);
+  border: 0;
+  border-radius: var(--radius-small, 6px);
+  background: transparent;
+  color: var(--t2);
+  font: 500 12.5px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.folioHead .folioActions > button svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.65;
+  flex: none;
+  color: var(--t3);
+  transition: color 120ms ease;
+}
+
+.folioHead .folioActions > button:hover:not(:disabled) {
+  border: 0;
+  background: var(--subtle);
+  color: var(--t1);
+}
+
+.folioHead .folioActions > button:hover:not(:disabled) svg {
+  color: var(--t1);
+}
+
+.folioHead .folioActions > button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.folioHead .folioActions > button:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.folioHead .folioActions > button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.folioMetaRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--space-2, 8px) var(--space-3, 12px);
+  gap: var(--space-2, 8px) var(--space-4, 16px);
+  padding-top: var(--space-1, 4px);
+  min-width: 0;
+}
+
+.outcomeChips {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1, 4px) var(--space-4, 16px);
+  min-width: 0;
+}
+
+.outcomeText {
+  color: var(--t2);
+  font: 400 12.5px/1.4 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.outcomeMuted {
+  color: var(--t3);
+  font: 400 12.5px/1.4 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.outcomeLinkBtn {
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--t1);
+  font: 500 12.5px/1.4 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 34%, transparent);
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+
+.outcomeLinkBtn[data-tone="blue"] {
+  color: var(--blue);
+}
+
+.outcomeLinkBtn[data-tone="mint"] {
+  color: var(--accent);
+}
+
+.outcomeLinkBtn:hover,
+.outcomeLinkBtn[data-active="true"] {
+  text-decoration-color: currentColor;
+}
+
+.outcomeLinkBtn:active {
+  opacity: 0.78;
+}
+
+.outcomeLinkBtn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.outcomeSyncNote {
+  color: var(--t3);
+  font: 400 12.5px/1.4 var(--sans);
+  white-space: nowrap;
+  margin-inline-start: auto;
+}
+
+.outcomeSyncNote[data-tone="warn"] {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.goalKicker {
+  font: 600 12.5px/1.3 var(--sans);
+  color: var(--t1);
+  white-space: nowrap;
+}
+
+.goalHeadline {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.56;
+  letter-spacing: -0.01em;
+  color: var(--t1);
+  max-width: 64ch;
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.goalEmptyLine {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--t3);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .goalCluster {
@@ -47,7 +280,8 @@
   flex: 1 1 240px;
   min-width: 0;
   color: var(--t2);
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .topBarActions {
@@ -60,7 +294,7 @@
 
 .readonlyTitle {
   color: var(--t2);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -144,7 +378,7 @@
   color: var(--t1);
   padding: 4px 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .textInput:focus-visible,
@@ -303,6 +537,11 @@
   white-space: nowrap;
 }
 
+.syncStamp[data-tone="warn"] {
+  color: var(--warn);
+  font-weight: 500;
+}
+
 .freshnessLivePill {
   display: inline-flex;
   align-items: center;
@@ -346,10 +585,10 @@
 .summaryBand {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
-  padding: 8px 0;
+  padding: 14px 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .summaryHead {
@@ -406,23 +645,20 @@
 .summaryTabs {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--subtle);
+  gap: 14px;
 }
 
 .summaryTabBtn {
-  height: 24px;
-  padding: 0 8px;
+  position: relative;
+  height: 26px;
+  padding: 0 2px 4px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--t3);
-  font: 500 11px/1 var(--sans);
+  font: 500 12.5px/1 var(--sans);
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, transform 90ms ease;
+  transition: color 140ms ease;
 }
 
 .summaryTabBtn:hover {
@@ -430,24 +666,59 @@
 }
 
 .summaryTabBtn[data-active="true"] {
-  background: var(--panel);
+  background: transparent;
   color: var(--t1);
+  font-weight: 600;
+}
+
+.summaryTabBtn[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 .summaryBody {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-inline-start: 20px;
+  padding-inline-start: 0;
 }
 
 .summaryText {
   margin: 0;
+  max-width: 66ch;
   color: var(--t2);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 15px;
+  line-height: 1.68;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  animation: laFadeIn 160ms ease;
+}
+
+@keyframes laFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes laFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* ---------- Inline AI-Conflict Proposals ---------- */
@@ -574,7 +845,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+}
+
+.typeFilterRow .viewModeSwitch {
+  margin-inline-start: auto;
 }
 
 .typeFilterBtn {
@@ -622,13 +897,14 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
-  border-radius: var(--radius-control, 8px);
-  background: var(--dangerbg, color-mix(in srgb, var(--danger) 8%, transparent));
-  color: var(--danger);
-  font-size: 12.5px;
-  line-height: 1.45;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-inline-start: 2.5px solid var(--danger);
+  border-radius: 0 var(--radius-control, 8px) var(--radius-control, 8px) 0;
+  background: color-mix(in srgb, var(--danger) 5%, var(--panel));
+  color: var(--t1);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .freshnessErrorCopy {
@@ -637,11 +913,18 @@
   gap: 7px;
   min-width: 0;
   flex: 1 1 240px;
+  color: var(--t2);
+}
+
+.freshnessErrorCopy strong {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .freshnessErrorIcon {
   flex: none;
   margin-top: 2px;
+  color: var(--danger);
 }
 
 .freshnessRetryBtn {
@@ -867,7 +1150,7 @@
 .emptyState {
   margin: 8px 0;
   color: var(--t3);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .agendaGroup {
@@ -893,18 +1176,66 @@
 
 .agendaToggleBtn {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 180px;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 200px;
   min-width: 0;
   min-height: 30px;
-  padding: 0;
+  padding: 2px 0;
   border: 0;
   background: transparent;
   color: var(--t1);
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.agendaNum {
+  flex: none;
+  width: 20px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.85;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.agendaMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.agendaPreview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--t3);
+}
+
+.agendaPreviewOpen {
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.agendaStatusInline {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.agendaBody {
+  padding: 2px 0 12px 30px;
+  animation: laFadeSlide 170ms ease;
 }
 
 .agendaChevron {
@@ -919,9 +1250,9 @@
 }
 
 .agendaSummaryText {
-  flex: 1;
-  min-width: 0;
-  font-size: 13.5px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
   color: var(--t1);
   overflow-wrap: anywhere;
 }
@@ -938,26 +1269,44 @@
   white-space: nowrap;
 }
 
-.agendaBody {
-  margin: 0 0 8px 16px;
-  padding: 0 0 8px 12px;
-  border-left: 2px solid var(--line);
-}
-
 .topicGroup {
-  padding: 8px 0;
+  padding: 10px 0 8px;
   border-bottom: 1px solid var(--line);
 }
 
 .topicTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   color: var(--t2);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
-  margin-bottom: 4px;
-  padding: 4px 8px;
+  line-height: 1.4;
+  margin-bottom: 6px;
+  padding: 5px 8px;
   margin-inline: -8px;
   border-radius: 6px;
   transition: background-color 220ms ease;
+}
+
+.topicIcon {
+  flex: none;
+  color: var(--t3);
+  transform: translateY(1.5px);
+}
+
+.topicLabel {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--t3);
+}
+
+.topicText {
+  min-width: 0;
+  color: var(--t2);
 }
 
 .emptyAgendaNote {
@@ -967,7 +1316,7 @@
 }
 
 .stateItem {
-  padding: 12px 8px;
+  padding: 10px 8px;
   margin-inline: -8px;
   border-radius: 6px;
   border-bottom: 1px solid var(--line);
@@ -1033,36 +1382,32 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-size: 11.5px;
   font-weight: 550;
-  line-height: 1.65;
+  line-height: 1.55;
   white-space: nowrap;
 }
 
 .typeBadge[data-tone="claim"] {
   color: var(--violet);
-  border-color: color-mix(in srgb, var(--violet) 32%, transparent);
   background: var(--violetbg);
 }
 
 .typeBadge[data-tone="question"] {
   color: var(--blue);
-  border-color: color-mix(in srgb, var(--blue) 32%, transparent);
   background: var(--bluebg);
 }
 
 .typeBadge[data-tone="task"] {
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .typeBadge[data-tone="conclusion"] {
   color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
   background: var(--warnbg);
 }
 
@@ -1136,23 +1481,55 @@
   color: var(--t1);
 }
 
+.readonlyStatusPill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t1) 5%, transparent);
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.readonlyStatusPill[data-tone="done"] {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 30%, transparent);
+  background: var(--greenbg);
+}
+
+.readonlyStatusPill[data-tone="active"] {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 30%, transparent);
+  background: var(--bluebg);
+}
+
+.readonlyStatusPill[data-tone="warn"] {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+
 .stateItemDetailRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 8px;
+  gap: 4px 10px;
+  margin-top: 4px;
 }
 
 .stateItemDetailChip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0 8px;
-  line-height: 1.7;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--t1) 5%, transparent);
+  padding: 0;
+  line-height: 1.45;
   color: var(--t2);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .stateItemDetailKey {
@@ -1246,8 +1623,8 @@
 .stateItemText {
   margin: 4px 0 0;
   color: var(--t1);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
@@ -1269,15 +1646,19 @@
 .citedBlock {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .citedChipRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 4px 6px;
+}
+
+.citedChipRow .stateItemQuickActions {
+  margin-top: 0;
 }
 
 .citedChip {
@@ -1285,13 +1666,13 @@
   align-items: center;
   gap: 4px;
   max-width: 240px;
-  height: 24px;
+  height: 26px;
   padding: 0 8px 0 4px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--subtle);
   color: var(--t2);
-  font: 500 11px/1 var(--sans);
+  font: 500 11.5px/1 var(--sans);
   cursor: pointer;
   transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
 }
@@ -1313,12 +1694,12 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--t1) 10%, transparent);
   color: var(--t2);
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -1344,12 +1725,13 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border: 1px solid var(--line);
   border-inline-start: 2px solid var(--accent);
-  border-radius: 8px;
+  border-radius: 0 8px 8px 0;
   background: var(--subtle);
-  font-size: 12px;
+  font-size: 12.5px;
+  animation: laFadeSlide 150ms ease;
 }
 
 .citedPopoverHead {
@@ -1413,7 +1795,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 
 .otherHeadActions {
@@ -1546,9 +1928,50 @@
 
 .bucketItems {
   padding-inline-start: 0;
+  animation: laFadeSlide 160ms ease;
 }
 
 @container live-assist (max-width: 560px) {
+  .goalHeadline {
+    font-size: 15px;
+    line-height: 1.52;
+  }
+
+  .outcomeSyncNote {
+    margin-inline-start: 0;
+  }
+
+  .agendaHeader,
+  .topicTitle,
+  .stateItem {
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+
+  .agendaBody {
+    padding-inline-start: 24px;
+  }
+
+  .goalCluster {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    flex: 1 1 100%;
+  }
+
+  .goalText {
+    flex: none;
+    width: 100%;
+  }
+
+  .summaryHead {
+    gap: 6px;
+  }
+
+  .typeFilterRow .viewModeSwitch {
+    margin-inline-start: 0;
+  }
+
   .statusStrip {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
@@ -1570,6 +1993,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .summaryText,
+  .agendaBody,
+  .bucketItems,
+  .citedPopover,
   .actionBtn,
   .iconBtn,
   .subtleActionBtn,
@@ -1591,6 +2018,10 @@
   .agendaChevron,
   .quickActionChip,
   .lookupChipBtn,
+  .outcomeLinkBtn,
+  .folioEditBtn,
+  .folioHead .folioActions > button,
+  .folioHead .folioActions > button svg,
   .lookupSpinner {
     transition: none;
     animation: none;

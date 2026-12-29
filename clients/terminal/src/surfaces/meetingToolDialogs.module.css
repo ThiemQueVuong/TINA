@@ -18,6 +18,7 @@
 
 .trigger svg { flex: none; color: var(--t3); }
 .triggerCompact { width: 28px; min-height: 28px; height: 28px; padding: 0; }
+.triggerCompactLabeled { width: auto; padding: 0 8px; gap: 4px; font-size: 12px; white-space: nowrap; }
 .triggerCompact svg { color: currentColor; }
 .trigger:hover:not(:disabled), .button:hover:not(:disabled) { border-color: var(--accent); background: var(--accentbg); color: var(--t1); }
 .trigger:disabled, .button:disabled { opacity: .55; cursor: not-allowed; }
