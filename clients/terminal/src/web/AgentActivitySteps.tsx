@@ -9,6 +9,12 @@ import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
+import {
+  STRANDS_PLUGIN_STRIP_TOOLS,
+  StrandsPluginStrip,
+  extractStrandsPluginState,
+  formatTodoArgSummary,
+} from "./StrandsPluginStrip";
 import { deriveThinkingOrbState } from "./lucian/LucianThinkingText";
 import styles from "./agentActivitySteps.module.css";
 
@@ -402,6 +408,48 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Specialist handoffs (${n})`,
         kind: "tool",
       };
+    // Strands runtime & vended plugins (todos, background tasks, skills, memory, archive)
+    case "todo_write":
+      return {
+        icon: "tasks",
+        active: "Updating plan checklist…",
+        done: "Updated plan checklist",
+        pluralDone: (n) => `Updated plan checklist (${n})`,
+        kind: "tool",
+      };
+    case "strands_manage_background_task":
+    case "manage_background_tasks":
+      return {
+        icon: "clock",
+        active: "Checking background tasks…",
+        done: "Checked background tasks",
+        pluralDone: (n) => `Checked background tasks (${n})`,
+        kind: "read",
+      };
+    case "skills":
+      return {
+        icon: "skills",
+        active: "Loading skill playbook…",
+        done: "Loaded skill playbook",
+        pluralDone: (n) => `Loaded ${n} playbooks`,
+        kind: "read",
+      };
+    case "search_memory":
+      return {
+        icon: "memory",
+        active: "Searching long-term memory…",
+        done: "Searched long-term memory",
+        pluralDone: (n) => `Searched memory (${n})`,
+        kind: "read",
+      };
+    case "retrieve_context":
+      return {
+        icon: "layers",
+        active: "Recalling archived context…",
+        done: "Recalled archived context",
+        pluralDone: (n) => `Recalled archived context (${n})`,
+        kind: "read",
+      };
     default: {
       const pretty = rawTool
         .replace(/[_-]+/g, " ")
@@ -425,6 +473,7 @@ interface GroupedStep {
 }
 
 const PREVIEW_ARG_KEYS = [
+  "skill_name",
   "path",
   "file_path",
   "query",
@@ -439,10 +488,21 @@ const PREVIEW_ARG_KEYS = [
   "segment_id",
   "filename",
   "workspace",
+  "ref",
+  "reference_id",
+  "task_id",
 ];
 
 function extractRawToolArgValue(args?: Record<string, unknown>): string {
   if (!args) return "";
+  if (Array.isArray(args.todos)) {
+    return formatTodoArgSummary(args.todos);
+  }
+  if (typeof args.mode === "string" && args.mode.trim()) {
+    const mode = args.mode.trim();
+    const tid = typeof args.task_id === "string" && args.task_id.trim() ? args.task_id.trim() : "";
+    return tid ? `${mode} #${tid.slice(0, 10)}` : mode;
+  }
   for (const key of PREVIEW_ARG_KEYS) {
     const val = args[key];
     if (key === "meeting_id") {
@@ -555,6 +615,10 @@ export function AgentActivitySteps({
   const webTrail = useMemo(
     () => extractWebSearchTrail(toolSteps, sources, isActivelyWorking),
     [toolSteps, sources, isActivelyWorking],
+  );
+  const pluginState = useMemo(
+    () => extractStrandsPluginState(toolSteps, isActivelyWorking),
+    [toolSteps, isActivelyWorking],
   );
 
   useEffect(() => {
@@ -677,6 +741,11 @@ export function AgentActivitySteps({
     return -1;
   }, [toolSteps]);
 
+  const lastPillStepIdx = useMemo(() => {
+    if (!pluginState) return -1;
+    return Math.max(pluginState.lastBackgroundStepIdx, pluginState.lastSkillStepIdx);
+  }, [pluginState]);
+
   const useRichCoTLayout = hasThinking || hasRichSteps;
 
   const copyThinking = async () => {
@@ -708,7 +777,21 @@ export function AgentActivitySteps({
     const all: InlineToolChip[] = [];
     toolSteps.forEach((step, idx) => {
       const norm = normalizeAgentToolName(step.tool);
+      const normLower = norm.toLowerCase();
       if (webTrail && WEB_TRAIL_TOOLS.has(norm)) return;
+      if (pluginState) {
+        if (normLower === "todo_write" && pluginState.todo) return;
+        if (normLower === "skills" && pluginState.skills.length > 0) return;
+        if (
+          pluginState.backgroundTasks.length > 0 &&
+          (STRANDS_PLUGIN_STRIP_TOOLS.has(normLower) && normLower !== "todo_write" && normLower !== "skills")
+        ) {
+          return;
+        }
+        if (pluginState.backgroundTasks.length > 0 && step.args?._background_execution === true) {
+          return;
+        }
+      }
       const desc = describeAgentTool(step.tool);
       const rawArg = extractRawToolArgValue(step.args);
       const shortArg = rawArg.length > 26 ? `${rawArg.slice(0, 25)}…` : rawArg;
@@ -735,7 +818,7 @@ export function AgentActivitySteps({
       visible: all.slice(0, MAX_INLINE_TOOL_CHIPS),
       overflow: Math.max(0, all.length - MAX_INLINE_TOOL_CHIPS),
     };
-  }, [expanded, hasRichSteps, isSubtle, streaming, toolSteps, webTrail]);
+  }, [expanded, hasRichSteps, isSubtle, pluginState, streaming, toolSteps, webTrail]);
 
   const openChipStep = (chip: InlineToolChip) => {
     setUserToggled(true);
@@ -816,6 +899,12 @@ export function AgentActivitySteps({
       {!expanded && webTrail && (
         <div className={styles.collapsedWebTrail}>
           <WebSearchTrail trail={webTrail} embedded />
+        </div>
+      )}
+
+      {!expanded && !isSubtle && pluginState && (
+        <div className={styles.collapsedWebTrail}>
+          <StrandsPluginStrip state={pluginState} streaming={isActivelyWorking} embedded />
         </div>
       )}
 
@@ -908,6 +997,12 @@ export function AgentActivitySteps({
                   const argPreview = rawArgFull.length > 56 ? `${rawArgFull.slice(0, 55)}…` : rawArgFull;
                   const title = isRun ? desc.active : desc.done;
                   const attachWebTrailHere = Boolean(webTrail && idx === lastWebStepIdx);
+                  const attachTodoStripHere = Boolean(pluginState?.todo && idx === pluginState.lastTodoStepIdx);
+                  const attachPillStripHere = Boolean(
+                    pluginState &&
+                      (pluginState.skills.length > 0 || pluginState.backgroundTasks.length > 0) &&
+                      idx === lastPillStepIdx,
+                  );
 
                   const inner = (
                     <>
@@ -979,6 +1074,28 @@ export function AgentActivitySteps({
                       {attachWebTrailHere && webTrail && (
                         <div className={styles.stepEmbeddedTrail}>
                           <WebSearchTrail trail={webTrail} embedded />
+                        </div>
+                      )}
+
+                      {attachTodoStripHere && pluginState && (
+                        <div className={styles.stepEmbeddedTrail}>
+                          <StrandsPluginStrip
+                            state={pluginState}
+                            streaming={isActivelyWorking}
+                            embedded
+                            sections="todo"
+                          />
+                        </div>
+                      )}
+
+                      {attachPillStripHere && pluginState && (
+                        <div className={styles.stepEmbeddedTrail}>
+                          <StrandsPluginStrip
+                            state={pluginState}
+                            streaming={isActivelyWorking}
+                            embedded
+                            sections="pills"
+                          />
                         </div>
                       )}
 

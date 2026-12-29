@@ -1,0 +1,450 @@
+/* StrandsPluginStrip — Quiet checklist card for Strands `todo_write`, background-task status pills,
+ * and active playbook badges aligned with AgentActivitySteps' frameless Thinking State aesthetic. */
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 4px 2px;
+}
+
+.embedded {
+  padding-block: 2px;
+  gap: 5px;
+}
+
+/* ── Skill Playbook & Background Task Pills ─────────────────────────────── */
+.pillRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(280px, 100%);
+  height: 23px;
+  padding-inline: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.028);
+  color: var(--tw-text-2, #d1d5db);
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1;
+}
+
+.skillBadge {
+  border-color: rgba(145, 215, 190, 0.22);
+  background: rgba(23, 107, 91, 0.09);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.bgBadge {
+  border-color: rgba(147, 197, 253, 0.2);
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--tw-text-2, #d4d4d8);
+}
+
+.badgeRun {
+  border-color: rgba(145, 215, 190, 0.34);
+  background: rgba(23, 107, 91, 0.14);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.badgeErr {
+  border-color: rgba(240, 141, 144, 0.32);
+  background: rgba(240, 141, 144, 0.09);
+  color: var(--tw-danger, #f08d90);
+}
+
+.badgeMuted {
+  opacity: 0.72;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.badgeIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.badgeKind {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.badgeName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+}
+
+.bgBadge .badgeName {
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.badgeDetail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
+  color: var(--tw-text-4, #7c8594);
+}
+
+/* ── Live Checklist Card (`todo_write`) ─────────────────────────────────── */
+.todoCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(520px, 100%);
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.todoCardLive {
+  border-color: rgba(145, 215, 190, 0.24);
+  background: rgba(23, 107, 91, 0.06);
+}
+
+.todoHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.todoHeaderTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tw-text-2, #d4d4d8);
+  letter-spacing: -0.005em;
+}
+
+.todoHeaderIcon {
+  display: inline-flex;
+  color: var(--tw-mint, #91d7be);
+}
+
+.todoMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.progressTrack {
+  width: 52px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tw-mint, #91d7be);
+  transition: width 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.todoCount {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--tw-text-4, #7c8594);
+  font-variant-numeric: tabular-nums;
+}
+
+.todoList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.todoItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: start;
+}
+
+.todoIcon {
+  flex: none;
+  width: 14px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-block-start: 1px;
+}
+
+.todoLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.todoDone {
+  color: var(--tw-text-4, #7c8594);
+}
+
+.todoDone .todoIcon {
+  color: var(--tw-mint, #91d7be);
+}
+
+.todoDone .todoLabel {
+  text-decoration: line-through;
+  text-decoration-color: rgba(145, 215, 190, 0.35);
+}
+
+.todoActive {
+  color: var(--tw-text, #f5f5f7);
+  font-weight: 500;
+}
+
+.todoActive .todoIcon {
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.todoPending {
+  color: var(--tw-text-3, #9ca3af);
+}
+
+.todoPending .todoIcon {
+  color: var(--tw-text-4, #6b7280);
+}
+
+.todoFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-start: 2px;
+}
+
+.todoToggle {
+  padding: 2px 6px;
+  margin-inline-start: -6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-3, #9ca3af);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.todoToggle:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.todoToggle:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.todoOverflow {
+  font-size: 11px;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.clearedRow,
+.errorRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.errorRow {
+  color: var(--tw-danger, #f08d90);
+}
+
+.spin {
+  display: block;
+  animation: strandsPluginSpin 0.85s linear infinite;
+}
+
+@keyframes strandsPluginSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Light Theme ────────────────────────────────────────────────────────── */
+:global(html[data-theme="light"]) .badge {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.03);
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .skillBadge {
+  border-color: rgba(23, 107, 91, 0.25);
+  background: rgba(23, 107, 91, 0.08);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .bgBadge {
+  border-color: rgba(37, 99, 235, 0.2);
+  background: rgba(37, 99, 235, 0.06);
+  color: #1e3a8a;
+}
+
+:global(html[data-theme="light"]) .badgeRun {
+  border-color: rgba(23, 107, 91, 0.34);
+  background: rgba(23, 107, 91, 0.11);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .badgeErr {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(220, 38, 38, 0.07);
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .badgeDetail,
+:global(html[data-theme="light"]) .todoCount,
+:global(html[data-theme="light"]) .todoOverflow,
+:global(html[data-theme="light"]) .clearedRow {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .todoCard {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.022);
+}
+
+:global(html[data-theme="light"]) .todoCardLive {
+  border-color: rgba(23, 107, 91, 0.28);
+  background: rgba(23, 107, 91, 0.05);
+}
+
+:global(html[data-theme="light"]) .todoHeaderTitle {
+  color: #1e293b;
+}
+
+:global(html[data-theme="light"]) .todoHeaderIcon,
+:global(html[data-theme="light"]) .todoDone .todoIcon,
+:global(html[data-theme="light"]) .todoActive .todoIcon {
+  color: #176b5b;
+}
+
+:global(html[data-theme="light"]) .progressTrack {
+  background: rgba(15, 23, 42, 0.09);
+}
+
+:global(html[data-theme="light"]) .progressFill {
+  background: #176b5b;
+}
+
+:global(html[data-theme="light"]) .todoActive {
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .todoPending {
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .todoDone {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .todoToggle:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
+/* ── Tet 2027 Theme Accents ─────────────────────────────────────────────── */
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .skillBadge,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .badgeRun {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(185, 28, 28, 0.07);
+  color: #991b1b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .todoCardLive {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(185, 28, 28, 0.04);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .todoHeaderIcon,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .todoDone .todoIcon,
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .todoActive .todoIcon {
+  color: #b91c1c;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .progressFill {
+  background: #b91c1c;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .skillBadge,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .badgeRun {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(220, 38, 38, 0.18);
+  color: #fde68a;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .todoCardLive {
+  border-color: rgba(245, 158, 11, 0.34);
+  background: rgba(220, 38, 38, 0.09);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .todoHeaderIcon,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .todoDone .todoIcon,
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .todoActive .todoIcon {
+  color: #f59e0b;
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .progressFill {
+  background: #f59e0b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+
+  .progressFill,
+  .todoToggle {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .todoCard,
+  .badge {
+    border: 1px solid CanvasText;
+  }
+
+  .progressFill {
+    background: Highlight;
+  }
+}

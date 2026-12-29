@@ -450,6 +450,43 @@ export function compactToolArgs(
   if (entries.length === 0) return undefined;
   const out: Record<string, unknown> = {};
   let used = 2;
+  const MAX_TODO_LIST = 15;
+  const MAX_TODO_TOTAL_CHARS = 4800;
+
+  const compactTodosArg = (list: unknown[]): unknown[] | null => {
+    if (list.length === 0) return [];
+    const looksLikeTodos = list.every(
+      (it) => it && typeof it === "object" && !Array.isArray(it) && typeof (it as Record<string, unknown>).content === "string",
+    );
+    if (!looksLikeTodos) return null;
+    const kept: unknown[] = [];
+    let todoChars = 2;
+    const limit = Math.min(list.length, MAX_TODO_LIST);
+    for (let j = 0; j < limit; j += 1) {
+      const rec = list[j] as Record<string, unknown>;
+      const content = clip(String(rec.content).trim(), 200);
+      if (!content) continue;
+      const rawStatus = typeof rec.status === "string" ? rec.status.trim().toLowerCase() : "pending";
+      const status = rawStatus === "completed" || rawStatus === "in_progress" ? rawStatus : "pending";
+      const item: Record<string, string> = { content, status };
+      if (typeof rec.activeForm === "string" && rec.activeForm.trim()) {
+        item.activeForm = clip(rec.activeForm.trim(), 160);
+      }
+      const itemLen = JSON.stringify(item).length + 2;
+      if (kept.length > 0 && todoChars + itemLen > MAX_TODO_TOTAL_CHARS) {
+        const omitted = list.length - j;
+        if (omitted > 0) kept.push(`…(+${omitted} more)`);
+        return kept;
+      }
+      kept.push(item);
+      todoChars += itemLen;
+    }
+    if (list.length > MAX_TODO_LIST) {
+      kept.push(`…(+${list.length - MAX_TODO_LIST} more)`);
+    }
+    return kept;
+  };
+
   for (let i = 0; i < entries.length; i += 1) {
     if (i >= maxKeys) {
       out["…"] = `+${entries.length - maxKeys} more`;
@@ -457,6 +494,18 @@ export function compactToolArgs(
     }
     const [k, v] = entries[i];
     const ks = clip(k, 80);
+    if (ks === "todos" && Array.isArray(v)) {
+      const todosVal = compactTodosArg(v);
+      if (todosVal !== null) {
+        out[ks] = todosVal;
+        try {
+          used += ks.length + JSON.stringify(todosVal).length + 6;
+        } catch {
+          used += ks.length + 64;
+        }
+        continue;
+      }
+    }
     const val = SENSITIVE_ARG_KEY_RE.test(ks) ? "[redacted]" : walk(v, maxDepth - 1);
     let entryLen = ks.length + 8;
     try {
