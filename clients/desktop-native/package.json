@@ -7,5 +7,5 @@
     "build": "tauri build --bundles app",
     "test": "node --test ui/*.test.mjs"
   },
-  "devDependencies": {"@tauri-apps/cli": "^2.0.0"}
+  "devDependencies": {"@tauri-apps/cli": "^2.13.1"}
 }
