@@ -29,10 +29,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { OPEN_ENTITY_EVENT, dispatchOpenMeeting } from "../canvas/actions";
-import { useUiTheme } from "../app/theme";
-import { TetBrandLogo } from "./tet/TetIcons";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
+import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { AskGrainBackdrop } from "./AskGrainBackdrop";
@@ -309,30 +308,6 @@ function conversationTitle(title?: string | null): string {
 }
 
 export type AskActivityStatus = "idle" | "busy" | "approval";
-
-function TinaBrandMark({ width = 22, height = 24 }: { width?: number; height?: number }) {
-  const [uiTheme] = useUiTheme();
-  if (uiTheme === "tet-2027") {
-    return <TetBrandLogo size={Math.max(width, height)} className="tina-web-brand-mark" />;
-  }
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width={width}
-      height={height}
-      viewBox="0 0 104 112"
-      aria-hidden="true"
-      className="tina-web-brand-mark"
-    >
-      <g fill="#176B5B">
-        <path d="M22 12h52c10 0 18 8 18 18v34c0 10-8 18-18 18H42L22 98V82C12 82 4 74 4 64V30c0-10 8-18 18-18Z" />
-      </g>
-      <g stroke="#FFFFFF">
-        <path d="M29 35h38M48 35v30" fill="none" strokeWidth="9" strokeLinecap="round" />
-      </g>
-    </svg>
-  );
-}
 
 export function AskTinaView({
   meetings,
@@ -2795,8 +2770,14 @@ export function AskTinaView({
         <div className="tina-web-ask-topbar" role="toolbar" aria-label="Ask Tina conversation controls">
           <div className="tina-web-ask-topbar-left">
             {homePanel ? (
-              <h2 ref={panelTitleRef} tabIndex={-1} className="tina-web-home-ask-title">
-                <TinaBrandMark width={18} height={20} />
+              <h2 ref={panelTitleRef} tabIndex={-1} className="tina-web-home-ask-title tina-brand-hover-host">
+                <TinaBrandMark
+                  size={20}
+                  state={busy || dictating ? "thinking" : meetings.some((m) => meetingPhase(m) === "live") ? "live" : "idle"}
+                  live={meetings.some((m) => meetingPhase(m) === "live")}
+                  interactive
+                  className="tina-web-brand-mark"
+                />
                 <span>Ask Tina</span>
               </h2>
             ) : (
@@ -2824,8 +2805,14 @@ export function AskTinaView({
                     <WebIcon name="plus" size={16} />
                   </button>
                 )}
-                <div className="tina-web-ask-topbar-brand">
-                  <TinaBrandMark />
+                <div className="tina-web-ask-topbar-brand tina-brand-hover-host">
+                  <TinaBrandMark
+                    size={22}
+                    state={busy || dictating ? "thinking" : meetings.some((m) => meetingPhase(m) === "live") ? "live" : "idle"}
+                    live={meetings.some((m) => meetingPhase(m) === "live")}
+                    interactive
+                    className="tina-web-brand-mark"
+                  />
                   <span className="tina-web-ask-topbar-title">Ask Tina</span>
                   {showConversationTitle && (
                     <>

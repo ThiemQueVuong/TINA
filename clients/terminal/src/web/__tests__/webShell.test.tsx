@@ -1623,8 +1623,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false });
     const { unmount } = render(<WebShell />);
     const sidebar = document.querySelector("aside.tina-web-sidebar") as HTMLElement;
-    expect(within(sidebar).getByRole("button", { name: "MeetTINA Home" }).textContent).toContain("MeetTINA");
-    expect(within(sidebar).getByRole("button", { name: "MeetTINA Home" }).querySelector("img")?.getAttribute("src")).toBe("/tina-logo.svg");
+    const brandBtn = within(sidebar).getByRole("button", { name: "MeetTINA Home" });
+    expect(brandBtn.textContent).toContain("MeetTINA");
+    const brandMark = brandBtn.querySelector(".tina-web-brand-logo");
+    expect(brandMark?.getAttribute("data-brand-mark")).toBe("tina-v2");
+    expect(brandMark?.getAttribute("data-live")).toBe("true");
     const bottomNav = sidebar.querySelector(".tina-web-nav-bottom") as HTMLElement;
     expect(within(bottomNav).getByRole("button", { name: "Settings" })).toBeTruthy();
     expect(within(bottomNav).getByRole("button", { name: "Workspace account" })).toBeTruthy();

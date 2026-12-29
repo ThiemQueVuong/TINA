@@ -4,10 +4,10 @@
  *  real EN/VI navigation links, and a giant TINA mark popping in along the bottom edge. */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { MotionLink } from "./MotionLink";
-import { useUiTheme } from "../app/theme";
-import { TetBrandLogo } from "./tet/TetIcons";
+import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
+import { TINA_BUBBLE_PATH, TINA_WAVE_BARS } from "../ui-kit/tinaBrandGeometry";
 import { LANDING_COPY, type LandingLang } from "./landingCopy";
-import { TINA_ICON_BUBBLE_PATH, TINA_ICON_STEM_PATH, TINA_WORDMARK_LETTERS } from "./tinaFooterMark";
+import { TINA_WORDMARK_LETTERS } from "./tinaFooterMark";
 import "./tinaFooter.css";
 
 interface FooterLinkItem {
@@ -39,7 +39,6 @@ export function TinaFooter({
   onSwitchLang,
 }: TinaFooterProps) {
   const copy = LANDING_COPY[lang];
-  const [uiTheme] = useUiTheme();
   const footerRef = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
 
@@ -159,17 +158,12 @@ export function TinaFooter({
         <div className="cmf__stage">
           <a
             href="#home-hero"
-            className="cmf__brand cmf__fade"
+            className="cmf__brand cmf__fade tina-brand-hover-host"
             style={delayStyle(0.25)}
             aria-label="TINA home"
           >
             <span className="cmf__brand-badge" aria-hidden="true">
-              {uiTheme === "tet-2027" ? (
-                <TetBrandLogo size={44} />
-              ) : (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img src="/tina-logo.svg" alt="" width={44} height={44} draggable={false} />
-              )}
+              <TinaBrandMark size={44} interactive />
             </span>
             <span className="cmf__brand-name">TINA</span>
           </a>
@@ -212,11 +206,23 @@ export function TinaFooter({
             <span className="cmf__motto">{copy.footer.motto}</span>
           </p>
 
-          {/* Giant TINA mark bleeding off the bottom edge */}
+          {/* Giant TINA V2 Arched Pro mark bleeding off the bottom edge */}
           <svg className="cmf__mark" viewBox="0 0 1440 354" aria-hidden="true">
             <g className="cmf__mark-icon">
-              <path d={TINA_ICON_BUBBLE_PATH} className="cmf__mark-shape" />
-              <path d={TINA_ICON_STEM_PATH} className="cmf__mark-stem" />
+              <g transform="translate(34, 26) scale(5.05)">
+                <path d={TINA_BUBBLE_PATH} className="cmf__mark-shape" />
+                {TINA_WAVE_BARS.map((bar) => (
+                  <rect
+                    key={bar.key}
+                    x={bar.x}
+                    y={bar.y}
+                    width={bar.width}
+                    height={bar.height}
+                    rx={bar.rx}
+                    className={bar.role === "outer" ? "cmf__mark-bar cmf__mark-bar--outer" : "cmf__mark-bar"}
+                  />
+                ))}
+              </g>
             </g>
             {TINA_WORDMARK_LETTERS.map((letter, idx) => (
               <path

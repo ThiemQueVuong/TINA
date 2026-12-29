@@ -141,7 +141,7 @@ function renderBrandedEmail(opts: {
                               <tbody>
                                 <tr>
                                   <td style="width:38px">
-                                    <img alt="Logo Tina" height="32" width="30" src="cid:${LOGO_CID}" style="display:block;border:none;outline:none;text-decoration:none" />
+                                    <img alt="Logo Tina" height="32" width="32" src="cid:${LOGO_CID}" style="display:block;border:none;outline:none;text-decoration:none" />
                                   </td>
                                   <td style="font-size:23px;line-height:30px;font-weight:700;letter-spacing:-0.6px;color:#173B36">
                                     Tina

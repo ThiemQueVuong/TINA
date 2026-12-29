@@ -11,10 +11,9 @@ import {
   type FormEvent,
   type SetStateAction,
 } from "react";
-import { useUiTheme } from "../app/theme";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
+import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
-import { TetBrandLogo } from "./tet/TetIcons";
 import { WebIcon } from "./Icons";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -81,23 +80,6 @@ export interface BriefSubmitOptions {
 
 function shortWorkspaceLabel(workspaceId: string): string {
   return workspaceId.replace(/-[0-9a-f]{4,}$/i, "");
-}
-
-function BriefTinaBrandMark({ size = 24 }: { size?: number }) {
-  const [uiTheme] = useUiTheme();
-  if (uiTheme === "tet-2027") {
-    return <TetBrandLogo size={size} className="tina-web-brand-mark" />;
-  }
-  return (
-    <img
-      src="/tina-logo.svg"
-      alt=""
-      width={size}
-      height={size}
-      draggable={false}
-      className="tina-web-brand-mark"
-    />
-  );
 }
 
 export function BriefAssistantRail({
@@ -299,8 +281,8 @@ export function BriefAssistantRail({
         active={chatBusy}
       />
       <div className={styles.chatHead}>
-        <div className={styles.chatHeadTitle}>
-          <BriefTinaBrandMark size={24} />
+        <div className={`${styles.chatHeadTitle} tina-brand-hover-host`}>
+          <TinaBrandMark size={24} state={chatBusy ? "thinking" : "idle"} interactive className="tina-web-brand-mark" />
           <div className={styles.chatHeadText}>
             <div className={styles.chatHeadLine}>
               <strong>Brief Assistant</strong>

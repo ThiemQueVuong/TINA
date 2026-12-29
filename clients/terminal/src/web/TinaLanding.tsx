@@ -37,8 +37,7 @@ import {
   TetPetalsLayer,
   TetQuickToggle,
 } from "./tet/TetDecorations";
-import { TetBrandLogo } from "./tet/TetIcons";
-import { useUiTheme } from "../app/theme";
+import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import styles from "./tinaLanding.module.css";
 import "./tokens.css";
 
@@ -76,7 +75,6 @@ export function TinaLanding({
   microsoftIcon,
 }: TinaLandingProps) {
   const [lang, setLang] = useState<LandingLang>("en");
-  const [uiTheme] = useUiTheme();
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tickerPaused, setTickerPaused] = useState(false);
@@ -256,14 +254,9 @@ export function TinaLanding({
         <TetHeaderLanterns variant="landing" />
         <div className={styles.container}>
           <nav className={styles.navRow} aria-label="Primary">
-            <a className={styles.wordmark} href="#home-hero" aria-label="TINA home">
+            <a className={`${styles.wordmark} tina-brand-hover-host`} href="#home-hero" aria-label="TINA home">
               <span className={styles.wordmarkBadge}>
-                {uiTheme === "tet-2027" ? (
-                  <TetBrandLogo size={20} />
-                ) : (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img src="/tina-logo.svg" alt="" width={20} height={20} />
-                )}
+                <TinaBrandMark size={20} interactive />
               </span>
               <span className={styles.wordmarkName}>TINA</span>
             </a>

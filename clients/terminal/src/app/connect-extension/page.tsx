@@ -79,7 +79,7 @@ export default function ConnectExtension() {
     <main className={styles.stage} lang="en">
       <section className={styles.card} aria-labelledby="connect-title">
         <div className={styles.brand}>
-          <img src="/tina-logo.svg" alt="" width={32} height={34} />
+          <img src="/tina-logo.svg" alt="" width={32} height={32} />
           <span>MeetTina</span>
         </div>
         <h1 id="connect-title" className={styles.title}>

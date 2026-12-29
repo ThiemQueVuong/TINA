@@ -243,7 +243,7 @@ function LeftPane({ onSelect }: { onSelect?: (listId?: string) => void }) {
       style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--sidebar)", borderRight: "1px solid var(--line)", minHeight: 0 }}>
       <div style={{ height: 60, display: "flex", alignItems: "center", gap: 10, padding: "0 18px", flex: "none", borderBottom: "1px solid var(--line)" }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/tina-logo.svg" alt="TINA" width={25} height={27} style={{ borderRadius: 7, display: "block", flex: "none" }} />
+        <img src="/tina-logo.svg" alt="TINA" width={26} height={26} style={{ borderRadius: 7, display: "block", flex: "none" }} />
         <span style={{ fontSize: "var(--ui-type-label)", fontWeight: 600, color: "var(--t1)", letterSpacing: "-0.01em" }}>TINA <span style={{ fontWeight: 400, color: "var(--t3)" }}>terminal</span></span>
       </div>
       <nav aria-label="Workspace sections" style={{ flex: "none", padding: "5px 9px 8px" }}>
@@ -615,7 +615,7 @@ function IconRail({ width = 56, knowledgeOpen = false, onSectionSelect }: {
     <nav aria-label="Sections" style={{ width, flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "10px 0 8px", background: "var(--sidebar)", borderRight: "1px solid var(--line)", minHeight: 0 }}>
       <div title="TINA terminal" style={{ height: 30, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/tina-logo.svg" alt="TINA" width={22} height={24} style={{ borderRadius: 7, display: "block" }} />
+        <img src="/tina-logo.svg" alt="TINA" width={22} height={22} style={{ borderRadius: 7, display: "block" }} />
       </div>
       <div style={{ height: 1, width: 28, background: "var(--line)", margin: "4px 0 6px", flex: "none" }} />
       {lists.map((l) => {

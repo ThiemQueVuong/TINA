@@ -1,0 +1,238 @@
+/* TinaBrandMark — V2 Arched Pro multi-state acoustic wave motion & hover ripple.
+ * States:
+ *  - idle: calm static acoustic-wave T (optional one-shot hover ripple via .interactive or parent hover)
+ *  - live: smooth breathing equalizer when a meeting bot is active
+ *  - thinking: brisk left-to-right scanning wave while Ask Tina / Brief Assistant is processing
+ *  - approval: warm amber attention pulse when a tool call awaits human confirmation */
+
+.mark {
+  display: block;
+  flex: none;
+}
+
+@keyframes tinaWaveOuter {
+  0%,
+  100% {
+    transform: scaleY(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scaleY(1.48);
+    opacity: 1;
+  }
+}
+
+@keyframes tinaWaveInner {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(1.24);
+  }
+}
+
+@keyframes tinaWaveCenter {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.92);
+  }
+}
+
+@keyframes tinaScanWave {
+  0%,
+  100% {
+    transform: scaleY(1);
+    opacity: 0.88;
+  }
+  38% {
+    transform: scaleY(1.36);
+    opacity: 1;
+  }
+  72% {
+    transform: scaleY(0.94);
+    opacity: 0.92;
+  }
+}
+
+@keyframes tinaApprovalPulse {
+  0%,
+  100% {
+    transform: scaleY(1);
+    opacity: 0.88;
+  }
+  50% {
+    transform: scaleY(1.22);
+    opacity: 1;
+  }
+}
+
+@keyframes tinaHoverRipple {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  42% {
+    transform: scaleY(1.34);
+  }
+  76% {
+    transform: scaleY(0.95);
+  }
+}
+
+@keyframes tinaRingBreath {
+  0%,
+  100% {
+    opacity: 0.1;
+  }
+  50% {
+    opacity: 0.24;
+  }
+}
+
+.barOuter1,
+.barInner1,
+.barCenter,
+.barInner2,
+.barOuter2 {
+  transform-box: fill-box;
+  transform-origin: center top;
+}
+
+.live .barOuter1,
+.live .barInner1,
+.live .barCenter,
+.live .barInner2,
+.live .barOuter2,
+.thinking .barOuter1,
+.thinking .barInner1,
+.thinking .barCenter,
+.thinking .barInner2,
+.thinking .barOuter2,
+.approval .barOuter1,
+.approval .barInner1,
+.approval .barCenter,
+.approval .barInner2,
+.approval .barOuter2 {
+  will-change: transform;
+}
+
+/* Live meeting state — gentle symmetrical breathing */
+.live .barOuter1 {
+  animation: tinaWaveOuter 1.18s ease-in-out infinite;
+}
+.live .barInner1 {
+  animation: tinaWaveInner 1.18s ease-in-out 0.18s infinite;
+}
+.live .barCenter {
+  animation: tinaWaveCenter 1.18s ease-in-out 0.34s infinite;
+}
+.live .barInner2 {
+  animation: tinaWaveInner 1.18s ease-in-out 0.5s infinite;
+}
+.live .barOuter2 {
+  animation: tinaWaveOuter 1.18s ease-in-out 0.66s infinite;
+}
+.live .ringPulse {
+  animation: tinaRingBreath 1.8s ease-in-out infinite;
+}
+
+/* Thinking / streaming state — brisk left-to-right scanning wave */
+.thinking .barOuter1 {
+  animation: tinaScanWave 0.9s ease-in-out 0s infinite;
+}
+.thinking .barInner1 {
+  animation: tinaScanWave 0.9s ease-in-out 0.11s infinite;
+}
+.thinking .barCenter {
+  animation: tinaWaveCenter 0.9s ease-in-out 0.22s infinite;
+}
+.thinking .barInner2 {
+  animation: tinaScanWave 0.9s ease-in-out 0.33s infinite;
+}
+.thinking .barOuter2 {
+  animation: tinaScanWave 0.9s ease-in-out 0.44s infinite;
+}
+.thinking .ringPulse {
+  animation: tinaRingBreath 1.15s ease-in-out infinite;
+}
+
+/* Approval needed state — gentle amber attention pulse */
+.approval .barOuter1,
+.approval .barOuter2 {
+  animation: tinaApprovalPulse 1.4s ease-in-out infinite;
+}
+.approval .barInner1,
+.approval .barInner2 {
+  animation: tinaApprovalPulse 1.4s ease-in-out 0.16s infinite;
+}
+.approval .ringPulse {
+  animation: tinaRingBreath 1.4s ease-in-out infinite;
+}
+
+/* One-shot subtle acoustic ripple when hovering brand controls while idle */
+.interactive:hover .barOuter1,
+:global(.tina-brand-hover-host:hover) .interactive .barOuter1,
+:global(.tina-web-brand-btn:hover) .interactive .barOuter1 {
+  animation: tinaHoverRipple 520ms cubic-bezier(0.22, 1, 0.36, 1) 0ms 1;
+}
+.interactive:hover .barInner1,
+:global(.tina-brand-hover-host:hover) .interactive .barInner1,
+:global(.tina-web-brand-btn:hover) .interactive .barInner1 {
+  animation: tinaHoverRipple 520ms cubic-bezier(0.22, 1, 0.36, 1) 45ms 1;
+}
+.interactive:hover .barCenter,
+:global(.tina-brand-hover-host:hover) .interactive .barCenter,
+:global(.tina-web-brand-btn:hover) .interactive .barCenter {
+  animation: tinaWaveCenter 520ms cubic-bezier(0.22, 1, 0.36, 1) 90ms 1;
+}
+.interactive:hover .barInner2,
+:global(.tina-brand-hover-host:hover) .interactive .barInner2,
+:global(.tina-web-brand-btn:hover) .interactive .barInner2 {
+  animation: tinaHoverRipple 520ms cubic-bezier(0.22, 1, 0.36, 1) 135ms 1;
+}
+.interactive:hover .barOuter2,
+:global(.tina-brand-hover-host:hover) .interactive .barOuter2,
+:global(.tina-web-brand-btn:hover) .interactive .barOuter2 {
+  animation: tinaHoverRipple 520ms cubic-bezier(0.22, 1, 0.36, 1) 180ms 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live .barOuter1,
+  .live .barInner1,
+  .live .barCenter,
+  .live .barInner2,
+  .live .barOuter2,
+  .live .ringPulse,
+  .thinking .barOuter1,
+  .thinking .barInner1,
+  .thinking .barCenter,
+  .thinking .barInner2,
+  .thinking .barOuter2,
+  .thinking .ringPulse,
+  .approval .barOuter1,
+  .approval .barInner1,
+  .approval .barInner2,
+  .approval .barOuter2,
+  .approval .ringPulse,
+  .interactive:hover .barOuter1,
+  .interactive:hover .barInner1,
+  .interactive:hover .barCenter,
+  .interactive:hover .barInner2,
+  .interactive:hover .barOuter2,
+  :global(.tina-brand-hover-host:hover) .interactive .barOuter1,
+  :global(.tina-brand-hover-host:hover) .interactive .barInner1,
+  :global(.tina-brand-hover-host:hover) .interactive .barCenter,
+  :global(.tina-brand-hover-host:hover) .interactive .barInner2,
+  :global(.tina-brand-hover-host:hover) .interactive .barOuter2,
+  :global(.tina-web-brand-btn:hover) .interactive .barOuter1,
+  :global(.tina-web-brand-btn:hover) .interactive .barInner1,
+  :global(.tina-web-brand-btn:hover) .interactive .barCenter,
+  :global(.tina-web-brand-btn:hover) .interactive .barInner2,
+  :global(.tina-web-brand-btn:hover) .interactive .barOuter2 {
+    animation: none !important;
+  }
+}

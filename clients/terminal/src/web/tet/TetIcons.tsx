@@ -2,8 +2,18 @@
 /** Bespoke Modern Oriental SVG icons for TINA's Tết Nguyên Đán Đinh Mùi 2027 theme.
  *  Hand-crafted, lightweight inline vectors — zero external runtime dependencies. */
 import { useId, type SVGProps } from "react";
+import { TINA_BUBBLE_PATH, TINA_RIM_PATH, TINA_WAVE_BARS, type TinaWaveBarSpec } from "../../ui-kit/tinaBrandGeometry";
+import brandStyles from "../../ui-kit/tinaBrandMark.module.css";
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
+
+const TET_BAR_CLASS: Record<TinaWaveBarSpec["key"], string> = {
+  outer1: brandStyles.barOuter1,
+  inner1: brandStyles.barInner1,
+  center: brandStyles.barCenter,
+  inner2: brandStyles.barInner2,
+  outer2: brandStyles.barOuter2,
+};
 
 /** Đèn lồng Hội An tối giản — đỏ son trầm + khung & tua rua vàng đồng. */
 export function TetLanternIcon({ size = 18, ...props }: IconProps) {
@@ -178,26 +188,107 @@ export function TetDongSonIcon({ size = 18, ...props }: IconProps) {
   );
 }
 
-/** Logo MeetTINA phiên bản Tết Đỏ Son & Nhũ Vàng (thay thế khối xanh teal). */
-export function TetBrandLogo({ size = 22, ...props }: IconProps) {
-  const gradId = useId();
+const TET_STATE_CLASS: Record<"idle" | "live" | "thinking" | "approval", string> = {
+  idle: "",
+  live: brandStyles.live,
+  thinking: brandStyles.thinking,
+  approval: brandStyles.approval,
+};
+
+/** Logo MeetTINA phiên bản Tết Đỏ Son & Nhũ Vàng (đồng bộ hình học V2 Arched Pro + Multi-State Wave). */
+export function TetBrandLogo({
+  size = 22,
+  live = false,
+  state,
+  interactive = false,
+  className,
+  ...props
+}: IconProps & {
+  live?: boolean;
+  state?: "idle" | "live" | "thinking" | "approval";
+  interactive?: boolean;
+}) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `tet-bg-${uid}`;
+  const glowId = `tet-gl-${uid}`;
+  const goldId = `tet-gd-${uid}`;
+  const rimId = `tet-rm-${uid}`;
+  const clipId = `tet-cl-${uid}`;
+  const resolvedState = state ?? (live ? "live" : "idle");
+  const mergedClass = [
+    brandStyles.mark,
+    TET_STATE_CLASS[resolvedState],
+    interactive && resolvedState === "idle" ? brandStyles.interactive : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <svg width={size} height={size} viewBox="0 0 104 112" fill="none" aria-hidden="true" {...props}>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+      className={mergedClass}
+      {...props}
+    >
       <defs>
-        <linearGradient id={gradId} x1="10" y1="10" x2="94" y2="96" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#DC2626" />
-          <stop offset="0.55" stopColor="#B91C1C" />
-          <stop offset="1" stopColor="#881313" />
+        <linearGradient id={gradId} x1="10" y1="4" x2="54" y2="57" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#DC2626" />
+          <stop offset="50%" stopColor="#B91C1C" />
+          <stop offset="100%" stopColor="#7F1D1D" />
         </linearGradient>
+        <radialGradient id={glowId} cx="32" cy="18" r="28" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FBBF24" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#7F1D1D" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={goldId} x1="0" y1="15" x2="0" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FEF3C7" />
+          <stop offset="100%" stopColor="#F59E0B" />
+        </linearGradient>
+        <linearGradient id={rimId} x1="32" y1="4.5" x2="32" y2="59" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE68A" stopOpacity="0.72" />
+          <stop offset="50%" stopColor="#D97706" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#78350F" stopOpacity="0.35" />
+        </linearGradient>
+        <clipPath id={clipId}>
+          <path d={TINA_BUBBLE_PATH} />
+        </clipPath>
       </defs>
-      <path
-        d="M22 12h52c10 0 18 8 18 18v34c0 10-8 18-18 18H42L22 98V82C12 82 4 74 4 64V30c0-10 8-18 18-18Z"
-        fill={`url(#${gradId})`}
-        stroke="#D97706"
-        strokeWidth="3.5"
-      />
-      <path d="M29 35h38M48 35v30" stroke="#FFFDF9" strokeWidth="9" strokeLinecap="round" />
-      <circle cx="76" cy="24" r="4" fill="#FDE68A" />
+      <path d={TINA_BUBBLE_PATH} fill={`url(#${gradId})`} />
+      <path d={TINA_BUBBLE_PATH} fill={`url(#${glowId})`} />
+      <g clipPath={`url(#${clipId})`} fill="none" stroke="#FDE68A" strokeWidth="0.9">
+        <circle className={brandStyles.ringPulse} cx="32" cy="24" r="15.5" strokeOpacity="0.12" />
+        <circle className={brandStyles.ringPulse} cx="32" cy="24" r="23.5" strokeOpacity="0.07" />
+      </g>
+      <path d={TINA_RIM_PATH} fill="none" stroke={`url(#${rimId})`} strokeWidth="1.4" />
+      <g fill="#450A0A" fillOpacity="0.32" transform="translate(0, 1.5)">
+        {TINA_WAVE_BARS.map((bar) => (
+          <rect
+            key={`ts-${bar.key}`}
+            className={TET_BAR_CLASS[bar.key]}
+            x={bar.x}
+            y={bar.y}
+            width={bar.width}
+            height={bar.height}
+            rx={bar.rx}
+          />
+        ))}
+      </g>
+      {TINA_WAVE_BARS.map((bar) => (
+        <rect
+          key={`t-${bar.key}`}
+          className={TET_BAR_CLASS[bar.key]}
+          x={bar.x}
+          y={bar.y}
+          width={bar.width}
+          height={bar.height}
+          rx={bar.rx}
+          fill={bar.role === "outer" ? `url(#${goldId})` : "#FFFDF9"}
+        />
+      ))}
     </svg>
   );
 }

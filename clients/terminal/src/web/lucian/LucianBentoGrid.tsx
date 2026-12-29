@@ -3,6 +3,7 @@
 // Customized for TINA Workspace: bilingual VI→EN transcript, cited Ask Tina + "Tina ơi",
 // speaker talk-time breakdown, tenant-isolated private infra, and inline SVG meeting platform logos.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { TinaBrandMark } from "../../ui-kit/TinaBrandMark";
 import { CountingNumber } from "@animate-ui/react/primitives/texts/counting-number";
 import "./lucian-214.css";
 
@@ -25,18 +26,6 @@ interface PlatformBadgeSpec {
   name: string;
   short: string;
   renderLogo: () => ReactNode;
-}
-
-function TinaBrandMark({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 104 112" fill="none" aria-hidden="true">
-      <path
-        d="M22 12h52c10 0 18 8 18 18v34c0 10-8 18-18 18H42L22 98V82C12 82 4 74 4 64V30c0-10 8-18 18-18Z"
-        fill="#176B5B"
-      />
-      <path d="M29 35h38M48 35v30" stroke="#FFFFFF" strokeWidth="9" strokeLinecap="round" />
-    </svg>
-  );
 }
 
 function GoogleMeetSvg() {
@@ -287,7 +276,7 @@ export function LucianBentoGrid({ lang = "en" }: { lang?: "vi" | "en" }) {
         <div className="u214-hd">
           <div className="u214-brand">
             <span className="u214-mark" aria-hidden="true">
-              <TinaBrandMark />
+              <TinaBrandMark size={22} live={activeTile === 0 || activeTile === 1} />
             </span>
             <div>
               <small>{copy.kicker}</small>
@@ -358,7 +347,7 @@ export function LucianBentoGrid({ lang = "en" }: { lang?: "vi" | "en" }) {
             </div>
 
             <div className="u214-sb" aria-hidden="true">
-              <TinaBrandMark className="u214-sb-mark" />
+              <TinaBrandMark size={16} live={activeTile === 1} className="u214-sb-mark" />
               <span>{typedB}</span>
             </div>
 

@@ -49,6 +49,7 @@ function TinaShellUiStateSync({
   return null;
 }
 import { invalidateDocLinkCaches, resolveDocRef } from "../ui-kit/docLinks";
+import { useLiveFavicon } from "../ui-kit/useLiveFavicon";
 import { useWebIdentity } from "./useWebIdentity";
 import { WebSidebar, type SidebarWorkspaceItem, type WebNavView } from "./Sidebar";
 import { buildWorkspaceCatalog } from "./tasksViewHelpers";
@@ -335,6 +336,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   }, [meetOnly]);
 
   const liveMeetings = useMemo(() => meetings.filter((m) => meetingPhase(m) === "live"), [meetings]);
+  useLiveFavicon(liveMeetings.length > 0);
 
   const navigate = useCallback((next: Exclude<WebNavView, "meeting">) => {
     setView(next);

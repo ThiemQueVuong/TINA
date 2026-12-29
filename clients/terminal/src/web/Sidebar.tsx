@@ -8,8 +8,7 @@ import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import { formatWorkspaceDisplay, resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
-import { useUiTheme } from "../app/theme";
-import { TetBrandLogo } from "./tet/TetIcons";
+import { TinaBrandMark, type TinaBrandMarkState } from "../ui-kit/TinaBrandMark";
 import type { AskActivityStatus } from "./AskTinaView";
 import type { WebUser } from "./useWebIdentity";
 
@@ -72,7 +71,14 @@ export function WebSidebar({
   onCloseMobile: () => void;
 }) {
   const isCollapsed = collapsed && !mobileOpen;
-  const [uiTheme] = useUiTheme();
+  const brandState: TinaBrandMarkState =
+    askStatus === "approval"
+      ? "approval"
+      : liveCount > 0
+        ? "live"
+        : askStatus === "busy"
+          ? "thinking"
+          : "idle";
   const [isMac, setIsMac] = useState(true);
   const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
   const [railMenuOpen, setRailMenuOpen] = useState(false);
@@ -329,19 +335,13 @@ export function WebSidebar({
             onCloseMobile();
           }}
         >
-          {uiTheme === "tet-2027" ? (
-            <TetBrandLogo size={22} className="tina-web-brand-logo" />
-          ) : (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src="/tina-logo.svg"
-              alt=""
-              width={22}
-              height={22}
-              className="tina-web-brand-logo"
-              draggable={false}
-            />
-          )}
+          <TinaBrandMark
+            size={22}
+            state={brandState}
+            live={liveCount > 0}
+            interactive
+            className="tina-web-brand-logo"
+          />
           <span className="u417-lb tina-web-brand-name" aria-hidden={isCollapsed || undefined}>
             MeetTINA
           </span>

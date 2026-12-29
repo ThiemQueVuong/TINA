@@ -15,6 +15,7 @@ import {
 import { Check, ChevronDown, Palette, Sparkles } from "lucide-react";
 import { UI_THEMES, useTetEffects, useUiTheme, type UiThemeId } from "../../app/theme";
 import { WebIcon } from "../Icons";
+import { TinaBrandMark } from "../../ui-kit/TinaBrandMark";
 import { TetBrandLogo, TetLanternIcon } from "../tet/TetIcons";
 import type { WebUser } from "../useWebIdentity";
 import { LucianThemeToggle } from "./LucianThemeToggle";
@@ -156,8 +157,7 @@ function ThemesDisclosure({
                       {itemTet ? (
                         <TetBrandLogo size={15} />
                       ) : (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src="/tina-logo.svg" width={15} height={15} alt="" draggable={false} />
+                        <TinaBrandMark size={15} themeAware={false} />
                       )}
                     </span>
                     <span className="u408-theme-name">{item.name}</span>

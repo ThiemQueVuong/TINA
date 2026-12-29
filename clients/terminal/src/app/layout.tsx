@@ -4,9 +4,22 @@ import "./globals.css";
 import { Analytics } from "./AnalyticsScript";
 
 export const metadata: Metadata = {
-  title: "TINA — AI Meeting Companion",
+  title: "MeetTINA — AI Meeting Agent Management",
   description:
-    "Self-hosted meeting bots, live bilingual transcription, grounded notes, and developer workbench.",
+    "Self-hosted meeting agents, live bilingual transcription, grounded briefs, and decision memory.",
+  openGraph: {
+    title: "MeetTINA — AI Meeting Agent Management",
+    description:
+      "Self-hosted meeting agents, live bilingual transcription, grounded briefs, and decision memory.",
+    siteName: "MeetTINA",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "MeetTINA — AI Meeting Agent Management",
+    description:
+      "Self-hosted meeting agents, live bilingual transcription, grounded briefs, and decision memory.",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
