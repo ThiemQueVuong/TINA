@@ -10,6 +10,8 @@
  *  occurrence. Returns null rather than guessing on weak overlap (fail quiet here: the page then
  *  shows the honest "No brief yet" state). */
 
+import { parseFrontmatterDocument, splitFrontmatter, yamlAsString } from "../ui-kit/frontmatter";
+
 const MEETING_DIR = "kg/entities/meeting/";
 type BriefMeeting = { title?: string | null; nativeId?: string | null; meetingId?: string | null };
 
@@ -68,20 +70,17 @@ export function hasPerMeetingBriefs(files: string[]): boolean {
 
 /** Strip a leading YAML frontmatter block (`---\n...\n---`) so Markdown/MDX renderers display only the brief body. */
 export function stripYamlFrontmatter(raw: string): string {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) return raw;
-  const end = normalized.indexOf("\n---", 4);
-  if (end === -1) return raw;
-  const after = normalized.slice(end + 4).replace(/^\n+/, "");
+  const env = splitFrontmatter(raw);
+  if (!env.hasFrontmatter) return raw;
+  const after = env.body.replace(/^(?:\r?\n)+/, "");
   return after || raw;
 }
 
 /** A note whose frontmatter carries `example: true` is seeded demo data, never a brief. */
 export function isExampleNote(text: string): boolean {
-  if (!text.startsWith("---")) return false;
-  const end = text.indexOf("\n---", 3);
-  const fm = end === -1 ? text.slice(0, 800) : text.slice(0, end);
-  return /^example:\s*true\b/m.test(fm);
+  const parsed = parseFrontmatterDocument(text);
+  if (!parsed.hasFrontmatter) return false;
+  return yamlAsString(parsed.dataLower.example)?.trim().toLowerCase() === "true";
 }
 
 const SEED_README_MARK = "This is your **Personal workspace**";

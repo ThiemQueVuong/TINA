@@ -2,6 +2,7 @@
  *  Constellation physics engine. Supports entities, regular pages/notes, Markdown & [[wikilinks]],
  *  YAML/inline `#tags`, hub-centered gravity, spring drag elasticity, and cursor-anchored zoom/pan. */
 import { categorizePath, friendlyPageTitle, parseDocumentClean } from "./knowledgeFriendly";
+import { parseFrontmatterDocument, yamlAsStringList } from "../ui-kit/frontmatter";
 
 export interface GraphSourceFile {
   wsId: string;
@@ -68,7 +69,6 @@ export interface ForceSettings {
 }
 
 const ENTITY_PATH_RE = /^kg\/entities\/([^/]+)\/[^/]+\.md$/i;
-const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 const pathKey = (value: string) =>
   value.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\.md$/i, "").toLocaleLowerCase();
@@ -115,39 +115,16 @@ function resolveRelativePath(fromPath: string, href: string): string {
 
 function extractTagsFromContent(content: string): string[] {
   const tags = new Set<string>();
-  const fmMatch = content.match(FRONTMATTER_RE);
-  if (fmMatch) {
-    const lines = fmMatch[1].split(/\r?\n/);
-    let inTagsBlock = false;
-    for (const line of lines) {
-      if (/^tags\s*:/i.test(line)) {
-        const inline = line.slice(line.indexOf(":") + 1).trim();
-        if (inline) {
-          const stripped = inline.replace(/^\[|\]$/g, "");
-          for (const part of stripped.split(",")) {
-            const clean = part.trim().replace(/^['"#]+|['"]+$/g, "").toLowerCase();
-            if (clean && clean.length >= 2 && clean.length <= 32) tags.add(clean);
-          }
-          inTagsBlock = false;
-        } else {
-          inTagsBlock = true;
-        }
-        continue;
-      }
-      if (inTagsBlock) {
-        const item = line.match(/^\s*-\s+(.+)$/);
-        if (item) {
-          const clean = item[1].trim().replace(/^['"#]+|['"]+$/g, "").toLowerCase();
-          if (clean && clean.length >= 2 && clean.length <= 32) tags.add(clean);
-        } else if (line.trim() && !/^\s/.test(line)) {
-          inTagsBlock = false;
-        }
-      }
+  const parsedFm = parseFrontmatterDocument(content);
+  if (parsedFm.hasFrontmatter) {
+    for (const rawTag of yamlAsStringList(parsedFm.dataLower.tags)) {
+      const clean = rawTag.replace(/^#+/, "").trim().toLowerCase();
+      if (clean && clean.length >= 2 && clean.length <= 32) tags.add(clean);
     }
   }
 
   // Strip frontmatter and fenced/inline code before scanning inline #tags
-  const body = (fmMatch ? content.slice(fmMatch[0].length) : content)
+  const body = (parsedFm.hasFrontmatter ? parsedFm.body : content)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`[^`\n]*`/g, " ");
   for (const m of body.matchAll(/(?:^|[\s(])#([a-zA-Z][a-zA-Z0-9_-]{1,28})\b/g)) {

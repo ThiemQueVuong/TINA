@@ -1,3 +1,5 @@
+import { parseFrontmatterDocument, yamlAsString } from "../ui-kit/frontmatter";
+
 export interface WorkspaceGraphFile {
   path: string;
   content: string | null;
@@ -25,17 +27,12 @@ const tokenKey = (value: string) => value.normalize("NFKC").toLocaleLowerCase().
 
 function entityFromFile(file: WorkspaceGraphFile): { entity: WorkspaceGraphEntity; links: string[] } | null {
   if (!file.content) return null;
-  const match = file.content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!match) return null;
+  const parsed = parseFrontmatterDocument(file.content);
+  if (!parsed.hasFrontmatter) return null;
 
-  const fields = new Map<string, string>();
-  for (const line of match[1].split(/\r?\n/)) {
-    const colon = line.indexOf(":");
-    if (colon > 0) fields.set(line.slice(0, colon).trim(), line.slice(colon + 1).trim().replace(/^(?:"(.*)"|'(.*)')$/, (_, double, single) => double ?? single));
-  }
-  const id = fields.get("id");
-  const title = fields.get("title");
-  const type = fields.get("type");
+  const id = yamlAsString(parsed.dataLower.id)?.trim();
+  const title = yamlAsString(parsed.dataLower.title)?.trim();
+  const type = yamlAsString(parsed.dataLower.type)?.trim();
   if (!id || !title || !type) return null;
 
   const markdown = file.content.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { parseFrontmatterDocument, yamlAsString } from "../ui-kit/frontmatter";
 
 export interface MeetingWikiCitation {
   id: string;
@@ -19,9 +20,11 @@ export interface MeetingWikiCitation {
 export function meetingWikiReference(path: string, content = "") {
   const folder = /^wiki\/meetings\/(\d+)\//.exec(path);
   const file = /^wiki\/meetings\/\d+\/([0-9a-f]{32})\.md$/.exec(path);
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] || "";
-  const meeting = folder?.[1] || /^meeting_id:[ \t]*["']?(\d+)["']?[ \t]*$/m.exec(frontmatter)?.[1];
-  const answer = file?.[1] || /^meeting_answer_id:[ \t]*["']?([0-9a-f]{32})["']?[ \t]*$/m.exec(frontmatter)?.[1];
+  const parsed = parseFrontmatterDocument(content);
+  const rawMeetingId = yamlAsString(parsed.dataLower.meeting_id)?.trim();
+  const rawAnswerId = yamlAsString(parsed.dataLower.meeting_answer_id)?.trim();
+  const meeting = folder?.[1] || (rawMeetingId && /^\d+$/.test(rawMeetingId) ? rawMeetingId : undefined);
+  const answer = file?.[1] || (rawAnswerId && /^[0-9a-f]{32}$/.test(rawAnswerId) ? rawAnswerId : undefined);
   return { meeting, answer };
 }
 

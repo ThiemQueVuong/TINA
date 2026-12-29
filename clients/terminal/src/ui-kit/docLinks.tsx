@@ -15,6 +15,7 @@
 "use client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { OPEN_ENTITY_EVENT } from "../canvas/actions";
+import { parseFrontmatterDocument, yamlAsString, yamlAsStringList } from "./frontmatter";
 import { Icon } from "./index";
 import styles from "./docLinks.module.css";
 
@@ -97,48 +98,15 @@ const ENTITY_FILE_RE = /(?:^|\/)kg\/entities\/([^/]+)\/([^/]+)\.md$/;
 const MAX_TITLE_INDEX_FILES = 150;
 const TITLE_INDEX_CONCURRENCY = 8;
 
-function unquoteYamlScalar(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim();
-  }
-  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1).replace(/''/g, "'").trim();
-  }
-  return trimmed.replace(/\s+#.*$/, "").trim();
-}
-
 /** Extract frontmatter `title:` and optional `aliases:` strings from an entity markdown document. */
 export function extractFrontmatterTitles(markdown: string): string[] {
-  const fmMatch = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
-  if (!fmMatch) return [];
-  const fm = fmMatch[1];
+  const parsed = parseFrontmatterDocument(markdown);
+  if (!parsed.hasFrontmatter) return [];
   const out: string[] = [];
-  const lines = fm.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const titleMatch = /^title\s*:\s*(.+)$/.exec(line);
-    if (titleMatch) {
-      const val = unquoteYamlScalar(titleMatch[1]);
-      if (val) out.push(val);
-      continue;
-    }
-    const aliasHeader = /^aliases\s*:\s*(.*)$/.exec(line);
-    if (aliasHeader) {
-      const rest = aliasHeader[1].trim();
-      if (rest.startsWith("[") && rest.endsWith("]")) {
-        for (const part of rest.slice(1, -1).split(",")) {
-          const val = unquoteYamlScalar(part);
-          if (val) out.push(val);
-        }
-      } else if (!rest) {
-        while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1])) {
-          i++;
-          const val = unquoteYamlScalar(lines[i].replace(/^\s+-\s+/, ""));
-          if (val) out.push(val);
-        }
-      }
-    }
+  const title = yamlAsString(parsed.dataLower.title)?.trim();
+  if (title) out.push(title);
+  for (const alias of yamlAsStringList(parsed.dataLower.aliases)) {
+    out.push(alias);
   }
   return out;
 }

@@ -13,6 +13,7 @@ import {
   saveWorkspaceDocument,
 } from "../surfaces/workspaceApi";
 import { formatYamlScalar, patchFrontmatterField } from "./knowledgeFriendly";
+import { parseFrontmatterDocument, yamlAsString } from "../ui-kit/frontmatter";
 import { emitWebToast } from "./lucian/webToast";
 
 export interface MeetingWorkspaceTask {
@@ -44,79 +45,6 @@ function sanitizeTaskText(raw: string): string {
     .trim();
 }
 
-function decodeYamlDoubleQuoted(inner: string): string {
-  return inner.replace(
-    /\\(?:([\\"\/bfnrt0 ])|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))/g,
-    (match, simple, hex2, hex4, hex8) => {
-      if (simple) {
-        switch (simple) {
-          case "\\":
-            return "\\";
-          case '"':
-            return '"';
-          case "/":
-            return "/";
-          case "b":
-            return "\b";
-          case "f":
-            return "\f";
-          case "n":
-            return "\n";
-          case "r":
-            return "\r";
-          case "t":
-            return "\t";
-          case "0":
-            return "\0";
-          case " ":
-            return " ";
-          default:
-            return simple;
-        }
-      }
-      if (hex2) return String.fromCodePoint(parseInt(hex2, 16));
-      if (hex4) return String.fromCodePoint(parseInt(hex4, 16));
-      if (hex8) return String.fromCodePoint(parseInt(hex8, 16));
-      return match;
-    },
-  );
-}
-
-function hasOddTrailingBackslashes(value: string): boolean {
-  let count = 0;
-  for (let i = value.length - 1; i >= 0 && value[i] === "\\"; i -= 1) {
-    count += 1;
-  }
-  return count % 2 === 1;
-}
-
-function joinYamlContinuation(lines: string[]): string {
-  if (lines.length === 0) return "";
-  let acc = lines[0].trim();
-  const isDoubleQuoted = acc.startsWith('"');
-  for (let i = 1; i < lines.length; i += 1) {
-    const next = lines[i].trim();
-    if (!next) continue;
-    if (isDoubleQuoted && hasOddTrailingBackslashes(acc)) {
-      acc = `${acc.slice(0, -1)}${next}`;
-    } else {
-      acc = `${acc.trimEnd()} ${next}`;
-    }
-  }
-  return acc;
-}
-
-function unquoteScalar(raw: string): string {
-  const s = raw.trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    return decodeYamlDoubleQuoted(s.slice(1, -1));
-  }
-  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
-    return s.slice(1, -1).replace(/''/g, "'");
-  }
-  return s;
-}
-
 export function parseMeetingTaskFrontmatter(
   path: string,
   content: string,
@@ -135,48 +63,33 @@ export function parseMeetingTaskFrontmatter(
   startMs?: number;
   body: string;
 } {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  const meta: Record<string, string> = {};
-  let body = content;
-  if (match) {
-    const entries: Array<{ key: string; lines: string[] }> = [];
-    for (const line of match[1].split(/\r?\n/)) {
-      if (!line || line.trim().startsWith("#")) continue;
-      if (/^\s/.test(line)) {
-        const current = entries[entries.length - 1];
-        if (current) current.lines.push(line);
-        continue;
-      }
-      const idx = line.indexOf(":");
-      if (idx > 0) {
-        const key = line.slice(0, idx).trim().toLowerCase();
-        entries.push({ key, lines: [line.slice(idx + 1)] });
-      }
-    }
-    for (const entry of entries) {
-      meta[entry.key] = unquoteScalar(joinYamlContinuation(entry.lines));
-    }
-    body = match[2].trim();
-  }
+  const parsed = parseFrontmatterDocument(content);
+  const meta = parsed.dataLower;
+  const field = (key: string): string | undefined => {
+    const v = yamlAsString(meta[key])?.trim();
+    return v ? v : undefined;
+  };
+  const body = parsed.hasFrontmatter ? parsed.body.trim() : content;
   const fallbackTitle = path.split("/").pop()?.replace(/\.md$/i, "") || path;
-  const status = (meta.status || meta.state || "open").toLowerCase();
-  const ownerCandidate = meta.owner?.trim();
+  const status = (field("status") || field("state") || "open").toLowerCase();
+  const ownerCandidate = field("owner");
   const nonNumericOwner = ownerCandidate && !/^\d+$/.test(ownerCandidate) ? ownerCandidate : undefined;
-  const parsedStartMs = meta.start_ms !== undefined && /^\d+$/.test(meta.start_ms.trim())
-    ? Number(meta.start_ms.trim())
+  const rawStartMs = field("start_ms");
+  const parsedStartMs = rawStartMs !== undefined && /^\d+$/.test(rawStartMs)
+    ? Number(rawStartMs)
     : undefined;
   return {
-    title: meta.title || fallbackTitle,
+    title: field("title") || fallbackTitle,
     status,
     done: isDoneStatus(status),
-    priority: (meta.priority || "").toLowerCase(),
-    assignee: meta.assignee || meta.assignee_label || nonNumericOwner || undefined,
-    due: meta.due || undefined,
-    source: meta.source || undefined,
-    meetingId: meta.meeting_id || undefined,
-    meetingTitle: meta.meeting_title || undefined,
-    sourceActionId: meta.source_action_id || undefined,
-    segmentId: meta.segment_id || undefined,
+    priority: (field("priority") || "").toLowerCase(),
+    assignee: field("assignee") || field("assignee_label") || nonNumericOwner || undefined,
+    due: field("due"),
+    source: field("source"),
+    meetingId: field("meeting_id"),
+    meetingTitle: field("meeting_title"),
+    sourceActionId: field("source_action_id"),
+    segmentId: field("segment_id"),
     startMs: parsedStartMs,
     body,
   };

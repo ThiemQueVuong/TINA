@@ -12,6 +12,7 @@ import { Bot, Building2, CalendarDays, ContactRound, FolderClosed, FolderKanban,
 import { Modal } from "../ui-kit/Modal";
 import { OPEN_ENTITY_EVENT, requestChat } from "../canvas/actions";
 import { ENTITY_CHIP, DEFAULT_ENTITY_CHIP, DocMetaContext, DocNavContext, resolveDocRef, type DocNavigate } from "../ui-kit/docLinks";
+import { formatYamlDisplayValue, parseFrontmatterDocument } from "../ui-kit/frontmatter";
 import { ContextMenu, copyText } from "../ui-kit/ContextMenu";
 import { MdxDoc } from "../ui-kit/MdxDoc";
 import { MeetingWikiSourceStatus } from './MeetingKnowledge';
@@ -32,11 +33,14 @@ const docTab = (path: string, slug?: string) => ({
 });
 
 function parseEntity(text: string): { fm: [string, string][]; body: string } {
-  const m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
-  if (!m) return { fm: [], body: text };
+  const parsed = parseFrontmatterDocument(text);
+  if (!parsed.hasFrontmatter) return { fm: [], body: text };
   const fm: [string, string][] = [];
-  for (const l of m[1].split("\n")) { const i = l.indexOf(":"); if (i > 0) fm.push([l.slice(0, i).trim(), l.slice(i + 1).trim()]); }
-  return { fm, body: m[2] };
+  for (const field of parsed.fields) {
+    const display = formatYamlDisplayValue(field.value).trim();
+    if (display) fm.push([field.key, display]);
+  }
+  return { fm, body: parsed.body };
 }
 function wikilinks(text: string, navigate?: DocNavigate | null): ReactNode[] {
   // Frontmatter [[wikilinks]] are clickable: navigate the doc pane in place when it provides
