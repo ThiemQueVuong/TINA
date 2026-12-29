@@ -52,6 +52,42 @@
 .dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .dialog::backdrop { background: color-mix(in srgb, var(--terminal-canvas) 76%, transparent); }
 :global(html[data-theme="light"]) .dialog::backdrop { background: color-mix(in srgb, var(--terminal-canvas) 48%, transparent); }
+.dialogBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: color-mix(in srgb, var(--terminal-canvas) 76%, transparent);
+  transition: opacity 150ms ease;
+}
+:global(html[data-theme="light"]) .dialogBackdrop { background: color-mix(in srgb, var(--terminal-canvas) 48%, transparent); }
+.dialogBackdrop[data-starting-style],
+.dialogBackdrop[data-ending-style] { opacity: 0; }
+.dialogViewport {
+  position: fixed;
+  inset: 0;
+  z-index: 1201;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.dialogBaseUi {
+  position: relative;
+  inset: auto;
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 32px);
+  width: min(var(--dialog-width, 760px), 100%);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.dialogBaseUi[data-starting-style],
+.dialogBaseUi[data-ending-style] {
+  opacity: 0;
+  transform: translateY(6px) scale(0.99);
+}
+.headerCloseWrap,
+.footerCloseWrap { margin-inline-start: auto; }
+.headerCloseWrap { align-self: flex-start; }
 .advanced { --dialog-width: 720px; }
 .review { --dialog-width: 800px; }
 .header, .footer { display: flex; align-items: center; gap: 8px 12px; background: var(--sidebar); }
@@ -114,6 +150,116 @@
 .finding { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); }
 .finding p { margin: 3px 0 5px; color: var(--t2); }
 .status { color: var(--t2); }
+
+/* ---------- Chain of Thought processing steps ---------- */
+
+.cotList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cotStep {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.cotRail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.cotMarker {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--panel);
+  color: var(--t3);
+}
+
+.cotMarker[data-status="complete"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accentbg);
+  color: var(--accent);
+}
+
+.cotMarker[data-status="active"] {
+  border-color: color-mix(in srgb, var(--blue, var(--accent)) 45%, var(--line));
+  color: var(--blue, var(--accent));
+}
+
+.cotMarker[data-status="failed"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  background: var(--dangerbg);
+  color: var(--danger);
+}
+
+.cotConnector {
+  flex: 1 1 auto;
+  width: 1px;
+  min-height: 14px;
+  margin: 3px 0;
+  background: var(--line);
+}
+
+.cotContent {
+  min-width: 0;
+  padding-bottom: 12px;
+}
+
+.cotStep[data-last="true"] .cotContent {
+  padding-bottom: 2px;
+}
+
+.cotHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.cotLabel {
+  color: var(--t1);
+  font-size: var(--ui-type-label);
+  font-weight: 500;
+}
+
+.cotStep[data-status="failed"] .cotLabel {
+  color: var(--danger);
+}
+
+.cotDesc {
+  margin: 2px 0 0;
+  color: var(--t3);
+  font-size: var(--ui-type-meta);
+  line-height: 1.4;
+}
+
+.cotSpinner {
+  animation: cotSpin 1s linear infinite;
+}
+
+@keyframes cotSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialogBackdrop,
+  .dialogBaseUi,
+  .cotSpinner {
+    transition: none;
+    animation: none;
+  }
+}
 
 @media (max-width: 520px) {
   .trigger { min-height: 40px; }

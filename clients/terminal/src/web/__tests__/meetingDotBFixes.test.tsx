@@ -335,11 +335,12 @@ describe("Post-Review Đợt B — CSS, Tooltip, Player, Live Assist, Center Pan
     fireEvent.click(within(filterGroup).getByRole("button", { name: /All/i }));
     expect(within(filterGroup).getByRole("button", { name: /All/i }).getAttribute("aria-pressed")).toBe("true");
 
-    // Cited Answer chip expands inline quote and triggers Jump
+    // Cited Answer chip opens floating popover dialog and triggers Jump
     const citeChip = screen.getByRole("button", { name: /1.*Quang Thanh · 1:35/i });
     fireEvent.click(citeChip);
-    expect(screen.getByText("Every gate passed in CI.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+    const citationPopup = screen.getByRole("dialog", { name: /Citation 1/i });
+    expect(within(citationPopup).getByText("Every gate passed in CI.")).toBeTruthy();
+    fireEvent.click(within(citationPopup).getByRole("button", { name: "Jump" }));
     expect(onJumpToSource).toHaveBeenCalledWith({ segmentId: "seg-9", startMs: 95_000 });
 
     // Readonly StateItem: static status pills instead of disabled comboboxes, no Edit buttons

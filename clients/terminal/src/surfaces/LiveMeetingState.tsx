@@ -1,13 +1,15 @@
 "use client";
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Download, FileText, SlidersHorizontal, X } from 'lucide-react';
-import { useMeetingDialogEscape } from './useMeetingDialogEscape';
+import { Dialog } from '@base-ui/react/dialog';
+import { AlertTriangle, Check, Clock, Download, FileText, Loader2, SlidersHorizontal, X } from 'lucide-react';
 import type { LiveMeetingEvidence, LiveMeetingStateSnapshot as State } from './liveMeetingStateApi';
 import { mergeLiveMeetingState, readAllLiveMeetingState, readLiveMeetingState } from './liveMeetingStateApi';
 import styles from './meetingToolDialogs.module.css';
 import {
+  describeFreshnessError,
   LIVE_ASSIST_COPY,
   liveAssistDetailLabel,
+  liveAssistPipelineStatusLabel,
   liveAssistStatusLabel,
   liveAssistTypeLabel,
   type LiveAssistLocale,
@@ -22,11 +24,9 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
 }) {
   const modalCopy = LIVE_ASSIST_COPY[locale].snapshotModal;
   const copy = LIVE_ASSIST_COPY[locale];
-  const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [opened, setOpened] = useState(false);
-  useMeetingDialogEscape(dialog, opened);
   const [snapshot, setData] = useState<State | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -88,16 +88,39 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
     reportedRevision.current = null;
   }, [base, publishData, resetTransientUi]);
 
+  const closeModal = useCallback(() => {
+    setOpened(false);
+    resetTransientUi();
+  }, [resetTransientUi]);
+
+  const draftOpenRef = useRef(false);
+  draftOpenRef.current = draft !== null;
+
+  // Consume Escape before workbench navigation shortcuts when this modal is open:
+  // let native <select> close first, cancel active inline draft before closing modal.
   useEffect(() => {
-    const el = dialog.current;
-    if (!opened) {
-      if (el?.open) el.close();
-      return;
-    }
-    if (el && !el.open) {
-      el.showModal();
-    }
-    if (body.current) body.current.scrollTop = 0;
+    if (!opened) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (activeTag === 'SELECT') {
+        event.stopPropagation();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (draftOpenRef.current) {
+        setDraft(null);
+        return;
+      }
+      closeModal();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [opened, closeModal]);
+
+  useEffect(() => {
+    if (opened && body.current) body.current.scrollTop = 0;
   }, [opened]);
 
   useEffect(() => {
@@ -337,7 +360,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
         <summary>{document_id ? `Document · ${path}` : `Source · ${speaker_name} · ${timestamp}`}</summary>
         <blockquote>{quote}</blockquote>
         {segment_id && onSourceJump && <button type="button" className={styles.sourceLink} onClick={() => {
-          dialog.current?.close();
+          closeModal();
           onSourceJump(segment_id);
         }}>Jump to transcript</button>}
         {document_id && <div className={styles.row}>
@@ -361,8 +384,8 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
     setQuorumInput(String(configQuorum));
   }, [configTz, configApproversKey, configQuorum]);
   const stages = [
-    { role: 'fast', name: 'Fast model', label: 'Extraction', text: 'Extracts agenda items, decisions, actions, and questions from finalized speech.' },
-    { role: 'reason', name: 'Reasoning model', label: 'Reasoning', text: 'Reconciles extracted items and updates summaries and relationships.' },
+    { role: 'fast', name: 'Fast model', label: modalCopy.extractionLabel, text: modalCopy.extractionDesc },
+    { role: 'reason', name: 'Reasoning model', label: modalCopy.reasoningLabel, text: modalCopy.reasoningDesc },
   ] as const;
   const meetingState = data?.configured && <>
     <section className={`${styles.card} ${styles.stack}`}>
@@ -461,32 +484,100 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
     </section>}
   </>;
 
-  return <>
-    <button
-      type="button"
-      className={
-        compact
-          ? compactLabel
-            ? `${styles.trigger} ${styles.triggerCompact} ${styles.triggerCompactLabeled}`
-            : `${styles.trigger} ${styles.triggerCompact}`
-          : styles.trigger
-      }
-      aria-haspopup="dialog"
-      aria-label={compact ? title : undefined}
-      title={compact ? title : undefined}
-      onClick={() => {
-        setOpened(true);
+  const pipelineSteps = [
+    ...stages.flatMap((stage) => {
+      const value = data?.freshness?.[stage.role];
+      if (!value) return [];
+      const stateKind: 'complete' | 'active' | 'failed' | 'pending' =
+        value.status === 'completed'
+          ? 'complete'
+          : value.status === 'running'
+            ? 'active'
+            : value.status === 'failed'
+              ? 'failed'
+              : 'pending';
+      const formattedStatus = liveAssistPipelineStatusLabel(value.status, locale);
+      const formattedError = value.error ? ` (${describeFreshnessError(value.error, locale)})` : '';
+      return [{
+        key: stage.role,
+        label: stage.label,
+        statusText: formattedStatus,
+        detail: `${stage.label}: ${formattedStatus}${formattedError} · ${modalCopy.coverageLabel(value.covered)}`,
+        description: stage.text,
+        stateKind,
+      }];
+    }),
+    ...(data?.readonly
+      ? (() => {
+          const wikiStatus = data.wiki || 'pending';
+          const formattedWiki = liveAssistPipelineStatusLabel(wikiStatus, locale);
+          const stateKind: 'complete' | 'active' | 'failed' | 'pending' =
+            wikiStatus === 'published' || wikiStatus === 'complete' || wikiStatus === 'completed'
+              ? 'complete'
+              : wikiStatus === 'running' || wikiStatus === 'publishing'
+                ? 'active'
+                : wikiStatus === 'failed'
+                  ? 'failed'
+                  : 'pending';
+          return [{
+            key: 'publish',
+            label: modalCopy.wikiPublishLabel,
+            statusText: formattedWiki,
+            detail: `${modalCopy.wikiPublishLabel}: ${formattedWiki}`,
+            description: modalCopy.wikiPublishText,
+            stateKind,
+          }];
+        })()
+      : []),
+  ];
+
+  return (
+    <Dialog.Root
+      open={opened}
+      modal
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) setOpened(true);
+        else closeModal();
       }}
     >
-      <DialogIcon size={compact ? 14 : 16} aria-hidden="true" />
-      {compact ? compactLabel : title}
-    </button>
-    <dialog ref={dialog} onClose={() => { setOpened(false); resetTransientUi(); }} aria-labelledby={titleId} className={`${styles.dialog} ${advanced ? styles.advanced : ''}`}>
-      {opened && <>
+      <Dialog.Trigger
+        render={
+          <button
+            type="button"
+            className={
+              compact
+                ? compactLabel
+                  ? `${styles.trigger} ${styles.triggerCompact} ${styles.triggerCompactLabeled}`
+                  : `${styles.trigger} ${styles.triggerCompact}`
+                : styles.trigger
+            }
+            aria-label={compact ? title : undefined}
+            title={compact ? title : undefined}
+          >
+            <DialogIcon size={compact ? 14 : 16} aria-hidden="true" />
+            {compact ? compactLabel : title}
+          </button>
+        }
+      />
+      <Dialog.Portal>
+        <Dialog.Backdrop className={styles.dialogBackdrop} />
+        <Dialog.Viewport className={styles.dialogViewport}>
+          <Dialog.Popup
+            aria-labelledby={titleId}
+            className={`${styles.dialog} ${styles.dialogBaseUi} ${advanced ? styles.advanced : ''}`}
+          >
       <header className={styles.header}>
         <span className={styles.headerIcon}><DialogIcon size={20} aria-hidden="true" /></span>
-        <div><h2 id={titleId}>{title}</h2><p>{meetingTitle && `${meetingTitle} · `}{advanced ? modalCopy.subtitleLive : modalCopy.subtitleFinal}</p></div>
-        <form method="dialog"><button className={`${styles.button} ${styles.quiet} ${styles.iconButton}`} aria-label={`Close ${title}`}><X size={19} aria-hidden="true" /></button></form>
+        <div><Dialog.Title id={titleId}>{title}</Dialog.Title><p>{meetingTitle && `${meetingTitle} · `}{advanced ? modalCopy.subtitleLive : modalCopy.subtitleFinal}</p></div>
+        <div className={styles.headerCloseWrap}>
+          <Dialog.Close
+            render={
+              <button type="button" className={`${styles.button} ${styles.quiet} ${styles.iconButton}`} aria-label={`Close ${title}`}>
+                <X size={19} aria-hidden="true" />
+              </button>
+            }
+          />
+        </div>
       </header>
       <div className={styles.body} ref={body}>
         {error && <p className={styles.error} role="alert">{error}{draft && ' Your draft has been kept; reload the latest revision before reapplying.'}</p>}
@@ -554,17 +645,46 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           <details className={styles.panel}>
             <summary>{advanced ? modalCopy.processingDetails : modalCopy.processingAndActivity}</summary>
             <div className={styles.detailsBody}>
-              <p className={styles.status} role="status">{stages.flatMap(stage => {
-                const value = data.freshness?.[stage.role];
-                return value ? [`${stage.label}: ${value.status}${value.error ? ` (${value.error})` : ''} · coverage ${value.covered}`] : [];
-              }).join(' | ')}</p>
+              {pipelineSteps.length > 0 && (
+                <div role="status" aria-label={modalCopy.pipelineTitle}>
+                  <ol className={styles.cotList}>
+                    {pipelineSteps.map((step, index) => {
+                      const isLast = index === pipelineSteps.length - 1;
+                      return (
+                        <li key={step.key} className={styles.cotStep} data-status={step.stateKind} data-last={isLast ? 'true' : undefined}>
+                          <span className={styles.cotRail} aria-hidden="true">
+                            <span className={styles.cotMarker} data-status={step.stateKind}>
+                              {step.stateKind === 'complete' ? (
+                                <Check size={11} strokeWidth={2.4} />
+                              ) : step.stateKind === 'active' ? (
+                                <Loader2 size={11} strokeWidth={2.2} className={styles.cotSpinner} />
+                              ) : step.stateKind === 'failed' ? (
+                                <AlertTriangle size={10.5} strokeWidth={2.2} />
+                              ) : (
+                                <Clock size={10.5} strokeWidth={2} />
+                              )}
+                            </span>
+                            {!isLast && <span className={styles.cotConnector} />}
+                          </span>
+                          <div className={styles.cotContent}>
+                            <div className={styles.cotHead}>
+                              <span className={styles.cotLabel}>{step.detail}</span>
+                            </div>
+                            <p className={styles.cotDesc}>{step.description}</p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              )}
               {!data.readonly && !!data.participants?.length && <p>Observed speakers: {data.participants.map(p => `${p.name}${p.status === 'unknown' ? ' (unconfirmed)' : ''}`).join(', ')}</p>}
               <details className={styles.citation}>
                 <summary>Activity ({data.activity_count || 0})</summary>
                 {data.activity?.map(e => <p key={e.sequence}>#{e.sequence} · {e.actor} · {e.kind}{e.target_text ? ` · ${e.target_text}` : ''}{e.status ? `: ${e.status}` : ''}{e.redacted && ' · source no longer shareable'}{e.before?.text && <> · Before: {e.before.text}</>}{e.after?.text && <> · After: {e.after.text}</>}{e.authorization_changed && ' · Voting authorization changed'}</p>)}
                 {data.activity_more && <button className={styles.button} onClick={() => setActivityOffset((data.activity_offset || 0) + 100)}>Load older changes</button>}
               </details>
-              {data.readonly && <p>Wiki: {data.wiki || 'pending'}{data.wiki_ref && <> · <a href={`/api/workspace/file?path=${encodeURIComponent(data.wiki_ref.path)}&slug=${encodeURIComponent(data.wiki_ref.workspace_id)}`} target="_blank" rel="noreferrer">Open final Wiki snapshot</a></>}</p>}
+              {data.readonly && data.wiki_ref && <p><a href={`/api/workspace/file?path=${encodeURIComponent(data.wiki_ref.path)}&slug=${encodeURIComponent(data.wiki_ref.workspace_id)}`} target="_blank" rel="noreferrer">Open final Wiki snapshot</a></p>}
             </div>
           </details>
         </>}
@@ -587,9 +707,17 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           {data.configured && data.enabled && <span className={styles.meta}>{busy ? 'Saving changes…' : 'Changes save automatically'}</span>}
         </>}
         {data?.configured && <a className={styles.button} href={`${base}/export`} download="meeting-state.md"><Download size={16} aria-hidden="true" />{copy.export}</a>}
-        <form method="dialog"><button className={styles.button}>{advanced ? modalCopy.done : modalCopy.close}</button></form>
+        <div className={styles.footerCloseWrap}>
+          <Dialog.Close
+            render={
+              <button type="button" className={styles.button}>{advanced ? modalCopy.done : modalCopy.close}</button>
+            }
+          />
+        </div>
       </footer>
-      </>}
-    </dialog>
-  </>;
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }

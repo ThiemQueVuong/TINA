@@ -1001,6 +1001,7 @@ export function MeetingDetailView({
   const playerChaptersRef = useRef<ChapterRailItem[]>([]);
   const [playbackActive, setPlaybackActive] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  const [playerDurationSec, setPlayerDurationSec] = useState(0);
   const [scrollToSegment, setScrollToSegment] = useState<{ segmentId: string; seq: number } | null>(null);
   const pendingUrlSegmentRef = useRef<{ meetingId: string; segmentId: string } | null>(null);
   const jumpSeqRef = useRef(0);
@@ -1124,6 +1125,7 @@ export function MeetingDetailView({
     setWorkspaceOpen(false);
     setPlaybackActive(false);
     setAudioPlaying(false);
+    setPlayerDurationSec(0);
     playbackPosRef.current = null;
     setActiveSegmentId(null);
     setActiveChapterId(null);
@@ -1761,18 +1763,24 @@ export function MeetingDetailView({
   );
 
   const seekVirtualTime = useCallback(
-    (seconds: number) => {
+    (seconds: number, autoPlay?: boolean) => {
       if (!canPlayMeetingAudio || !audioFragments.length || !Number.isFinite(seconds)) return;
       const target = Math.max(0, seconds);
       setPlaybackActive(true);
       if (playerRef.current?.seekVirtual) {
-        playerRef.current.seekVirtual(target, true);
-      } else {
+        playerRef.current.seekVirtual(target, autoPlay);
+      } else if (autoPlay !== false) {
         playerRef.current?.seekToFragment(0, target);
       }
     },
     [audioFragments.length, canPlayMeetingAudio],
   );
+
+  const toggleMeetingAudioPlay = useCallback(() => {
+    if (!canPlayMeetingAudio || !audioFragments.length) return;
+    setPlaybackActive(true);
+    playerRef.current?.togglePlay();
+  }, [audioFragments.length, canPlayMeetingAudio]);
 
   const jumpToTranscriptSegment = useCallback(
     (segmentId?: string, fallbackSeconds?: number, autoPlay = true, scroll = true): boolean => {
@@ -4942,10 +4950,13 @@ export function MeetingDetailView({
               segmentAudioSpans={segmentAudioSeeks}
               activeSegmentId={activeSegmentId}
               isAudioPlaying={audioPlaying}
+              hasAudio={canPlayMeetingAudio && audioFragments.length > 0}
+              audioDurationSec={playerDurationSec > 0 ? playerDurationSec : fallbackDurationSec}
               playbackClock={playbackClock}
               scrollToSegment={scrollToSegment}
               onSegmentClick={canPlayMeetingAudio && audioFragments.length ? seekSegment : undefined}
               onSeekVirtualSec={canPlayMeetingAudio && audioFragments.length ? seekVirtualTime : undefined}
+              onToggleAudioPlay={canPlayMeetingAudio && audioFragments.length ? toggleMeetingAudioPlay : undefined}
               pendingPrompt={pendingAskPrompt}
               onConsumePendingPrompt={() => setPendingAskPrompt(null)}
               liveNudge={activeLiveNudge}
@@ -4991,6 +5002,8 @@ export function MeetingDetailView({
             onSelectSentimentMarker={jumpToSentimentMoment}
             onCopyTranscript={() => void copyFullTranscript()}
             onPositionChange={handlePlaybackPosition}
+            onClockTick={notifyPlaybackClock}
+            onDurationChange={setPlayerDurationSec}
             onPlayingChange={setAudioPlaying}
           />
         </>

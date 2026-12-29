@@ -164,15 +164,19 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     fireEvent.click(summaryApprove);
     expect(onAction).toHaveBeenCalledWith("vote", { id: "prop-summary", approve: true });
 
-    // 3. Smart priority buckets collapse 3+ claims by default when actionable items exist
+    // 3. Smart priority buckets collapse 3+ claims by default using hidden="until-found" so Cmd+F can still locate them
     expect(screen.getByText("Decisions & conclusions")).toBeTruthy();
     expect(screen.getByText("Tasks & commitments")).toBeTruthy();
-    expect(screen.queryByText("Staging Redis runs single-node today")).toBeNull();
+    const claimsToggle = screen.getByRole("button", { name: /Claims & context/i });
+    expect(claimsToggle.getAttribute("aria-expanded")).toBe("false");
+    const hiddenClaimEl = screen.getByText("Staging Redis runs single-node today");
+    expect(hiddenClaimEl.closest('[hidden="until-found"]')).toBeTruthy();
 
     // Clicking an incoming relation pill ("Answered by") expands Claims & highlights claim-3
     const answeredByPill = screen.getByRole("button", { name: /Answered by.*Canary monitors HTTP 5xx latency/i });
     fireEvent.click(answeredByPill);
-    expect(screen.getByText("Staging Redis runs single-node today")).toBeTruthy();
+    expect(claimsToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(hiddenClaimEl.closest('[hidden="until-found"]')).toBeNull();
     expect(document.querySelector('[data-item-id="claim-3"][data-highlighted="true"]')).toBeTruthy();
 
     // 4. Item-level conflict proposal Approve / Reject works inline
@@ -351,9 +355,10 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
       />,
     );
 
-    // Goal proposal renders inline and approves via vote
+    // Goal proposal renders inline word diff and approves via vote
     const goalRegion = screen.getByRole("region", { name: "Pending meeting goal proposals" });
-    expect(within(goalRegion).getByText("Ship v2.4 after Redis soak test")).toBeTruthy();
+    expect(goalRegion.querySelector("del")?.textContent).toContain("safely");
+    expect(goalRegion.querySelector("ins")?.textContent).toContain("after Redis soak test");
     fireEvent.click(within(goalRegion).getByRole("button", { name: "Approve" }));
     expect(onAction).toHaveBeenCalledWith("vote", { id: "prop-goal", approve: true });
 
@@ -431,7 +436,12 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     const filterGroup = screen.getByRole("group", { name: "Filter meeting items" });
     fireEvent.click(within(filterGroup).getByRole("button", { name: /Needs review\s*1/i }));
     expect(screen.queryByText("No meeting items match these filters.")).toBeNull();
-    expect(screen.getByText("Updated summary text")).toBeTruthy();
+    const summaryRegion = screen.getByRole("region", { name: "Pending summary proposals" });
+    const summaryDels = Array.from(summaryRegion.querySelectorAll("del")).map((el) => el.textContent);
+    const summaryIns = Array.from(summaryRegion.querySelectorAll("ins")).map((el) => el.textContent);
+    expect(summaryDels.join(" ")).toContain("Summary");
+    expect(summaryIns.join(" ")).toContain("Updated");
+    expect(summaryIns.join(" ")).toContain("summary");
   });
 
   it("serializes task promotion, tracks reactive board deletion, and keeps Mark answered disabled without unmounting while busy", async () => {
@@ -1258,5 +1268,232 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     expect(screen.getByText("1 agenda hoàn thành")).toBeTruthy();
     expect(screen.queryByText("Bản chụp cuối")).toBeNull();
     expect(screen.getByText("Bản chụp")).toBeTruthy();
+  });
+
+  it("supports floating Citation PreviewCard carousel, Escape dismiss, word-level diff labels, and beforematch auto-expand", async () => {
+    const onJumpToSource = vi.fn();
+    const state: LiveMeetingStateSnapshot = {
+      configured: true,
+      enabled: true,
+      can_configure: true,
+      readonly: false,
+      revision: 3,
+      goal: { text: "Ship v2 safely", revision: 1 },
+      summaries: { meeting: "Summary body kept searchable.", current: "" },
+      items: [
+        {
+          id: "ag-closed",
+          type: "agenda",
+          text: "Closed chapter",
+          status: "completed",
+          revision: 1,
+          human: true,
+          provisional: false,
+          stale: false,
+          evidence: [],
+        },
+        {
+          id: "q-multi",
+          type: "question",
+          text: "Which region launches first?",
+          status: "open",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          details: { agenda_ids: ["ag-closed"] },
+          evidence: [
+            { segment_id: "seg-a", speaker_name: "An", start_ms: 10_000, quote: "First quote about EU region." },
+            { segment_id: "seg-b", speaker_name: "Binh", start_ms: 35_000, quote: "Second quote about AP region." },
+          ],
+        },
+      ],
+      proposals: [
+        {
+          id: "prop-goal-vi",
+          item_id: "goal",
+          patch: { text: "Ship v3 quickly" },
+          status: "pending",
+        },
+      ],
+    };
+
+    render(
+      <LiveAssistRunningView
+        meetingId="120"
+        meetingTitle="Preview & Search"
+        locale="vi"
+        state={state}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={vi.fn(async () => true)}
+        onRetryDraft={vi.fn()}
+        onJumpToSource={onJumpToSource}
+      />,
+    );
+
+    // 1. Word-level diff renders Vietnamese sr-only labels inside <del>/<ins>
+    const goalProposal = screen.getByRole("region", { name: "Pending meeting goal proposals" });
+    expect(Array.from(goalProposal.querySelectorAll("del")).map((el) => el.textContent)).toEqual([
+      "bỏ: v2",
+      "bỏ: safely",
+    ]);
+    expect(Array.from(goalProposal.querySelectorAll("ins")).map((el) => el.textContent)).toEqual([
+      "thêm: v3",
+      "thêm: quickly",
+    ]);
+
+    // 2. Closed Agenda keeps content in DOM with hidden="until-found" and auto-opens on beforematch
+    const agendaBtn = screen.getByRole("button", { name: /1\.\s*Closed chapter/i });
+    expect(agendaBtn.getAttribute("aria-expanded")).toBe("false");
+    const nestedQ = document.querySelector('[data-item-id="q-multi"]') as HTMLElement;
+    expect(nestedQ).toBeTruthy();
+    const hiddenPanel = nestedQ.closest('[hidden="until-found"]');
+    expect(hiddenPanel).toBeTruthy();
+    fireEvent(hiddenPanel as Element, new Event("beforematch", { bubbles: false }));
+    await waitFor(() => {
+      expect(agendaBtn.getAttribute("aria-expanded")).toBe("true");
+    });
+
+    // 3. Multi-citation Popover opens on click, cycles 1/2 -> 2/2, jumps to segment 2, and closes
+    const firstCiteChip = screen.getByRole("button", { name: /1.*An/i });
+    fireEvent.click(firstCiteChip);
+    await waitFor(() => {
+      const popup = screen.getByRole("dialog", { name: /Trích dẫn 1\/2/i });
+      expect(within(popup).getByText("First quote about EU region.")).toBeTruthy();
+      expect(within(popup).getByText("1/2")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trích dẫn tiếp theo" }));
+    await waitFor(() => {
+      const popup = screen.getByRole("dialog", { name: /Trích dẫn 2\/2/i });
+      expect(within(popup).getByText("Second quote about AP region.")).toBeTruthy();
+      expect(within(popup).getByText("2/2")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Nhảy tới" }));
+    expect(onJumpToSource).toHaveBeenCalledWith({ segmentId: "seg-b", startMs: 35_000 });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Trích dẫn 2\/2/i })).toBeNull();
+    });
+
+    // 4. Escape dismisses an opened citation Popover
+    fireEvent.click(firstCiteChip);
+    await waitFor(() => {
+      const popup = screen.getByRole("dialog", { name: /Trích dẫn 1\/2/i });
+      expect(within(popup).getByText("First quote about EU region.")).toBeTruthy();
+    });
+    fireEvent.keyDown(document.activeElement || document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Trích dẫn 1\/2/i })).toBeNull();
+    });
+  });
+
+  it("aggregates deduplicated Sources without hijacking Cmd+F while collapsed, blocks unsafe/empty links, and diffs summary proposals per slot", async () => {
+    const onJumpToSource = vi.fn();
+    const state: LiveMeetingStateSnapshot = {
+      configured: true,
+      enabled: true,
+      can_configure: true,
+      readonly: false,
+      revision: 4,
+      goal: {
+        text: "Review launch sources",
+        revision: 1,
+        evidence: [{ segment_id: "seg-1", speaker_name: "An", start_ms: 10_000, quote: "Launch on Friday." }],
+      },
+      summaries: {
+        meeting: "Overall release timeline is locked.",
+        current: "Current topic covers Redis failover.",
+      },
+      items: [
+        {
+          id: "d-1",
+          type: "decision",
+          text: "Ship on Friday",
+          status: "agreed",
+          revision: 1,
+          human: false,
+          provisional: false,
+          stale: false,
+          evidence: [
+            // Duplicate of goal segment — must deduplicate to 1 entry
+            { segment_id: "seg-1", speaker_name: "An", start_ms: 10_000, quote: "Launch on Friday." },
+            { document_id: "doc-1", workspace_id: "team", path: "docs/launch-plan.md", quote: "Checklist signed off." },
+            { document_id: "doc-empty", workspace_id: "team", path: "   ", quote: "Missing path doc." },
+          ],
+        },
+      ],
+      proposals: [
+        {
+          id: "prop-cur-sum",
+          item_id: "summary-current",
+          patch: { text: "Current topic covers Redis failover and alerts." },
+          status: "pending",
+        },
+      ],
+      links: [],
+      activity: [],
+    };
+
+    render(
+      <LiveAssistRunningView
+        meetingId="121"
+        meetingTitle="Sources Demo"
+        state={state}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        lookupEntries={[
+          {
+            id: "lk-web",
+            query: "pricing",
+            source: "web",
+            status: "ready",
+            summary: "Checked pricing",
+            citations: [
+              { label: "Official Pricing", href: "https://example.com/pricing", kind: "external" },
+              { label: "Bad Link", href: "javascript:alert(1)", kind: "external" },
+            ],
+            createdAtMs: Date.now(),
+          },
+        ]}
+        onAction={vi.fn(async () => true)}
+        onRetryDraft={vi.fn()}
+        onJumpToSource={onJumpToSource}
+      />,
+    );
+
+    // summary-current proposal diffs against currentSummary even while viewing Meeting summary tab
+    const summaryProposalsRegion = screen.getByRole("region", { name: "Pending summary proposals" });
+    expect(summaryProposalsRegion.querySelectorAll("del")).toHaveLength(0);
+    expect(Array.from(summaryProposalsRegion.querySelectorAll("ins")).map((el) => el.textContent).join(" ")).toContain(
+      "and alerts",
+    );
+
+    // Collapsed Sources stays unmounted so it does not hijack Cmd+F ahead of Agenda items
+    const sourcesSection = screen.getByRole("region", { name: "Meeting sources" });
+    const toggle = within(sourcesSection).getByRole("button", { name: /Sources\s*4/i });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(sourcesSection).queryByText("launch-plan.md")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(sourcesSection).queryByText("Bad Link")).toBeNull();
+    expect(within(sourcesSection).getByRole("link", { name: /Official Pricing/i }).getAttribute("href")).toBe(
+      "https://example.com/pricing",
+    );
+    expect(within(sourcesSection).getByRole("link", { name: /launch-plan\.md/i }).getAttribute("href")).toContain(
+      "docs%2Flaunch-plan.md",
+    );
+    // Document with blank path renders static text, not a broken link
+    expect(within(sourcesSection).getByText("Missing path doc.")).toBeTruthy();
+    expect(within(sourcesSection).queryByRole("link", { name: /Missing path doc/i })).toBeNull();
+
+    fireEvent.click(within(sourcesSection).getByRole("button", { name: /Jump to source An/i }));
+    expect(onJumpToSource).toHaveBeenCalledWith({ segmentId: "seg-1", startMs: 10_000 });
   });
 });

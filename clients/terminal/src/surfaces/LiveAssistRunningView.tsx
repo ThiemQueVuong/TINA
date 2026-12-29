@@ -1,11 +1,15 @@
 "use client";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { Popover } from "@base-ui/react/popover";
+import { DiffWords } from "react-diff-components";
 import {
   AlertTriangle,
   ArrowUpRight,
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   CircleDot,
   FileText,
@@ -30,6 +34,7 @@ import {
 import { Select, type SelectOption } from "../ui-kit/Select";
 import { LiveMeetingState } from "./LiveMeetingState";
 import {
+  describeFreshnessError,
   LIVE_ASSIST_COPY,
   liveAssistDetailLabel,
   liveAssistStatusLabel,
@@ -38,6 +43,7 @@ import {
 } from "./liveAssistCopy";
 import {
   LiveLookupTray,
+  sanitizeLookupUrl,
   type LiveLookupEntry,
   type WebLookupPreviewState,
 } from "../web/LiveLookupTray";
@@ -317,24 +323,6 @@ function isOpenItem(item: LiveMeetingItem): boolean {
   return ["open", "proposed", "in_progress", "blocked", "uncertain", "tentative"].includes(item.status);
 }
 
-const FRESHNESS_ERROR_LABELS: Record<string, string> = {
-  model_not_configured: "AI model is not configured for Live Assist",
-  model_auth_error: "AI authentication failed — check API key in Settings",
-  model_config_error: "AI configuration error — check model settings",
-  model_unavailable: "AI model temporarily unavailable",
-  invalid_json: "AI returned malformed output",
-  schema_invalid: "AI output failed schema validation",
-  invalid_citation_or_item: "AI output could not be grounded to transcript",
-  incomplete_reconciliation: "Reconciliation pass was incomplete",
-  invalid_details: "AI returned invalid item details",
-  context_only_extraction: "Extraction cited out-of-window context",
-};
-
-function describeFreshnessError(code?: string): string {
-  if (!code) return "Processing failed";
-  return FRESHNESS_ERROR_LABELS[code] || titleCaseWord(code);
-}
-
 function relativeSyncTime(timestamp: number | null, now: number, locale: LiveAssistLocale): string {
   if (!timestamp) return locale === "vi" ? "Chờ đồng bộ đầu tiên" : "Waiting for first sync";
   const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
@@ -353,7 +341,7 @@ function evidenceStableKey(evidence: NonNullable<LiveMeetingItem["evidence"]>[nu
 function describeProposalChanges(
   proposal: ProposalEntry,
   currentItem?: { text?: string; status?: string; type?: string },
-): { changes: string[]; showText: boolean } {
+): { changes: string[]; showText: boolean; diffFrom: string | null } {
   const changes: string[] = [];
   if (proposal.patch.withdrawn === true) {
     changes.push("Withdraw item");
@@ -375,12 +363,15 @@ function describeProposalChanges(
   return {
     changes,
     showText: Boolean(proposedText) && (textChanged || changes.length === 0),
+    diffFrom: currentText && textChanged ? currentText : null,
   };
 }
 
 function ProposalCallout({
   proposals,
   currentItem,
+  currentTextByItemId,
+  locale,
   busy,
   canVote,
   label,
@@ -388,16 +379,23 @@ function ProposalCallout({
 }: {
   proposals: ProposalEntry[];
   currentItem?: { text?: string; status?: string; type?: string };
+  currentTextByItemId?: Record<string, string>;
+  locale: LiveAssistLocale;
   busy: boolean;
   canVote: boolean;
   label?: string;
   onVote: (proposalId: string, approve: boolean) => void;
 }) {
   if (!proposals.length) return null;
+  const copy = LIVE_ASSIST_COPY[locale];
   return (
     <div className={styles.proposalList} role="region" aria-label={label || "Pending AI update proposals"}>
       {proposals.map((proposal) => {
-        const { changes, showText } = describeProposalChanges(proposal, currentItem);
+        const baselineItem =
+          currentTextByItemId && Object.prototype.hasOwnProperty.call(currentTextByItemId, proposal.item_id)
+            ? { ...currentItem, text: currentTextByItemId[proposal.item_id] }
+            : currentItem;
+        const { changes, showText, diffFrom } = describeProposalChanges(proposal, baselineItem);
         const heading =
           proposal.item_id === "summary-current"
             ? "Proposed discussion summary update"
@@ -422,7 +420,36 @@ function ProposalCallout({
                   ))}
                 </div>
               )}
-              {showText && <p className={styles.proposalText}>{proposal.patch.text}</p>}
+              {showText &&
+                (diffFrom ? (
+                  <p className={styles.proposalText}>
+                    <DiffWords
+                      from={diffFrom}
+                      to={(proposal.patch.text || "").trim()}
+                      unstyled
+                      classNames={{
+                        root: styles.proposalDiffProse,
+                        equal: styles.proposalDiffEqual,
+                      }}
+                      srLabelAdded={false}
+                      srLabelRemoved={false}
+                      renderAdded={(value, part) => (
+                        <ins key={part.key} className={styles.proposalDiffAdded}>
+                          <span className={styles.srOnly}>{copy.diffAddedSr}</span>
+                          {value}
+                        </ins>
+                      )}
+                      renderRemoved={(value, part) => (
+                        <del key={part.key} className={styles.proposalDiffRemoved}>
+                          <span className={styles.srOnly}>{copy.diffRemovedSr}</span>
+                          {value}
+                        </del>
+                      )}
+                    />
+                  </p>
+                ) : (
+                  <p className={styles.proposalText}>{proposal.patch.text}</p>
+                ))}
               {proposal.roster_changed && (
                 <p className={styles.proposalNote} role="status">
                   Voting authorization changed; removed participants no longer count.
@@ -470,12 +497,25 @@ function EvidencePreview({
   trailingActions?: ReactNode;
 }) {
   const copy = LIVE_ASSIST_COPY[locale];
-  const popoverId = useId();
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const idPrefix = useId();
+  const [openTriggerId, setOpenTriggerId] = useState<string | null>(null);
+  const [carouselIdx, setCarouselIdx] = useState(0);
   const sources = item.evidence || [];
   if (!sources.length) return trailingActions ? <>{trailingActions}</> : null;
-  const keyed = sources.map((evidence, index) => ({ evidence, index, key: evidenceStableKey(evidence, index) }));
-  const activeEntry = openKey !== null ? keyed.find((entry) => entry.key === openKey) ?? null : null;
+
+  const keyed = sources.map((evidence, index) => ({
+    evidence,
+    index,
+    key: evidenceStableKey(evidence, index),
+    triggerId: `${idPrefix}-cite-${index}`,
+  }));
+
+  const anchorEntry =
+    openTriggerId !== null ? keyed.find((entry) => entry.triggerId === openTriggerId) ?? null : null;
+  const isOpen = anchorEntry !== null;
+  const safeCarouselIdx =
+    keyed.length > 0 ? ((carouselIdx % keyed.length) + keyed.length) % keyed.length : 0;
+  const activeEntry = isOpen ? keyed[safeCarouselIdx] ?? anchorEntry : null;
   const active = activeEntry?.evidence ?? null;
   const validStartMs =
     active && typeof active.start_ms === "number" && Number.isFinite(active.start_ms) && active.start_ms >= 0
@@ -487,81 +527,153 @@ function EvidencePreview({
       onJumpToSource &&
       (active.segment_id || validStartMs !== undefined),
   );
+  const activeDocPath = (active?.path || "").trim();
+
+  const stepCitation = (delta: number) => {
+    if (keyed.length <= 1) return;
+    setCarouselIdx((cur) => ((cur + delta) % keyed.length + keyed.length) % keyed.length);
+  };
 
   return (
     <div className={styles.citedBlock} aria-label="Evidence citations">
-      <div className={styles.citedChipRow}>
-        {keyed.map(({ evidence, index, key }) => {
-          const isOpen = activeEntry?.key === key;
-          const isDoc = Boolean(evidence.document_id);
-          return (
-            <button
-              key={key}
-              type="button"
-              className={styles.citedChip}
-              data-active={isOpen ? "true" : undefined}
-              aria-expanded={isOpen}
-              aria-controls={isOpen ? popoverId : undefined}
-              title={evidence.quote}
-              onClick={() => setOpenKey((cur) => (cur === key ? null : key))}
-            >
-              <span className={styles.citedIndex}>{index + 1}</span>
-              {isDoc ? (
-                <FileText size={11} strokeWidth={1.8} className={styles.citedIcon} aria-hidden="true" />
-              ) : (
-                <MessageSquare size={11} strokeWidth={1.8} className={styles.citedIcon} aria-hidden="true" />
-              )}
-              <span className={styles.citedLabel}>{shortEvidenceLabel(evidence)}</span>
-            </button>
-          );
-        })}
-        {trailingActions}
-      </div>
-
-      {active && activeEntry && (
-        <div
-          id={popoverId}
-          className={styles.citedPopover}
-          role="region"
-          aria-label={`Citation ${activeEntry.index + 1} for ${item.text.slice(0, 48)}`}
-        >
-          <div className={styles.citedPopoverHead}>
-            {active.document_id ? (
-              <a
-                href={`/api/workspace/file?path=${encodeURIComponent(active.path || "")}&slug=${encodeURIComponent(active.workspace_id || "")}`}
-                target="_blank"
-                rel="noreferrer"
-                className={styles.evidenceLink}
-              >
-                {active.path || "Open source document"}
-              </a>
-            ) : (
-              <span className={styles.citedSourceMeta}>
-                <span>{active.speaker_name || "Transcript source"}</span>
-                {formatEvidenceTimestamp(validStartMs) && (
-                  <span className={styles.citedSourceTime}>{formatEvidenceTimestamp(validStartMs)}</span>
-                )}
-              </span>
-            )}
-            {activeCanJump && (
-              <button
-                type="button"
-                className={styles.citedJumpBtn}
-                onClick={() =>
-                  onJumpToSource?.({
-                    segmentId: active.segment_id || undefined,
-                    startMs: validStartMs,
-                  })
+      <Popover.Root
+        open={isOpen}
+        triggerId={anchorEntry?.triggerId ?? null}
+        onOpenChange={(nextOpen, eventDetails) => {
+          if (nextOpen) {
+            const triggerEl = eventDetails.trigger;
+            const matched =
+              (triggerEl ? keyed.find((entry) => entry.triggerId === triggerEl.id) : undefined) ?? keyed[0];
+            if (matched) {
+              setOpenTriggerId(matched.triggerId);
+              setCarouselIdx(matched.index);
+            }
+            return;
+          }
+          setOpenTriggerId(null);
+        }}
+      >
+        <div className={styles.citedChipRow}>
+          {keyed.map(({ evidence, index, key, triggerId }) => {
+            const isChipActive = anchorEntry?.triggerId === triggerId;
+            const isDoc = Boolean(evidence.document_id);
+            return (
+              <Popover.Trigger
+                key={key}
+                id={triggerId}
+                openOnHover
+                delay={160}
+                closeDelay={120}
+                render={
+                  <button
+                    type="button"
+                    className={styles.citedChip}
+                    data-active={isChipActive ? "true" : undefined}
+                  >
+                    <span className={styles.citedIndex}>{index + 1}</span>
+                    {isDoc ? (
+                      <FileText size={11} strokeWidth={1.8} className={styles.citedIcon} aria-hidden="true" />
+                    ) : (
+                      <MessageSquare size={11} strokeWidth={1.8} className={styles.citedIcon} aria-hidden="true" />
+                    )}
+                    <span className={styles.citedLabel}>{shortEvidenceLabel(evidence)}</span>
+                  </button>
                 }
-              >
-                <Play size={10} strokeWidth={2.2} aria-hidden="true" />
-                <span>{copy.jump}</span>
-              </button>
-            )}
-          </div>
-          <blockquote className={styles.evidenceQuote}>{active.quote}</blockquote>
+              />
+            );
+          })}
+          {trailingActions}
         </div>
-      )}
+
+        <Popover.Portal>
+          <Popover.Positioner
+            side="top"
+            align="start"
+            sideOffset={6}
+            collisionPadding={12}
+            className={styles.citedPreviewPositioner}
+          >
+            <Popover.Popup
+              className={styles.citedPreviewPopup}
+              aria-label={
+                activeEntry
+                  ? `${copy.citationLabel(activeEntry.index + 1, keyed.length)} for ${item.text.slice(0, 48)}`
+                  : "Citation preview"
+              }
+            >
+              {active && activeEntry && (
+                <>
+                  <div className={styles.citedPreviewHead}>
+                    {active.document_id ? (
+                      activeDocPath ? (
+                        <a
+                          href={`/api/workspace/file?path=${encodeURIComponent(activeDocPath)}&slug=${encodeURIComponent(active.workspace_id || "")}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={styles.evidenceLink}
+                        >
+                          {activeDocPath}
+                        </a>
+                      ) : (
+                        <span className={styles.citedSourceMeta}>{copy.sourceDoc}</span>
+                      )
+                    ) : (
+                      <span className={styles.citedSourceMeta}>
+                        <span>{active.speaker_name || "Transcript source"}</span>
+                        {formatEvidenceTimestamp(validStartMs) && (
+                          <span className={styles.citedSourceTime}>{formatEvidenceTimestamp(validStartMs)}</span>
+                        )}
+                      </span>
+                    )}
+                    <div className={styles.citedPreviewActions}>
+                      {keyed.length > 1 && (
+                        <div className={styles.citedPreviewNav} role="group" aria-label="Citation navigation">
+                          <button
+                            type="button"
+                            className={styles.citedPreviewNavBtn}
+                            aria-label={copy.prevCitation}
+                            onClick={() => stepCitation(-1)}
+                          >
+                            <ChevronLeft size={12} strokeWidth={2} aria-hidden="true" />
+                          </button>
+                          <span className={styles.citedPreviewCount}>
+                            {activeEntry.index + 1}/{keyed.length}
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.citedPreviewNavBtn}
+                            aria-label={copy.nextCitation}
+                            onClick={() => stepCitation(1)}
+                          >
+                            <ChevronRight size={12} strokeWidth={2} aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                      {activeCanJump && (
+                        <button
+                          type="button"
+                          className={styles.citedJumpBtn}
+                          onClick={() => {
+                            onJumpToSource?.({
+                              segmentId: active.segment_id || undefined,
+                              startMs: validStartMs,
+                            });
+                            setOpenTriggerId(null);
+                          }}
+                        >
+                          <Play size={10} strokeWidth={2.2} aria-hidden="true" />
+                          <span>{copy.jump}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <blockquote className={styles.evidenceQuote}>{active.quote}</blockquote>
+                </>
+              )}
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
     </div>
   );
 }
@@ -813,6 +925,7 @@ function StateItem({
           <ProposalCallout
             proposals={proposals}
             currentItem={{ text: item.text, status: item.status, type: item.type }}
+            locale={locale}
             busy={busy}
             canVote={canVote}
             onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
@@ -1077,6 +1190,7 @@ export function LiveAssistRunningView({
   const [topicsExpanded, setTopicsExpanded] = useState<boolean | null>(null);
   const [summarySlot, setSummarySlot] = useState<"meeting" | "current">("meeting");
   const [summaryOpen, setSummaryOpen] = useState(true);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
   const [promotingItemId, setPromotingItemId] = useState<string | null>(null);
   const [batchPromoteProgress, setBatchPromoteProgress] = useState<{ done: number; total: number } | null>(null);
@@ -1330,6 +1444,108 @@ export function LiveAssistRunningView({
   const activeSummaryText = activeSummarySlot === "current" ? currentSummary : meetingSummary;
   const showSummaryBand = Boolean(meetingSummary || currentSummary || summaryProposals.length > 0);
   const summaryBodyId = `${idPrefix}-summary-body`;
+  const sourcesPanelId = `${idPrefix}-sources-panel`;
+
+  const aggregatedSources = useMemo(() => {
+    type AggregatedSource =
+      | {
+          key: string;
+          kind: "transcript";
+          label: string;
+          quote: string;
+          segmentId?: string;
+          startMs?: number;
+        }
+      | {
+          key: string;
+          kind: "doc";
+          label: string;
+          quote: string;
+          href: string;
+        }
+      | {
+          key: string;
+          kind: "web";
+          label: string;
+          quote: string;
+          href: string;
+        };
+    const out: AggregatedSource[] = [];
+    const seen = new Set<string>();
+    const addEvidence = (ev: NonNullable<LiveMeetingItem["evidence"]>[number]) => {
+      if (ev.document_id) {
+        const cleanPath = (ev.path || "").trim();
+        const key = `doc:${ev.document_id}:${cleanPath}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const label = cleanPath.split("/").filter(Boolean).pop() || cleanPath || copy.sourceDoc;
+        out.push({
+          key,
+          kind: "doc",
+          label,
+          quote: ev.quote || "",
+          href: cleanPath
+            ? `/api/workspace/file?path=${encodeURIComponent(cleanPath)}&slug=${encodeURIComponent(ev.workspace_id || "")}`
+            : "",
+        });
+        return;
+      }
+      const validStart =
+        typeof ev.start_ms === "number" && Number.isFinite(ev.start_ms) && ev.start_ms >= 0
+          ? ev.start_ms
+          : undefined;
+      const key = ev.segment_id
+        ? `seg:${ev.segment_id}`
+        : `tx:${ev.speaker_name || ""}:${validStart ?? ""}:${(ev.quote || "").slice(0, 32)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        key,
+        kind: "transcript",
+        label: shortEvidenceLabel(ev),
+        quote: ev.quote || "",
+        segmentId: ev.segment_id || undefined,
+        startMs: validStart,
+      });
+    };
+    for (const ev of state.goal?.evidence || []) addEvidence(ev);
+    for (const item of items) {
+      for (const ev of item.evidence || []) addEvidence(ev);
+    }
+    for (const entry of lookupEntries) {
+      if (entry.status !== "ready") continue;
+      for (const cite of entry.citations || []) {
+        if (cite.kind === "external") {
+          const safeHref = sanitizeLookupUrl(cite.href);
+          if (!safeHref) continue;
+          const key = `web:${safeHref}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            key,
+            kind: "web",
+            label: cite.label || safeHref,
+            quote: entry.query || "",
+            href: safeHref,
+          });
+        } else if (cite.kind === "workspace" && cite.href.startsWith("/api/workspace/file?")) {
+          const key = `doc:${cite.workspacePath || cite.href}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const rawLabel = cite.label || cite.workspacePath || copy.sourceDoc;
+          const label = rawLabel.split("/").filter(Boolean).pop() || rawLabel;
+          out.push({
+            key,
+            kind: "doc",
+            label,
+            quote: entry.query || "",
+            href: cite.href,
+          });
+        }
+      }
+    }
+    return out;
+  }, [copy.sourceDoc, items, lookupEntries, state.goal?.evidence]);
 
   useEffect(() => {
     if (filter === "review" && summaryProposals.length > 0) {
@@ -1415,10 +1631,6 @@ export function LiveAssistRunningView({
     if (await onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { text: clean } })) {
       cancelAgendaEdit();
     }
-  };
-
-  const toggleAgendaOpen = (agendaId: string, currentlyOpen: boolean) => {
-    setOpenAgendas((prev) => ({ ...prev, [agendaId]: !currentlyOpen }));
   };
 
   const hasControlledBoardTracking =
@@ -1614,6 +1826,7 @@ export function LiveAssistRunningView({
 
   const pendingCount =
     (effectiveDraft.goal !== null ? 1 : 0) + effectiveDraft.agendaItems.length + effectiveDraft.agendaEdits.length;
+  const displayGoal = goalEditing && !state.readonly ? goal : (effectiveDraft.goal ?? state.goal?.text ?? "");
   const showLiveFocusStrip = !state.readonly && Boolean(activeAgenda || openQuestion);
   const isIncompleteSnapshot = Boolean(state.readonly && state.final && state.final !== "complete");
   const syncLabel = state.readonly
@@ -1626,10 +1839,10 @@ export function LiveAssistRunningView({
   const reasonFreshness = state.freshness?.reason;
   const failedFreshnessStages = [
     ...(fastFreshness?.status === "failed"
-      ? [{ role: "fast", label: copy.freshnessStages.fast, reason: describeFreshnessError(fastFreshness.error) }]
+      ? [{ role: "fast", label: copy.freshnessStages.fast, reason: describeFreshnessError(fastFreshness.error, effectiveLocale) }]
       : []),
     ...(reasonFreshness?.status === "failed"
-      ? [{ role: "reason", label: copy.freshnessStages.reason, reason: describeFreshnessError(reasonFreshness.error) }]
+      ? [{ role: "reason", label: copy.freshnessStages.reason, reason: describeFreshnessError(reasonFreshness.error, effectiveLocale) }]
       : []),
     ...(state.readonly && state.wiki === "failed"
       ? [{ role: "publish", label: copy.freshnessStages.publish, reason: copy.freshnessStages.wikiFailedReason }]
@@ -1657,7 +1870,7 @@ export function LiveAssistRunningView({
           <div className={styles.folioTopRow}>
             <div className={styles.folioTitleGroup}>
               <span className={styles.goalKicker}>{copy.goalKicker}</span>
-              {!state.readonly && goal && !goalEditing && (
+              {!state.readonly && displayGoal && !goalEditing && (
                 <button
                   type="button"
                   aria-label="Edit meeting goal"
@@ -1726,8 +1939,8 @@ export function LiveAssistRunningView({
                   {copy.cancel}
                 </button>
               </form>
-            ) : goal ? (
-              <p className={styles.goalHeadline}>{goal}</p>
+            ) : displayGoal ? (
+              <p className={styles.goalHeadline}>{displayGoal}</p>
             ) : !state.readonly ? (
               <button
                 type="button"
@@ -1852,6 +2065,7 @@ export function LiveAssistRunningView({
         <ProposalCallout
           proposals={goalProposals}
           currentItem={{ text: state.goal?.text }}
+          locale={effectiveLocale}
           busy={busy}
           canVote={canVote}
           label="Pending meeting goal proposals"
@@ -1883,60 +2097,139 @@ export function LiveAssistRunningView({
           </div>
         )}
 
-        {showSummaryBand && (
-          <section className={styles.summaryBand} aria-label="Live meeting summary">
-            <div className={styles.summaryHead}>
-              <button
-                type="button"
-                className={styles.summaryToggleBtn}
-                aria-expanded={summaryOpen}
-                aria-controls={summaryBodyId}
-                onClick={() => setSummaryOpen((open) => !open)}
+        {(() => {
+          const sourcesBlock =
+            aggregatedSources.length > 0 ? (
+              <Collapsible.Root
+                open={sourcesOpen}
+                onOpenChange={(nextOpen) => setSourcesOpen(nextOpen)}
+                render={
+                  <section
+                    className={showSummaryBand ? styles.sourcesInlineFooter : styles.sourcesBand}
+                    aria-label="Meeting sources"
+                  />
+                }
               >
-                <ChevronRight
-                  size={13}
-                  strokeWidth={1.9}
-                  aria-hidden="true"
-                  className={`${styles.agendaChevron} ${summaryOpen ? styles.agendaChevronOpen : ""}`}
-                />
-                <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" className={styles.summaryIcon} />
-                <span className={styles.summaryTitle}>
-                  {activeSummarySlot === "current"
-                    ? copy.currentDiscussion
-                    : state.readonly
-                      ? copy.meetingSummary
-                      : copy.meetingSoFar}
-                </span>
-              </button>
-              {state.summaries?.stale && (
-                <span className={styles.summaryStaleTag}>{copy.updatingFromSpeech}</span>
-              )}
-              <div className={styles.headSpacer} />
-              {hasBothSummaries && summaryOpen && (
-                <div className={styles.summaryTabs} role="group" aria-label="Summary view">
-                  <button
-                    type="button"
-                    className={styles.summaryTabBtn}
-                    data-active={activeSummarySlot === "meeting" ? "true" : undefined}
-                    aria-pressed={activeSummarySlot === "meeting"}
-                    onClick={() => setSummarySlot("meeting")}
-                  >
-                    {state.readonly ? copy.summaryTab : copy.soFarTab}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.summaryTabBtn}
-                    data-active={activeSummarySlot === "current" ? "true" : undefined}
-                    aria-pressed={activeSummarySlot === "current"}
-                    onClick={() => setSummarySlot("current")}
-                  >
-                    {copy.currentTopicTab}
-                  </button>
-                </div>
-              )}
-            </div>
-            {summaryOpen && (
-              <div id={summaryBodyId} className={styles.summaryBody}>
+                <Collapsible.Trigger className={styles.sourcesToggleBtn} aria-controls={sourcesPanelId}>
+                  <ChevronRight
+                    size={13}
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                    className={`${styles.agendaChevron} ${sourcesOpen ? styles.agendaChevronOpen : ""}`}
+                  />
+                  <BookOpen size={12.5} strokeWidth={1.75} aria-hidden="true" className={styles.sourcesIcon} />
+                  <span className={styles.sourcesTitle}>{copy.sourcesLabel}</span>
+                  <span className={styles.sourcesCount}>{aggregatedSources.length}</span>
+                </Collapsible.Trigger>
+                <Collapsible.Panel id={sourcesPanelId} className={styles.sourcesPanel}>
+                  <ul className={styles.sourcesList}>
+                    {aggregatedSources.map((src, idx) => {
+                      const canJump =
+                        src.kind === "transcript" && Boolean(onJumpToSource && (src.segmentId || src.startMs !== undefined));
+                      const hasHref = (src.kind === "doc" || src.kind === "web") && Boolean(src.href);
+                      const content = (
+                        <>
+                          <span className={styles.sourcesIdx}>{idx + 1}</span>
+                          {src.kind === "doc" ? (
+                            <FileText size={12} strokeWidth={1.75} aria-hidden="true" className={styles.sourcesItemIcon} />
+                          ) : src.kind === "web" ? (
+                            <Globe size={12} strokeWidth={1.75} aria-hidden="true" className={styles.sourcesItemIcon} />
+                          ) : (
+                            <MessageSquare size={12} strokeWidth={1.75} aria-hidden="true" className={styles.sourcesItemIcon} />
+                          )}
+                          <span className={styles.sourcesItemBody}>
+                            <span className={styles.sourcesItemLabel}>{src.label}</span>
+                            {src.quote && <span className={styles.sourcesItemQuote}>{src.quote}</span>}
+                          </span>
+                          {(hasHref || canJump) && (
+                            <ArrowUpRight size={12} strokeWidth={1.8} aria-hidden="true" className={styles.sourcesArrow} />
+                          )}
+                        </>
+                      );
+                      return (
+                        <li key={src.key} className={styles.sourcesItem}>
+                          {hasHref ? (
+                            <a href={src.href} target="_blank" rel="noreferrer" className={styles.sourceRowLink}>
+                              {content}
+                            </a>
+                          ) : canJump ? (
+                            <button
+                              type="button"
+                              className={styles.sourceRowBtn}
+                              aria-label={`Jump to source ${src.label}`}
+                              onClick={() =>
+                                onJumpToSource?.({
+                                  segmentId: src.segmentId,
+                                  startMs: src.startMs,
+                                })
+                              }
+                            >
+                              {content}
+                            </button>
+                          ) : (
+                            <div className={styles.sourceRowStatic}>{content}</div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </Collapsible.Panel>
+              </Collapsible.Root>
+            ) : null;
+
+          if (!showSummaryBand) return sourcesBlock;
+
+          return (
+            <Collapsible.Root
+              open={summaryOpen}
+              onOpenChange={(nextOpen) => setSummaryOpen(nextOpen)}
+              render={<section className={styles.summaryBand} aria-label="Live meeting summary" />}
+            >
+              <div className={styles.summaryHead}>
+                <Collapsible.Trigger className={styles.summaryToggleBtn} aria-controls={summaryBodyId}>
+                  <ChevronRight
+                    size={13}
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                    className={`${styles.agendaChevron} ${summaryOpen ? styles.agendaChevronOpen : ""}`}
+                  />
+                  <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" className={styles.summaryIcon} />
+                  <span className={styles.summaryTitle}>
+                    {activeSummarySlot === "current"
+                      ? copy.currentDiscussion
+                      : state.readonly
+                        ? copy.meetingSummary
+                        : copy.meetingSoFar}
+                  </span>
+                </Collapsible.Trigger>
+                {state.summaries?.stale && (
+                  <span className={styles.summaryStaleTag}>{copy.updatingFromSpeech}</span>
+                )}
+                <div className={styles.headSpacer} />
+                {hasBothSummaries && summaryOpen && (
+                  <div className={styles.summaryTabs} role="group" aria-label="Summary view">
+                    <button
+                      type="button"
+                      className={styles.summaryTabBtn}
+                      data-active={activeSummarySlot === "meeting" ? "true" : undefined}
+                      aria-pressed={activeSummarySlot === "meeting"}
+                      onClick={() => setSummarySlot("meeting")}
+                    >
+                      {state.readonly ? copy.summaryTab : copy.soFarTab}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.summaryTabBtn}
+                      data-active={activeSummarySlot === "current" ? "true" : undefined}
+                      aria-pressed={activeSummarySlot === "current"}
+                      onClick={() => setSummarySlot("current")}
+                    >
+                      {copy.currentTopicTab}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <Collapsible.Panel id={summaryBodyId} hiddenUntilFound className={styles.summaryBody}>
                 {activeSummaryText && (
                   <p key={activeSummarySlot} className={styles.summaryText}>
                     {activeSummaryText}
@@ -1944,16 +2237,21 @@ export function LiveAssistRunningView({
                 )}
                 <ProposalCallout
                   proposals={summaryProposals}
-                  currentItem={{ text: activeSummaryText }}
+                  currentTextByItemId={{
+                    "summary-meeting": meetingSummary,
+                    "summary-current": currentSummary,
+                  }}
+                  locale={effectiveLocale}
                   busy={busy}
                   canVote={canVote}
                   label="Pending summary proposals"
                   onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
                 />
-              </div>
-            )}
-          </section>
-        )}
+              </Collapsible.Panel>
+              {sourcesBlock}
+            </Collapsible.Root>
+          );
+        })()}
 
         <LiveLookupTray
           entries={lookupEntries}
@@ -2222,7 +2520,12 @@ export function LiveAssistRunningView({
           const isEditingAgenda = editingAgendaId === agenda.id && !state.readonly && !agenda.stale;
 
           return (
-            <div key={agenda.id} className={styles.agendaGroup}>
+            <Collapsible.Root
+              key={agenda.id}
+              open={isOpen}
+              onOpenChange={(nextOpen) => setOpenAgendas((prev) => ({ ...prev, [agenda.id]: nextOpen }))}
+              className={styles.agendaGroup}
+            >
               <div
                 className={styles.agendaHeader}
                 data-item-id={agenda.id}
@@ -2258,13 +2561,7 @@ export function LiveAssistRunningView({
                   </form>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      className={styles.agendaToggleBtn}
-                      aria-expanded={isOpen}
-                      aria-controls={panelId}
-                      onClick={() => toggleAgendaOpen(agenda.id, isOpen)}
-                    >
+                    <Collapsible.Trigger className={styles.agendaToggleBtn} aria-controls={panelId}>
                       <span className={styles.agendaNum} aria-hidden="true">
                         {indexLabel}
                       </span>
@@ -2286,7 +2583,7 @@ export function LiveAssistRunningView({
                           </span>
                         )}
                       </span>
-                    </button>
+                    </Collapsible.Trigger>
                     {!agenda.human && (
                       <span className={styles.inferredPill} title={copy.autoPillTitle}>
                         {copy.autoPill}
@@ -2354,41 +2651,40 @@ export function LiveAssistRunningView({
                   </>
                 )}
               </div>
-              {isOpen && (
-                <div id={panelId} className={styles.agendaBody}>
-                  <ProposalCallout
-                    proposals={agendaProposals}
-                    currentItem={{ text: agenda.text, status: agenda.status, type: agenda.type }}
-                    busy={busy}
-                    canVote={canVote}
-                    onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
-                  />
-                  {topics.map((topic) => {
-                    const topicItems = filteredLinked.filter((item) => item.type !== "topic" && topicFor(item, itemById) === topic.id);
-                    return (
-                      <div key={topic.id} className={styles.topicGroup}>
-                        <div
-                          className={styles.topicTitle}
-                          data-item-id={topic.id}
-                          data-highlighted={highlightedItemId === topic.id ? "true" : undefined}
-                        >
-                          <Hash size={12} strokeWidth={1.9} aria-hidden="true" className={styles.topicIcon} />
-                          <span className={styles.topicLabel}>{copy.topicPrefix}</span>
-                          <span className={styles.topicText}>{topic.text}</span>
-                        </div>
-                        {topicItems.map(renderStateItem)}
+              <Collapsible.Panel id={panelId} hiddenUntilFound className={styles.agendaBody}>
+                <ProposalCallout
+                  proposals={agendaProposals}
+                  currentItem={{ text: agenda.text, status: agenda.status, type: agenda.type }}
+                  locale={effectiveLocale}
+                  busy={busy}
+                  canVote={canVote}
+                  onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
+                />
+                {topics.map((topic) => {
+                  const topicItems = filteredLinked.filter((item) => item.type !== "topic" && topicFor(item, itemById) === topic.id);
+                  return (
+                    <div key={topic.id} className={styles.topicGroup}>
+                      <div
+                        className={styles.topicTitle}
+                        data-item-id={topic.id}
+                        data-highlighted={highlightedItemId === topic.id ? "true" : undefined}
+                      >
+                        <Hash size={12} strokeWidth={1.9} aria-hidden="true" className={styles.topicIcon} />
+                        <span className={styles.topicLabel}>{copy.topicPrefix}</span>
+                        <span className={styles.topicText}>{topic.text}</span>
                       </div>
-                    );
-                  })}
-                  {directItems.map(renderStateItem)}
-                  {topics.length === 0 && directItems.length === 0 && (
-                    <p className={styles.emptyAgendaNote}>
-                      {allLinked.length > 0 ? copy.emptyAgendaFiltered : copy.emptyAgenda}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+                      {topicItems.map(renderStateItem)}
+                    </div>
+                  );
+                })}
+                {directItems.map(renderStateItem)}
+                {topics.length === 0 && directItems.length === 0 && (
+                  <p className={styles.emptyAgendaNote}>
+                    {allLinked.length > 0 ? copy.emptyAgendaFiltered : copy.emptyAgenda}
+                  </p>
+                )}
+              </Collapsible.Panel>
+            </Collapsible.Root>
           );
         })}
 
@@ -2454,14 +2750,13 @@ export function LiveAssistRunningView({
                     const setExpanded = isClaimsBucket ? setClaimsExpanded : setTopicsExpanded;
                     const bucketPanelId = `${idPrefix}-${cat.id}-bucket`;
                     return (
-                      <div key={cat.id} className={styles.itemBucket}>
-                        <button
-                          type="button"
-                          className={styles.bucketToggleBtn}
-                          aria-expanded={expanded}
-                          aria-controls={bucketPanelId}
-                          onClick={() => setExpanded(!expanded)}
-                        >
+                      <Collapsible.Root
+                        key={cat.id}
+                        open={expanded}
+                        onOpenChange={(nextOpen) => setExpanded(nextOpen)}
+                        className={styles.itemBucket}
+                      >
+                        <Collapsible.Trigger className={styles.bucketToggleBtn} aria-controls={bucketPanelId}>
                           <ChevronRight
                             size={13}
                             strokeWidth={1.9}
@@ -2475,13 +2770,11 @@ export function LiveAssistRunningView({
                               {isClaimsBucket ? copy.showClaims : copy.showTopics}
                             </span>
                           )}
-                        </button>
-                        {expanded && (
-                          <div id={bucketPanelId} className={styles.bucketItems}>
-                            {bucketItems.map(renderStateItem)}
-                          </div>
-                        )}
-                      </div>
+                        </Collapsible.Trigger>
+                        <Collapsible.Panel id={bucketPanelId} hiddenUntilFound className={styles.bucketItems}>
+                          {bucketItems.map(renderStateItem)}
+                        </Collapsible.Panel>
+                      </Collapsible.Root>
                     );
                   }
                   return (

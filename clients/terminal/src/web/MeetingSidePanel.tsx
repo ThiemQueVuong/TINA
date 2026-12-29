@@ -7,7 +7,7 @@
  *     Voice Agent TTS ("TINA Agent") replies from `/api/meetings/{id}/voice-assistant`
  *     (matching TINA Chrome Extension), with search, speaker/Smart Search/topic/TINA filters,
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebAvatar, resolveSpeakerAvatarImage, validGoogleAvatarUrl } from "./Avatar";
 import { platformApiSlug } from "../surfaces/meetingId";
@@ -26,6 +26,14 @@ import { LucianVoiceOrb, type VoiceOrbState } from "./lucian/LucianVoiceOrb";
 import { VOICE_ACTIVITY_TTL, voiceActivity, voiceActivityStatus, type VoiceActivity } from "../lib/voiceActivity";
 import { LucianReadAloud } from "./lucian/LucianReadAloud";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
+import {
+  computeSegmentPlaybackState,
+  TranscriptViewerContainer,
+  TranscriptViewerToolbar,
+  TranscriptViewerWords,
+  type TranscriptPlaybackClock,
+  type TranscriptViewerSegmentCue,
+} from "./TranscriptViewer";
 import {
   LucianMentionPopover,
   LucianMentionTriggerButton,
@@ -178,12 +186,8 @@ const QUICK_CHIPS = [
 const CHAT_ONLY_SLASH_RE = /^\/(research|prep|brief|draft|routine|ui|council)(?:\s|$)/i;
 const EMPTY_MENTION_CATALOG: MentionTarget[] = [];
 const TRANSCRIPT_WINDOW_STEP = 200;
-const NOOP_SUBSCRIBE = () => () => undefined;
 
-export interface PlaybackClock {
-  get: () => number | undefined;
-  subscribe: (listener: () => void) => () => void;
-}
+export type PlaybackClock = TranscriptPlaybackClock;
 
 export interface SegmentAudioSpan {
   virtualStartSec: number;
@@ -191,59 +195,6 @@ export interface SegmentAudioSpan {
   rawStartSec?: number;
   rawEndSec?: number;
 }
-
-const ActiveKaraokeText = memo(function ActiveKaraokeText({
-  text,
-  textClassName,
-  rowStartSec,
-  rowDurationSec,
-  isPlaying,
-  playbackClock,
-  fallbackAudioVirtualSec,
-  onSeekVirtualSec,
-  highlighted,
-}: {
-  text: string;
-  textClassName: string;
-  rowStartSec: number;
-  rowDurationSec: number;
-  isPlaying: boolean;
-  playbackClock?: PlaybackClock;
-  fallbackAudioVirtualSec?: number;
-  onSeekVirtualSec?: (seconds: number) => void;
-  highlighted: boolean;
-}) {
-  const virtualSec = useSyncExternalStore(
-    playbackClock ? playbackClock.subscribe : NOOP_SUBSCRIBE,
-    () => (playbackClock ? playbackClock.get() : fallbackAudioVirtualSec),
-    () => fallbackAudioVirtualSec,
-  );
-  // Render crisp full-contrast prose when paused or without a live audio clock so unread text is never dimmed.
-  if (!isPlaying || typeof virtualSec !== "number" || !Number.isFinite(virtualSec)) {
-    return (
-      <p className={`${textClassName} u220-s ${highlighted ? "is-hl" : ""}`}>
-        {text}
-      </p>
-    );
-  }
-  const safeDuration = Math.max(0.5, rowDurationSec);
-  const progress = Math.max(0, Math.min(1, (virtualSec - rowStartSec) / safeDuration));
-  return (
-    <LucianReadAloud
-      text={text}
-      textClassName={textClassName}
-      showControls={false}
-      externalProgress={progress}
-      isExternallyPlaying={isPlaying}
-      onExternalWordSeek={
-        onSeekVirtualSec
-          ? (ratio) => onSeekVirtualSec(Math.max(0, rowStartSec + ratio * safeDuration))
-          : undefined
-      }
-      highlighted={highlighted}
-    />
-  );
-});
 
 function defaultMeetingSessionId(meetingId: string): string {
   return `meeting-${meetingId}`;
@@ -332,6 +283,7 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
   isActive,
   isJumped,
   isAudioPlaying,
+  playbackState,
   isRowHighlighted,
   meetingStartMs,
   language,
@@ -345,13 +297,14 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
   isActive: boolean;
   isJumped: boolean;
   isAudioPlaying: boolean;
+  playbackState: "current" | "spoken" | "unspoken" | "idle";
   isRowHighlighted: boolean;
   meetingStartMs?: number;
   language: TranscriptLanguage;
   playbackClock?: PlaybackClock;
   audioVirtualSec?: number;
   onSegmentClick?: (segmentId: string) => void;
-  onSeekVirtualSec?: (seconds: number) => void;
+  onSeekVirtualSec?: (seconds: number, autoPlay?: boolean) => void;
 }) {
   const displayPrimary =
     item.isDraft && item.primaryText && !/(?:[.!?。！？…]|\.\.\.)$/.test(item.primaryText.trimEnd())
@@ -392,6 +345,8 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
       data-transcript-segments={item.memberIdsJson}
       data-draft={item.isDraft ? "true" : "false"}
       data-playing={isActive && isAudioPlaying ? "true" : undefined}
+      data-jumped={isJumped ? "true" : undefined}
+      data-playback-state={playbackState !== "idle" ? playbackState : undefined}
       aria-current={isActive && isAudioPlaying ? "time" : undefined}
       tabIndex={-1}
       className={`${styles.transcriptRow} ${item.isDraft ? styles.transcriptRowDraft : ""} ${item.playable ? styles.transcriptRowClickable : ""} ${isActive || isJumped ? styles.transcriptRowActive : ""}`}
@@ -439,7 +394,7 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
         )}
       </div>
       {isActive ? (
-        <ActiveKaraokeText
+        <TranscriptViewerWords
           text={displayPrimary}
           textClassName={textClassName}
           rowStartSec={rowStartSec}
@@ -447,7 +402,7 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
           isPlaying={isAudioPlaying}
           playbackClock={playbackClock}
           fallbackAudioVirtualSec={audioVirtualSec}
-          onSeekVirtualSec={item.playable ? onSeekVirtualSec : undefined}
+          onSeekVirtualSec={item.playable && onSeekVirtualSec ? (sec) => onSeekVirtualSec(sec, true) : undefined}
           highlighted={isRowHighlighted}
         />
       ) : (
@@ -495,11 +450,14 @@ export function MeetingSidePanel({
   segmentAudioSpans,
   activeSegmentId,
   isAudioPlaying = false,
+  hasAudio = false,
+  audioDurationSec = 0,
   audioVirtualSec,
   playbackClock,
   scrollToSegment,
   onSegmentClick,
   onSeekVirtualSec,
+  onToggleAudioPlay,
   pendingPrompt,
   onConsumePendingPrompt,
   liveNudge = null,
@@ -544,11 +502,14 @@ export function MeetingSidePanel({
   segmentAudioSpans?: ReadonlyMap<string, SegmentAudioSpan>;
   activeSegmentId: string | null;
   isAudioPlaying?: boolean;
+  hasAudio?: boolean;
+  audioDurationSec?: number;
   audioVirtualSec?: number;
   playbackClock?: PlaybackClock;
   scrollToSegment?: { segmentId: string; seq: number } | null;
   onSegmentClick?: (segmentId: string) => void;
-  onSeekVirtualSec?: (seconds: number) => void;
+  onSeekVirtualSec?: (seconds: number, autoPlay?: boolean) => void;
+  onToggleAudioPlay?: () => void;
   pendingPrompt: string | { text: string; forceChat?: boolean } | null;
   onConsumePendingPrompt: () => void;
   liveNudge?: LiveNudge | null;
@@ -1956,6 +1917,23 @@ export function MeetingSidePanel({
     return null;
   }, [activeSegmentId, timelineItems]);
 
+  const segmentCues = useMemo<TranscriptViewerSegmentCue[]>(() => {
+    const out: TranscriptViewerSegmentCue[] = [];
+    for (const item of timelineItems) {
+      if (item.kind !== "segment" || !item.playable || item.audioStartSec === undefined) continue;
+      out.push({
+        startSec: item.audioStartSec,
+        endSec: item.audioEndSec,
+        speaker: item.speaker,
+      });
+    }
+    out.sort((a, b) => a.startSec - b.startSec);
+    return out;
+  }, [timelineItems]);
+
+  const activeSegmentAnchorSec =
+    activeSegmentItem?.audioStartSec ?? activeSegmentItem?.rawAudioStartSec ?? playbackClock?.get() ?? audioVirtualSec;
+
   const jumpToPlayingSegment = useCallback(() => {
     setFollowPlayback(true);
     lastManualTranscriptScrollAtRef.current = 0;
@@ -2869,7 +2847,24 @@ export function MeetingSidePanel({
           );
         })()
       ) : (
-        <>
+        <TranscriptViewerContainer
+          hasAudio={hasAudio}
+          durationSec={audioDurationSec}
+          isPlaying={isAudioPlaying}
+          activeSegmentId={activeSegmentId}
+          playbackClock={playbackClock}
+          fallbackAudioVirtualSec={audioVirtualSec}
+          segmentCues={segmentCues}
+          onTogglePlay={onToggleAudioPlay}
+          onSeekVirtualSec={
+            onSeekVirtualSec
+              ? (sec) => {
+                  setFollowPlayback(true);
+                  onSeekVirtualSec(sec);
+                }
+              : undefined
+          }
+        >
           <div className={styles.transcriptControls}>
             <div className={styles.searchBox}>
               <WebIcon name="search" size={14} />
@@ -2881,6 +2876,8 @@ export function MeetingSidePanel({
                 onChange={(e) => setTranscriptQuery(e.target.value)}
               />
             </div>
+
+            <TranscriptViewerToolbar />
 
             {((isLive && isVoiceCapablePlatform) || voiceReplies.length > 0) && (
               <div
@@ -3204,6 +3201,13 @@ export function MeetingSidePanel({
                   const isActive =
                     !!activeSegmentId &&
                     (item.segmentId === activeSegmentId || item.memberIds.includes(activeSegmentId));
+                  const playbackState = computeSegmentPlaybackState({
+                    isActive,
+                    isAudioPlaying,
+                    rowStartSec: item.audioStartSec ?? item.rawAudioStartSec,
+                    rowEndSec: item.audioEndSec ?? item.rawAudioEndSec,
+                    currentSec: activeSegmentAnchorSec,
+                  });
                   return (
                     <TranscriptSegmentRow
                       key={item.key}
@@ -3216,6 +3220,7 @@ export function MeetingSidePanel({
                       isActive={isActive}
                       isJumped={jumpedSegmentKey === item.key}
                       isAudioPlaying={isAudioPlaying}
+                      playbackState={playbackState}
                       isRowHighlighted={Boolean(highlightedKeys[item.key])}
                       meetingStartMs={meetingStartMs}
                       language={language}
@@ -3231,9 +3236,9 @@ export function MeetingSidePanel({
                       }
                       onSeekVirtualSec={
                         onSeekVirtualSec
-                          ? (sec) => {
+                          ? (sec, autoPlay) => {
                               setFollowPlayback(true);
-                              onSeekVirtualSec(sec);
+                              onSeekVirtualSec(sec, autoPlay);
                             }
                           : undefined
                       }
@@ -3262,7 +3267,7 @@ export function MeetingSidePanel({
             </button>
           )}
           </div>
-        </>
+        </TranscriptViewerContainer>
       )}
 
       <CitedSourceDialog

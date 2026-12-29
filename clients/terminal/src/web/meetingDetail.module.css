@@ -3702,6 +3702,22 @@
   border-color: var(--mt-accent-line);
 }
 
+.transcriptRow[data-jumped="true"] {
+  box-shadow: inset 2.5px 0 0 var(--mt-accent);
+}
+
+.transcriptRow[data-playback-state="unspoken"] .transcriptText {
+  color: var(--mt-ink-3);
+}
+
+.transcriptRow[data-playback-state="spoken"] .transcriptText {
+  color: var(--mt-ink-2);
+}
+
+.transcriptRow[data-playback-state="current"] {
+  box-shadow: inset 2.5px 0 0 var(--mt-accent);
+}
+
 .transcriptRowDraft {
   background: color-mix(in srgb, var(--mt-accent-tint) 55%, transparent);
   border-color: color-mix(in srgb, var(--mt-accent-line) 65%, transparent);
@@ -3927,25 +3943,9 @@
 
 .scrubberWrap {
   position: absolute;
-  top: -5px;
+  top: -6px;
   left: 0;
   right: 0;
-  height: 10px;
-  display: flex;
-  align-items: center;
-}
-
-.scrubberTrack {
-  position: relative;
-  width: 100%;
-  height: 3px;
-  background: var(--mt-line);
-  overflow: hidden;
-  transition: height 120ms ease;
-}
-
-.scrubberWrap:hover .scrubberTrack {
-  height: 5px;
 }
 
 .chapterTick {
@@ -4097,74 +4097,6 @@
   .voiceOrbStrip {
     transition: none;
   }
-}
-
-.scrubberTooltip {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%);
-  z-index: 30;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(240px, calc(100% - 16px));
-  padding: 3px 8px;
-  border-radius: var(--mt-r-sm);
-  border: var(--mt-hairline) solid var(--mt-line-strong);
-  background: var(--mt-chrome);
-  color: var(--mt-ink);
-  font-size: 11px;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow: var(--mt-shadow-dialog);
-}
-
-.scrubberTooltip b {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
-.scrubberTooltip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--mt-ink-2);
-}
-
-.scrubberBuffered {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: color-mix(in srgb, var(--mt-ink-4) 38%, transparent);
-  pointer-events: none;
-}
-
-.scrubberFill {
-  position: relative;
-  display: block;
-  height: 100%;
-  background: var(--mt-accent);
-}
-
-.scrubberRange {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.scrubberRange:disabled {
-  cursor: not-allowed;
-}
-
-.scrubberWrap:has(.scrubberRange:focus-visible) .scrubberTrack,
-.scrubberWrap:focus-within .scrubberTrack {
-  height: 5px;
-  outline: 2px solid var(--mt-accent);
-  outline-offset: 2px;
-  border-radius: 3px;
 }
 
 .playerLeft {
@@ -5400,15 +5332,11 @@
 
 @media (forced-colors: active) {
   .jumpPlayingPill,
-  .scrubberTooltip,
   .playBtn,
   .liveNudgeBar,
   .liveNudgeBtn,
   .liveNudgeIconBtn,
   .liveNudgeMutedBtn {
     border: 1px solid CanvasText;
-  }
-  .scrubberFill {
-    background: Highlight;
   }
 }

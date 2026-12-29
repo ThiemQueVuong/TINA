@@ -61,6 +61,14 @@ export interface LiveAssistCopy {
   draft: string;
   stale: string;
   jump: string;
+  citationLabel: (index: number, total: number) => string;
+  prevCitation: string;
+  nextCitation: string;
+  diffAddedSr: string;
+  diffRemovedSr: string;
+  sourcesLabel: string;
+  sourceDoc: string;
+  sourceWeb: string;
   checkWikiTasks: string;
   webLookup: string;
   markAnswered: string;
@@ -112,6 +120,14 @@ export interface LiveAssistCopy {
     processingDetails: string;
     operatorDiagnostics: string;
     sourceHost: string;
+    pipelineTitle: string;
+    extractionLabel: string;
+    extractionDesc: string;
+    reasoningLabel: string;
+    reasoningDesc: string;
+    coverageLabel: (count: number) => string;
+    wikiPublishLabel: string;
+    wikiPublishText: string;
     close: string;
     done: string;
   };
@@ -182,6 +198,14 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
     draft: "Draft",
     stale: "Stale",
     jump: "Jump",
+    citationLabel: (index, total) => (total > 1 ? `Citation ${index} of ${total}` : `Citation ${index}`),
+    prevCitation: "Previous citation",
+    nextCitation: "Next citation",
+    diffAddedSr: "added: ",
+    diffRemovedSr: "removed: ",
+    sourcesLabel: "Sources",
+    sourceDoc: "Doc",
+    sourceWeb: "Web",
     checkWikiTasks: "Check Wiki & Tasks",
     webLookup: "Web Lookup",
     markAnswered: "Mark answered",
@@ -233,6 +257,14 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
       processingDetails: "Processing details",
       operatorDiagnostics: "Operator diagnostics",
       sourceHost: "Host",
+      pipelineTitle: "Processing steps",
+      extractionLabel: "Extraction",
+      extractionDesc: "Extracts agenda items, decisions, actions, and questions from finalized speech.",
+      reasoningLabel: "Reasoning",
+      reasoningDesc: "Reconciles extracted items and updates summaries and relationships.",
+      coverageLabel: (count) => `coverage ${count}`,
+      wikiPublishLabel: "Wiki publish",
+      wikiPublishText: "Publishes the finalized meeting snapshot into the workspace Wiki.",
       close: "Close",
       done: "Done",
     },
@@ -299,6 +331,14 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
     draft: "Nháp",
     stale: "Cũ",
     jump: "Nhảy tới",
+    citationLabel: (index, total) => (total > 1 ? `Trích dẫn ${index}/${total}` : `Trích dẫn ${index}`),
+    prevCitation: "Trích dẫn trước",
+    nextCitation: "Trích dẫn tiếp theo",
+    diffAddedSr: "thêm: ",
+    diffRemovedSr: "bỏ: ",
+    sourcesLabel: "Nguồn",
+    sourceDoc: "Tài liệu",
+    sourceWeb: "Web",
     checkWikiTasks: "Kiểm tra Wiki & Tasks",
     webLookup: "Tra cứu web",
     markAnswered: "Đánh dấu đã trả lời",
@@ -350,6 +390,14 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
       processingDetails: "Chi tiết xử lý",
       operatorDiagnostics: "Chẩn đoán vận hành",
       sourceHost: "Chủ cuộc họp",
+      pipelineTitle: "Các bước xử lý",
+      extractionLabel: "Trích xuất",
+      extractionDesc: "Trích xuất agenda, quyết định, việc cần làm và câu hỏi từ lời nói đã chốt.",
+      reasoningLabel: "Tổng hợp",
+      reasoningDesc: "Đối chiếu các mục đã trích xuất, cập nhật tóm tắt và mối liên hệ.",
+      coverageLabel: (count) => `đã phủ ${count}`,
+      wikiPublishLabel: "Lưu Wiki",
+      wikiPublishText: "Xuất bản chụp cuối cuộc họp vào Wiki của workspace.",
       close: "Đóng",
       done: "Xong",
     },
@@ -437,4 +485,54 @@ export function liveAssistStatusLabel(status: string, locale: LiveAssistLocale):
 export function liveAssistDetailLabel(key: string, locale: LiveAssistLocale): string {
   const table = locale === "vi" ? DETAIL_LABELS_VI : DETAIL_LABELS_EN;
   return table[key.toLowerCase()] || titleCase(key);
+}
+
+const PIPELINE_STATUS_VI: Record<string, string> = {
+  completed: "hoàn tất",
+  complete: "hoàn tất",
+  published: "đã lưu",
+  running: "đang chạy",
+  publishing: "đang lưu",
+  waiting_for_previous: "chờ lượt trước",
+  pending: "đang chờ",
+  idle: "rảnh",
+  failed: "lỗi",
+};
+
+export function liveAssistPipelineStatusLabel(status: string, locale: LiveAssistLocale): string {
+  const normalized = status.toLowerCase();
+  if (locale === "vi") return PIPELINE_STATUS_VI[normalized] || status.replaceAll("_", " ");
+  return status.replaceAll("_", " ");
+}
+
+const FRESHNESS_ERROR_LABELS_EN: Record<string, string> = {
+  model_not_configured: "AI model is not configured for Live Assist",
+  model_auth_error: "AI authentication failed — check API key in Settings",
+  model_config_error: "AI configuration error — check model settings",
+  model_unavailable: "AI model temporarily unavailable",
+  invalid_json: "AI returned malformed output",
+  schema_invalid: "AI output failed schema validation",
+  invalid_citation_or_item: "AI output could not be grounded to transcript",
+  incomplete_reconciliation: "Reconciliation pass was incomplete",
+  invalid_details: "AI returned invalid item details",
+  context_only_extraction: "Extraction cited out-of-window context",
+};
+
+const FRESHNESS_ERROR_LABELS_VI: Record<string, string> = {
+  model_not_configured: "Chưa cấu hình model AI cho Live Assist",
+  model_auth_error: "Lỗi xác thực AI — kiểm tra API key trong Settings",
+  model_config_error: "Lỗi cấu hình AI — kiểm tra thiết lập model",
+  model_unavailable: "Model AI tạm thời không khả dụng",
+  invalid_json: "AI trả về dữ liệu sai định dạng",
+  schema_invalid: "Dữ liệu AI không hợp lệ theo schema",
+  invalid_citation_or_item: "Không thể đối chiếu trích dẫn với transcript",
+  incomplete_reconciliation: "Lượt tổng hợp chưa hoàn tất",
+  invalid_details: "Chi tiết mục AI trả về không hợp lệ",
+  context_only_extraction: "Trích xuất dẫn nguồn ngoài khung ngữ cảnh",
+};
+
+export function describeFreshnessError(code: string | undefined, locale: LiveAssistLocale = "en"): string {
+  if (!code) return locale === "vi" ? "Xử lý thất bại" : "Processing failed";
+  const table = locale === "vi" ? FRESHNESS_ERROR_LABELS_VI : FRESHNESS_ERROR_LABELS_EN;
+  return table[code] || titleCase(code);
 }

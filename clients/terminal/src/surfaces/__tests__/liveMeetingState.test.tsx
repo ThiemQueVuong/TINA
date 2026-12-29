@@ -154,3 +154,58 @@ it('localizes snapshot modal labels in Vietnamese mode', async () => {
   expect(screen.getByText('Xử lý & hoạt động')).toBeTruthy();
   expect(screen.getByText('Chủ cuộc họp')).toBeTruthy();
 });
+
+it('renders Chain of Thought processing steps inside Base UI Dialog, preserves valid list ARIA, localizes steps, and cancels draft before closing on Escape', async () => {
+  fetchMock.mockImplementation((path: string) => Promise.resolve(path === '/api/admin/me' ? response({}, false) : response({
+    ...state,
+    readonly: true,
+    final: 'complete',
+    wiki: 'published',
+    wiki_ref: { path: 'kg/meetings/42.md', workspace_id: 'team' },
+  })));
+  const parentKeyHandler = vi.fn();
+  window.addEventListener('keydown', parentKeyHandler);
+  try {
+    const { rerender } = render(<LiveMeetingState meetingId="42" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Live State' }));
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByText('Processing and activity'));
+    const statusWrap = screen.getByRole('status', { name: 'Processing steps' });
+    // <ol> stays a valid list inside role="status" wrapper (no orphaned <li>)
+    expect(statusWrap.tagName).toBe('DIV');
+    const list = statusWrap.querySelector('ol');
+    expect(list).toBeTruthy();
+    expect(list?.querySelectorAll('li')).toHaveLength(3);
+    expect(list?.querySelector('[data-status="complete"]')).toBeTruthy();
+    expect(list?.querySelector('[data-status="active"]')).toBeTruthy();
+    expect(statusWrap.textContent).toContain('Wiki publish: published');
+
+    // Vietnamese locale localizes all 3 steps consistently
+    rerender(<LiveMeetingState meetingId="42" locale="vi" />);
+    const viStatus = screen.getByRole('status', { name: 'Các bước xử lý' });
+    expect(viStatus.textContent).toContain('Trích xuất: hoàn tất');
+    expect(viStatus.textContent).toContain('Tổng hợp: đang chạy');
+    expect(viStatus.textContent).toContain('Lưu Wiki: đã lưu');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(parentKeyHandler).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener('keydown', parentKeyHandler);
+  }
+});
+
+it('cancels an open inline draft on first Escape and closes modal on second Escape', async () => {
+  render(<LiveMeetingState meetingId="42" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Live State' }));
+  fireEvent.click(await screen.findByText('Edit goal'));
+  expect(screen.getByLabelText('Edit state text')).toBeTruthy();
+
+  fireEvent.keyDown(window, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByLabelText('Edit state text')).toBeNull());
+  // Modal remains open after cancelling draft
+  expect(screen.getByRole('dialog')).toBeTruthy();
+
+  fireEvent.keyDown(window, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});

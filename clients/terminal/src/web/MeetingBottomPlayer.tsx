@@ -20,6 +20,13 @@ import {
 } from "lucide-react";
 import { LucianChapterRail, type ChapterRailItem } from "./lucian/LucianChapterRail";
 import { LucianAudioLoopRegion } from "./lucian/LucianAudioLoopRegion";
+import {
+  formatScrubTime,
+  ScrubBarContainer,
+  ScrubBarProgress,
+  ScrubBarThumb,
+  ScrubBarTrack,
+} from "./ScrubBar";
 import type { MeetingAudioFragment, MeetingAudioPlayerHandle, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
 import styles from "./meetingDetail.module.css";
 
@@ -47,18 +54,6 @@ function readStoredMuted(): boolean | null {
   } catch {
     return null;
   }
-}
-
-function formatClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
-  const totalSec = Math.floor(seconds);
-  const hours = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  if (hours > 0) {
-    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-  }
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 export interface PlayerSentimentMarker {
@@ -91,6 +86,8 @@ export const MeetingBottomPlayer = forwardRef<
     onSelectSentimentMarker?: (marker: PlayerSentimentMarker) => void;
     onCopyTranscript: () => void;
     onPositionChange?: (position: MeetingAudioPosition) => void;
+    onClockTick?: (virtualTime: number) => void;
+    onDurationChange?: (durationSec: number) => void;
     onPlayingChange?: (playing: boolean) => void;
   }
 >(function MeetingBottomPlayer(
@@ -108,6 +105,8 @@ export const MeetingBottomPlayer = forwardRef<
     onSelectSentimentMarker,
     onCopyTranscript,
     onPositionChange,
+    onClockTick,
+    onDurationChange,
     onPlayingChange,
   },
   ref,
@@ -136,11 +135,6 @@ export const MeetingBottomPlayer = forwardRef<
   const [loopEndPct, setLoopEndPct] = useState(65);
   const [bufferedPct, setBufferedPct] = useState(0);
   const [showRemaining, setShowRemaining] = useState(false);
-  const [hoverPreview, setHoverPreview] = useState<{
-    pct: number;
-    seconds: number;
-    chapterTitle?: string;
-  } | null>(null);
 
   useEffect(() => {
     const storedSpeed = readStoredSpeed();
@@ -165,7 +159,6 @@ export const MeetingBottomPlayer = forwardRef<
     setLoopActive(false);
     setActiveChapterIdx(0);
     setBufferedPct(0);
-    setHoverPreview(null);
     setError("");
     setDurations(fragments.map((f) => f.duration || 0));
   }, [fragments]);
@@ -211,7 +204,39 @@ export const MeetingBottomPlayer = forwardRef<
   }, [durations, fallbackDurationSec]);
 
   const virtualTime = offset + currentTime;
-  const progress = totalDuration > 0 ? Math.min(100, Math.max(0, (virtualTime / totalDuration) * 100)) : 0;
+
+  const onDurationChangeRef = useRef(onDurationChange);
+  onDurationChangeRef.current = onDurationChange;
+  useEffect(() => {
+    onDurationChangeRef.current?.(totalDuration);
+  }, [totalDuration]);
+
+  // Smooth 60fps clock tick while audio is playing (drives word highlighting & inline Transcript ScrubBar
+  // without causing parent React re-renders; falls back cleanly under prefers-reduced-motion).
+  const onClockTickRef = useRef(onClockTick);
+  onClockTickRef.current = onClockTick;
+  useEffect(() => {
+    if (!playing || !hasAudio || !onClockTickRef.current) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+      return;
+    }
+    let raf = 0;
+    const tick = () => {
+      const audio = audioRef.current;
+      if (audio && !switchingFragmentRef.current && Number.isFinite(audio.currentTime)) {
+        onClockTickRef.current?.(offset + audio.currentTime);
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [playing, hasAudio, offset]);
 
   const syncBuffered = (
     audio: HTMLAudioElement | null,
@@ -503,10 +528,15 @@ export const MeetingBottomPlayer = forwardRef<
             setPlaying(true);
           }}
           onPlay={() => setPlaying(true)}
-          onPause={() => {
+          onPause={(e) => {
             setPlaying(false);
             if (!switchingFragmentRef.current) {
               wantPlayingRef.current = false;
+              const sec = e.currentTarget.currentTime;
+              if (Number.isFinite(sec)) {
+                setCurrentTime(sec);
+                onClockTickRef.current?.(offset + sec);
+              }
             }
           }}
           onEnded={() => {
@@ -610,7 +640,7 @@ export const MeetingBottomPlayer = forwardRef<
                           className={`${styles.sentimentDot} ${mk.polarity === "positive" ? styles.sentimentDotPos : styles.sentimentDotNeg}`}
                           aria-hidden="true"
                         />
-                        <b>{mk.time || formatClock(mk.seconds)}</b>
+                        <b>{mk.time || formatScrubTime(mk.seconds)}</b>
                         <span>{mk.reason}</span>
                       </button>
                     ))}
@@ -643,84 +673,63 @@ export const MeetingBottomPlayer = forwardRef<
         </div>
       )}
 
-      {/* Full-width top-edge scrubber */}
-      <div
+      {/* Full-width top-edge ScrubBar (ElevenLabs UI ScrubBar pattern) */}
+      <ScrubBarContainer
         className={styles.scrubberWrap}
-        onPointerMove={(e) => {
-          if (!hasAudio || totalDuration <= 0) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          if (rect.width <= 0) return;
-          const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-          const seconds = ratio * totalDuration;
+        duration={totalDuration}
+        value={virtualTime}
+        bufferedPct={bufferedPct}
+        disabled={!hasAudio || !totalDuration}
+        ariaLabel="Seek in meeting recording"
+        showTooltip={!openDrawer && hasAudio && totalDuration > 0}
+        tooltipTestId="scrubber-hover-tooltip"
+        renderTooltip={(info) => {
           let chapterTitle: string | undefined;
           for (let i = 0; i < chapters.length; i += 1) {
-            if (seconds >= chapters[i].seconds) chapterTitle = chapters[i].title;
+            if (info.seconds >= chapters[i].seconds) chapterTitle = chapters[i].title;
           }
-          setHoverPreview({ pct: ratio * 100, seconds, chapterTitle });
+          return (
+            <>
+              <b>{formatScrubTime(info.seconds)}</b>
+              {chapterTitle && <span>{chapterTitle}</span>}
+            </>
+          );
         }}
-        onPointerLeave={() => setHoverPreview(null)}
+        onScrub={(sec) => seekVirtual(sec)}
       >
-        {hoverPreview && !openDrawer && hasAudio && totalDuration > 0 && (
-          <div
-            className={styles.scrubberTooltip}
-            style={
-              hoverPreview.pct <= 15
-                ? { left: "8px", transform: "none" }
-                : hoverPreview.pct >= 85
-                  ? { right: "8px", left: "auto", transform: "none" }
-                  : { left: `${hoverPreview.pct.toFixed(2)}%`, transform: "translateX(-50%)" }
-            }
-            aria-hidden="true"
-            data-testid="scrubber-hover-tooltip"
-          >
-            <b>{formatClock(hoverPreview.seconds)}</b>
-            {hoverPreview.chapterTitle && <span>{hoverPreview.chapterTitle}</span>}
-          </div>
-        )}
-        <div className={styles.scrubberTrack} aria-hidden="true">
-          {bufferedPct > 0 && (
-            <span className={styles.scrubberBuffered} style={{ width: `${bufferedPct}%` }} />
-          )}
-          <span className={styles.scrubberFill} style={{ width: `${progress}%` }} />
+        <ScrubBarTrack
+          variant="docked"
+          overlay={
+            totalDuration > 0 && sentimentMarkers.length > 0 ? (
+              <div className={styles.scrubberMarkers} aria-hidden="true">
+                {sentimentMarkers.map((mk) => {
+                  const pct = Math.min(99, Math.max(1, (mk.seconds / totalDuration) * 100));
+                  return (
+                    <span
+                      key={mk.id}
+                      data-sentiment-marker={mk.polarity}
+                      className={`${styles.sentimentTick} ${mk.polarity === "positive" ? styles.sentimentTickPos : styles.sentimentTickNeg}`}
+                      style={{ left: `${pct}%` }}
+                    />
+                  );
+                })}
+              </div>
+            ) : undefined
+          }
+        >
+          <ScrubBarProgress />
           {totalDuration > 0 &&
             chapters.map((ch) => {
               const pct = Math.min(99, Math.max(1, (ch.seconds / totalDuration) * 100));
               return <span key={ch.id} className={styles.chapterTick} style={{ left: `${pct}%` }} />;
             })}
-        </div>
-        {totalDuration > 0 && sentimentMarkers.length > 0 && (
-          <div className={styles.scrubberMarkers} aria-hidden="true">
-            {sentimentMarkers.map((mk) => {
-              const pct = Math.min(99, Math.max(1, (mk.seconds / totalDuration) * 100));
-              return (
-                <span
-                  key={mk.id}
-                  data-sentiment-marker={mk.polarity}
-                  className={`${styles.sentimentTick} ${mk.polarity === "positive" ? styles.sentimentTickPos : styles.sentimentTickNeg}`}
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
-          </div>
-        )}
-        <input
-          className={styles.scrubberRange}
-          type="range"
-          min={0}
-          max={totalDuration || 1}
-          step={0.1}
-          value={Math.min(virtualTime, totalDuration || virtualTime)}
-          aria-label="Seek in meeting recording"
-          aria-valuetext={`${formatClock(virtualTime)} of ${formatClock(totalDuration)}`}
-          disabled={!hasAudio || !totalDuration}
-          onChange={(e) => seekVirtual(Number(e.currentTarget.value))}
-          onBlur={() => setHoverPreview(null)}
-        />
-      </div>
+          <ScrubBarThumb />
+        </ScrubBarTrack>
+      </ScrubBarContainer>
 
       <div className={styles.playerLeft}>
         <span className={styles.playerClock}>
-          {formatClock(virtualTime)}{" "}
+          {formatScrubTime(virtualTime)}{" "}
           <button
             type="button"
             className={styles.playerTotalBtn}
@@ -729,7 +738,7 @@ export const MeetingBottomPlayer = forwardRef<
             title={showRemaining ? "Click to show total duration" : "Click to show remaining time"}
             onClick={() => setShowRemaining((v) => !v)}
           >
-            / {showRemaining && totalDuration > 0 ? `-${formatClock(Math.max(0, totalDuration - virtualTime))}` : formatClock(totalDuration)}
+            / {showRemaining && totalDuration > 0 ? `-${formatScrubTime(Math.max(0, totalDuration - virtualTime))}` : formatScrubTime(totalDuration)}
           </button>
         </span>
         {statusNote ? (
