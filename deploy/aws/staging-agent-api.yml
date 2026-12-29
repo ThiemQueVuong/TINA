@@ -123,6 +123,16 @@ Parameters:
     Default: ''
     AllowedValues: ['', '0', '1', 'off', 'in_turn', 'cross_turn', 'on']
     Description: Non-blocking Strands background tool execution mode for slow read-only tools (empty/in_turn | cross_turn | 0/off).
+  StrandsTodos:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1', 'off', 'on', 'false', 'true']
+    Description: Opt-in hardened Strands Todos checklist plugin (empty/0/off = disabled; 1/on/true = enabled).
+  StrandsSkills:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1', 'off', 'on', 'false', 'true']
+    Description: Opt-in static in-memory Strands AgentSkills playbooks (empty/0/off = disabled; 1/on/true = enabled).
   OtelExporterOtlpEndpoint:
     Type: String
     Default: ''
@@ -190,6 +200,8 @@ Conditions:
   WithStrandsContextWindow: !Not [!Equals [!Ref StrandsContextWindow, '']]
   WithStrandsMemory: !Not [!Equals [!Ref StrandsMemory, '']]
   WithStrandsBackgroundTasks: !Not [!Equals [!Ref StrandsBackgroundTasks, '']]
+  WithStrandsTodos: !Not [!Equals [!Ref StrandsTodos, '']]
+  WithStrandsSkills: !Not [!Equals [!Ref StrandsSkills, '']]
   WithOtelEndpoint: !Not [!Equals [!Ref OtelExporterOtlpEndpoint, '']]
   WithOtelTracesEndpoint: !Not [!Equals [!Ref OtelExporterOtlpTracesEndpoint, '']]
   WithOtelHeadersSecret: !Not [!Equals [!Ref OtelExporterOtlpHeadersSecretArn, '']]
@@ -612,6 +624,8 @@ Resources:
             - !If [WithStrandsContextWindow, {Name: TINA_STRANDS_CONTEXT_WINDOW, Value: !Ref StrandsContextWindow}, !Ref 'AWS::NoValue']
             - !If [WithStrandsMemory, {Name: TINA_STRANDS_MEMORY, Value: !Ref StrandsMemory}, !Ref 'AWS::NoValue']
             - !If [WithStrandsBackgroundTasks, {Name: TINA_STRANDS_BACKGROUND_TASKS, Value: !Ref StrandsBackgroundTasks}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsTodos, {Name: TINA_STRANDS_TODOS, Value: !Ref StrandsTodos}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsSkills, {Name: TINA_STRANDS_SKILLS, Value: !Ref StrandsSkills}, !Ref 'AWS::NoValue']
             - !If [WithOtelEndpoint, {Name: OTEL_EXPORTER_OTLP_ENDPOINT, Value: !Ref OtelExporterOtlpEndpoint}, !Ref 'AWS::NoValue']
             - !If [WithOtelTracesEndpoint, {Name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, Value: !Ref OtelExporterOtlpTracesEndpoint}, !Ref 'AWS::NoValue']
             - !If [WithOtelServiceName, {Name: OTEL_SERVICE_NAME, Value: !Ref OtelServiceName}, !Ref 'AWS::NoValue']

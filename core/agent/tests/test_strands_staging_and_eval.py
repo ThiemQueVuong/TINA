@@ -69,6 +69,8 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
         "StrandsContextWindow": ("WithStrandsContextWindow", "TINA_STRANDS_CONTEXT_WINDOW"),
         "StrandsMemory": ("WithStrandsMemory", "TINA_STRANDS_MEMORY"),
         "StrandsBackgroundTasks": ("WithStrandsBackgroundTasks", "TINA_STRANDS_BACKGROUND_TASKS"),
+        "StrandsTodos": ("WithStrandsTodos", "TINA_STRANDS_TODOS"),
+        "StrandsSkills": ("WithStrandsSkills", "TINA_STRANDS_SKILLS"),
         "OtelExporterOtlpEndpoint": ("WithOtelEndpoint", "OTEL_EXPORTER_OTLP_ENDPOINT"),
         "OtelExporterOtlpTracesEndpoint": ("WithOtelTracesEndpoint", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"),
         "OtelServiceName": ("WithOtelServiceName", "OTEL_SERVICE_NAME"),
@@ -147,6 +149,10 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
     assert pat_arn.match("arn:aws:secretsmanager:us-east-1:123456789012:secret:tina/otel-headers-AbCdEf")
     assert not pat_arn.match("Authorization=Bearer raw-secret")
 
+    for param_name in ("StrandsTodos", "StrandsSkills"):
+        allowed = set(params[param_name]["AllowedValues"])
+        assert {"", "0", "1", "off", "on"}.issubset(allowed)
+
     # Cross-check against config.v1.json and dispatch.MODEL_AUTH_ENV_ALLOWLIST.
     cfg_keys = {entry["key"] for entry in json.loads(_CONFIG_V1_JSON.read_text(encoding="utf-8"))["keys"]}
     all_wired_keys = set(env_by_name) | set(secrets_by_name)
@@ -163,6 +169,8 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
         "TINA_STRANDS_CONTEXT_WINDOW",
         "TINA_STRANDS_MEMORY",
         "TINA_STRANDS_BACKGROUND_TASKS",
+        "TINA_STRANDS_TODOS",
+        "TINA_STRANDS_SKILLS",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
         "OTEL_EXPORTER_OTLP_HEADERS",
