@@ -9,6 +9,7 @@ import {
   ensureEntityFrontmatterForPath,
   formatYamlScalar,
   friendlyPageTitle,
+  needsNoteTitleHydration,
   parseDocumentClean,
   slugifyTitle,
   stripUploadHash,
@@ -2229,5 +2230,93 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     } finally {
       scEl.remove();
     }
+  });
+
+  it("strips duplicate leading ##/### matching frontmatter title without touching non-matching headings", () => {
+    const dupDoc = [
+      "---",
+      'title: "Nghiên cứu: Smart City & AI Việt Nam"',
+      "type: note",
+      "---",
+      "### Nghiên cứu: Smart City & AI Việt Nam",
+      "",
+      "#### Tổng quan",
+      "Nội dung chính.",
+    ].join("\n");
+    const parsedDup = parseDocumentClean(dupDoc, "notes/smart-city.md");
+    expect(parsedDup.displayTitle).toBe("Nghiên cứu: Smart City & AI Việt Nam");
+    expect(parsedDup.hasLeadingH1).toBe(false);
+    expect(parsedDup.hasDuplicateLeadingHeading).toBe(true);
+    expect(parsedDup.bodyWithoutLeadingH1).toMatch(/^#### Tổng quan/);
+    expect(parsedDup.bodyWithoutLeadingH1).not.toContain("### Nghiên cứu: Smart City & AI Việt Nam");
+
+    // Renaming only the Title removes the stale duplicate ### heading so it never reappears in the body
+    const renamedDup = updateCleanDocumentTitle(dupDoc, "notes/smart-city.md", "Smart City 2027");
+    const parsedRenamed = parseDocumentClean(renamedDup, "notes/smart-city.md");
+    expect(parsedRenamed.displayTitle).toBe("Smart City 2027");
+    expect(parsedRenamed.bodyWithoutLeadingH1).toMatch(/^#### Tổng quan/);
+    expect(parsedRenamed.bodyWithoutLeadingH1).not.toContain("Nghiên cứu: Smart City & AI Việt Nam");
+
+    const distinctDoc = [
+      "---",
+      'title: "Weekly Sync"',
+      "---",
+      "### Agenda",
+      "Item 1",
+    ].join("\n");
+    const parsedDistinct = parseDocumentClean(distinctDoc, "notes/sync.md");
+    expect(parsedDistinct.bodyWithoutLeadingH1).toContain("### Agenda");
+  });
+
+  it("resolves human-friendly titles for hash-named notes and flags note paths for hydration", () => {
+    expect(needsNoteTitleHydration("notes/research/2026-12-21-88ae2c88d114.md")).toBe(true);
+    expect(needsNoteTitleHydration("notes/2026-12-22-foo-8oxy.md")).toBe(true);
+    expect(needsNoteTitleHydration("kg/entities/person/jane-liu.md")).toBe(false);
+
+    const h1Note = "---\ntype: research\n---\n\n# Kiến trúc JEPA\n\n## Tóm tắt\nChi tiết.";
+    expect(friendlyPageTitle("notes/research/2026-12-21-88ae2c88d114.md", h1Note)).toBe("Kiến trúc JEPA");
+
+    const genericH2Note = "---\ntype: research\n---\n\n## Executive Summary\nLLM observability.";
+    const fallbackTitle = friendlyPageTitle("notes/research/2026-12-22-55fe9c3f8f88.md", genericH2Note);
+    expect(fallbackTitle).toContain("Research ·");
+    expect(fallbackTitle).toContain("(55fe)");
+    expect(fallbackTitle).not.toContain("55fe9c3f8f88");
+  });
+
+  it("renders relative Outline indentation for H2/H3/H4 headings in LucianScrollToc", () => {
+    const sc = document.createElement("div");
+    const content = document.createElement("div");
+    const { container } = render(
+      <LucianScrollToc
+        headings={[
+          { level: 3, text: "Section" },
+          { level: 4, text: "Detail" },
+        ]}
+        scrollContainerRef={{ current: sc }}
+        contentRef={{ current: content }}
+        onSelectHeading={vi.fn()}
+      />,
+    );
+    const buttons = Array.from(container.querySelectorAll("button.u275-ti"));
+    expect(buttons[0]?.className).not.toContain("is-sub");
+    expect(buttons[1]?.className).toContain("is-sub");
+    cleanup();
+
+    const deep = render(
+      <LucianScrollToc
+        headings={[
+          { level: 2, text: "Top" },
+          { level: 3, text: "Mid" },
+          { level: 4, text: "Deep" },
+        ]}
+        scrollContainerRef={{ current: sc }}
+        contentRef={{ current: content }}
+        onSelectHeading={vi.fn()}
+      />,
+    );
+    const deepButtons = Array.from(deep.container.querySelectorAll("button.u275-ti"));
+    expect(deepButtons[0]?.className).not.toContain("is-sub");
+    expect(deepButtons[1]?.className).toContain("is-sub");
+    expect(deepButtons[2]?.className).toContain("is-sub-deep");
   });
 });

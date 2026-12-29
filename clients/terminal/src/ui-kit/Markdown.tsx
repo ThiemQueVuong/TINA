@@ -72,9 +72,9 @@ function StreamingRevealText({ text }: { text: string }) {
 // spelling the agent uses (relative `kg/entities/x.md`, `notes/...md`, `wiki/...md`, or verbatim
 // absolute mount path `<root>/<subject>/kg/...`) plus any doc inside an attached-workspace mount
 // (`<root>/.attached/<subject>/<slug>/...md`) — resolveDocRef translates all of them.
-const ENTITY_PATH = /^(?:(?:[\w./-]*\/)?(?:kg|wiki|notes|sources|concepts|docs|mail)\/(?!.*\.\.)[^\n`]+\.md|\/[\w./-]*\.attached\/(?!.*\.\.)[^\n`]+\.md)$/;
+export const ENTITY_PATH = /^(?:(?:[\w./-]*\/)?(?:kg|wiki|notes|sources|concepts|docs|mail)\/(?!.*\.\.)[^\n`]+\.md|\/[\w./-]*\.attached\/(?!.*\.\.)[^\n`]+\.md)$/;
 // A [[wikilink]] wrapped in inline backticks (e.g. `[[brief row 48]]`) → render the same clickable Wikilink pill.
-const WIKILINK_CODE = /^\[\[([^\[\]\n]+)\]\]$/;
+export const WIKILINK_CODE = /^\[\[([^\[\]\n]+)\]\]$/;
 // Clickable `kg/entities/...` inline code — shared inline citation chip from docLinks.
 function EntityCode({ code }: { code: string }) {
   return <EntityPathChip code={code} />;
@@ -97,7 +97,7 @@ const TOKEN_CLASS: Record<HighlightKind, string | undefined> = {
   diffHunk: codeStyles.tokDiffHunk,
 };
 
-function CodeBlock({ lang, code, isStreaming = false }: { lang: string; code: string; isStreaming?: boolean }) {
+export function CodeBlock({ lang, code, isStreaming = false }: { lang: string; code: string; isStreaming?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const [expanded, setExpanded] = useState(false);

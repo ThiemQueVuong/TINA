@@ -514,8 +514,9 @@ export function Card({ title, icon, href, children }: { title?: string; icon?: s
   );
 }
 
-export function CardGroup({ cols = 2, children }: { cols?: number; children?: ReactNode }) {
-  return <div style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: 10, margin: "8px 0 12px" }}>{children}</div>;
+export function CardGroup({ cols = 2, children }: { cols?: number | string; children?: ReactNode }) {
+  const colCount = Math.min(4, Math.max(1, Math.floor(Number(cols)) || 2));
+  return <div style={{ display: "grid", gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))`, gap: 10, margin: "8px 0 12px" }}>{children}</div>;
 }
 
 /** True when an href points inside the workspace (no scheme, not an anchor, not //host). */

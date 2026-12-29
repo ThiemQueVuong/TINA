@@ -49,6 +49,7 @@ import {
   ensureEntityFrontmatterForPath,
   fileExtensionBadge,
   friendlyPageTitle,
+  needsNoteTitleHydration,
   friendlyRoleLabel,
   friendlyWorkspaceLabel,
   isUploadedOrNonMarkdown,
@@ -257,7 +258,7 @@ interface HistoryEntry {
 }
 
 interface OutlineHeading {
-  level: 2 | 3;
+  level: 2 | 3 | 4;
   text: string;
 }
 
@@ -301,6 +302,19 @@ function buildTree(paths: string[]): TreeNode[] {
   return sortNodes(root.children);
 }
 
+function titleCacheKey(wsId: string | undefined, slug: string | undefined, path: string): string {
+  return `${wsId ?? ""}:${slug ?? ""}:${path}`;
+}
+
+function sortHydrationCandidates(paths: string[]): string[] {
+  return [...paths].sort((a, b) => {
+    const da = a.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? "";
+    const db = b.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? "";
+    if (da !== db) return db.localeCompare(da);
+    return a.localeCompare(b);
+  });
+}
+
 function extractHeadings(markdown: string): OutlineHeading[] {
   const headings: OutlineHeading[] = [];
   let inFence = false;
@@ -310,10 +324,10 @@ function extractHeadings(markdown: string): OutlineHeading[] {
       continue;
     }
     if (inFence) continue;
-    const m = raw.match(/^(#{2,3})\s+(.+?)\s*#*\s*$/);
+    const m = raw.match(/^(#{2,4})\s+(.+?)\s*#*\s*$/);
     if (m) {
       headings.push({
-        level: m[1].length as 2 | 3,
+        level: m[1].length as 2 | 3 | 4,
         text: m[2]
           .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
           .replace(/[*_`[\]]/g, "")
@@ -985,7 +999,7 @@ export function KnowledgeView({
   }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Load selected document ───────────────────────────────────────────
-  const loadDocument = useCallback(async (path: string | null, slug?: string) => {
+  const loadDocument = useCallback(async (path: string | null, slug?: string, wsId?: string) => {
     const request = ++docRequest.current;
     if (!path) {
       setDoc(null);
@@ -996,12 +1010,18 @@ export function KnowledgeView({
     }
     setDocLoading(true);
     setEditing(false);
+    const cacheKey = titleCacheKey(wsId ?? activeTreeWorkspace.current.id, slug, path);
     try {
       const loaded = await readWorkspaceDocument(path, slug ? { slug } : undefined);
       if (request !== docRequest.current) return;
       setDoc(loaded);
       setDraft(loaded.content);
       setError(null);
+      if (loaded.content) {
+        const title = friendlyPageTitle(path, loaded.content);
+        titleHydrateAttemptedRef.current.add(cacheKey);
+        setResolvedTitles((prev) => (prev[cacheKey] === title ? prev : { ...prev, [cacheKey]: title }));
+      }
     } catch {
       if (request !== docRequest.current) return;
       try {
@@ -1013,6 +1033,9 @@ export function KnowledgeView({
         } else {
           setDoc({ content: raw, sha256: "", writable: false });
           setDraft(raw);
+          const title = friendlyPageTitle(path, raw);
+          titleHydrateAttemptedRef.current.add(cacheKey);
+          setResolvedTitles((prev) => (prev[cacheKey] === title ? prev : { ...prev, [cacheKey]: title }));
         }
       } catch (err) {
         if (request !== docRequest.current) return;
@@ -1028,8 +1051,8 @@ export function KnowledgeView({
   }, []);
 
   useEffect(() => {
-    void loadDocument(selectedPath, activeWs?.slug);
-  }, [selectedPath, activeWs?.slug, loadDocument]);
+    void loadDocument(selectedPath, activeWs?.slug, activeWs?.id);
+  }, [selectedPath, activeWs?.slug, activeWs?.id, loadDocument]);
 
   // ── Parsed document, TOC outline, meeting provenance & backlinks ─────
   const parsedDoc = useMemo(
@@ -1165,10 +1188,15 @@ export function KnowledgeView({
   // Refresh after inline Ask Tina commits edits
   const handleWorkspaceMutated = useCallback(() => {
     if (!activeWs) return;
+    const prefix = `${activeWs.id}:${activeWs.slug ?? ""}:`;
+    for (const k of Array.from(titleHydrateAttemptedRef.current)) {
+      if (k.startsWith(prefix)) titleHydrateAttemptedRef.current.delete(k);
+    }
+    setTitleHydrationEpoch((n) => n + 1);
     invalidateDocLinkCaches();
     setGraphRefreshKey((k) => k + 1);
     void loadTreeAndMeta(activeWs, true);
-    if (selectedPath) void loadDocument(selectedPath, activeWs.slug);
+    if (selectedPath) void loadDocument(selectedPath, activeWs.slug, activeWs.id);
   }, [activeWs, selectedPath, loadTreeAndMeta, loadDocument]);
 
   // ── In-place [[wikilink]] navigation ─────────────────────────────────
@@ -1286,6 +1314,9 @@ export function KnowledgeView({
         commit_message: (devView && commitMsg.trim()) || `Update ${titleLabel}`,
       });
       setDoc({ content: draft, sha256: res.sha256, writable: true });
+      const savedKey = titleCacheKey(activeWs.id, activeWs.slug, selectedPath);
+      titleHydrateAttemptedRef.current.add(savedKey);
+      setResolvedTitles((prev) => (prev[savedKey] === titleLabel ? prev : { ...prev, [savedKey]: titleLabel }));
       setEditing(false);
       setCommitMsg("");
       invalidateDocLinkCaches();
@@ -1328,6 +1359,10 @@ export function KnowledgeView({
         commit: true,
         commit_message: `Create ${newDocTitle.trim() || friendlyPageTitle(targetPath)}`,
       });
+      const createdKey = titleCacheKey(activeWs.id, activeWs.slug, targetPath);
+      const createdTitle = friendlyPageTitle(targetPath, tpl.content);
+      titleHydrateAttemptedRef.current.add(createdKey);
+      setResolvedTitles((prev) => (prev[createdKey] === createdTitle ? prev : { ...prev, [createdKey]: createdTitle }));
       invalidateDocLinkCaches();
       setGraphRefreshKey((k) => k + 1);
       setNewDocOpen(false);
@@ -1434,6 +1469,20 @@ export function KnowledgeView({
         update_links: moveUpdateLinks && Boolean(plan),
         expected_plan: plan?.fingerprint ?? null,
       });
+      const oldKey = titleCacheKey(activeWs.id, activeWs.slug, selectedPath);
+      const newKey = titleCacheKey(activeWs.id, activeWs.slug, res.path);
+      titleHydrateAttemptedRef.current.delete(oldKey);
+      titleHydrateAttemptedRef.current.delete(newKey);
+      setResolvedTitles((prev) => {
+        const next = { ...prev };
+        delete next[oldKey];
+        if (doc?.content) {
+          next[newKey] = friendlyPageTitle(res.path, doc.content);
+        } else {
+          delete next[newKey];
+        }
+        return next;
+      });
       invalidateDocLinkCaches();
       setGraphRefreshKey((k) => k + 1);
       setMoveOpen(false);
@@ -1466,6 +1515,14 @@ export function KnowledgeView({
         path: selectedPath,
         expected_sha256: doc.sha256,
         slug: activeWs.slug,
+      });
+      const delKey = titleCacheKey(activeWs.id, activeWs.slug, selectedPath);
+      titleHydrateAttemptedRef.current.delete(delKey);
+      setResolvedTitles((prev) => {
+        if (!(delKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[delKey];
+        return next;
       });
       invalidateDocLinkCaches();
       setGraphRefreshKey((k) => k + 1);
@@ -1954,8 +2011,53 @@ export function KnowledgeView({
       ?? userVisibleFiles.find((path) => categorizePath(path) === "meetings")
     : undefined;
   const [featuredDoc, setFeaturedDoc] = useState<{ path: string; workspace: string; slug?: string; content: string } | null>(null);
+  const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
+  const [titleHydrationEpoch, setTitleHydrationEpoch] = useState(0);
+  const titleHydrateAttemptedRef = useRef<Set<string>>(new Set());
   const featuredWorkspace = activeWs?.id;
   const featuredSlug = activeWs?.slug;
+  useEffect(() => {
+    if (libraryLoading || !featuredWorkspace || typeof readWorkspaceDocument !== "function") return;
+    const candidates = sortHydrationCandidates(
+      userVisibleFiles
+        .filter((p) => needsNoteTitleHydration(p) && p !== selectedPath)
+        .filter((p) => !titleHydrateAttemptedRef.current.has(titleCacheKey(featuredWorkspace, featuredSlug, p))),
+    ).slice(0, 50);
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    let cursor = 0;
+    const CONCURRENCY = 4;
+    const runWorker = async () => {
+      while (!cancelled) {
+        const idx = cursor++;
+        if (idx >= candidates.length) return;
+        const path = candidates[idx];
+        const key = titleCacheKey(featuredWorkspace, featuredSlug, path);
+        titleHydrateAttemptedRef.current.add(key);
+        try {
+          const loaded = await readWorkspaceDocument(path, featuredSlug ? { slug: featuredSlug } : undefined);
+          if (cancelled) {
+            titleHydrateAttemptedRef.current.delete(key);
+            return;
+          }
+          if (!loaded?.content) continue;
+          const title = friendlyPageTitle(path, loaded.content);
+          setResolvedTitles((prev) => (prev[key] === title ? prev : { ...prev, [key]: title }));
+        } catch {
+          if (cancelled) {
+            titleHydrateAttemptedRef.current.delete(key);
+            return;
+          }
+          /* keep slug fallback silently on transient fetch errors */
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidates.length) }, () => runWorker()));
+    return () => {
+      cancelled = true;
+    };
+  }, [featuredSlug, featuredWorkspace, libraryLoading, selectedPath, titleHydrationEpoch, userVisibleFiles]);
   useEffect(() => {
     if (!featuredPath || !featuredWorkspace) return;
     let live = true;
@@ -1980,10 +2082,12 @@ export function KnowledgeView({
   const libraryPageTitle = useCallback((path: string) => {
     if (path === selectedPath && parsedDoc) return parsedDoc.displayTitle;
     if (path === featuredPath && featuredContent) return friendlyPageTitle(path, featuredContent);
+    const cached = resolvedTitles[titleCacheKey(activeWs?.id, activeWs?.slug, path)];
+    if (cached) return cached;
     const { meeting, answer } = meetingWikiReference(path);
     if (meeting && answer) return meetingTitles.get(meeting) || "Meeting note";
     return friendlyPageTitle(path);
-  }, [selectedPath, parsedDoc, featuredPath, featuredContent, meetingTitles]);
+  }, [selectedPath, parsedDoc, featuredPath, featuredContent, resolvedTitles, activeWs?.id, activeWs?.slug, meetingTitles]);
 
   const categoryTreeNodes = useMemo<UiTreeNode[]>(
     () =>
@@ -1992,11 +2096,15 @@ export function KnowledgeView({
         label: meta.label,
         badge: items.length,
         icon: <WebIcon name={meta.icon} size={13} />,
-        children: items.map((path) => ({
-          id: path,
-          label: libraryPageTitle(path),
-          icon: <WebIcon name={meta.icon} size={13} />,
-        })),
+        children: items.map((path) => {
+          const label = libraryPageTitle(path);
+          return {
+            id: path,
+            label,
+            title: label,
+            icon: <WebIcon name={meta.icon} size={13} />,
+          };
+        }),
       })),
     [groupedLibrary, libraryPageTitle],
   );
@@ -2504,7 +2612,7 @@ export function KnowledgeView({
                 >
                   <span className={styles.searchHitMeta}>
                     <span className={styles.treeLabel}>
-                      {searchAllSpaces ? `${hit.wsName} · ${friendlyPageTitle(hit.path)}` : friendlyPageTitle(hit.path)}
+                      {searchAllSpaces ? `${hit.wsName} · ${friendlyPageTitle(hit.path)}` : libraryPageTitle(hit.path)}
                     </span>
                     {devView && <span>L{hit.line}</span>}
                   </span>
@@ -3254,7 +3362,7 @@ export function KnowledgeView({
                                 onClick={() => openPage(bl.path)}
                               >
                                 <WebIcon name="link" size={12} />
-                                <span className={styles.treeLabel}>{friendlyPageTitle(bl.path)}</span>
+                                <span className={styles.treeLabel}>{libraryPageTitle(bl.path)}</span>
                               </button>
                             ))
                           )}

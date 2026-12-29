@@ -266,6 +266,8 @@ export function LucianScrollToc({
 
   liRefs.current.length = headings.length;
 
+  const minLevel = headings.reduce((min, h) => Math.min(min, h.level), Infinity);
+
   return (
     <nav ref={navRef} className="ux u275-toc" aria-label={title} data-testid={testId}>
       <p className="u275-title">{title}</p>
@@ -273,6 +275,7 @@ export function LucianScrollToc({
         <li ref={markerRef} className="u275-mk" role="presentation" aria-hidden="true" />
         {headings.map((h, i) => {
           const isOn = i === activeIndex;
+          const depth = Math.max(0, h.level - minLevel);
           return (
             <li
               key={`${h.text}-${i}`}
@@ -282,7 +285,12 @@ export function LucianScrollToc({
             >
               <button
                 type="button"
-                className={["u275-ti", h.level >= 3 && "is-sub", isOn && "on"].filter(Boolean).join(" ")}
+                className={[
+                  "u275-ti",
+                  depth === 1 && "is-sub",
+                  depth >= 2 && "is-sub-deep",
+                  isOn && "on",
+                ].filter(Boolean).join(" ")}
                 aria-current={isOn ? "true" : undefined}
                 onClick={() => {
                   clickLockUntilRef.current = Date.now() + 550;

@@ -202,11 +202,68 @@ export function fileExtensionBadge(path: string): string {
   return base.slice(dot + 1).toUpperCase().slice(0, 6);
 }
 
+const GENERIC_SECTION_HEADINGS = new Set([
+  "executive summary",
+  "summary",
+  "overview",
+  "notes",
+  "result",
+  "results",
+  "tóm tắt",
+  "tổng quan",
+  "ghi chú",
+  "kết quả",
+]);
+
+const HASH_NOTE_BASENAME_RE = /^(\d{4})-(\d{2})-(\d{2})-([0-9a-f]{8,16})\.md$/i;
+const NOTES_HASH_SUFFIX_RE = /-[0-9a-z]{4}\.md$/i;
+
+/** Whether a workspace markdown path is likely a generated note whose filename hides its real title. */
+export function needsNoteTitleHydration(path: string): boolean {
+  const clean = path.replace(/^\/+/, "");
+  if (!clean.toLowerCase().endsWith(".md")) return false;
+  if (clean.startsWith("notes/")) return true;
+  const base = clean.split("/").pop() ?? clean;
+  return HASH_NOTE_BASENAME_RE.test(base) || NOTES_HASH_SUFFIX_RE.test(base);
+}
+
+function formatShortNoteDate(year: string, month: string, day: string): string {
+  const d = new Date(Number(year), Number(month) - 1, Number(day));
+  if (Number.isNaN(d.getTime())) return `${year}-${month}-${day}`;
+  try {
+    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(d);
+  } catch {
+    return `${year}-${month}-${day}`;
+  }
+}
+
+function fallbackNoteTitleFromBody(path: string, parsed: ParsedDocument): string | null {
+  const clean = path.replace(/^\/+/, "");
+  const base = clean.split("/").pop() ?? clean;
+  const isResearch = clean.startsWith("notes/research/");
+  const mH2 = parsed.body.match(/^##[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n|$)/m);
+  if (mH2) {
+    const candidate = mH2[1].replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`[\]]/g, "").trim();
+    if (candidate && !GENERIC_SECTION_HEADINGS.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  const hashMatch = base.match(HASH_NOTE_BASENAME_RE);
+  if (hashMatch) {
+    const [, y, m, d, hex] = hashMatch;
+    const prefix = isResearch ? "Research" : "Note";
+    return `${prefix} · ${formatShortNoteDate(y, m, d)} (${hex.slice(0, 4)})`;
+  }
+  return null;
+}
+
 /** Produce a clean, human-readable title for any workspace path (optionally using content). */
 export function friendlyPageTitle(path: string, content?: string | null): string {
   if (content) {
     const parsed = parseDocumentClean(content, path);
     if (parsed.explicitTitle) return parsed.explicitTitle;
+    const bodyFallback = fallbackNoteTitleFromBody(path, parsed);
+    if (bodyFallback) return bodyFallback;
   }
   const clean = path.replace(/^\/+/, "");
   if (clean === "README.md") return "Space Home";
@@ -284,6 +341,7 @@ export function friendlyEntityLaneLabel(type: string): string {
 
 const FRONTMATTER_RE = /^---(\r?\n)([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/;
 const LEADING_H1_RE = /^(\s*)#[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n|$)/;
+const LEADING_DUP_HEADING_RE = /^(\s*)(#{2,3})[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n|$)/;
 
 /** Strip a YAML 1.2 §6.6 trailing inline `# ...` comment outside quotes (only when at start or preceded by whitespace). */
 function stripYamlInlineComment(raw: string): string {
@@ -907,6 +965,8 @@ export interface ParsedDocument {
   displayTitle: string;
   /** True when the body's very first heading is an `# H1` duplicating `displayTitle`. */
   hasLeadingH1: boolean;
+  /** True when a non-H1 leading `##` / `###` heading verbatim-matched YAML `title` and was stripped. */
+  hasDuplicateLeadingHeading: boolean;
   /** Body with the leading `# H1` stripped so Title input / Page Header never duplicate it. */
   bodyWithoutLeadingH1: string;
 }
@@ -958,9 +1018,22 @@ export function parseDocumentClean(raw: string, path: string, nowMs?: number): P
         h1Text?.toLowerCase() === fmTitle.toLowerCase() ||
         h1Text?.toLowerCase() === fallbackTitle.toLowerCase()),
   );
+  // Also strip a duplicate leading `##` / `###` heading when it verbatim-matches frontmatter `title`
+  // (common in agent-generated notes), leaving `hasLeadingH1` false so editor round-trips stay safe.
+  const dupHeadingMatch = !h1Match && fmTitle ? body.match(LEADING_DUP_HEADING_RE) : null;
+  const dupHeadingText = dupHeadingMatch
+    ? dupHeadingMatch[3].replace(/[*_`[\]]/g, "").replace(/\s+/g, " ").trim()
+    : null;
+  const shouldStripDupHeading = Boolean(
+    dupHeadingMatch &&
+      fmTitle &&
+      dupHeadingText?.toLowerCase() === fmTitle.replace(/\s+/g, " ").trim().toLowerCase(),
+  );
   const bodyWithoutLeadingH1 = shouldStripH1 && h1Match
     ? body.slice(h1Match[0].length).replace(/^\r?\n/, "")
-    : body.replace(/^\r?\n/, "");
+    : shouldStripDupHeading && dupHeadingMatch
+      ? body.slice(dupHeadingMatch[0].length).replace(/^\r?\n/, "")
+      : body.replace(/^\r?\n/, "");
 
   const okf = parseOkfMetadata(rawFrontmatter, path, nowMs);
 
@@ -974,6 +1047,7 @@ export function parseDocumentClean(raw: string, path: string, nowMs?: number): P
     explicitTitle,
     displayTitle,
     hasLeadingH1: shouldStripH1,
+    hasDuplicateLeadingHeading: shouldStripDupHeading,
     bodyWithoutLeadingH1,
   };
 }
@@ -1037,6 +1111,13 @@ export function updateCleanDocumentTitle(raw: string, path: string, nextTitle: s
         const trimmedRest = bodyRest.replace(/^\r?\n/, "");
         const h1 = cleanTitle.trim() ? `# ${cleanTitle.trim()}${eol}${eol}` : "";
         return `---${eol}${fmMatch[2]}${eol}---${eol}${eol}${h1}${trimmedRest}`;
+      }
+    } else if (parsed.hasDuplicateLeadingHeading) {
+      const fmMatch = updated.match(FRONTMATTER_RE);
+      if (fmMatch) {
+        const eol = fmMatch[1];
+        const bodyRest = fmMatch[3].replace(LEADING_DUP_HEADING_RE, "").replace(/^\r?\n/, "");
+        return `---${eol}${fmMatch[2]}${eol}---${eol}${eol}${bodyRest}`;
       }
     }
     return updated;
