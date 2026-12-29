@@ -594,10 +594,10 @@ describe("Meeting Center Pane Gói 1 fixes", () => {
     const liveTab = await screen.findByRole("tab", { name: /Live Assist/i });
     fireEvent.click(liveTab);
     expect(liveTab.getAttribute("aria-selected")).toBe("true");
-    // Filter counts must count only displayable items (q-1), never inflating with agenda/nested topic.
+    // All/Open count displayable non-agenda items (q-1); Needs review also counts stale agenda ag-1 (2 total).
     const filterGroup = await screen.findByRole("group", { name: "Filter meeting items" });
     expect(within(filterGroup).getByRole("button", { name: /All\s*1/i })).toBeTruthy();
-    expect(within(filterGroup).getByRole("button", { name: /Needs review\s*1/i })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: /Needs review\s*2/i })).toBeTruthy();
     expect(within(filterGroup).getByRole("button", { name: /Open\s*1/i })).toBeTruthy();
 
     // Transition same meeting from live -> post: user must stay on Live Assist tab and readonly must suppress draft banner/overlay.

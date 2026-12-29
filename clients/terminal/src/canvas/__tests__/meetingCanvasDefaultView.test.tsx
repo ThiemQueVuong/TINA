@@ -231,7 +231,10 @@ describe("MeetingCanvasView — default view + toggle semantics", () => {
     await act(async () => {
       root.render(<ServicesProvider container={services}><MeetingTab id="meeting:6" params={{ meetingId: '6' }} active /></ServicesProvider>);
     });
-    const findButton = (label: string) => [...container.querySelectorAll('button')].find(button => button.textContent === label)!;
+    const findButton = (label: string) =>
+      [...container.querySelectorAll('button')].find(
+        button => button.textContent === label || button.getAttribute('aria-label') === label,
+      )!;
     const search = container.querySelector<HTMLInputElement>('[aria-label="Search transcript"]')!;
     fireEvent.change(search, { target: { value: 'Friday' } });
     await act(async () => { findButton('Enable live assist').click(); });

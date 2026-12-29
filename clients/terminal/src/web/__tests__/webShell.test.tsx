@@ -134,11 +134,15 @@ vi.mock("../../surfaces/MeetingKnowledge", () => ({
   MeetingWikiSourceStatus: () => null,
 }));
 
-vi.mock("../../surfaces/LiveAssistRunningView", () => ({
-  LiveAssistRunningView: ({ meetingId, meetingTitle }: { meetingId: string; meetingTitle: string }) => (
-    <div data-testid="real-live-assist-view">Live Assist Running for {meetingTitle} ({meetingId})</div>
-  ),
-}));
+vi.mock("../../surfaces/LiveAssistRunningView", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../surfaces/LiveAssistRunningView")>();
+  return {
+    ...actual,
+    LiveAssistRunningView: ({ meetingId, meetingTitle }: { meetingId: string; meetingTitle: string }) => (
+      <div data-testid="real-live-assist-view">Live Assist Running for {meetingTitle} ({meetingId})</div>
+    ),
+  };
+});
 
 vi.mock("../../surfaces/settings", () => ({
   SettingsBody: () => <div data-testid="real-settings-body">TINA Real Settings</div>,
@@ -1923,7 +1927,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     // #219 switches the theme from the Account menu and keeps the row focused.
     const account = await screen.findByRole("button", { name: "Workspace account" });
     fireEvent.keyDown(account, { key: "ArrowDown" });
-    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Settings" }), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Themes/i }), { key: "ArrowDown" });
     const themeBtn = screen.getByRole("menuitemcheckbox", { name: "Dark mode", checked: true });
     expect(document.activeElement).toBe(themeBtn);
     fireEvent.click(themeBtn);
