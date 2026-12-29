@@ -411,7 +411,7 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
 
     const slider = screen.getByRole("slider", { name: "Seek in meeting recording" });
     expect(slider.getAttribute("aria-valuetext")).toBe("00:00 of 02:00");
-    expect(screen.getByTestId("player-now-playing").textContent).toContain("Sarah · Pricing Review");
+    expect(screen.queryByTestId("player-now-playing")).toBeNull();
 
     // Hover scrubber at 75% -> 01:30 inside "Pricing Review"
     const scrubberWrap = slider.parentElement!;

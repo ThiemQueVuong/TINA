@@ -16,6 +16,7 @@ import {
   type TranscriptPlaybackClock,
 } from "../TranscriptViewer";
 import { MeetingSidePanel } from "../MeetingSidePanel";
+import { MeetingBottomPlayer } from "../MeetingBottomPlayer";
 import { computeSegmentAudioSeeks } from "../MeetingDetailView";
 import type { TranscriptLine } from "../../surfaces/meetingModel";
 import type { MeetingAudioFragment } from "../../canvas/MeetingAudioPlayer";
@@ -144,7 +145,7 @@ describe("ScrubBar & TranscriptViewer (ElevenLabs UI pattern)", () => {
     ).toBe("unspoken");
   });
 
-  it("renders TranscriptViewerToolbar synced to PlaybackClock with speaker hover cue, play/pause, remaining toggle, and spoken/current/unspoken rows in MeetingSidePanel", async () => {
+  it("omits redundant TranscriptViewerToolbar in MeetingSidePanel while preserving spoken/current/unspoken row playback states and live word sync", () => {
     const ORIGIN = 1_797_528_340_000;
     const fragments: MeetingAudioFragment[] = [
       { src: "/api/recordings/42/media/master.webm", duration: 90, audioStartMs: ORIGIN, sessionUid: "s1" },
@@ -156,8 +157,6 @@ describe("ScrubBar & TranscriptViewer (ElevenLabs UI pattern)", () => {
     ];
     const seeks = computeSegmentAudioSeeks(lines, fragments);
     const clock = makeClock(18);
-    const onSeekVirtual = vi.fn();
-    const onTogglePlay = vi.fn();
 
     render(
       <MeetingSidePanel
@@ -187,31 +186,59 @@ describe("ScrubBar & TranscriptViewer (ElevenLabs UI pattern)", () => {
         audioDurationSec={90}
         playbackClock={clock}
         onSegmentClick={() => {}}
-        onSeekVirtualSec={onSeekVirtual}
-        onToggleAudioPlay={onTogglePlay}
+        onSeekVirtualSec={() => {}}
+        onToggleAudioPlay={() => {}}
         pendingPrompt={null}
         onConsumePendingPrompt={() => {}}
       />,
     );
 
-    // Inline TranscriptViewerToolbar renders with play/pause, elapsed/total labels, and live clock sync
+    // Inline audio toolbar is intentionally omitted in Transcript panel (bottom player owns scrubbing)
+    expect(screen.queryByTestId("transcript-viewer-toolbar")).toBeNull();
+
+    // Segment playback states: seg-1 spoken, seg-2 current, seg-3 unspoken
+    expect(document.querySelector('[data-segment-id="seg-1"]')?.getAttribute("data-playback-state")).toBe("spoken");
+    expect(document.querySelector('[data-segment-id="seg-2"]')?.getAttribute("data-playback-state")).toBe("current");
+    expect(document.querySelector('[data-segment-id="seg-3"]')?.getAttribute("data-playback-state")).toBe("unspoken");
+  });
+
+  it("renders standalone TranscriptViewerToolbar synced to PlaybackClock with speaker hover cue, play/pause, and remaining toggle", async () => {
+    const clock = makeClock(18);
+    const onSeekVirtual = vi.fn();
+    const onTogglePlay = vi.fn();
+
+    render(
+      <TranscriptViewerContainer
+        hasAudio={true}
+        durationSec={90}
+        isPlaying={true}
+        activeSegmentId="seg-2"
+        playbackClock={clock}
+        segmentCues={[
+          { startSec: 0, endSec: 10, speaker: "Lan" },
+          { startSec: 12, endSec: 24, speaker: "Minh" },
+          { startSec: 30, endSec: 42, speaker: "Quang" },
+        ]}
+        onTogglePlay={onTogglePlay}
+        onSeekVirtualSec={onSeekVirtual}
+      >
+        <TranscriptViewerToolbar />
+      </TranscriptViewerContainer>,
+    );
+
     const toolbar = screen.getByTestId("transcript-viewer-toolbar");
     expect(toolbar.textContent).toContain("00:18");
     expect(toolbar.textContent).toContain("01:30");
 
-    // Live clock update reflects immediately inside TranscriptViewerScrubBar
     act(() => clock.set(21));
     expect(toolbar.textContent).toContain("00:21");
 
-    // Play/Pause button dispatches onToggleAudioPlay
     fireEvent.click(screen.getByRole("button", { name: "Pause transcript audio" }));
     expect(onTogglePlay).toHaveBeenCalledTimes(1);
 
-    // Remaining time toggle switches 01:30 -> -01:09
     fireEvent.click(screen.getByRole("button", { name: "Show remaining transcript time" }));
     expect(toolbar.textContent).toContain("-01:09");
 
-    // Hovering inline scrub bar previews timestamp + speaker cue
     const scrubSlider = screen.getByRole("slider", { name: "Scrub transcript audio" });
     const wrap = scrubSlider.parentElement!;
     vi.spyOn(wrap, "getBoundingClientRect").mockReturnValue({
@@ -225,20 +252,142 @@ describe("ScrubBar & TranscriptViewer (ElevenLabs UI pattern)", () => {
       y: 0,
       toJSON: () => ({}),
     });
-    // 70px / 180px * 90s = 35s -> Quang (starts at 30s)
     fireEvent.pointerMove(wrap, { clientX: 70 });
     const tip = await screen.findByTestId("transcript-scrub-tooltip");
     expect(tip.textContent).toContain("00:35");
     expect(tip.textContent).toContain("Quang");
 
-    // Dragging inline scrub bar seeks virtual time without forcing autoPlay
     fireEvent.pointerDown(wrap, { button: 0, clientX: 70, pointerId: 2 });
     expect(onSeekVirtual).toHaveBeenCalledWith(35);
+  });
 
-    // Segment playback states: seg-1 spoken, seg-2 current, seg-3 unspoken
-    expect(document.querySelector('[data-segment-id="seg-1"]')?.getAttribute("data-playback-state")).toBe("spoken");
-    expect(document.querySelector('[data-segment-id="seg-2"]')?.getAttribute("data-playback-state")).toBe("current");
-    expect(document.querySelector('[data-segment-id="seg-3"]')?.getAttribute("data-playback-state")).toBe("unspoken");
+  it("renders redesigned Hallmark MeetingBottomPlayer with speed popover, volume slider, 10s icons, chapter pass state, and no copy transcript button", async () => {
+    const onCopyTranscript = vi.fn();
+    const { container } = render(
+      <MeetingBottomPlayer
+        fragments={[{ src: "/api/recordings/42/media/master.webm", duration: 335 }]}
+        audioLoading={false}
+        audioMessage=""
+        isLive={false}
+        fallbackDurationSec={335}
+        copiedTranscript={false}
+        chapters={[
+          { id: "c1", title: "Intro", time: "00:00", seconds: 0 },
+          { id: "c2", title: "Goals", time: "02:00", seconds: 120 },
+        ]}
+        nowPlayingLabel="Quang Thanh · Sprint Goal"
+        onCopyTranscript={onCopyTranscript}
+      />,
+    );
+
+    const footer = screen.getByRole("contentinfo", { name: "Meeting recording player" });
+    expect(footer).toBeTruthy();
+    expect(screen.getByText("00:00")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show remaining time" }).textContent).toBe("05:35");
+    expect(screen.queryByTestId("player-now-playing")).toBeNull();
+    // Copy transcript moved out of bottom audio player into Transcript panel header
+    expect(screen.queryByRole("button", { name: "Copy transcript" })).toBeNull();
+
+    // 1-click speed popover menu selects 1.5x cleanly and marks data-active
+    const speedBtn = screen.getByRole("button", { name: "Playback speed 1x" });
+    expect(speedBtn.getAttribute("data-active")).toBeNull();
+    expect(speedBtn.querySelector("svg")).toBeNull();
+    fireEvent.click(speedBtn);
+    const opt15 = await screen.findByRole("menuitemradio", { name: "1.5×" });
+    fireEvent.click(opt15);
+    expect(screen.getByRole("button", { name: "Playback speed 1.5x" }).getAttribute("data-active")).toBe("true");
+
+    // Inline volume slider persists level and toggles muted state cleanly
+    const volSlider = screen.getByRole("slider", { name: "Recording volume" }) as HTMLInputElement;
+    expect(volSlider.value).toBe("1");
+    fireEvent.change(volSlider, { target: { value: "0.4" } });
+    expect(window.localStorage.getItem("tina.web.audioPlayer.volume")).toBe("0.4");
+    fireEvent.change(volSlider, { target: { value: "0" } });
+    expect(screen.getByRole("button", { name: "Unmute recording" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Unmute recording" }));
+    expect(volSlider.value).toBe("0.4");
+
+    // Balanced wings: Speed + Mute/Volume live in player-left; center transport has strictly 3 symmetrical buttons with 10s icons
+    const leftWing = screen.getByTestId("player-left");
+    expect(leftWing.contains(screen.getByRole("button", { name: "Playback speed 1.5x" }))).toBe(true);
+    expect(leftWing.contains(screen.getByRole("button", { name: "Mute recording" }))).toBe(true);
+    expect(leftWing.contains(volSlider)).toBe(true);
+
+    // Chapter ticks distinguish unplayed vs played segments cleanly
+    const ticks = container.querySelectorAll('[class*="chapterTick"]');
+    expect(ticks.length).toBe(2);
+
+    // Full-width inline scrub bar sits directly above the centered 3-button transport row
+    const timeline = screen.getByTestId("player-timeline");
+    const transport = screen.getByTestId("player-transport");
+    expect(timeline.compareDocumentPosition(transport) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(timeline.querySelector('[class*="trackInline"]')).toBeTruthy();
+    expect(transport.querySelectorAll("button").length).toBe(3);
+    expect(transport.querySelector('button[aria-label="Rewind 10 seconds"] svg rect')).toBeTruthy();
+    expect(transport.querySelector('button[aria-label="Forward 10 seconds"] svg rect')).toBeTruthy();
+    expect(container.querySelector('[class*="playerLiveDot"]')).toBeNull();
+  });
+
+  it("renders Copy transcript button inside MeetingSidePanel Transcript header", () => {
+    const onCopyTranscript = vi.fn();
+    render(
+      <MeetingSidePanel
+        meetingId="42"
+        firstName="Quang"
+        meetingsOnly={false}
+        sideTab="transcript"
+        onSideTabChange={() => {}}
+        lines={[{ id: "seg-1", t: "00:00", speaker: "Lan", text: "Hello", tsMs: 0, completed: true }]}
+        processedNotes={[]}
+        voiceReplies={[]}
+        meetingStartMs={0}
+        isLive={false}
+        language="vi"
+        translationSnapshot={null}
+        translationError=""
+        onRetryTranslation={() => {}}
+        speakerFilter=""
+        trackerFilter=""
+        onClearSpeaker={() => {}}
+        onClearTracker={() => {}}
+        playableSegmentIds={new Set()}
+        activeSegmentId={null}
+        copiedTranscript={false}
+        onCopyTranscript={onCopyTranscript}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => {}}
+      />,
+    );
+
+    const copyBtn = screen.getByRole("button", { name: "Copy transcript" });
+    fireEvent.click(copyBtn);
+    expect(onCopyTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders accurate multi-range buffered segments without bogus 0%-anchored bar", () => {
+    const { container } = render(
+      <ScrubBarContainer
+        duration={100}
+        value={55}
+        bufferedRanges={[
+          { startPct: 42, endPct: 68 },
+          { startPct: 80, endPct: 95 },
+        ]}
+        ariaLabel="Multi-range scrub"
+      >
+        <ScrubBarTrack variant="inline">
+          <ScrubBarProgress />
+          <ScrubBarThumb alwaysVisible />
+        </ScrubBarTrack>
+      </ScrubBarContainer>,
+    );
+
+    const buffered = Array.from(container.querySelectorAll<HTMLElement>("[data-buffered-range]"));
+    expect(buffered).toHaveLength(2);
+    expect(buffered[0].style.left).toBe("42%");
+    expect(buffered[0].style.width).toBe("26%");
+    expect(buffered[1].style.left).toBe("80%");
+    expect(buffered[1].style.width).toBe("15%");
   });
 
   it("hides TranscriptViewerToolbar when meeting has no audio and renders crisp TranscriptViewerWords when paused", () => {

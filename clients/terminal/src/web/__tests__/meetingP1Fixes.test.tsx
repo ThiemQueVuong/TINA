@@ -384,6 +384,7 @@ describe("Đợt 2 P1 regression suite", () => {
     );
     expect(screen.getByText(/1:05:00/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Playback speed 1x" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "1.25×" }));
     fireEvent.click(screen.getByRole("button", { name: "Mute recording" }));
     expect(window.localStorage.getItem("tina.web.audioPlayer.speed")).toBe("1.25");
     expect(window.localStorage.getItem("tina.web.audioPlayer.muted")).toBe("true");

@@ -34,12 +34,18 @@ export interface ScrubBarHoverInfo {
   seconds: number;
 }
 
+export interface ScrubBarRange {
+  startPct: number;
+  endPct: number;
+}
+
 interface ScrubBarContextValue {
   duration: number;
   value: number;
   displayValue: number;
   progressPct: number;
   bufferedPct: number;
+  bufferedRanges?: ReadonlyArray<ScrubBarRange>;
   disabled: boolean;
   scrubbing: boolean;
   hover: ScrubBarHoverInfo | null;
@@ -69,6 +75,7 @@ export function ScrubBarContainer({
   duration,
   value,
   bufferedPct = 0,
+  bufferedRanges,
   disabled = false,
   ariaLabel = "Seek audio",
   showTooltip = true,
@@ -83,6 +90,7 @@ export function ScrubBarContainer({
   duration: number;
   value: number;
   bufferedPct?: number;
+  bufferedRanges?: ReadonlyArray<ScrubBarRange>;
   disabled?: boolean;
   ariaLabel?: string;
   showTooltip?: boolean;
@@ -112,6 +120,7 @@ export function ScrubBarContainer({
       displayValue,
       progressPct,
       bufferedPct: safeBufferedPct,
+      bufferedRanges,
       disabled: disabled || safeDuration <= 0,
       scrubbing,
       hover,
@@ -128,6 +137,7 @@ export function ScrubBarContainer({
     }),
     [
       ariaLabel,
+      bufferedRanges,
       disabled,
       displayValue,
       hover,
@@ -176,6 +186,7 @@ export function ScrubBarTrack({
     duration,
     displayValue,
     bufferedPct,
+    bufferedRanges,
     disabled,
     scrubbing,
     hover,
@@ -333,9 +344,21 @@ export function ScrubBarTrack({
         </div>
       )}
       <div className={railClasses} aria-hidden="true">
-        {bufferedPct > 0 && (
-          <span className={styles.buffered} style={{ width: `${bufferedPct}%` }} />
-        )}
+        {bufferedRanges !== undefined
+          ? bufferedRanges.map((range, idx) => (
+              <span
+                key={idx}
+                data-buffered-range=""
+                className={styles.buffered}
+                style={{
+                  left: `${range.startPct}%`,
+                  width: `${Math.max(0, range.endPct - range.startPct)}%`,
+                }}
+              />
+            ))
+          : bufferedPct > 0 && (
+              <span className={styles.buffered} style={{ width: `${bufferedPct}%` }} />
+            )}
         {hover && !disabled && (
           <span className={styles.hoverFill} style={{ width: `${hover.pct}%` }} />
         )}
@@ -388,8 +411,8 @@ export function ScrubBarThumb({
     <span
       aria-hidden="true"
       className={[
-        styles.thumb,
-        alwaysVisible ? styles.thumbVisible : "",
+        styles.handle,
+        alwaysVisible ? styles.handleVisible : "",
         className,
       ]
         .filter(Boolean)

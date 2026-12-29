@@ -28,11 +28,8 @@ import { LucianReadAloud } from "./lucian/LucianReadAloud";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import {
   computeSegmentPlaybackState,
-  TranscriptViewerContainer,
-  TranscriptViewerToolbar,
   TranscriptViewerWords,
   type TranscriptPlaybackClock,
-  type TranscriptViewerSegmentCue,
 } from "./TranscriptViewer";
 import {
   LucianMentionPopover,
@@ -450,14 +447,13 @@ export function MeetingSidePanel({
   segmentAudioSpans,
   activeSegmentId,
   isAudioPlaying = false,
-  hasAudio = false,
-  audioDurationSec = 0,
   audioVirtualSec,
   playbackClock,
   scrollToSegment,
   onSegmentClick,
   onSeekVirtualSec,
-  onToggleAudioPlay,
+  copiedTranscript = false,
+  onCopyTranscript,
   pendingPrompt,
   onConsumePendingPrompt,
   liveNudge = null,
@@ -510,6 +506,8 @@ export function MeetingSidePanel({
   onSegmentClick?: (segmentId: string) => void;
   onSeekVirtualSec?: (seconds: number, autoPlay?: boolean) => void;
   onToggleAudioPlay?: () => void;
+  copiedTranscript?: boolean;
+  onCopyTranscript?: () => void;
   pendingPrompt: string | { text: string; forceChat?: boolean } | null;
   onConsumePendingPrompt: () => void;
   liveNudge?: LiveNudge | null;
@@ -1917,20 +1915,6 @@ export function MeetingSidePanel({
     return null;
   }, [activeSegmentId, timelineItems]);
 
-  const segmentCues = useMemo<TranscriptViewerSegmentCue[]>(() => {
-    const out: TranscriptViewerSegmentCue[] = [];
-    for (const item of timelineItems) {
-      if (item.kind !== "segment" || !item.playable || item.audioStartSec === undefined) continue;
-      out.push({
-        startSec: item.audioStartSec,
-        endSec: item.audioEndSec,
-        speaker: item.speaker,
-      });
-    }
-    out.sort((a, b) => a.startSec - b.startSec);
-    return out;
-  }, [timelineItems]);
-
   const activeSegmentAnchorSec =
     activeSegmentItem?.audioStartSec ?? activeSegmentItem?.rawAudioStartSec ?? playbackClock?.get() ?? audioVirtualSec;
 
@@ -2847,37 +2831,32 @@ export function MeetingSidePanel({
           );
         })()
       ) : (
-        <TranscriptViewerContainer
-          hasAudio={hasAudio}
-          durationSec={audioDurationSec}
-          isPlaying={isAudioPlaying}
-          activeSegmentId={activeSegmentId}
-          playbackClock={playbackClock}
-          fallbackAudioVirtualSec={audioVirtualSec}
-          segmentCues={segmentCues}
-          onTogglePlay={onToggleAudioPlay}
-          onSeekVirtualSec={
-            onSeekVirtualSec
-              ? (sec) => {
-                  setFollowPlayback(true);
-                  onSeekVirtualSec(sec);
-                }
-              : undefined
-          }
-        >
+        <>
           <div className={styles.transcriptControls}>
-            <div className={styles.searchBox}>
-              <WebIcon name="search" size={14} />
-              <input
-                type="search"
-                aria-label="Search transcript"
-                placeholder="Search transcript or TINA Agent…"
-                value={transcriptQuery}
-                onChange={(e) => setTranscriptQuery(e.target.value)}
-              />
+            <div className={styles.transcriptSearchRow}>
+              <div className={styles.searchBox}>
+                <WebIcon name="search" size={14} />
+                <input
+                  type="search"
+                  aria-label="Search transcript"
+                  placeholder="Search transcript or TINA Agent…"
+                  value={transcriptQuery}
+                  onChange={(e) => setTranscriptQuery(e.target.value)}
+                />
+              </div>
+              {onCopyTranscript && (
+                <button
+                  type="button"
+                  className={`${styles.iconBtn} ${styles.transcriptCopyBtn} ${copiedTranscript ? styles.iconBtnActive : ""}`}
+                  disabled={lines.length === 0}
+                  aria-label="Copy transcript"
+                  title={copiedTranscript ? "Transcript copied" : "Copy full transcript"}
+                  onClick={onCopyTranscript}
+                >
+                  <WebIcon name={copiedTranscript ? "check" : "copy"} size={14} />
+                </button>
+              )}
             </div>
-
-            <TranscriptViewerToolbar />
 
             {((isLive && isVoiceCapablePlatform) || voiceReplies.length > 0) && (
               <div
@@ -3267,7 +3246,7 @@ export function MeetingSidePanel({
             </button>
           )}
           </div>
-        </TranscriptViewerContainer>
+        </>
       )}
 
       <CitedSourceDialog

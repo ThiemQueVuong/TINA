@@ -2578,14 +2578,6 @@ export function MeetingDetailView({
   }, [allLines, firstTsMs, outlineChapters]);
   playerChaptersRef.current = playerChapters;
 
-  const nowPlayingLabel = useMemo(() => {
-    if (!audioPlaying && !playbackActive) return undefined;
-    const activeLine = activeSegmentId ? allLines.find((l) => l.id === activeSegmentId) : undefined;
-    const activeChap = activeChapterId ? playerChapters.find((c) => c.id === activeChapterId) : undefined;
-    const parts = [activeLine?.speaker?.trim(), activeChap?.title?.trim()].filter(Boolean);
-    return parts.length > 0 ? parts.join(" · ") : undefined;
-  }, [activeChapterId, activeSegmentId, allLines, audioPlaying, playbackActive, playerChapters]);
-
   const sentimentLinesByPolarity = useMemo<Record<MeetingSentimentPolarity, ReadonlySet<TranscriptLine>>>(() => {
     const pos = new Set<TranscriptLine>();
     const neg = new Set<TranscriptLine>();
@@ -4957,6 +4949,8 @@ export function MeetingDetailView({
               onSegmentClick={canPlayMeetingAudio && audioFragments.length ? seekSegment : undefined}
               onSeekVirtualSec={canPlayMeetingAudio && audioFragments.length ? seekVirtualTime : undefined}
               onToggleAudioPlay={canPlayMeetingAudio && audioFragments.length ? toggleMeetingAudioPlay : undefined}
+              copiedTranscript={copiedTranscript}
+              onCopyTranscript={() => void copyFullTranscript()}
               pendingPrompt={pendingAskPrompt}
               onConsumePendingPrompt={() => setPendingAskPrompt(null)}
               liveNudge={activeLiveNudge}
@@ -4981,12 +4975,8 @@ export function MeetingDetailView({
             audioMessage={audioMessage}
             isLive={isLive}
             fallbackDurationSec={fallbackDurationSec}
-            copiedTranscript={copiedTranscript}
             chapters={playerChapters}
             sentimentMarkers={playerSentimentMarkers}
-            nowPlayingLabel={
-              nowPlayingLabel
-            }
             onSelectChapter={(ch) => {
               if (ch.segmentId) {
                 jumpToTranscriptSegment(ch.segmentId, ch.seconds);
@@ -5000,7 +4990,6 @@ export function MeetingDetailView({
               }
             }}
             onSelectSentimentMarker={jumpToSentimentMoment}
-            onCopyTranscript={() => void copyFullTranscript()}
             onPositionChange={handlePlaybackPosition}
             onClockTick={notifyPlaybackClock}
             onDurationChange={setPlayerDurationSec}

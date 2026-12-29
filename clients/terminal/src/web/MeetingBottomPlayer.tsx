@@ -3,17 +3,15 @@
  *  multi-fragment recording streams (`/api/recordings/{id}/master?type=audio`), with playback speed,
  *  ±10s jump, scrubber, loop region, chapter rail, download, and copy transcript. */
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type SyntheticEvent } from "react";
+import { Popover } from "@base-ui/react/popover";
 import {
   Check,
-  Copy,
   Download,
-  Gauge,
   ListVideo,
   Pause,
   Play,
   Repeat,
-  RotateCcw,
-  RotateCw,
+  Volume1,
   Volume2,
   VolumeX,
   X,
@@ -26,13 +24,83 @@ import {
   ScrubBarProgress,
   ScrubBarThumb,
   ScrubBarTrack,
+  type ScrubBarRange,
 } from "./ScrubBar";
 import type { MeetingAudioFragment, MeetingAudioPlayerHandle, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
 import styles from "./meetingDetail.module.css";
 
-const SPEEDS = [1, 1.25, 1.5, 2] as const;
+const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 const SPEED_STORAGE_KEY = "tina.web.audioPlayer.speed";
 const MUTED_STORAGE_KEY = "tina.web.audioPlayer.muted";
+const VOLUME_STORAGE_KEY = "tina.web.audioPlayer.volume";
+
+function SkipBack10Icon() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M8.6 11.1 9.9 10v5.5" strokeWidth="1.6" />
+      <rect x="12.6" y="10" width="3.5" height="5.5" rx="1.75" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+function SkipForward10Icon() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M8.6 11.1 9.9 10v5.5" strokeWidth="1.6" />
+      <rect x="12.6" y="10" width="3.5" height="5.5" rx="1.75" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+function mergeBufferedRanges(ranges: ScrubBarRange[]): ScrubBarRange[] {
+  if (ranges.length <= 1) return ranges;
+  const sorted = [...ranges].sort((a, b) => a.startPct - b.startPct);
+  const merged: ScrubBarRange[] = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = merged[merged.length - 1];
+    const next = sorted[i];
+    if (next.startPct <= prev.endPct + 0.1) {
+      prev.endPct = Math.max(prev.endPct, next.endPct);
+    } else {
+      merged.push({ ...next });
+    }
+  }
+  return merged;
+}
+
+function sameBufferedRanges(a: ScrubBarRange[], b: ScrubBarRange[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (Math.abs(a[i].startPct - b[i].startPct) > 0.05 || Math.abs(a[i].endPct - b[i].endPct) > 0.05) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function readStoredSpeed(): (typeof SPEEDS)[number] | null {
   if (typeof window === "undefined") return null;
@@ -51,6 +119,18 @@ function readStoredMuted(): boolean | null {
     if (raw === "true") return true;
     if (raw === "false") return false;
     return null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredVolume(): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (raw === null) return null;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0 && num <= 1 ? num : null;
   } catch {
     return null;
   }
@@ -78,13 +158,13 @@ export const MeetingBottomPlayer = forwardRef<
     audioMessage: string;
     isLive: boolean;
     fallbackDurationSec: number;
-    copiedTranscript: boolean;
+    copiedTranscript?: boolean;
     chapters?: ChapterRailItem[];
     sentimentMarkers?: PlayerSentimentMarker[];
     nowPlayingLabel?: string;
     onSelectChapter?: (chapter: ChapterRailItem) => void;
     onSelectSentimentMarker?: (marker: PlayerSentimentMarker) => void;
-    onCopyTranscript: () => void;
+    onCopyTranscript?: () => void;
     onPositionChange?: (position: MeetingAudioPosition) => void;
     onClockTick?: (virtualTime: number) => void;
     onDurationChange?: (durationSec: number) => void;
@@ -97,13 +177,10 @@ export const MeetingBottomPlayer = forwardRef<
     audioMessage,
     isLive,
     fallbackDurationSec,
-    copiedTranscript,
     chapters = [],
     sentimentMarkers = [],
-    nowPlayingLabel,
     onSelectChapter,
     onSelectSentimentMarker,
-    onCopyTranscript,
     onPositionChange,
     onClockTick,
     onDurationChange,
@@ -119,6 +196,7 @@ export const MeetingBottomPlayer = forwardRef<
   const wantPlayingRef = useRef(false);
   const switchingFragmentRef = useRef(false);
   const playGenRef = useRef(0);
+  const lastNonZeroVolumeRef = useRef(1);
 
   const [fragmentIndex, setFragmentIndex] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -126,14 +204,16 @@ export const MeetingBottomPlayer = forwardRef<
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [error, setError] = useState("");
   const [openDrawer, setOpenDrawer] = useState<"chapters" | "loop" | null>(null);
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
   const [loopActive, setLoopActive] = useState(false);
   const [loopStartPct, setLoopStartPct] = useState(20);
   const [loopEndPct, setLoopEndPct] = useState(65);
-  const [bufferedPct, setBufferedPct] = useState(0);
+  const [bufferedRanges, setBufferedRanges] = useState<ScrubBarRange[]>([]);
   const [showRemaining, setShowRemaining] = useState(false);
 
   useEffect(() => {
@@ -141,6 +221,11 @@ export const MeetingBottomPlayer = forwardRef<
     if (storedSpeed != null) setSpeed(storedSpeed);
     const storedMuted = readStoredMuted();
     if (storedMuted != null) setMuted(storedMuted);
+    const storedVolume = readStoredVolume();
+    if (storedVolume != null) {
+      setVolume(storedVolume);
+      if (storedVolume > 0.01) lastNonZeroVolumeRef.current = storedVolume;
+    }
   }, []);
 
   useEffect(() => {
@@ -158,7 +243,7 @@ export const MeetingBottomPlayer = forwardRef<
     setLoading(false);
     setLoopActive(false);
     setActiveChapterIdx(0);
-    setBufferedPct(0);
+    setBufferedRanges([]);
     setError("");
     setDurations(fragments.map((f) => f.duration || 0));
   }, [fragments]);
@@ -244,19 +329,25 @@ export const MeetingBottomPlayer = forwardRef<
     durationsList = durations,
     totalDur = totalDuration,
   ) => {
-    if (!audio || !audio.buffered || audio.buffered.length === 0 || totalDur <= 0) return;
-    let maxEnd = 0;
-    for (let i = 0; i < audio.buffered.length; i += 1) {
-      const end = audio.buffered.end(i);
-      if (Number.isFinite(end) && end > maxEnd) maxEnd = end;
-    }
+    if (!audio || !audio.buffered || totalDur <= 0) return;
     const base = durationsList.slice(0, fragIdx).reduce((sum, d) => sum + d, 0);
-    const pct = Math.min(100, Math.max(0, ((base + maxEnd) / totalDur) * 100));
-    setBufferedPct(pct);
+    const raw: ScrubBarRange[] = [];
+    for (let i = 0; i < audio.buffered.length; i += 1) {
+      const start = audio.buffered.start(i);
+      const end = audio.buffered.end(i);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+      const startPct = Math.min(100, Math.max(0, ((base + start) / totalDur) * 100));
+      const endPct = Math.min(100, Math.max(0, ((base + end) / totalDur) * 100));
+      if (endPct > startPct) {
+        raw.push({ startPct, endPct });
+      }
+    }
+    const next = mergeBufferedRanges(raw);
+    setBufferedRanges((cur) => (sameBufferedRanges(cur, next) ? cur : next));
   };
 
   useEffect(() => {
-    setBufferedPct(0);
+    setBufferedRanges([]);
   }, [fragmentIndex]);
 
   useEffect(() => {
@@ -282,6 +373,10 @@ export const MeetingBottomPlayer = forwardRef<
     if (audioRef.current) audioRef.current.muted = muted;
   }, [muted, fragmentIndex, hasAudio]);
 
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.volume = volume;
+  }, [volume, fragmentIndex, hasAudio]);
+
   const reportPosition = (index: number, seconds: number) => {
     const base = durations.slice(0, index).reduce((sum, d) => sum + d, 0);
     onPositionChange?.({ fragmentIndex: index, secondsInFragment: seconds, virtualTime: base + seconds });
@@ -293,6 +388,7 @@ export const MeetingBottomPlayer = forwardRef<
     setError("");
     audio.playbackRate = speed;
     audio.muted = muted;
+    audio.volume = volume;
     void audio
       .play()
       .then(() => {
@@ -438,6 +534,7 @@ export const MeetingBottomPlayer = forwardRef<
     }
     audio.playbackRate = speed;
     audio.muted = muted;
+    audio.volume = volume;
     switchingFragmentRef.current = false;
     setLoading(false);
     setError("");
@@ -457,16 +554,64 @@ export const MeetingBottomPlayer = forwardRef<
     }
   };
 
-  const cycleSpeed = () => {
-    const idx = SPEEDS.indexOf(speed);
-    const next = SPEEDS[(idx + 1) % SPEEDS.length];
+  const selectSpeed = (next: (typeof SPEEDS)[number]) => {
     setSpeed(next);
+    setSpeedMenuOpen(false);
     try {
       window.localStorage.setItem(SPEED_STORAGE_KEY, String(next));
     } catch {
       /* ignore storage errors */
     }
   };
+
+  const persistMuted = (next: boolean) => {
+    setMuted(next);
+    if (audioRef.current) audioRef.current.muted = next;
+    try {
+      window.localStorage.setItem(MUTED_STORAGE_KEY, String(next));
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const handleToggleMute = () => {
+    if (!hasAudio) return;
+    if (muted || volume === 0) {
+      const restored = lastNonZeroVolumeRef.current > 0.01 ? lastNonZeroVolumeRef.current : 1;
+      if (volume === 0) {
+        setVolume(restored);
+        if (audioRef.current) audioRef.current.volume = restored;
+        try {
+          window.localStorage.setItem(VOLUME_STORAGE_KEY, String(restored));
+        } catch {
+          /* ignore storage errors */
+        }
+      }
+      persistMuted(false);
+    } else {
+      persistMuted(true);
+    }
+  };
+
+  const handleVolumeChange = (raw: number) => {
+    const next = Math.min(1, Math.max(0, raw));
+    setVolume(next);
+    if (audioRef.current) audioRef.current.volume = next;
+    if (next > 0.01) {
+      lastNonZeroVolumeRef.current = next;
+      if (muted) persistMuted(false);
+    } else if (!muted) {
+      persistMuted(true);
+    }
+    try {
+      window.localStorage.setItem(VOLUME_STORAGE_KEY, String(next));
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const displayVolume = muted ? 0 : volume;
+  const progressPct = totalDuration > 0 ? Math.min(100, Math.max(0, (virtualTime / totalDuration) * 100)) : 0;
 
   const statusNote = error
     ? error
@@ -495,8 +640,10 @@ export const MeetingBottomPlayer = forwardRef<
             syncBuffered(e.currentTarget, fragmentIndex, nextDurations, nextTotal);
           }}
           onProgress={(e) => syncBuffered(e.currentTarget, fragmentIndex)}
+          onSeeked={(e) => syncBuffered(e.currentTarget, fragmentIndex)}
           onTimeUpdate={(e) => {
             if (switchingFragmentRef.current) return;
+            syncBuffered(e.currentTarget, fragmentIndex);
             const sec = e.currentTarget.currentTime;
             const nextVirtual = offset + sec;
             if (loopActive && totalDuration > 0) {
@@ -517,9 +664,10 @@ export const MeetingBottomPlayer = forwardRef<
               setActiveChapterIdx(idx);
             }
           }}
-          onCanPlay={() => {
+          onCanPlay={(e) => {
             setLoading(false);
             setError("");
+            syncBuffered(e.currentTarget, fragmentIndex);
           }}
           onWaiting={() => setLoading(true)}
           onStalled={() => setLoading(false)}
@@ -673,108 +821,184 @@ export const MeetingBottomPlayer = forwardRef<
         </div>
       )}
 
-      {/* Full-width top-edge ScrubBar (ElevenLabs UI ScrubBar pattern) */}
-      <ScrubBarContainer
-        className={styles.scrubberWrap}
-        duration={totalDuration}
-        value={virtualTime}
-        bufferedPct={bufferedPct}
-        disabled={!hasAudio || !totalDuration}
-        ariaLabel="Seek in meeting recording"
-        showTooltip={!openDrawer && hasAudio && totalDuration > 0}
-        tooltipTestId="scrubber-hover-tooltip"
-        renderTooltip={(info) => {
-          let chapterTitle: string | undefined;
-          for (let i = 0; i < chapters.length; i += 1) {
-            if (info.seconds >= chapters[i].seconds) chapterTitle = chapters[i].title;
-          }
-          return (
-            <>
-              <b>{formatScrubTime(info.seconds)}</b>
-              {chapterTitle && <span>{chapterTitle}</span>}
-            </>
-          );
-        }}
-        onScrub={(sec) => seekVirtual(sec)}
-      >
-        <ScrubBarTrack
-          variant="docked"
-          overlay={
-            totalDuration > 0 && sentimentMarkers.length > 0 ? (
-              <div className={styles.scrubberMarkers} aria-hidden="true">
-                {sentimentMarkers.map((mk) => {
-                  const pct = Math.min(99, Math.max(1, (mk.seconds / totalDuration) * 100));
-                  return (
-                    <span
-                      key={mk.id}
-                      data-sentiment-marker={mk.polarity}
-                      className={`${styles.sentimentTick} ${mk.polarity === "positive" ? styles.sentimentTickPos : styles.sentimentTickNeg}`}
-                      style={{ left: `${pct}%` }}
-                    />
-                  );
-                })}
-              </div>
-            ) : undefined
-          }
-        >
-          <ScrubBarProgress />
-          {totalDuration > 0 &&
-            chapters.map((ch) => {
-              const pct = Math.min(99, Math.max(1, (ch.seconds / totalDuration) * 100));
-              return <span key={ch.id} className={styles.chapterTick} style={{ left: `${pct}%` }} />;
-            })}
-          <ScrubBarThumb />
-        </ScrubBarTrack>
-      </ScrubBarContainer>
+      {/* Row 1 (full width): Wide inline ScrubBar framed by tabular timestamps */}
+      <div className={styles.playerTimeline} data-testid="player-timeline">
+        <span className={styles.playerTimeElapsed}>{formatScrubTime(virtualTime)}</span>
 
-      <div className={styles.playerLeft}>
-        <span className={styles.playerClock}>
-          {formatScrubTime(virtualTime)}{" "}
+        <ScrubBarContainer
+          className={styles.scrubberWrap}
+          duration={totalDuration}
+          value={virtualTime}
+          bufferedRanges={bufferedRanges}
+          disabled={!hasAudio || !totalDuration}
+          ariaLabel="Seek in meeting recording"
+          showTooltip={!openDrawer && hasAudio && totalDuration > 0}
+          tooltipTestId="scrubber-hover-tooltip"
+          renderTooltip={(info) => {
+            let chapterTitle: string | undefined;
+            for (let i = 0; i < chapters.length; i += 1) {
+              if (info.seconds >= chapters[i].seconds) chapterTitle = chapters[i].title;
+            }
+            return (
+              <>
+                <b>{formatScrubTime(info.seconds)}</b>
+                {chapterTitle && <span>{chapterTitle}</span>}
+              </>
+            );
+          }}
+          onScrub={(sec) => seekVirtual(sec)}
+        >
+          <ScrubBarTrack
+            variant="inline"
+            overlay={
+              totalDuration > 0 && sentimentMarkers.length > 0 ? (
+                <div className={styles.scrubberMarkers} aria-hidden="true">
+                  {sentimentMarkers.map((mk) => {
+                    const pct = Math.min(99, Math.max(1, (mk.seconds / totalDuration) * 100));
+                    return (
+                      <span
+                        key={mk.id}
+                        data-sentiment-marker={mk.polarity}
+                        className={`${styles.sentimentTick} ${mk.polarity === "positive" ? styles.sentimentTickPos : styles.sentimentTickNeg}`}
+                        style={{ left: `${pct}%` }}
+                      />
+                    );
+                  })}
+                </div>
+              ) : undefined
+            }
+          >
+            <ScrubBarProgress />
+            {totalDuration > 0 &&
+              chapters.map((ch) => {
+                const pct = Math.min(99, Math.max(1, (ch.seconds / totalDuration) * 100));
+                return (
+                  <span
+                    key={ch.id}
+                    className={styles.chapterTick}
+                    data-passed={pct <= progressPct ? "true" : undefined}
+                    style={{ left: `${pct}%` }}
+                  />
+                );
+              })}
+            <ScrubBarThumb alwaysVisible />
+          </ScrubBarTrack>
+        </ScrubBarContainer>
+
+        <button
+          type="button"
+          className={styles.playerTotalBtn}
+          disabled={!totalDuration}
+          aria-label={showRemaining ? "Show total duration" : "Show remaining time"}
+          title={showRemaining ? "Click to show total duration" : "Click to show remaining time"}
+          onClick={() => setShowRemaining((v) => !v)}
+        >
+          {showRemaining && totalDuration > 0
+            ? `-${formatScrubTime(Math.max(0, totalDuration - virtualTime))}`
+            : formatScrubTime(totalDuration)}
+        </button>
+      </div>
+
+      {/* Row 2, Left: 1-click speed menu + Mute & Volume slider (+ status note when active) */}
+      <div className={styles.playerLeft} data-has-status={statusNote ? "true" : undefined} data-testid="player-left">
+        <Popover.Root open={speedMenuOpen} onOpenChange={(open) => setSpeedMenuOpen(open)}>
+          <Popover.Trigger
+            type="button"
+            className={styles.speedBtn}
+            data-active={speed !== 1 ? "true" : undefined}
+            disabled={!hasAudio}
+            aria-label={`Playback speed ${speed}x`}
+            title="Playback speed"
+          >
+            <span>{speed}×</span>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner side="top" align="start" sideOffset={8} className={styles.speedPopoverPos}>
+              <Popover.Popup className={styles.speedPopover} aria-label="Playback speed options">
+                <div role="menu" aria-label="Playback speed" className={styles.speedMenu}>
+                  {SPEEDS.map((opt) => {
+                    const active = opt === speed;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className={styles.speedMenuItem}
+                        data-active={active ? "true" : undefined}
+                        onClick={() => selectSpeed(opt)}
+                      >
+                        <span>{opt}×</span>
+                        {active && <Check size={13} strokeWidth={2.2} aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+
+        <div className={styles.volumeControl}>
           <button
             type="button"
-            className={styles.playerTotalBtn}
-            disabled={!totalDuration}
-            aria-label={showRemaining ? "Show total duration" : "Show remaining time"}
-            title={showRemaining ? "Click to show total duration" : "Click to show remaining time"}
-            onClick={() => setShowRemaining((v) => !v)}
+            className={`${styles.iconBtn} ${muted || volume === 0 ? styles.iconBtnActive : ""}`}
+            disabled={!hasAudio}
+            aria-label={muted || volume === 0 ? "Unmute recording" : "Mute recording"}
+            title={muted || volume === 0 ? "Unmute" : "Mute"}
+            onClick={handleToggleMute}
           >
-            / {showRemaining && totalDuration > 0 ? `-${formatScrubTime(Math.max(0, totalDuration - virtualTime))}` : formatScrubTime(totalDuration)}
+            {muted || volume === 0 ? (
+              <VolumeX size={15} strokeWidth={1.7} aria-hidden="true" />
+            ) : volume < 0.5 ? (
+              <Volume1 size={15} strokeWidth={1.7} aria-hidden="true" />
+            ) : (
+              <Volume2 size={15} strokeWidth={1.7} aria-hidden="true" />
+            )}
           </button>
-        </span>
+
+          <div className={styles.volumeSliderWrap} data-disabled={!hasAudio ? "true" : undefined}>
+            <div className={styles.volumeTrack} aria-hidden="true">
+              <span className={styles.volumeFill} style={{ width: `${displayVolume * 100}%` }} />
+              <span className={styles.volumeThumb} style={{ left: `${displayVolume * 100}%` }} />
+            </div>
+            <input
+              type="range"
+              className={styles.volumeInput}
+              min={0}
+              max={1}
+              step={0.05}
+              value={displayVolume}
+              disabled={!hasAudio}
+              aria-label="Recording volume"
+              aria-valuetext={`${Math.round(displayVolume * 100)}%`}
+              onChange={(e) => handleVolumeChange(Number(e.currentTarget.value))}
+            />
+          </div>
+        </div>
+
         {statusNote ? (
-          <span className={styles.playerStatus} role="status">
+          <span
+            className={styles.playerStatus}
+            data-tone={error ? "error" : undefined}
+            role="status"
+          >
             {statusNote}
-          </span>
-        ) : nowPlayingLabel ? (
-          <span className={styles.playerNowPlaying} title={nowPlayingLabel} data-testid="player-now-playing">
-            {playing && <span className={styles.playerLiveDot} aria-hidden="true" />}
-            <span>{nowPlayingLabel}</span>
           </span>
         ) : null}
       </div>
 
-      <div className={styles.playerCenter}>
+      {/* Row 2, Center: Symmetrical 3-button transport trio */}
+      <div className={styles.playerTransport} data-testid="player-transport">
         <button
           type="button"
-          className={styles.speedBtn}
-          disabled={!hasAudio}
-          onClick={cycleSpeed}
-          aria-label={`Playback speed ${speed}x`}
-          title="Change playback speed"
-        >
-          <Gauge size={13} strokeWidth={1.65} aria-hidden="true" />
-          <span>{speed}×</span>
-        </button>
-
-        <button
-          type="button"
-          className={styles.iconBtn}
+          className={styles.transportBtn}
           disabled={!hasAudio}
           aria-label="Rewind 10 seconds"
           title="Rewind 10 seconds"
           onClick={() => seekVirtual(virtualTime - 10)}
         >
-          <RotateCcw size={16} strokeWidth={1.7} aria-hidden="true" />
+          <SkipBack10Icon />
         </button>
 
         <button
@@ -787,72 +1011,26 @@ export const MeetingBottomPlayer = forwardRef<
           {loading && !playing ? (
             <span className={styles.playSpinner} aria-hidden="true" />
           ) : playing ? (
-            <Pause size={15} strokeWidth={1.9} fill="currentColor" aria-hidden="true" />
+            <Pause size={13} strokeWidth={2} fill="currentColor" aria-hidden="true" />
           ) : (
-            <Play size={15} strokeWidth={1.9} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
+            <Play size={13} strokeWidth={2} fill="currentColor" className={styles.playGlyph} aria-hidden="true" />
           )}
         </button>
 
         <button
           type="button"
-          className={styles.iconBtn}
+          className={styles.transportBtn}
           disabled={!hasAudio}
           aria-label="Forward 10 seconds"
           title="Forward 10 seconds"
           onClick={() => seekVirtual(virtualTime + 10)}
         >
-          <RotateCw size={16} strokeWidth={1.7} aria-hidden="true" />
+          <SkipForward10Icon />
         </button>
-
-        <button
-          type="button"
-          className={styles.iconBtn}
-          disabled={!hasAudio}
-          aria-label={muted ? "Unmute recording" : "Mute recording"}
-          title={muted ? "Unmute" : "Mute"}
-          onClick={() => {
-            const audio = audioRef.current;
-            if (!audio) return;
-            const next = !muted;
-            audio.muted = next;
-            setMuted(next);
-            try {
-              window.localStorage.setItem(MUTED_STORAGE_KEY, String(next));
-            } catch {
-              /* ignore storage errors */
-            }
-          }}
-        >
-          {muted ? (
-            <VolumeX size={16} strokeWidth={1.65} aria-hidden="true" />
-          ) : (
-            <Volume2 size={16} strokeWidth={1.65} aria-hidden="true" />
-          )}
-        </button>
-
-        {hasAudio ? (
-          <a
-            href={src}
-            download
-            className={styles.iconBtn}
-            aria-label="Download recording audio"
-            title="Download recording"
-          >
-            <Download size={16} strokeWidth={1.65} aria-hidden="true" />
-          </a>
-        ) : (
-          <button
-            type="button"
-            className={styles.iconBtn}
-            disabled
-            aria-label="Download recording unavailable"
-          >
-            <Download size={16} strokeWidth={1.65} aria-hidden="true" />
-          </button>
-        )}
       </div>
 
-      <div className={styles.playerRight}>
+      {/* Row 2, Right: Audio drawers | Download */}
+      <div className={styles.playerRight} data-testid="player-right">
         {(chapters.length > 0 || sentimentMarkers.length > 0) && (
           <button
             ref={chaptersBtnRef}
@@ -869,7 +1047,7 @@ export const MeetingBottomPlayer = forwardRef<
             }
             onClick={() => setOpenDrawer((cur) => (cur === "chapters" ? null : "chapters"))}
           >
-            <ListVideo size={16} strokeWidth={1.65} aria-hidden="true" />
+            <ListVideo size={15} strokeWidth={1.7} aria-hidden="true" />
           </button>
         )}
 
@@ -885,19 +1063,28 @@ export const MeetingBottomPlayer = forwardRef<
           <Repeat size={15} strokeWidth={1.7} aria-hidden="true" />
         </button>
 
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label="Copy transcript"
-          title={copiedTranscript ? "Transcript copied" : "Copy full transcript"}
-          onClick={onCopyTranscript}
-        >
-          {copiedTranscript ? (
-            <Check size={16} strokeWidth={1.8} aria-hidden="true" />
-          ) : (
-            <Copy size={15} strokeWidth={1.65} aria-hidden="true" />
-          )}
-        </button>
+        <span className={styles.playerDivider} aria-hidden="true" />
+
+        {hasAudio ? (
+          <a
+            href={src}
+            download
+            className={styles.iconBtn}
+            aria-label="Download recording audio"
+            title="Download recording"
+          >
+            <Download size={15} strokeWidth={1.7} aria-hidden="true" />
+          </a>
+        ) : (
+          <button
+            type="button"
+            className={styles.iconBtn}
+            disabled
+            aria-label="Download recording unavailable"
+          >
+            <Download size={15} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </footer>
   );
