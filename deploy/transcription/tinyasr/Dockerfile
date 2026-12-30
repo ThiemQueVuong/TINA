@@ -10,9 +10,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
+# Upstream repo stores ~1.36 GB of demo/benchmark binaries; sparse + blobless fetch pulls only ~355 KiB of Rust source.
 RUN git init . \
     && git remote add origin "${TINYASR_REPO}" \
-    && git fetch --depth 1 origin "${TINYASR_COMMIT}" \
+    && git sparse-checkout init --cone \
+    && git sparse-checkout set src include \
+    && git fetch --depth 1 --filter=blob:none origin "${TINYASR_COMMIT}" \
     && git checkout --detach FETCH_HEAD
 
 # Enable cdylib alongside rlib/staticlib so Python ctypes can load libtinyasr.so directly.
