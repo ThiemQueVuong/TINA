@@ -16,6 +16,7 @@ permissions: {}
 
 jobs:
   terminal:
+    if: github.repository == 'ThiemQueVuong/TINA'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,6 +49,7 @@ jobs:
           tags: ghcr.io/thiemquevuong/tina-terminal:${{ github.sha }}
 
   bot:
+    if: github.repository == 'ThiemQueVuong/TINA'
     permissions:
       contents: read
       packages: write
@@ -58,6 +60,7 @@ jobs:
       build-livekit: false
 
   promote:
+    if: github.repository == 'ThiemQueVuong/TINA'
     needs: [terminal, bot]
     runs-on: ubuntu-latest
     permissions:

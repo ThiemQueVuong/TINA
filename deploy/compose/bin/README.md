@@ -19,6 +19,7 @@ tina check graph
 tina check dataflow
 tina check contracts
 tina check all --json       # four checks, private logs, one JSON result
+tina replay --compare baseline sovereign --strict-privacy --strict-flywheel --flywheel-lexicon lexicon.json
 tina asr status             # global + configured Desktop selection, credentials hidden
 tina asr verify             # host/container status, no audio upload
 tina asr configure          # interactive scope/backend/endpoint/hidden token + preview
