@@ -9,6 +9,7 @@ import {
 import { emitWebToast } from "./lucian/webToast";
 import { friendlyPageTitle } from "./knowledgeFriendly";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { stripPlatformTitlePrefix } from "../surfaces/meetingId";
 import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
 import { searchWorkspaceContent, type WorkspaceSearchHit } from "../surfaces/workspaceApi";
@@ -176,6 +177,11 @@ export function WebGlobalSearch({
               detail: "Chat across meetings and workspace knowledge",
               actionLabel: "Open",
               icon: "tinaAsk" as const,
+              iconNode: (
+                <span className="u046-ic" aria-hidden="true">
+                  <TinaPetAvatar size={20} state="idle" animated={false} interactive={false} />
+                </span>
+              ),
               run: () => {
                 onNavigate("ask");
                 onClose();

@@ -80,5 +80,9 @@ describe("WebGlobalSearch SaaS command palette", () => {
     fireEvent.keyDown(input, { key: "Tab" });
     expect(within(palette).getByRole("tab", { name: /Commands/i }).getAttribute("aria-selected")).toBe("true");
     expect(palette.querySelector(".u046-foot")?.textContent).toContain("Run");
+
+    const askOption = within(listbox).getByRole("option", { name: /Ask Tina/i });
+    expect(askOption.querySelector('svg[shape-rendering="crispEdges"]')).toBeTruthy();
+    expect(askOption.querySelector(".lucide-moon-star")).toBeNull();
   });
 });
