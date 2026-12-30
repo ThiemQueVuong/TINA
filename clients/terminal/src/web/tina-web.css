@@ -4042,11 +4042,12 @@
   color: var(--tw-text);
 }
 
-/* Floating Scroll-to-Bottom Pill (anchored right above composer so center cards stay unobstructed) */
+/* Floating Scroll-to-Bottom Pill (centered above composer) */
 .tina-web-ask-scroll-down {
   position: absolute;
-  right: 28px;
-  left: auto;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
   bottom: calc(100% + 12px);
   z-index: 4;
   height: 30px;
