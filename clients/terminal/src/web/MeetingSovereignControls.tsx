@@ -1,12 +1,10 @@
 "use client";
-/** Production Web UI controls for Pillar 1 (Dual-Channel Firewall, Private Whisper, Off-the-Record)
- *  and Pillar 2A (3-in-1 Bot-Free <-> Live Voice Bot Handoff).
+/** Production Web UI controls for Pillar 1 (Dual-Channel Firewall & Private Whisper).
  *
- *  Zero extra fetches on mount: reads live policy, off_the_record, and capture_mode directly from
+ *  Zero extra fetches on mount: reads live policy and read-only receipts directly from
  *  the `voiceSnapshot` already polled by `MeetingDetailView`. Linked workspace documents are fetched
  *  lazily only when the user expands the Dual-Channel Firewall settings disclosure. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { applyLiveTranscriptRedaction } from "../surfaces/meetingLive";
 import styles from "./meetingDetail.module.css";
 
 export interface WhisperSource {
@@ -155,16 +153,10 @@ export function MeetingSovereignControls({
   onVoiceMutated?: () => void;
 }) {
   const snap = voiceSnapshot && typeof voiceSnapshot === "object" ? (voiceSnapshot as VoiceSnapshotShape) : null;
-  const serverOtrActive = Boolean(snap?.off_the_record?.active);
   const serverReceipts = Array.isArray(snap?.off_the_record?.receipts) ? snap!.off_the_record!.receipts! : [];
-  const serverCaptureMode = snap?.capture_mode?.capture_mode;
   const serverPolicy = snap?.policy;
 
-  const [otrActive, setOtrActive] = useState(serverOtrActive);
   const [receipts, setReceipts] = useState<OffTheRecordReceipt[]>(serverReceipts);
-  const [captureMode, setCaptureMode] = useState<string | undefined>(serverCaptureMode);
-  const [otrBusy, setOtrBusy] = useState(false);
-  const [handoffBusy, setHandoffBusy] = useState(false);
   const [firewallOpen, setFirewallOpen] = useState(false);
   const [docs, setDocs] = useState<Array<{ path: string; title: string }>>([]);
   const [docsLoaded, setDocsLoaded] = useState(false);
@@ -173,35 +165,15 @@ export function MeetingSovereignControls({
   const [policyConflict, setPolicyConflict] = useState(false);
   const [error, setError] = useState("");
   const dirtyRef = useRef(false);
-  const syncRevisionRef = useRef(false);
-  const priorBotFreeRef = useRef<"bot_free_desktop" | "bot_free_extension">(
-    serverCaptureMode === "bot_free_extension" ? "bot_free_extension" : "bot_free_desktop",
-  );
-  const prevMeetingIdRef = useRef(meetingId);
   const meetingRef = useRef(meetingId);
   meetingRef.current = meetingId;
-
-  useEffect(() => {
-    setOtrActive(serverOtrActive);
-  }, [serverOtrActive]);
 
   useEffect(() => {
     setReceipts(serverReceipts);
   }, [snap?.off_the_record?.receipts]);
 
   useEffect(() => {
-    if (prevMeetingIdRef.current !== meetingId) {
-      prevMeetingIdRef.current = meetingId;
-      priorBotFreeRef.current = serverCaptureMode === "bot_free_extension" ? "bot_free_extension" : "bot_free_desktop";
-    } else if (serverCaptureMode === "bot_free_extension" || serverCaptureMode === "bot_free_desktop") {
-      priorBotFreeRef.current = serverCaptureMode;
-    }
-    setCaptureMode(serverCaptureMode);
-  }, [meetingId, serverCaptureMode]);
-
-  useEffect(() => {
     dirtyRef.current = false;
-    syncRevisionRef.current = false;
     setDraftPolicy(null);
     setDocs([]);
     setDocsLoaded(false);
@@ -214,10 +186,6 @@ export function MeetingSovereignControls({
     if (!serverPolicy) return;
     if (!dirtyRef.current) {
       setDraftPolicy(serverPolicy);
-      syncRevisionRef.current = false;
-    } else if (syncRevisionRef.current && typeof serverPolicy.revision === "number") {
-      syncRevisionRef.current = false;
-      setDraftPolicy((cur) => (cur ? { ...cur, revision: serverPolicy.revision } : serverPolicy));
     }
   }, [serverPolicy]);
 
@@ -237,106 +205,9 @@ export function MeetingSovereignControls({
     }
   }, [docsLoaded, meetingId, meetingsOnly]);
 
-  if (!snap && !isLive) return null;
-  if (!isLive && receipts.length === 0) return null;
-
-  async function toggleOtr() {
-    const id = meetingId;
-    setOtrBusy(true);
-    setError("");
-    try {
-      const r = await fetch(`/api/meetings/${encodeURIComponent(id)}/off-the-record`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active: !otrActive, trigger: "button" }),
-      });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.detail || "Không bật/tắt được Off-the-Record.");
-      if (meetingRef.current !== id) return;
-      setOtrActive(Boolean(body.active));
-      if (Array.isArray(body.receipts)) setReceipts(body.receipts);
-      onVoiceMutated?.();
-    } catch (e) {
-      if (meetingRef.current === id) setError((e as Error).message);
-    } finally {
-      if (meetingRef.current === id) setOtrBusy(false);
-    }
-  }
-
-  async function scrubLast60s() {
-    const id = meetingId;
-    setOtrBusy(true);
-    setError("");
-    try {
-      const r = await fetch(`/api/meetings/${encodeURIComponent(id)}/off-the-record`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scrub_last_seconds: 60, trigger: "button" }),
-      });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.detail || "Không xóa được 60 giây vừa nói.");
-      if (meetingRef.current !== id) return;
-      if (Array.isArray(body.receipts)) setReceipts(body.receipts);
-      const scrubbedIds = Array.isArray(body.scrubbed_segments)
-        ? body.scrubbed_segments.filter((s: unknown): s is string => typeof s === "string" && s.length > 0)
-        : [];
-      const marker = typeof body.receipt?.marker === "string" ? body.receipt.marker : "";
-      if (scrubbedIds.length > 0 && marker) {
-        applyLiveTranscriptRedaction(id, scrubbedIds, marker);
-      }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("tina:transcript-corrected", {
-            detail: { meetingId: id, redacted: true },
-          }),
-        );
-      }
-      onVoiceMutated?.();
-    } catch (e) {
-      if (meetingRef.current === id) setError((e as Error).message);
-    } finally {
-      if (meetingRef.current === id) setOtrBusy(false);
-    }
-  }
-
-  async function toggleCaptureHandoff() {
-    const id = meetingId;
-    const isBot = captureMode === "live_voice_bot";
-    setHandoffBusy(true);
-    setError("");
-    try {
-      const endpoint = isBot ? "dismiss-voice" : "summon-voice";
-      if (!isBot && (captureMode === "bot_free_extension" || captureMode === "bot_free_desktop")) {
-        priorBotFreeRef.current = captureMode;
-      }
-      const payload = isBot
-        ? { return_mode: priorBotFreeRef.current }
-        : {
-            audience_mode: draftPolicy?.audience_mode || serverPolicy?.audience_mode || "internal",
-            whisper_enabled: Boolean(draftPolicy?.whisper_enabled ?? serverPolicy?.whisper_enabled),
-          };
-      const r = await fetch(`/api/meetings/${encodeURIComponent(id)}/${endpoint}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.detail || "Không chuyển được chế độ Bot-Free / Voice Bot.");
-      if (meetingRef.current !== id) return;
-      if (typeof body.capture_mode === "string") setCaptureMode(body.capture_mode);
-      if (!isBot) {
-        // Summon bumps server voice_policy.revision; carry the new revision into any unsaved
-        // firewall draft (or hydrate cleanly if clean) so the next Save never traps in a 409 loop.
-        syncRevisionRef.current = true;
-        setPolicyConflict(false);
-      }
-      onVoiceMutated?.();
-    } catch (e) {
-      if (meetingRef.current === id) setError((e as Error).message);
-    } finally {
-      if (meetingRef.current === id) setHandoffBusy(false);
-    }
-  }
+  const effectivePolicy = draftPolicy ?? serverPolicy;
+  const showFirewall = Boolean(isLive && effectivePolicy && isVoiceCapablePlatform);
+  if (!showFirewall && receipts.length === 0) return null;
 
   function patchPolicy(patch: Partial<VoicePolicySnapshot>) {
     dirtyRef.current = true;
@@ -362,7 +233,6 @@ export function MeetingSovereignControls({
       }
       if (meetingRef.current !== id) return;
       dirtyRef.current = false;
-      syncRevisionRef.current = false;
       setPolicyConflict(false);
       if (body.policy) setDraftPolicy(body.policy);
       onVoiceMutated?.();
@@ -375,14 +245,12 @@ export function MeetingSovereignControls({
 
   function reloadLatestPolicy() {
     dirtyRef.current = false;
-    syncRevisionRef.current = false;
     setPolicyConflict(false);
     setError("");
     if (serverPolicy) setDraftPolicy(serverPolicy);
     onVoiceMutated?.();
   }
 
-  const effectivePolicy = draftPolicy ?? serverPolicy;
   const audienceMode = effectivePolicy?.audience_mode === "external" ? "external" : "internal";
   const publicDocs = Array.isArray(effectivePolicy?.documents) ? effectivePolicy!.documents! : [];
   const privateDocs = Array.isArray(effectivePolicy?.private_documents) ? effectivePolicy!.private_documents! : [];
@@ -401,53 +269,21 @@ export function MeetingSovereignControls({
         fontSize: 12,
       }}
     >
-      {isLive && (
+      {showFirewall && (
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <button
             type="button"
-            className={`${styles.ghostBtn} ${otrActive ? styles.ghostBtnActive : ""}`}
+            className={`${styles.ghostBtn} ${firewallOpen ? styles.ghostBtnActive : ""}`}
             style={{ minHeight: 26, padding: "0 8px", fontSize: 11.5 }}
-            aria-pressed={otrActive}
-            disabled={otrBusy}
-            onClick={() => void toggleOtr()}
+            aria-expanded={firewallOpen}
+            onClick={() => {
+              const next = !firewallOpen;
+              setFirewallOpen(next);
+              if (next) void loadLinkedDocs();
+            }}
           >
-            <span>{otrActive ? "Đang Off-the-Record · Bấm để ghi lại" : "Off-the-Record"}</span>
+            <span>{audienceMode === "external" ? "Tường lửa: Có khách" : "Tường lửa 2 kênh"}</span>
           </button>
-          <button
-            type="button"
-            className={styles.ghostBtn}
-            style={{ minHeight: 26, padding: "0 8px", fontSize: 11.5 }}
-            disabled={otrBusy}
-            onClick={() => void scrubLast60s()}
-          >
-            <span>Xóa 60s vừa nói</span>
-          </button>
-          {isVoiceCapablePlatform && captureMode && (
-            <button
-              type="button"
-              className={styles.ghostBtn}
-              style={{ minHeight: 26, padding: "0 8px", fontSize: 11.5 }}
-              disabled={handoffBusy}
-              onClick={() => void toggleCaptureHandoff()}
-            >
-              <span>{captureMode === "live_voice_bot" ? "Về chế độ Bot-Free" : "Summon Voice Bot"}</span>
-            </button>
-          )}
-          {effectivePolicy && isVoiceCapablePlatform && (
-            <button
-              type="button"
-              className={`${styles.ghostBtn} ${firewallOpen ? styles.ghostBtnActive : ""}`}
-              style={{ minHeight: 26, padding: "0 8px", fontSize: 11.5, marginLeft: "auto" }}
-              aria-expanded={firewallOpen}
-              onClick={() => {
-                const next = !firewallOpen;
-                setFirewallOpen(next);
-                if (next) void loadLinkedDocs();
-              }}
-            >
-              <span>{audienceMode === "external" ? "Tường lửa: Có khách" : "Tường lửa 2 kênh"}</span>
-            </button>
-          )}
         </div>
       )}
 

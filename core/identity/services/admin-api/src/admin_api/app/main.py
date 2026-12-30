@@ -23,7 +23,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, Security, status
 from fastapi.security import APIKeyHeader
@@ -425,6 +425,9 @@ class VoicePrefsUpdate(BaseModel):
     prepare_new_bots: StrictBool | None = None
     speech_voice: str = Field(default='auto',min_length=1,max_length=64)
     pronunciations: dict[str,str] = Field(default_factory=dict,max_length=32)
+    audience_mode: Literal['internal', 'external'] = 'internal'
+    whisper_enabled: StrictBool = False
+    decision_drift_enabled: StrictBool = True
 
     @model_validator(mode='after')
     def bounded_speech(self):

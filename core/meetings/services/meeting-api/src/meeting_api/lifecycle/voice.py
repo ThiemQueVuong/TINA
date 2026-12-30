@@ -289,13 +289,23 @@ def voice_pilot_user_allowed(user_id: int | str) -> bool:
     return '*' in allowed or str(user_id) in allowed
 
 
-def new_meeting_voice_policy(*, transcript_only=False, agent_backend=None):
+def new_meeting_voice_policy(
+    *,
+    transcript_only=False,
+    agent_backend=None,
+    audience_mode: Literal['internal', 'external'] = 'internal',
+    whisper_enabled: bool = False,
+):
     """Seed new capable rooms; saved policies and document grants remain owner-controlled."""
+    safe_audience: Literal['internal', 'external'] = 'external' if audience_mode == 'external' else 'internal'
+    safe_whisper = bool(whisper_enabled)
     if transcript_only:
         return VoicePolicy(enabled=True, include_transcript=True, noise_suppression=True,
+                           audience_mode=safe_audience, whisper_enabled=safe_whisper,
                            engine='livekit', agent_backend='completion').model_dump()
     backend = agent_backend or ('completion' if os.environ.get('TINA_MEETING_VOICE_AGENT_BACKEND') == 'completion' else 'sandbox')
     return VoicePolicy(enabled=True,include_transcript=True,include_workspace_wiki=True,noise_suppression=True,
+                       audience_mode=safe_audience, whisper_enabled=safe_whisper,
                        allow_general_knowledge=True,allow_web_search=True,auto_web_search=True,
                        engine='livekit',agent_backend=backend).model_dump()
 
