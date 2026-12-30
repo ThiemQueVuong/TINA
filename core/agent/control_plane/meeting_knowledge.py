@@ -56,7 +56,7 @@ from shared.voice_firewall import (
 def _decision_drift_enabled(subject: str) -> bool:
     """Read per-user Decision Drift auto-check preference from admin-api (fail-open to True)."""
     admin_url = (os.environ.get('TINA_ADMIN_API_URL') or '').strip().rstrip('/')
-    secret = (os.environ.get('TINA_INTERNAL_API_SECRET') or os.environ.get('INTERNAL_API_SECRET') or '').strip()
+    secret = (os.environ.get('TINA_INTERNAL_API_SECRET') or '').strip()
     if not admin_url or not secret or not subject or not re.fullmatch(r'[A-Za-z0-9._-]+', str(subject)):
         return True
     req = urllib.request.Request(
