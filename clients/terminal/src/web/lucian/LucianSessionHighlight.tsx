@@ -13,11 +13,13 @@ export function LucianSessionHighlight({
   activeId,
   layoutKey,
   testId = "lucian-session-highlight",
+  variant = "default",
 }: {
   containerRef: RefObject<HTMLElement | null>;
   activeId: string | null;
   layoutKey: string;
   testId?: string;
+  variant?: "default" | "quiet";
 }) {
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const hasShownRef = useRef(false);
@@ -125,7 +127,7 @@ export function LucianSessionHighlight({
   return (
     <span
       ref={pillRef}
-      className="u417-pl"
+      className={variant === "quiet" ? "u417-pl u417-pl-quiet" : "u417-pl"}
       aria-hidden="true"
       data-testid={testId}
     />
