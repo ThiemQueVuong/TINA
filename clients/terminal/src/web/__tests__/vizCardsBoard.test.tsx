@@ -152,10 +152,14 @@ describe("VizCards BoardUI Upgrade (Phương án 1 + 25-Finding Remediation)", (
 
     // Hit column MUST precede interactive circle in DOM order so clicks/taps never get stolen
     const firstHitCol = lineDom.querySelector('[class*="chartHitColumn"]');
-    const firstCircle = lineDom.querySelector('circle[tabindex="0"]');
+    const firstCircle = lineDom.querySelector('circle[data-viz-idx="0"]');
     expect(firstHitCol).toBeTruthy();
     expect(firstCircle).toBeTruthy();
     expect(Boolean(firstHitCol!.compareDocumentPosition(firstCircle!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    // Roving tabindex: only 1 focusable point initially; ArrowRight advances focus to W2
+    expect(lineDom.querySelectorAll('circle[tabindex="0"]')).toHaveLength(1);
+    fireEvent.keyDown(firstCircle!, { key: "ArrowRight" });
+    expect(lineDom.querySelector('circle[data-viz-idx="1"]')?.getAttribute("tabindex")).toBe("0");
 
     // SVG gradient uses gradientUnits="userSpaceOnUse" and CSS style stopColor (Safari/WebKit theme safe)
     const lg = lineDom.querySelector("defs linearGradient");
@@ -187,7 +191,7 @@ describe("VizCards BoardUI Upgrade (Phương án 1 + 25-Finding Remediation)", (
       />,
     );
     expect(mixedLineDom.querySelectorAll("defs stop")).toHaveLength(3);
-    const febCircle = mixedLineDom.querySelectorAll('circle[tabindex="0"]')[1];
+    const febCircle = mixedLineDom.querySelector('circle[data-viz-idx="1"]')!;
     expect(febCircle.getAttribute("aria-label")).toContain("-$50");
     expect(febCircle.getAttribute("aria-label")).not.toContain("$-50");
     unmountMixed();
@@ -209,7 +213,7 @@ describe("VizCards BoardUI Upgrade (Phương án 1 + 25-Finding Remediation)", (
       />,
     );
     expect(screen.getByTestId("viz-chart-hero").textContent).not.toContain("Value");
-    const barRects = barDom.querySelectorAll('rect[tabindex="0"]');
+    const barRects = barDom.querySelectorAll('rect[data-viz-idx]');
     expect(barRects[0].getAttribute("class")).toContain("barAnimatedNeg");
     expect(barRects[1].getAttribute("class")).not.toContain("barAnimatedNeg");
 
@@ -531,7 +535,7 @@ describe("Gói 1 + 2: Stacked Bar, Progress Ring, OpenUI DataTable BoardUI Parit
     expect(hero.textContent).toContain("22 tasks");
 
     // Hover/focus W1 Done segment -> floating tooltip shows % shares + Total row
-    const w1Done = screen.getByLabelText("Done · W1: 6 tasks (60% of 10 tasks)");
+    const w1Done = screen.getByLabelText("W1 — Done: 6 tasks (60%), Open: 4 tasks (40%) (total 10 tasks)");
     fireEvent.focus(w1Done);
     const tip = screen.getByTestId("viz-floating-tooltip");
     expect(tip.textContent).toContain("W1");
@@ -547,9 +551,11 @@ describe("Gói 1 + 2: Stacked Bar, Progress Ring, OpenUI DataTable BoardUI Parit
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(screen.getByTestId("viz-chart-hero").textContent).toContain("16 tasks");
 
-    // Data view includes Total column
+    // Data view includes Total column + CSV/Copy export actions
     fireEvent.click(screen.getByRole("button", { name: "Data" }));
     expect(screen.getByRole("columnheader", { name: "Total" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export Weekly Workload as CSV" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy Weekly Workload as Markdown" })).toBeTruthy();
     expect(container.querySelector("tbody")?.textContent).toContain("12 tasks");
   });
 
@@ -630,7 +636,7 @@ describe("Gói 1 + 2: Stacked Bar, Progress Ring, OpenUI DataTable BoardUI Parit
 
     // Both new chart types render inside OpenUI Canvas
     expect(screen.getByLabelText("API: 90%")).toBeTruthy();
-    expect(screen.getByLabelText("Done · W1: 5 tasks (63% of 8 tasks)")).toBeTruthy();
+    expect(screen.getByLabelText(/^W1 — Done: 5 tasks \(63%\), /)).toBeTruthy();
 
     // Sticky scroll class active for >8 rows
     expect(container.querySelector('[class*="tableScrollSticky"]')).toBeTruthy();
@@ -862,7 +868,7 @@ describe("Gói 1 + 2: Stacked Bar, Progress Ring, OpenUI DataTable BoardUI Parit
         }}
       />,
     );
-    const tinySeg = screen.getByLabelText("Tiny · C1: 1 tasks (<1% of 1,000 tasks)");
+    const tinySeg = screen.getByLabelText("C1 — Tiny: 1 tasks (<1%), Huge: 999 tasks (100%) (total 1,000 tasks)");
     expect(tinySeg.getAttribute("stroke")).toBeNull();
     // Pointer tap does NOT cancel itself via onFocus+onClick race (P1-9)
     fireEvent.pointerDown(tinySeg);
@@ -891,7 +897,7 @@ describe("Gói 1 + 2: Stacked Bar, Progress Ring, OpenUI DataTable BoardUI Parit
         }}
       />,
     );
-    fireEvent.focus(screen.getByLabelText("Done · Q1: 60% (60% of 100%)"));
+    fireEvent.focus(screen.getByLabelText("Q1 — Done: 60% (60%), Open: 40% (40%) (total 100%)"));
     const pctTip = screen.getByTestId("viz-floating-tooltip");
     expect(pctTip.textContent).not.toContain("60% (60%)");
     fireEvent.click(screen.getByRole("button", { name: "Open" }));

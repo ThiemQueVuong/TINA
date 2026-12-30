@@ -2,9 +2,9 @@
 
 .card {
   margin-top: 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(145, 215, 190, 0.22);
-  background: rgba(23, 107, 91, 0.08);
+  border-radius: 12px;
+  border: 1px solid var(--tw-line, rgba(145, 215, 190, 0.22));
+  background: var(--tw-card, rgba(23, 107, 91, 0.08));
   overflow: hidden;
 }
 
@@ -525,8 +525,8 @@
 }
 
 :global(html[data-theme="light"]) .card {
-  border-color: rgba(23, 107, 91, 0.2);
-  background: rgba(23, 107, 91, 0.05);
+  border-color: var(--tw-line, rgba(23, 107, 91, 0.2));
+  background: var(--tw-card, rgba(23, 107, 91, 0.05));
 }
 
 :global(html[data-theme="light"]) .commitDot {
@@ -647,8 +647,8 @@
 }
 
 :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .card {
-  border-color: rgba(217, 119, 6, 0.32);
-  background: rgba(217, 119, 6, 0.06);
+  border-color: var(--tw-line, rgba(217, 119, 6, 0.32));
+  background: var(--tw-card, #fffdf9);
 }
 
 :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .commitDot,
@@ -661,8 +661,8 @@
 }
 
 :global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .card {
-  border-color: rgba(245, 158, 11, 0.28);
-  background: rgba(220, 38, 38, 0.1);
+  border-color: var(--tw-line, rgba(245, 158, 11, 0.28));
+  background: var(--tw-card, #1f1412);
 }
 
 :global(html[data-ui-theme="tet-2027"][data-theme="dark"]) .commitDot,

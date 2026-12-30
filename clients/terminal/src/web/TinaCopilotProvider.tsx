@@ -454,6 +454,31 @@ export function ToolStepGenUiCards({
   );
 
   const densityValue = useMemo(() => ({ compact: renderedEntries.length >= 2 }), [renderedEntries.length]);
+  const overflowSummary = useMemo(() => {
+    const labelMap: Record<string, string> = {
+      task_list: "Tasks",
+      meeting_list: "Meetings",
+      routine_list: "Routines",
+      entity_list: "Entities",
+      backlink_list: "Backlinks",
+      transcript_hits: "Transcript",
+      transcript_window: "Transcript",
+      meeting_action_items: "Action items",
+      viz_kpi: "KPIs",
+      viz_chart: "Chart",
+      viz_table: "Table",
+    };
+    const seen = new Set<string>();
+    const labels: string[] = [];
+    for (const entry of plan.overflow) {
+      const label = labelMap[entry.data.kind];
+      if (!label || seen.has(label)) continue;
+      seen.add(label);
+      labels.push(label);
+      if (labels.length >= 3) break;
+    }
+    return labels.join(", ");
+  }, [plan.overflow]);
 
   const hasDisclosures = !isStreaming && (plan.overflow.length > 0 || plan.openUiSuppressed.length > 0);
   if (renderedEntries.length === 0 && plan.running.length === 0 && !hasDisclosures) {
@@ -495,7 +520,7 @@ export function ToolStepGenUiCards({
                   <span>
                     {showOverflow
                       ? "Hide extra cards"
-                      : `Show ${plan.overflow.length} more card${plan.overflow.length > 1 ? "s" : ""}`}
+                      : `Show ${plan.overflow.length} more card${plan.overflow.length > 1 ? "s" : ""}${overflowSummary ? ` · ${overflowSummary}` : ""}`}
                   </span>
                 </button>
               )}

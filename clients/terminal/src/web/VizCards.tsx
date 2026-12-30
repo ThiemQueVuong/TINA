@@ -14,7 +14,7 @@ import {
   type UiVizTablePayload,
 } from "../surfaces/chatMeta";
 import { WebIcon } from "./Icons";
-import { safeCsvFilename } from "./openui/openuiGuard";
+import { copyTextWithFallback, safeCsvFilename } from "./openui/openuiGuard";
 import styles from "./ToolResultCards.module.css";
 import ui from "./genUiCardsCompact.module.css";
 import board from "./vizCardsBoard.module.css";
@@ -22,6 +22,40 @@ import board from "./vizCardsBoard.module.css";
 function canHoverPointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
   return !window.matchMedia("(hover: none)").matches;
+}
+
+function downloadCsvFile(filename: string, csv: string): void {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return;
+  }
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
+  let link: HTMLAnchorElement | null = null;
+  try {
+    link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+  } catch {
+    /* ignore browser download refusal */
+  } finally {
+    link?.remove();
+    window.setTimeout(() => {
+      try {
+        revokeObjectURL?.(url);
+      } catch {
+        /* ignore */
+      }
+    }, 1500);
+  }
 }
 
 const DEFAULT_TABLE_ROWS = 5;
@@ -359,8 +393,7 @@ export function KpiGridCard({
 
   return (
     <section
-      className={`${styles.card} ${ui.card} ${board.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
-      style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
+      className={`${styles.card} ${ui.card} ${board.card} ${embedded ? ui.embeddedCard : ""} ${isCollapsed ? ui.cardCollapsed : ""}`}
       aria-label={payload.title}
     >
       {!hideHeader && (
@@ -379,7 +412,7 @@ export function KpiGridCard({
             </span>
           </span>
           <span className={styles.headerRight}>
-            <span className={styles.badge}>{payload.items.length}</span>
+            <span className={`${styles.badge} ${styles.countBadge}`}>{payload.items.length}</span>
             {!embedded && (
               <button
                 type="button"
@@ -645,58 +678,19 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
   };
 
   const handleCopyMarkdown = async () => {
-    if (processedRows.length === 0 || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(tableToMarkdown(filteredPayload));
-      setCopied(true);
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1800);
-    } catch {
-      /* ignore clipboard refusal */
-    }
+    if (processedRows.length === 0) return;
+    if (!(await copyTextWithFallback(tableToMarkdown(filteredPayload)))) return;
+    setCopied(true);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 1800);
   };
 
   const handleExportCsv = () => {
-    if (
-      processedRows.length === 0 ||
-      typeof window === "undefined" ||
-      typeof document === "undefined" ||
-      typeof URL === "undefined" ||
-      typeof URL.createObjectURL !== "function"
-    ) {
-      return;
-    }
-    const csv = tableToCsv(filteredPayload);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const revokeObjectURL = typeof URL.revokeObjectURL === "function" ? URL.revokeObjectURL.bind(URL) : null;
-    let link: HTMLAnchorElement | null = null;
-    try {
-      link = document.createElement("a");
-      link.href = url;
-      link.download = tableCsvFilename(payload.title);
-      link.rel = "noopener";
-      document.body.appendChild(link);
-      link.click();
-    } catch {
-      /* ignore browser download refusal */
-    } finally {
-      link?.remove();
-      let revoked = false;
-      const revoke = () => {
-        if (revoked) return;
-        revoked = true;
-        try {
-          revokeObjectURL?.(url);
-        } catch {
-          /* ignore */
-        }
-      };
-      window.setTimeout(revoke, 1500);
-    }
+    if (processedRows.length === 0) return;
+    downloadCsvFile(tableCsvFilename(payload.title), tableToCsv(filteredPayload));
   };
 
   const facetDotClass = (tone?: UiVizCellTone): string => {
@@ -727,7 +721,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
           </span>
         </span>
         <span className={`${styles.headerRight} ${board.tableHeaderActions}`}>
-          <span className={styles.badge}>
+          <span className={`${styles.badge} ${styles.countBadge}`}>
             {activeFacet !== null || filterText.trim()
               ? `${processedRows.length}/${payload.rows.length}${payload.truncated ? "+" : ""}`
               : `${payload.rows.length}${payload.truncated ? "+" : ""}`}
@@ -947,10 +941,23 @@ export function ChartCard({
   const [viewMode, setViewMode] = useState<"chart" | "data">("chart");
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [rovingIdx, setRovingIdx] = useState<number>(0);
   const [collapsed, setCollapsed] = useState(false);
+  const [dataCopied, setDataCopied] = useState(false);
+  const dataCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerFocusRef = useRef(false);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevKeyRef = useRef(payloadKey);
+
+  useEffect(() => {
+    return () => {
+      if (dataCopyTimerRef.current !== null) {
+        clearTimeout(dataCopyTimerRef.current);
+        dataCopyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handlePointerDownFocusGuard = () => {
     pointerFocusRef.current = true;
@@ -960,20 +967,44 @@ export function ChartCard({
       pointerFocusRef.current = false;
       return;
     }
+    setRovingIdx(idx);
     setActiveIdx(idx);
   };
   const handleToggleClick = (idx: number) => {
     pointerFocusRef.current = false;
+    setRovingIdx(idx);
     setActiveIdx((cur) => (cur === idx ? null : idx));
+  };
+  const handleRovingKeyDown = (e: React.KeyboardEvent, idx: number, order: number[]) => {
+    if (order.length <= 1) return;
+    const pos = order.indexOf(idx);
+    if (pos < 0) return;
+    let target: number | null = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") target = order[(pos + 1) % order.length];
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") target = order[(pos - 1 + order.length) % order.length];
+    else if (e.key === "Home") target = order[0];
+    else if (e.key === "End") target = order[order.length - 1];
+    if (target === null) return;
+    e.preventDefault();
+    setRovingIdx(target);
+    setActiveIdx(target);
+    const el = svgRef.current?.querySelector<SVGElement>(`[data-viz-idx="${target}"]`);
+    el?.focus();
   };
 
   useEffect(() => {
     if (prevKeyRef.current === payloadKey) return;
     prevKeyRef.current = payloadKey;
+    if (dataCopyTimerRef.current !== null) {
+      clearTimeout(dataCopyTimerRef.current);
+      dataCopyTimerRef.current = null;
+    }
     setViewMode("chart");
     setHiddenSeries({});
     setActiveIdx(null);
+    setRovingIdx(0);
     setCollapsed(false);
+    setDataCopied(false);
   }, [payloadKey]);
 
   const isCollapsed = collapsed && !embedded;
@@ -987,6 +1018,60 @@ export function ChartCard({
   // Render-safe active index (prevents 1-frame stale crosshair/readout when payload shrinks)
   const safeActiveIdx =
     activeIdx !== null && activeIdx >= 0 && activeIdx < payload.categories.length ? activeIdx : null;
+  const safeRovingIdx =
+    rovingIdx >= 0 && rovingIdx < payload.categories.length ? rovingIdx : 0;
+
+  const chartTablePayload = useMemo<UiVizTablePayload>(() => {
+    const includeTotal = payload.chart_type === "stacked_bar" && payload.series.length > 1;
+    return {
+      kind: "viz_table",
+      version: 1,
+      title: payload.title,
+      columns: [
+        { key: "category", label: "Category", align: "left", kind: "text" },
+        ...payload.series.map((s, idx) => ({
+          key: `s${idx}`,
+          label: s.name,
+          align: "right" as const,
+          kind: "number" as const,
+        })),
+        ...(includeTotal ? [{ key: "total", label: "Total", align: "right" as const, kind: "number" as const }] : []),
+      ],
+      rows: payload.categories.map((cat, cIdx) => [
+        { text: cat },
+        ...payload.series.map((s) => ({
+          text: formatChartValue(s.values[cIdx] ?? 0, payload.unit, payload.unit_position),
+        })),
+        ...(includeTotal
+          ? [
+              {
+                text: formatChartValue(
+                  payload.series.reduce((acc, s) => acc + Math.max(0, s.values[cIdx] ?? 0), 0),
+                  payload.unit,
+                  payload.unit_position,
+                ),
+              },
+            ]
+          : []),
+      ]),
+    };
+  }, [payload]);
+
+  const handleCopyChartData = async () => {
+    if (chartTablePayload.rows.length === 0) return;
+    if (!(await copyTextWithFallback(tableToMarkdown(chartTablePayload)))) return;
+    setDataCopied(true);
+    if (dataCopyTimerRef.current !== null) clearTimeout(dataCopyTimerRef.current);
+    dataCopyTimerRef.current = setTimeout(() => {
+      dataCopyTimerRef.current = null;
+      setDataCopied(false);
+    }, 1800);
+  };
+
+  const handleExportChartCsv = () => {
+    if (chartTablePayload.rows.length === 0) return;
+    downloadCsvFile(tableCsvFilename(payload.title), tableToCsv(chartTablePayload));
+  };
 
   // BoardUI Chart Metric Hero: headline stat + delta/peak/avg above the chart canvas
   const heroSummary = useMemo(() => {
@@ -1263,9 +1348,12 @@ export function ChartCard({
             : "Avg";
       const centerSub = focused ? trimSub(focused.cat) : idleSub;
 
+      const ringOrder = rings.map((r) => r.idx);
+      const ringRoving = ringOrder.includes(safeRovingIdx) ? safeRovingIdx : ringOrder[0];
       return (
         <div className={`${styles.donutWrap} ${board.ringWrap}`}>
           <svg
+            ref={svgRef}
             className={`${styles.donutSvg} ${board.ringSvg}`}
             viewBox="0 0 200 200"
             role="group"
@@ -1295,6 +1383,7 @@ export function ChartCard({
                 return (
                   <circle
                     key={`arc-${ring.idx}`}
+                    data-viz-idx={ring.idx}
                     cx="100"
                     cy="100"
                     r={ring.r}
@@ -1309,13 +1398,14 @@ export function ChartCard({
                     }
                     strokeOpacity={hasArc ? (dimmed ? 0.28 : 0.96) : dimmed ? 0.15 : 0.35}
                     className={`${board.chartInteractiveBoard} ${board.ringArc}`}
-                    tabIndex={0}
+                    tabIndex={ring.idx === ringRoving ? 0 : -1}
                     aria-label={`${ring.cat}: ${formatChartValue(ring.val, payload.unit, payload.unit_position)}${scaleHint}`}
                     onPointerDown={handlePointerDownFocusGuard}
                     onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(ring.idx); }}
                     onClick={() => handleToggleClick(ring.idx)}
                     onFocus={() => handleKeyboardFocus(ring.idx)}
                     onBlur={() => setActiveIdx(null)}
+                    onKeyDown={(e) => handleRovingKeyDown(e, ring.idx, ringOrder)}
                   />
                 );
               })}
@@ -1395,9 +1485,13 @@ export function ChartCard({
       });
       const focused = safeActiveIdx !== null ? slices[safeActiveIdx] : null;
       const center = formatDonutCenter(focused ? focused.val : total, payload.unit, payload.unit_position);
+      const nonZeroSlices = slices.filter((sl) => sl.val > 0);
+      const donutOrder = nonZeroSlices.map((sl) => sl.idx);
+      const donutRoving = donutOrder.includes(safeRovingIdx) ? safeRovingIdx : donutOrder[0];
       return (
         <div className={styles.donutWrap}>
           <svg
+            ref={svgRef}
             className={styles.donutSvg}
             viewBox="0 0 160 160"
             role="group"
@@ -1406,11 +1500,10 @@ export function ChartCard({
           >
             <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--gc-border-soft)" strokeWidth="18" />
             <g transform="rotate(-90 80 80)">
-              {slices
-                .filter((sl) => sl.val > 0)
-                .map((sl) => (
+              {nonZeroSlices.map((sl) => (
                   <circle
                     key={sl.idx}
+                    data-viz-idx={sl.idx}
                     cx="80"
                     cy="80"
                     r={radius}
@@ -1420,12 +1513,13 @@ export function ChartCard({
                     strokeDasharray={`${sl.dash.toFixed(2)} ${Math.max(0, circ - sl.dash).toFixed(2)}`}
                     strokeDashoffset={(-sl.offset).toFixed(2)}
                     className={board.chartInteractiveBoard}
-                    tabIndex={0}
+                    tabIndex={sl.idx === donutRoving ? 0 : -1}
                     aria-label={`${sl.cat}: ${formatChartValue(sl.val, payload.unit, payload.unit_position)} (${sl.pct.toFixed(1)}%)`}
                     onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(sl.idx); }}
                     onClick={() => setActiveIdx((cur) => (cur === sl.idx ? null : sl.idx))}
-                    onFocus={() => setActiveIdx(sl.idx)}
+                    onFocus={() => { setRovingIdx(sl.idx); setActiveIdx(sl.idx); }}
                     onBlur={() => setActiveIdx(null)}
+                    onKeyDown={(e) => handleRovingKeyDown(e, sl.idx, donutOrder)}
                   />
                 ))}
             </g>
@@ -1691,9 +1785,11 @@ export function ChartCard({
       const hitHalf = cats.length <= 1 ? plotW / 2 : lineSpanW / (cats.length - 1) / 2;
       const zeroOffsetPct = Math.min(100, Math.max(0, ((zeroY - padT) / Math.max(1, plotH)) * 100));
       const peakOpacity = activeSeries.length === 1 ? "0.28" : "0.14";
+      const lineOrder = cats.map((_c, idx) => idx);
       return (
         <div className={board.chartStage}>
           <svg
+            ref={svgRef}
             className={styles.chartSvg}
             viewBox={`0 0 ${W} ${H}`}
             role="group"
@@ -1772,7 +1868,7 @@ export function ChartCard({
                 />
               );
             })}
-            {activeSeries.map((s) => {
+            {activeSeries.map((s, sPos) => {
               const coords = s.values.map((v, i) => ({ x: xOf(i), y: yOf(v) }));
               const lineD = buildMonotoneCubicPath(coords);
               const areaD =
@@ -1804,6 +1900,7 @@ export function ChartCard({
                         />
                       )}
                       <circle
+                        data-viz-idx={sPos === 0 ? i : undefined}
                         cx={xOf(i)}
                         cy={yOf(v)}
                         r={safeActiveIdx === i ? 4.8 : 3.2}
@@ -1811,12 +1908,19 @@ export function ChartCard({
                         stroke="var(--gc-bg)"
                         strokeWidth="1.6"
                         className={board.chartInteractiveBoard}
-                        tabIndex={0}
-                        aria-label={`${s.name} · ${cats[i]}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
+                        tabIndex={sPos === 0 && i === safeRovingIdx ? 0 : -1}
+                        aria-label={
+                          sPos === 0 && activeSeries.length > 1
+                            ? `${cats[i]} — ${activeSeries
+                                .map((sv) => `${sv.name}: ${formatChartValue(sv.values[i] ?? 0, payload.unit, payload.unit_position)}`)
+                                .join(", ")}`
+                            : `${s.name} · ${cats[i]}: ${formatChartValue(v, payload.unit, payload.unit_position)}`
+                        }
                         onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(i); }}
-                        onClick={() => setActiveIdx((cur) => (cur === i ? null : i))}
-                        onFocus={() => setActiveIdx(i)}
+                        onClick={() => { setRovingIdx(i); setActiveIdx((cur) => (cur === i ? null : i)); }}
+                        onFocus={() => { setRovingIdx(i); setActiveIdx(i); }}
                         onBlur={() => setActiveIdx(null)}
+                        onKeyDown={(e) => handleRovingKeyDown(e, i, lineOrder)}
                       />
                     </g>
                   ))}
@@ -1837,10 +1941,12 @@ export function ChartCard({
     if (isStacked) {
       const groupW = plotW / Math.max(1, cats.length);
       const barW = Math.max(12, Math.min(44, groupW * 0.54));
+      const stackedOrder = cats.map((_c, idx) => idx);
 
       return (
         <div className={board.chartStage}>
           <svg
+            ref={svgRef}
             className={styles.chartSvg}
             viewBox={`0 0 ${W} ${H}`}
             role="group"
@@ -1922,6 +2028,7 @@ export function ChartCard({
                   />
                   {segments.length === 0 ? (
                     <rect
+                      data-viz-idx={cIdx}
                       x={barX}
                       y={zeroY - 1.5}
                       width={barW}
@@ -1929,13 +2036,14 @@ export function ChartCard({
                       rx={0.75}
                       fill="var(--gc-border)"
                       className={board.chartInteractiveBoard}
-                      tabIndex={0}
+                      tabIndex={cIdx === safeRovingIdx ? 0 : -1}
                       aria-label={`${cat}: ${formatChartValue(0, payload.unit, payload.unit_position)}`}
                       onPointerDown={handlePointerDownFocusGuard}
                       onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
                       onClick={() => handleToggleClick(cIdx)}
                       onFocus={() => handleKeyboardFocus(cIdx)}
                       onBlur={() => setActiveIdx(null)}
+                      onKeyDown={(e) => handleRovingKeyDown(e, cIdx, stackedOrder)}
                     />
                   ) : (
                     <g className={board.barAnimated}>
@@ -1947,17 +2055,29 @@ export function ChartCard({
                         return (
                           <g key={seg.origIdx}>
                             <path
+                              data-viz-idx={segIdx === 0 ? cIdx : undefined}
                               d={roundedTopRectPath(barX, seg.yTop, barW, seg.h, isTop ? 3.5 : 0)}
                               fill={seg.color}
                               fillOpacity={safeActiveIdx === null || isHovered ? 0.94 : 0.42}
                               className={board.chartInteractiveBoard}
-                              tabIndex={0}
-                              aria-label={`${seg.name} · ${cat}: ${formatChartValue(seg.val, payload.unit, payload.unit_position)} (${shareLabel} of ${formatChartValue(catTotal, payload.unit, payload.unit_position)})`}
+                              tabIndex={segIdx === 0 && cIdx === safeRovingIdx ? 0 : -1}
+                              aria-label={
+                                segIdx === 0 && segments.length > 1
+                                  ? `${cat} — ${segments
+                                      .map((sg) => {
+                                        const sgShare = catTotal > 0 ? (sg.val / catTotal) * 100 : 0;
+                                        const sgShareLabel = sg.val > 0 && sgShare < 0.5 ? "<1%" : `${Math.round(sgShare)}%`;
+                                        return `${sg.name}: ${formatChartValue(sg.val, payload.unit, payload.unit_position)} (${sgShareLabel})`;
+                                      })
+                                      .join(", ")} (total ${formatChartValue(catTotal, payload.unit, payload.unit_position)})`
+                                  : `${seg.name} · ${cat}: ${formatChartValue(seg.val, payload.unit, payload.unit_position)} (${shareLabel} of ${formatChartValue(catTotal, payload.unit, payload.unit_position)})`
+                              }
                               onPointerDown={handlePointerDownFocusGuard}
                               onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
                               onClick={() => handleToggleClick(cIdx)}
                               onFocus={() => handleKeyboardFocus(cIdx)}
                               onBlur={() => setActiveIdx(null)}
+                              onKeyDown={(e) => handleRovingKeyDown(e, cIdx, stackedOrder)}
                             />
                             {prevSeg && seg.h >= 3 && prevSeg.h >= 3 && (
                               <line
@@ -1999,10 +2119,12 @@ export function ChartCard({
     const barGap = activeSeries.length > 1 ? 3 : 0;
     const barW = Math.max(4, Math.min(34, (availW - barGap * (activeSeries.length - 1)) / activeSeries.length));
     const totalGroupBarsW = barW * activeSeries.length + barGap * (activeSeries.length - 1);
+    const barOrder = cats.map((_c, idx) => idx);
 
     return (
       <div className={board.chartStage}>
         <svg
+          ref={svgRef}
           className={styles.chartSvg}
           viewBox={`0 0 ${W} ${H}`}
           role="group"
@@ -2061,6 +2183,7 @@ export function ChartCard({
                   return (
                     <rect
                       key={s.origIdx}
+                      data-viz-idx={sPos === 0 ? cIdx : undefined}
                       x={x}
                       y={top}
                       width={barW}
@@ -2069,12 +2192,19 @@ export function ChartCard({
                       fill={barFill}
                       fillOpacity={safeActiveIdx === null || isHovered ? 0.94 : 0.42}
                       className={`${board.chartInteractiveBoard} ${board.barAnimated} ${v < 0 ? board.barAnimatedNeg : ""}`}
-                      tabIndex={0}
-                      aria-label={`${s.name} · ${cat}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
+                      tabIndex={sPos === 0 && cIdx === safeRovingIdx ? 0 : -1}
+                      aria-label={
+                        sPos === 0 && activeSeries.length > 1
+                          ? `${cat} — ${activeSeries
+                              .map((sv) => `${sv.name}: ${formatChartValue(sv.values[cIdx] ?? 0, payload.unit, payload.unit_position)}`)
+                              .join(", ")}`
+                          : `${s.name} · ${cat}: ${formatChartValue(v, payload.unit, payload.unit_position)}`
+                      }
                       onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
-                      onClick={() => setActiveIdx((cur) => (cur === cIdx ? null : cIdx))}
-                      onFocus={() => setActiveIdx(cIdx)}
+                      onClick={() => { setRovingIdx(cIdx); setActiveIdx((cur) => (cur === cIdx ? null : cIdx)); }}
+                      onFocus={() => { setRovingIdx(cIdx); setActiveIdx(cIdx); }}
                       onBlur={() => setActiveIdx(null)}
+                      onKeyDown={(e) => handleRovingKeyDown(e, cIdx, barOrder)}
                     />
                   );
                 })}
@@ -2097,8 +2227,7 @@ export function ChartCard({
 
   return (
     <section
-      className={`${styles.card} ${ui.card} ${board.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
-      style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
+      className={`${styles.card} ${ui.card} ${board.card} ${embedded ? ui.embeddedCard : ""} ${isCollapsed ? ui.cardCollapsed : ""}`}
       aria-label={payload.title}
     >
       <header className={`${styles.header} ${ui.header} ${isCollapsed ? ui.headerCollapsed : ""}`}>
@@ -2213,7 +2342,7 @@ export function ChartCard({
             {payload.chart_type !== "donut" &&
               payload.chart_type !== "horizontal_bar" &&
               payload.chart_type !== "progress_ring" && (
-              <div className={styles.chartReadout} role="status">
+              <div className={`${styles.chartReadout} ${board.chartReadoutResponsive}`} role="status">
                 {safeActiveIdx !== null ? (
                   <>
                     <span className={styles.chartReadoutCat}>{payload.categories[safeActiveIdx]}</span>
@@ -2251,7 +2380,35 @@ export function ChartCard({
           </div>
         </>
       ) : (
-        <div className={styles.vizTableWrap}>
+        <div>
+          <div className={board.dataToolbar}>
+            <span className={board.dataToolbarCount}>{chartTablePayload.rows.length} rows</span>
+            <span className={board.tableHeaderActions}>
+              <button
+                type="button"
+                className={`${styles.ghostBtn} ${board.actionBtnCompact}`}
+                aria-label={`Export ${payload.title} as CSV`}
+                title="Export CSV"
+                disabled={chartTablePayload.rows.length === 0}
+                onClick={handleExportChartCsv}
+              >
+                <WebIcon name="download" size={11} />
+                <span className={board.tableActionLabel}>CSV</span>
+              </button>
+              <button
+                type="button"
+                className={`${styles.ghostBtn} ${board.actionBtnCompact}`}
+                aria-label={`Copy ${payload.title} as Markdown`}
+                title="Copy Markdown"
+                disabled={chartTablePayload.rows.length === 0}
+                onClick={() => void handleCopyChartData()}
+              >
+                <WebIcon name={dataCopied ? "check" : "copy"} size={11} />
+                <span className={board.tableActionLabel}>{dataCopied ? "Copied" : "Copy"}</span>
+              </button>
+            </span>
+          </div>
+          <div className={styles.vizTableWrap}>
           <table className={styles.vizTable}>
             <thead>
               <tr>
@@ -2290,6 +2447,7 @@ export function ChartCard({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
         </div>

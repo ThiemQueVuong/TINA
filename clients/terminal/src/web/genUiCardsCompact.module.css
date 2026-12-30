@@ -13,16 +13,33 @@
   container-type: inline-size;
   width: 100%;
   min-width: 0;
-  border-radius: 11px;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--tw-bg, transparent) 24%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--tw-bg, transparent) 22%, transparent);
 }
 
 :global(html[data-theme="light"]) .card.card {
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--tw-text, currentColor) 8%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--tw-text, currentColor) 6%, transparent);
 }
 
 .card.cardCollapsed {
   box-shadow: none;
+}
+
+.card.embeddedCard {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.card.embeddedCard .kpiGridCompact {
+  background: var(--gc-border-soft, var(--tw-line-soft, transparent));
+  border-top: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
+  border-bottom: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
+}
+
+.card.embeddedCard .kpiTileCompact {
+  background: var(--gc-bg, var(--tw-card, transparent));
 }
 
 /* ── Slim 32px Header (plain 13px accent icon, preserves --gc-header-bg in light theme) ── */
@@ -112,9 +129,9 @@
 
 .card .checkboxCompact {
   position: relative;
-  width: 15px;
-  height: 15px;
-  border-radius: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
   margin-top: 1px;
 }
 
@@ -157,27 +174,39 @@
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   flex: 0 1 auto;
   font-size: 11px;
   color: var(--tw-text-3, var(--t3, currentColor));
   font-variant-numeric: tabular-nums;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .card .taskExtraMeta {
+    opacity: 0.78;
+    transition: opacity 120ms ease;
+  }
+
+  .card .rowCompact:hover .taskExtraMeta,
+  .card .rowCompact:focus-within .taskExtraMeta {
+    opacity: 1;
+  }
+}
+
 /* ── Compact Meeting Rows & 1-Line Summary Clamp ──────────────────────────── */
 .card .dateTileCompact {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   margin-top: 1px;
 }
 
 .card .dateTileMonthCompact {
-  font-size: 8.5px;
+  font-size: 10px;
 }
 
 .card .dateTileDayCompact {
-  font-size: 11.5px;
+  font-size: 12px;
   margin-top: 1px;
 }
 
@@ -214,7 +243,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .card .hoverRevealRow .hoverRevealBtn {
-    opacity: 0.56;
+    opacity: 0.78;
   }
 
   .card .hoverRevealRow:hover .hoverRevealBtn,
@@ -385,6 +414,26 @@
 
   .card .hitlBodyCompact {
     padding: 8px 10px;
+  }
+
+  .card .transcriptTurnRow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .card .transcriptTurnLine {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .card .transcriptTsBtn {
+    padding-left: 0;
+  }
+
+  .card .spotlightRowCompact {
+    flex-wrap: wrap;
+    gap: 8px 10px;
   }
 }
 

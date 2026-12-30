@@ -39,6 +39,7 @@ import {
 } from "./taskMutations";
 import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
+import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { emitWebToast } from "./lucian/webToast";
 import { ChartCard, ComparisonTableCard, KpiGridCard } from "./VizCards";
 import { HitlQuestionCard } from "./HitlCards";
@@ -114,7 +115,12 @@ function formatMoment(ms?: number): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
   if (ms > EPOCH_MS_THRESHOLD) {
     try {
-      return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return new Date(ms).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
     } catch {
       return "";
     }
@@ -258,6 +264,12 @@ function entityVisual(rawType: string): { icon: WebIconName; toneClass: string }
   return { icon: "fileText", toneClass: styles.entDefault };
 }
 
+function priorityToneClass(priority: string): string {
+  if (priority === "high" || priority === "urgent") return styles.priorityDanger;
+  if (priority === "medium") return styles.priorityWarn;
+  return styles.priorityMuted;
+}
+
 function priorityBadgeClass(priority: string): string {
   if (priority === "high" || priority === "urgent") return `${styles.badge} ${styles.badgeDanger}`;
   if (priority === "medium") return `${styles.badge} ${styles.badgeWarn}`;
@@ -308,12 +320,51 @@ export function TranscriptExcerptCard({
         text: h.text,
       }));
   const visibleRows = expanded ? rows : rows.slice(0, rowLimit);
+  // Group consecutive turns by the same speaker + meeting so avatars and names don't repeat.
+  const turnGroups = useMemo(() => {
+    const groups: Array<{
+      key: string;
+      meetingId: number;
+      meetingTitle: string;
+      speaker: string;
+      speakerAvatarUrl?: string;
+      items: typeof visibleRows;
+    }> = [];
+    for (const row of visibleRows) {
+      const spKey = (row.speaker || "").trim().toLowerCase();
+      const prev = groups[groups.length - 1];
+      if (
+        prev &&
+        spKey &&
+        prev.meetingId === row.meetingId &&
+        prev.speaker.trim().toLowerCase() === spKey &&
+        prev.meetingTitle === row.meetingTitle
+      ) {
+        prev.items.push(row);
+        if (!prev.speakerAvatarUrl && row.speakerAvatarUrl) {
+          prev.speakerAvatarUrl = row.speakerAvatarUrl;
+        }
+      } else {
+        groups.push({
+          key: row.key,
+          meetingId: row.meetingId,
+          meetingTitle: row.meetingTitle,
+          speaker: row.speaker || "",
+          speakerAvatarUrl: row.speakerAvatarUrl,
+          items: [row],
+        });
+      }
+    }
+    return groups;
+  }, [visibleRows]);
 
   const headerText = isWindow
     ? payload.title
     : payload.query
       ? `Transcript matches · “${payload.query}”`
       : "Transcript matches";
+  const hasExpand = rows.length > rowLimit;
+  const showMergedFooter = hasExpand || payload.truncated;
 
   return (
     <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label={headerText}>
@@ -325,7 +376,7 @@ export function TranscriptExcerptCard({
           <span className={styles.truncate}>{headerText}</span>
         </span>
         <span className={styles.headerRight}>
-          <span className={styles.badge}>
+          <span className={`${styles.badge} ${styles.countBadge}`}>
             {rows.length}
             {payload.truncated ? "+" : ""}
           </span>
@@ -340,62 +391,82 @@ export function TranscriptExcerptCard({
       {!collapsed && (
         <div id={bodyId}>
           <div className={styles.list}>
-            {visibleRows.map((row) => {
-              const ts = formatMoment(row.startMs);
-              const avatar = speakerAvatarMeta(row.speaker);
-              const avatarUrl = resolveSpeakerAvatarImage(row.speakerAvatarUrl, row.speaker, currentUser);
+            {turnGroups.map((group) => {
+              const avatar = speakerAvatarMeta(group.speaker);
+              const avatarUrl = resolveSpeakerAvatarImage(group.speakerAvatarUrl, group.speaker, currentUser);
               return (
-                <div key={row.key} className={`${styles.row} ${ui.rowCompact}`}>
+                <div key={group.key} className={`${styles.row} ${ui.rowCompact} ${ui.transcriptTurnRow}`}>
                   {avatar && (
                     avatarUrl ? (
-                      <span className={styles.speakerAvatarPhoto} aria-hidden="true">
-                        <WebAvatar name={row.speaker || "User"} image={avatarUrl} size={24} />
+                      <span className={`${styles.speakerAvatarPhoto} ${ui.transcriptAvatarSlot}`} aria-hidden="true">
+                        <WebAvatar name={group.speaker || "User"} image={avatarUrl} size={24} />
                       </span>
                     ) : (
-                      <span className={`${styles.speakerAvatar} ${avatar.toneClass}`} aria-hidden="true">
+                      <span className={`${styles.speakerAvatar} ${avatar.toneClass} ${ui.transcriptAvatarSlot}`} aria-hidden="true">
                         {avatar.initial}
                       </span>
                     )
                   )}
                   <div className={styles.rowMain}>
-                    <div className={styles.rowMeta}>
-                      {row.speaker && <span className={styles.speaker}>{row.speaker}</span>}
-                      {row.meetingTitle && <span className={styles.truncate}>{row.meetingTitle}</span>}
+                    {(group.speaker || group.meetingTitle) && (
+                      <div className={`${styles.rowMeta} ${ui.transcriptTurnHead}`}>
+                        {group.speaker && <span className={styles.speaker}>{group.speaker}</span>}
+                        {group.meetingTitle && <span className={styles.truncate}>{group.meetingTitle}</span>}
+                      </div>
+                    )}
+                    <div className={styles.turnLines}>
+                      {group.items.map((row) => {
+                        const ts = formatMoment(row.startMs);
+                        const relSeek = isRelativeSeekMs(row.startMs);
+                        return (
+                          <div key={row.key} className={`${styles.turnLine} ${ui.transcriptTurnLine}`}>
+                            <p className={styles.quote}>{highlightMatch(row.text, matchQuery)}</p>
+                            <button
+                              type="button"
+                              className={`${styles.turnTsBtn} ${ui.transcriptTsBtn}`}
+                              aria-label={`${relSeek !== undefined ? "Play" : "Open"} ${row.meetingTitle || `meeting #${row.meetingId}`}${ts ? ` at ${ts}` : ""}`}
+                              onClick={() =>
+                                dispatchOpenMeeting(
+                                  {
+                                    meetingId: row.meetingId,
+                                    segmentId: row.segmentId,
+                                    seekMs: relSeek,
+                                    autoPlay: true,
+                                  },
+                                  { userInitiated: true },
+                                )
+                              }
+                            >
+                              {relSeek !== undefined && <WebIcon name="play" size={9} />}
+                              <span>{ts || "Open"}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <p className={styles.quote}>{highlightMatch(row.text, matchQuery)}</p>
                   </div>
-                  <button
-                    type="button"
-                    className={styles.playBtn}
-                    aria-label={`Play ${row.meetingTitle || `meeting #${row.meetingId}`}${ts ? ` at ${ts}` : ""}`}
-                    onClick={() =>
-                      dispatchOpenMeeting(
-                        {
-                          meetingId: row.meetingId,
-                          segmentId: row.segmentId,
-                          seekMs: isRelativeSeekMs(row.startMs),
-                          autoPlay: true,
-                        },
-                        { userInitiated: true },
-                      )
-                    }
-                  >
-                    <WebIcon name="play" size={9} />
-                    <span>{ts || "Play"}</span>
-                  </button>
                 </div>
               );
             })}
           </div>
-          <CardExpandToggle
-            total={rows.length}
-            limit={rowLimit}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-          />
-          {payload.truncated && (
-            <div className={styles.footer}>
-              <span>Showing first {rows.length} excerpts (more available in meeting transcript).</span>
+          {showMergedFooter && (
+            <div className={styles.mergedFooter}>
+              <span className={styles.mergedFooterNote}>
+                {payload.truncated
+                  ? `Showing first ${rows.length} excerpts (more available in meeting transcript).`
+                  : `${visibleRows.length} of ${rows.length} excerpts`}
+              </span>
+              {hasExpand && (
+                <button
+                  type="button"
+                  className={styles.mergedFooterBtn}
+                  aria-expanded={expanded}
+                  onClick={() => setExpanded((e) => !e)}
+                >
+                  <span>{expanded ? "Show less" : `Show all (${rows.length})`}</span>
+                  <WebIcon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -556,10 +627,19 @@ export function TaskListCard({
               </span>
             </span>
           )}
-          <span className={styles.badge}>
+          <span className={`${styles.badge} ${styles.countBadge}`}>
             {payload.items.length}
             {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
           </span>
+          {(payload.total > payload.items.length || payload.truncated || (!compact && payload.items.length > 1)) && (
+            <button
+              type="button"
+              className={styles.headerViewAll}
+              onClick={() => dispatchOpenView({ view: "tasks" }, { userInitiated: true })}
+            >
+              View all
+            </button>
+          )}
           <CardCollapseButton
             collapsed={collapsed}
             label={cardLabel}
@@ -618,16 +698,11 @@ export function TaskListCard({
                         {hasMeta && (
                           <div className={ui.taskInlineMeta}>
                             {isDeleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
+                            {showOverdue && <span className={`${styles.badge} ${styles.badgeDanger}`}>Overdue</span>}
                             {item.priority && (
-                              <span className={priorityBadgeClass(item.priority)}>
+                              <span className={`${styles.priorityPlain} ${priorityToneClass(item.priority)}`}>
                                 <span className={styles.priorityDot} aria-hidden="true" />
                                 <span>{item.priority}</span>
-                              </span>
-                            )}
-                            {item.assignee && (
-                              <span className={styles.metaItem}>
-                                <WebIcon name="user" size={11} />
-                                <span>{item.assignee}</span>
                               </span>
                             )}
                             {item.due && (
@@ -636,9 +711,14 @@ export function TaskListCard({
                                 <span>Due {item.due}</span>
                               </span>
                             )}
-                            {showOverdue && <span className={`${styles.badge} ${styles.badgeDanger}`}>Overdue</span>}
+                            {item.assignee && (
+                              <span className={`${styles.metaItem} ${ui.taskExtraMeta}`}>
+                                <WebIcon name="user" size={11} />
+                                <span>{item.assignee}</span>
+                              </span>
+                            )}
                             {payload.workspace === "*" && item.workspace && (
-                              <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
+                              <span className={`${styles.badge} ${styles.badgeMuted} ${ui.taskExtraMeta}`}>{item.workspace}</span>
                             )}
                           </div>
                         )}
@@ -853,7 +933,7 @@ export function MeetingTasksSyncCard({
           <span className={styles.truncate}>{payload.title} · Action items</span>
         </span>
         <span className={styles.headerRight}>
-          <span className={`${styles.badge} ${candidates.length === 0 ? styles.badgeMuted : ""}`}>
+          <span className={`${styles.badge} ${candidates.length === 0 ? styles.badgeMuted : styles.countBadge}`}>
             {candidates.length}
             {payload.truncated ? "+" : ""}
           </span>
@@ -1002,7 +1082,7 @@ export function MeetingTasksSyncCard({
 const VIEW_DISPLAY_LABELS: Record<UiNavigationView, string> = {
   home: "Home",
   tasks: "Tasks",
-  knowledge: "Knowledge Hub",
+  knowledge: "Memory",
   ask: "Ask Tina",
   meetings: "Meetings",
   routines: "Routines",
@@ -1076,7 +1156,7 @@ export function NavigationActionCard({ payload }: { payload: UiNavigationPayload
 
   return (
     <section className={`${styles.card} ${ui.card} ${styles.cardSpotlight}`} aria-label={payload.label}>
-      <div className={styles.spotlightRow}>
+      <div className={`${styles.spotlightRow} ${ui.spotlightRowCompact}`}>
         <span className={styles.spotlightIcon} aria-hidden="true">
           <WebIcon name={icon} size={15} />
         </span>
@@ -1213,13 +1293,13 @@ export function TaskMutationCard({
             {deleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
             {payload.changed_fields && payload.changed_fields.length > 0 ? (
               <span className={`${styles.badge} ${styles.badgeInfo}`}>{payload.changed_fields.join(", ")}</span>
-            ) : (
-              <span className={isCreated ? styles.badge : `${styles.badge} ${styles.badgeInfo}`}>
+            ) : !isCreated ? (
+              <span className={`${styles.badge} ${done ? styles.badgeSuccess : styles.badgeInfo}`}>
                 {done ? "done" : payload.status}
               </span>
-            )}
+            ) : null}
             {payload.priority && (
-              <span className={priorityBadgeClass(payload.priority)}>
+              <span className={`${styles.priorityPlain} ${priorityToneClass(payload.priority)}`}>
                 <span className={styles.priorityDot} aria-hidden="true" />
                 <span>{payload.priority}</span>
               </span>
@@ -1286,10 +1366,19 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
           <span>{headerLabel}</span>
         </span>
         <span className={styles.headerRight}>
-          <span className={styles.badge}>
+          <span className={`${styles.badge} ${styles.countBadge}`}>
             {payload.items.length}
             {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
           </span>
+          {(payload.total > payload.items.length || payload.truncated || (!compact && payload.items.length > 1)) && (
+            <button
+              type="button"
+              className={styles.headerViewAll}
+              onClick={() => dispatchOpenView({ view: "meetings" }, { userInitiated: true })}
+            >
+              View all
+            </button>
+          )}
           <CardCollapseButton
             collapsed={collapsed}
             label={headerLabel}
@@ -1405,7 +1494,7 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
                             )}
                             {platformLabel && (
                               <span className={styles.metaItem}>
-                                <WebIcon name="video" size={11} />
+                                <MeetingPlatformIcon platform={m.platform} size={15} />
                                 <span>{platformLabel}</span>
                               </span>
                             )}
@@ -1436,12 +1525,12 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
                       </div>
                       <button
                         type="button"
-                        className={`${styles.ghostBtn} ${ui.hoverRevealBtn}`}
+                        className={`${styles.rowChevronBtn} ${ui.hoverRevealBtn}`}
                         aria-label={`Open meeting ${m.title}`}
+                        title={`Open ${m.title}`}
                         onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
                       >
-                        <span>Open</span>
-                        <WebIcon name="externalLink" size={10} />
+                        <WebIcon name="chevronRight" size={14} />
                       </button>
                     </div>
                   );
@@ -1497,7 +1586,7 @@ export function EntityGraphCard({
             )}
           </span>
           <span className={styles.headerRight}>
-            <span className={styles.badge}>
+            <span className={`${styles.badge} ${styles.countBadge}`}>
               {payload.items.length}
               {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
             </span>
@@ -1590,10 +1679,19 @@ export function EntityGraphCard({
           )}
         </span>
         <span className={styles.headerRight}>
-          <span className={styles.badge}>
+          <span className={`${styles.badge} ${styles.countBadge}`}>
             {payload.items.length}
             {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
           </span>
+          {(payload.total > payload.items.length || payload.truncated || (!compact && payload.items.length > 1)) && (
+            <button
+              type="button"
+              className={styles.headerViewAll}
+              onClick={() => dispatchOpenView({ view: "knowledge" }, { userInitiated: true })}
+            >
+              View all
+            </button>
+          )}
           <CardCollapseButton
             collapsed={collapsed}
             label={entitiesHeading}
@@ -1629,7 +1727,8 @@ export function EntityGraphCard({
                   const vis = entityVisual(item.type);
                   return (
                     <div key={`${item.workspace}:${item.path}`} className={styles.entityChip}>
-                      <span className={`${styles.entityIconDot} ${vis.toneClass}`} aria-hidden="true">
+                      <span className={`${styles.entTypeDot} ${vis.toneClass}`} aria-hidden="true" />
+                      <span className={styles.entityIconPlain} aria-hidden="true">
                         <WebIcon name={vis.icon} size={11} />
                       </span>
                       <button
@@ -1736,10 +1835,19 @@ export function RoutineListCard({
           <span>Routines</span>
         </span>
         <span className={styles.headerRight}>
-          <span className={styles.badge}>
+          <span className={`${styles.badge} ${styles.countBadge}`}>
             {payload.items.length}
             {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
           </span>
+          {(payload.total > payload.items.length || payload.truncated || (!compact && payload.items.length > 1)) && (
+            <button
+              type="button"
+              className={styles.headerViewAll}
+              onClick={() => dispatchOpenView({ view: "routines" }, { userInitiated: true })}
+            >
+              View all
+            </button>
+          )}
           <CardCollapseButton
             collapsed={collapsed}
             label="Routines"

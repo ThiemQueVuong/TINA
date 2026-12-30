@@ -58,6 +58,12 @@
   --gc-accent-hover: rgba(52, 211, 153, 0.2);
   --gc-accent-border: rgba(145, 215, 190, 0.26);
 
+  /* Semantic positive status (decoupled from brand accent so seasonal themes never turn "done"/"+" red) */
+  --gc-positive: #34d399;
+  --gc-positive-strong: #10b981;
+  --gc-positive-soft: rgba(52, 211, 153, 0.12);
+  --gc-positive-border: rgba(52, 211, 153, 0.28);
+
   --gc-info: #7dd3fc;
   --gc-info-soft: rgba(56, 189, 248, 0.12);
   --gc-info-border: rgba(125, 211, 252, 0.26);
@@ -130,6 +136,11 @@
   --gc-accent-soft: rgba(23, 107, 91, 0.1);
   --gc-accent-hover: rgba(23, 107, 91, 0.16);
   --gc-accent-border: rgba(23, 107, 91, 0.24);
+
+  --gc-positive: #047857;
+  --gc-positive-strong: #059669;
+  --gc-positive-soft: rgba(5, 150, 105, 0.1);
+  --gc-positive-border: rgba(5, 150, 105, 0.26);
 
   --gc-info: #0369a1;
   --gc-info-soft: rgba(2, 132, 199, 0.09);
@@ -220,7 +231,7 @@
 /* ── Base Card Shell ──────────────────────────────────────────────────────── */
 .card {
   position: relative;
-  border-radius: 14px;
+  border-radius: 12px;
   border: 1px solid var(--gc-border);
   background: var(--gc-bg);
   box-shadow: var(--gc-shadow);
@@ -230,19 +241,19 @@
   animation: cardEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* Receipt-style left accent stripe for confirmation cards */
+/* Subtle left edge indicator for confirmation / receipt cards */
 .cardAccentMint {
-  border-left: 3px solid var(--gc-accent-strong);
+  border-left: 2px solid var(--gc-positive-strong);
 }
 
 .cardAccentInfo {
-  border-left: 3px solid var(--gc-info);
+  border-left: 2px solid var(--gc-info);
 }
 
-/* Compact 1-row spotlight banner for open_ui navigation */
+/* Clean unified banner for open_ui navigation (no heavy full-card wash) */
 .cardSpotlight {
-  background: linear-gradient(100deg, var(--gc-accent-soft) 0%, var(--gc-bg) 52%);
-  border-color: var(--gc-accent-border);
+  background: var(--gc-bg);
+  border-color: var(--gc-border);
 }
 
 /* ── Header ───────────────────────────────────────────────────────────────── */
@@ -325,7 +336,7 @@
   width: 100%;
   height: 100%;
   border-radius: 999px;
-  background: var(--gc-accent-strong);
+  background: var(--gc-positive-strong);
   transition: transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
@@ -347,9 +358,191 @@
 }
 
 .badgeSuccess {
-  border-color: var(--gc-accent-border);
+  border-color: var(--gc-positive-border);
+  background: var(--gc-positive-soft);
+  color: var(--gc-positive);
+}
+
+.countBadge {
+  border-color: var(--gc-muted-border);
+  background: var(--gc-muted-bg);
+  color: var(--tw-text-2);
+}
+
+.headerViewAll {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.headerViewAll:hover {
+  color: var(--tw-text);
+  background: var(--gc-row-hover);
+}
+
+.headerViewAll:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.priorityPlain {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-transform: capitalize;
+}
+
+.priorityDanger {
+  color: var(--gc-danger);
+}
+
+.priorityWarn {
+  color: var(--gc-warn);
+}
+
+.priorityMuted {
+  color: var(--tw-text-3);
+}
+
+.turnLines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.turnLine {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.turnTsBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.turnTsBtn:hover {
   background: var(--gc-accent-soft);
+  border-color: var(--gc-accent-border);
   color: var(--gc-accent);
+}
+
+.turnTsBtn:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.mergedFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--gc-border-soft);
+  background: var(--gc-footer-bg);
+  font-size: 11px;
+  color: var(--tw-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.mergedFooterNote {
+  min-width: 0;
+}
+
+.mergedFooterBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 1px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-2);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.mergedFooterBtn:hover {
+  background: var(--gc-row-hover);
+  color: var(--tw-text);
+}
+
+.mergedFooterBtn:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.rowChevronBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-3);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.rowChevronBtn:hover {
+  background: var(--gc-row-hover);
+  color: var(--tw-text);
+  transform: translateX(1px);
+}
+
+.rowChevronBtn:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .headerViewAll,
+  .turnTsBtn,
+  .mergedFooterBtn {
+    min-height: 28px;
+  }
+
+  .rowChevronBtn {
+    width: 28px;
+    height: 28px;
+  }
 }
 
 .badgeMuted {
@@ -628,11 +821,11 @@
 }
 
 .dateTileMonth {
-  font-size: 9px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
-  color: var(--gc-accent);
+  color: var(--tw-text-3);
 }
 
 .dateTileDay {
@@ -888,6 +1081,24 @@
   height: 20px;
   border-radius: 6px;
   border: 1px solid transparent;
+}
+
+.entTypeDot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  border: none;
+  padding: 0;
+}
+
+.entityIconPlain {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tw-text-3);
 }
 
 .entityBtn {

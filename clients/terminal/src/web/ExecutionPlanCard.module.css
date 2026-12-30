@@ -501,17 +501,17 @@
 
 /* ── Light theme parity ───────────────────────────────────────────────────── */
 :global(html[data-theme="light"]) .trigger {
-  color: #475569;
+  color: var(--tw-text-2, #334155);
 }
 
 :global(html[data-theme="light"]) .trigger:hover,
 :global(html[data-theme="light"]) .isOpen:not(.streaming) .trigger {
-  background: rgba(15, 23, 42, 0.045);
-  color: #0f172a;
+  background: color-mix(in srgb, var(--tw-text, #0f172a) 5%, transparent);
+  color: var(--tw-text, #0f172a);
 }
 
 :global(html[data-theme="light"]) .streaming .trigger {
-  color: #0f172a;
+  color: var(--tw-text, #0f172a);
 }
 
 :global(html[data-theme="light"]) .leadMarkLive {
@@ -519,15 +519,7 @@
 }
 
 :global(html[data-theme="light"]) .leadMarkDone {
-  color: #64748b;
-}
-
-:global(html[data-theme="light"]) .row[data-status="done"] .nodeDot {
-  color: #0f5a4b;
-}
-
-:global(html[data-theme="light"]) .row[data-status="running"] .nodeDot {
-  color: #176b5b;
+  color: var(--tw-text-2, #475569);
 }
 
 :global(html[data-theme="light"]) .leadMarkErr,
@@ -536,10 +528,14 @@
   color: #b91c1c;
 }
 
+:global(html[data-theme="light"]) .row[data-status="error"] .stepLabel {
+  color: #b91c1c;
+}
+
 :global(html[data-theme="light"]) .cmdBadge {
-  background: rgba(15, 23, 42, 0.05);
-  border-color: rgba(15, 23, 42, 0.08);
-  color: #475569;
+  background: color-mix(in srgb, var(--tw-text, #0f172a) 6%, transparent);
+  border-color: var(--tw-line, rgba(15, 23, 42, 0.1));
+  color: var(--tw-text-2, #334155);
 }
 
 :global(html[data-theme="light"]) .streaming .cmdBadge {
@@ -618,8 +614,19 @@
   outline-color: #0f4c40;
 }
 
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .trigger {
+  color: var(--tw-text-2, #4a3529);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .title {
+  color: var(--tw-text-2, #4a3529);
+}
+
+:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .row[data-status="done"] .nodeDot {
+  color: #047857;
+}
+
 :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .leadMarkLive,
-:global(html[data-ui-theme="tet-2027"][data-theme="light"]) .row[data-status="done"] .nodeDot,
 :global(html[data-ui-theme="tet-2027"][data-theme="light"]) .row[data-status="running"] .nodeDot {
   color: #b91c1c;
 }

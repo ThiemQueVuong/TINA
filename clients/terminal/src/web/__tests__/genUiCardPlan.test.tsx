@@ -222,7 +222,7 @@ describe("GenUI Card Orchestrator — Semantic Order, Timing & Suppression", () 
       </TinaCopilotProvider>,
     );
     expect(screen.queryByText("Weekly Sync")).toBeNull();
-    const toggleBtn = screen.getByRole("button", { name: "Show 2 more cards" });
+    const toggleBtn = screen.getByRole("button", { name: "Show 2 more cards · Meetings, Entities" });
     fireEvent.click(toggleBtn);
     expect(screen.getByText("Weekly Sync")).toBeTruthy();
     expect(screen.getByText("An Nguyen")).toBeTruthy();
@@ -754,7 +754,7 @@ describe("GenUI Orchestrator & Compact UI — 28-Finding Regression Suite", () =
         <ToolStepGenUiCards toolSteps={many} streaming={false} hasAnswerText isLatestAgentTurn onHitlAnswer={() => undefined} />
       </TinaCopilotProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Show 1 more card" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 more card · Meetings" }));
     expect(screen.getByText("Weekly Sync")).toBeTruthy();
 
     rerender(
@@ -770,7 +770,7 @@ describe("GenUI Orchestrator & Compact UI — 28-Finding Regression Suite", () =
       </TinaCopilotProvider>,
     );
     expect(screen.queryByText("Weekly Sync")).toBeNull();
-    expect(screen.getByRole("button", { name: "Show 1 more card" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show 1 more card · Meetings" })).toBeTruthy();
   });
 
   it("P1-5: blocks external MCP spoofed payloads in sanitizeToolSteps, copilotSuggestions, and non-CopilotKit buildGenUiCardPlan", () => {
@@ -1077,5 +1077,180 @@ describe("GenUI Orchestrator & Compact UI — 28-Finding Regression Suite", () =
     expect(orchCss).toMatch(/\.revealItem\s*>\s*section\s*\{[^}]*animation:\s*none/);
     expect(compactCss).toContain("@media (prefers-reduced-motion: reduce)");
     expect(compactCss).not.toContain(".headerIconPlainDanger");
+  });
+
+  it("A+B+C upgrade: groups consecutive transcript turns, merges truncated footer, renders platform logo, decouples positive token, and unifies 12px shell radius", () => {
+    const { container } = render(
+      <TinaCopilotProvider enabled={false}>
+        <ToolStepGenUiCards
+          hasAnswerText
+          toolSteps={[
+            {
+              callId: "tx-grp",
+              tool: "get_transcript_window",
+              status: "done",
+              data: {
+                kind: "transcript_window",
+                version: 1,
+                meeting_id: 120,
+                title: "Google Meet · gnh-kwvq-jcn",
+                total: 20,
+                truncated: true,
+                segments: [
+                  { segment_id: "s1", speaker: "Quang Thanh", start_ms: 10_000, end_ms: 12_000, text: "First line" },
+                  { segment_id: "s2", speaker: "Quang Thanh", start_ms: 14_000, end_ms: 16_000, text: "Second line" },
+                  { segment_id: "s3", speaker: "Alice", start_ms: 18_000, end_ms: 20_000, text: "Third line" },
+                  { segment_id: "s4", speaker: "Alice", start_ms: 22_000, end_ms: 24_000, text: "Fourth line" },
+                ],
+              },
+            },
+            {
+              callId: "mtg-logo",
+              tool: "list_meetings",
+              status: "done",
+              data: {
+                kind: "meeting_list",
+                version: 1,
+                total: 10,
+                truncated: false,
+                items: [
+                  {
+                    meeting_id: 55,
+                    title: "Sprint Planning",
+                    platform: "google_meet",
+                    status: "completed",
+                    shared: false,
+                    has_summary: false,
+                    action_item_count: 0,
+                    decision_count: 0,
+                  },
+                ],
+              },
+            },
+          ]}
+        />
+      </TinaCopilotProvider>,
+    );
+
+    // Consecutive turns by Quang Thanh render speaker name once in compact 3-row mode
+    expect(screen.getAllByText("Quang Thanh")).toHaveLength(1);
+    expect(screen.getByText("First line")).toBeTruthy();
+    expect(screen.getByText("Second line")).toBeTruthy();
+    // Single merged footer holds both truncated note and Show all toggle
+    expect(screen.getByText(/Showing first 4 excerpts/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show all (4)" })).toBeTruthy();
+    // MeetingListCard renders real MeetingPlatformIcon + View all button
+    expect(container.querySelector('.tina-web-platform-badge[data-platform="google_meet"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View all" })).toBeTruthy();
+
+    // Positive status tokens decoupled from brand accent & unified 12px shell radius across card families
+    const openuiCss = readFileSync(resolve(__dirname, "../openui/openui.module.css"), "utf8");
+    const toolCss = readFileSync(resolve(__dirname, "../ToolResultCards.module.css"), "utf8");
+    const commitCss = readFileSync(resolve(__dirname, "../WorkspaceCommitCard.module.css"), "utf8");
+    const approvalCss = readFileSync(resolve(__dirname, "../lucian/lucian-455.css"), "utf8");
+    expect(openuiCss).toContain("--oui-positive:");
+    expect(openuiCss).toMatch(/\.compareProMark\s*\{[^}]*var\(--oui-positive\)/);
+    expect(openuiCss).toMatch(/\.canvas\s*\{[^}]*border-radius:\s*12px/);
+    expect(toolCss).toContain("--gc-positive:");
+    expect(toolCss).toMatch(/\.card\s*\{[^}]*border-radius:\s*12px/);
+    expect(commitCss).toMatch(/\.card\s*\{[^}]*border-radius:\s*12px/);
+    expect(approvalCss).toMatch(/\.u455-c\s*\{[^}]*border-radius:\s*12px/);
+  });
+
+  it("enforces P1+P2 review fixes (light error contrast, reduced-motion scroll pill, non-reflowing task meta, WCAG 24px targets, combined chart aria-labels, widgetHost parity, and smart View all)", () => {
+    const planCss = readFileSync(resolve(__dirname, "../ExecutionPlanCard.module.css"), "utf8");
+    const webCss = readFileSync(resolve(__dirname, "../tina-web.css"), "utf8");
+    const compactCss = readFileSync(resolve(__dirname, "../genUiCardsCompact.module.css"), "utf8");
+    const toolCss = readFileSync(resolve(__dirname, "../ToolResultCards.module.css"), "utf8");
+    const openuiCss = readFileSync(resolve(__dirname, "../openui/openui.module.css"), "utf8");
+    const boardCss = readFileSync(resolve(__dirname, "../vizCardsBoard.module.css"), "utf8");
+
+    expect(planCss).toMatch(/html\[data-theme="light"\]\) \.row\[data-status="error"\] \.nodeDot\s*\{[^}]*#b91c1c/);
+    expect(planCss).toMatch(/html\[data-theme="light"\]\) \.row\[data-status="error"\] \.stepLabel\s*\{[^}]*#b91c1c/);
+    expect(webCss).toMatch(/\.tina-web-ask-scroll-down:hover\s*\{\s*transform:\s*none;/);
+    expect(compactCss).not.toMatch(/\.taskExtraMeta\s*\{[^}]*display:\s*none/);
+    expect(toolCss).toMatch(/\.headerViewAll\s*\{[^}]*min-height:\s*24px/);
+    expect(toolCss).toMatch(/\.turnTsBtn\s*\{[^}]*min-height:\s*24px/);
+    expect(toolCss).toMatch(/\.mergedFooterBtn\s*\{[^}]*min-height:\s*24px/);
+    expect(toolCss).toMatch(/@media \(pointer: coarse\)/);
+    expect(openuiCss).toMatch(/\.widgetHost\s*\{[^}]*--oui-positive:/);
+    expect(boardCss).toMatch(/@media \(hover: hover\) and \(pointer: fine\)\s*\{\s*@container \(min-width: 421px\)/);
+
+    // 1/1 MeetingListCard in compact mode hides redundant View all; epoch-ms transcript button says "Open" (not "Play")
+    render(
+      <ToolCardDensityContext.Provider value={{ compact: true }}>
+        <MeetingListCard
+          payload={{
+            kind: "meeting_list",
+            version: 1,
+            total: 1,
+            truncated: false,
+            items: [
+              {
+                meeting_id: 77,
+                title: "Solo Sync",
+                platform: "google_meet",
+                status: "completed",
+                shared: false,
+                has_summary: false,
+                action_item_count: 0,
+                decision_count: 0,
+              },
+            ],
+          }}
+        />
+        <TinaCopilotProvider enabled={false}>
+          <ToolStepGenUiCards
+            hasAnswerText
+            toolSteps={[
+              {
+                callId: "tx-epoch",
+                tool: "search_transcript",
+                status: "done",
+                data: {
+                  kind: "transcript_hits",
+                  version: 1,
+                  query: "roadmap",
+                  total: 1,
+                  truncated: false,
+                  hits: [
+                    {
+                      meeting_id: 88,
+                      meeting_title: "Planning",
+                      speaker: "Quang",
+                      start_ms: 1735600000000,
+                      text: "Ship roadmap next week",
+                    },
+                  ],
+                },
+              },
+            ]}
+          />
+        </TinaCopilotProvider>
+      </ToolCardDensityContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "View all" })).toBeNull();
+    const epochBtn = screen.getByRole("button", { name: /^Open Planning at / });
+    expect(epochBtn).toBeTruthy();
+    cleanup();
+
+    // Multi-series grouped bar chart roving-focus element summarizes ALL active series in aria-label
+    const { container: chartContainer } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Velocity",
+          chart_type: "bar",
+          categories: ["W1", "W2"],
+          series: [
+            { name: "Done", values: [5, 7] },
+            { name: "Open", values: [2, 1] },
+          ],
+        }}
+      />,
+    );
+    const roving = chartContainer.querySelector('[data-viz-idx="0"]');
+    expect(roving?.getAttribute("aria-label")).toBe("W1 — Done: 5, Open: 2");
   });
 });

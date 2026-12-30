@@ -1228,7 +1228,7 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
       });
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Open Knowledge \(View · Knowledge Hub\)/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Open Knowledge \(View · Memory\)/i })).toBeTruthy();
     });
 
     // P1-4: real CopilotKit path executes when agents.tina is registered and never warns "Agent tina not found"
@@ -2343,8 +2343,9 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
     );
     expect(barDom.querySelector('[class*="chartZeroLine"]')).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("Hover or focus");
-    const rects = barDom.querySelectorAll('rect[tabindex="0"]');
+    const rects = barDom.querySelectorAll('rect[data-viz-idx]');
     expect(rects).toHaveLength(12);
+    expect(barDom.querySelectorAll('rect[tabindex="0"]')).toHaveLength(1);
     fireEvent.focus(rects[0]);
     expect(screen.getByRole("status").textContent).toContain("Category 1");
     cleanup();

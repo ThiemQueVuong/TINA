@@ -4042,19 +4042,19 @@
   color: var(--tw-text);
 }
 
-/* Floating Scroll-to-Bottom Pill (anchored cleanly above growing composer) */
+/* Floating Scroll-to-Bottom Pill (anchored right above composer so center cards stay unobstructed) */
 .tina-web-ask-scroll-down {
   position: absolute;
-  left: 50%;
-  bottom: calc(100% + 10px);
-  transform: translateX(-50%);
-  z-index: 3;
-  height: 32px;
-  padding: 0 12px;
-  gap: 6px;
+  right: 28px;
+  left: auto;
+  bottom: calc(100% + 12px);
+  z-index: 4;
+  height: 30px;
+  padding: 0 11px;
+  gap: 5px;
   border-radius: 999px;
-  border: 1px solid var(--tw-line-strong);
-  background: var(--tw-chrome);
+  border: 1px solid var(--tw-line);
+  background: var(--tw-card, var(--tw-chrome));
   color: var(--tw-text-2);
   font-size: 12px;
   font-weight: 500;
@@ -4062,13 +4062,13 @@
   align-items: center;
   justify-content: center;
   white-space: nowrap;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--tw-bg, #000) 20%, transparent);
   transition: transform 140ms ease, border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
 
 .tina-web-ask-scroll-down.has-unread {
-  border-color: rgba(145, 215, 190, 0.42);
-  color: var(--tw-mint-bright);
+  border-color: var(--tw-line-strong);
+  color: var(--tw-text);
 }
 
 .tina-web-ask-scroll-dot {
@@ -4076,14 +4076,13 @@
   height: 6px;
   border-radius: 999px;
   background: var(--tw-mint-bright);
-  box-shadow: 0 0 8px rgba(145, 215, 190, 0.7);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .tina-web-ask-scroll-down:hover {
-    border-color: rgba(145, 215, 190, 0.42);
-    color: var(--tw-mint-bright);
-    transform: translateX(-50%) translateY(-1px);
+    border-color: var(--tw-line-strong);
+    color: var(--tw-text);
+    transform: translateY(-1px);
   }
 }
 
@@ -7203,13 +7202,13 @@ html[data-theme="light"] .tina-web .tina-web-ask-scroll-down {
   background: #ffffff;
   border-color: rgba(15, 23, 42, 0.12);
   color: #334155;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
 }
 
 html[data-theme="light"] .tina-web .tina-web-ask-scroll-down.has-unread,
 html[data-theme="light"] .tina-web .tina-web-ask-scroll-down:hover {
-  border-color: rgba(23, 107, 91, 0.35);
-  color: #0f5a4b;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: #0f172a;
 }
 
 html[data-theme="light"] .tina-web .tina-web-ask-scroll-dot {
@@ -7537,7 +7536,7 @@ html[data-theme="light"] .tina-web .tina-web-session-row.active {
     transition: none !important;
   }
   .tina-web-ask-scroll-down:hover {
-    transform: translateX(-50%);
+    transform: none;
   }
 }
 

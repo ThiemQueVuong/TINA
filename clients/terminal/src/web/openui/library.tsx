@@ -1885,7 +1885,9 @@ function TabsView({
               onKeyDown={(e) => handleKeyDown(e, idx)}
             >
               <span>{item.label}</span>
-              {item.badge && <span className={styles.tabBadge}>{item.badge}</span>}
+              {item.badge && (/^\d/.test(item.badge) || (!/\s/.test(item.badge) && item.badge.length <= 6)) && (
+                <span className={styles.tabBadge}>{item.badge}</span>
+              )}
             </button>
           );
         })}
@@ -1975,7 +1977,7 @@ const Canvas = defineComponent({
                       onClick={rt.onCopyCanvas}
                     >
                       <WebIcon name={copied ? "check" : "copy"} size={11} />
-                      {copied && <span>Copied</span>}
+                      <span className={styles.toolActionLabel}>{copied ? "Copied" : "Copy"}</span>
                     </button>
                   )}
                   {rt.canSave && rt.onSaveCanvas && (
@@ -1988,7 +1990,7 @@ const Canvas = defineComponent({
                       onClick={rt.onSaveCanvas}
                     >
                       <WebIcon name={saved ? "check" : "fileText"} size={11} />
-                      {saving ? <span>Saving…</span> : saved ? <span>Saved</span> : null}
+                      <span className={styles.toolActionLabel}>{saving ? "Saving…" : saved ? "Saved" : "Save"}</span>
                     </button>
                   )}
                   {!rt.isExpanded && rt.onExpandCanvas && (
@@ -2000,6 +2002,7 @@ const Canvas = defineComponent({
                       onClick={(e) => rt.onExpandCanvas?.(e.currentTarget)}
                     >
                       <WebIcon name="maximize" size={11} />
+                      <span className={styles.toolActionLabel}>Expand</span>
                     </button>
                   )}
                 </div>
