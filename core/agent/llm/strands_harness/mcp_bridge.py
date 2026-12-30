@@ -185,6 +185,7 @@ class StrandsMcpBridge:
         self._work = work
         self._clients: list[MCPClient] = []
         self._clients_lock = threading.Lock()
+        self._closed = False
         self._tools: list[AgentTool] = []
         self._meta: dict[str, ExternalToolMeta] = {}
         self.secrets: list[str] = []
@@ -243,7 +244,17 @@ class StrandsMcpBridge:
             try:
                 client.start()
                 with self._clients_lock:
-                    self._clients.append(client)
+                    if self._closed:
+                        late_closed = True
+                    else:
+                        late_closed = False
+                        self._clients.append(client)
+                if late_closed:
+                    try:
+                        client.stop(None, None, None)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return server, None, []
                 loaded = list(client.list_tools_sync())
                 return server, client, loaded
             except Exception as exc:  # noqa: BLE001 — fail-soft per external MCP server
@@ -264,8 +275,18 @@ class StrandsMcpBridge:
                 # Start multiple external MCP servers concurrently while keeping registration
                 # deterministic in sorted(server) order.
                 with ThreadPoolExecutor(max_workers=min(4, len(eligible))) as pool:
-                    futures = [pool.submit(_connect_one, srv, spc, names) for srv, spc, names in eligible]
-                    results = [fut.result() for fut in futures]
+                    futures = [
+                        (srv, pool.submit(_connect_one, srv, spc, names))
+                        for srv, spc, names in eligible
+                    ]
+                    results = []
+                    for srv, fut in futures:
+                        rem = None if deadline is None else max(0.1, deadline - time.monotonic())
+                        try:
+                            results.append(fut.result(timeout=rem))
+                        except TimeoutError:
+                            logger.warning("Timed out waiting for Strands MCPClient server %r past turn deadline.", srv)
+                            results.append((srv, None, []))
 
             for server, client, loaded in results:
                 if client is None:
@@ -387,11 +408,14 @@ class StrandsMcpBridge:
         return dict(self._meta)
 
     def close(self) -> None:
-        for client in self._clients:
+        with self._clients_lock:
+            self._closed = True
+            clients = list(self._clients)
+            self._clients.clear()
+        for client in clients:
             try:
                 client.stop(None, None, None)
             except Exception:  # noqa: BLE001
                 pass
-        self._clients.clear()
         self._tools.clear()
         self._meta.clear()
