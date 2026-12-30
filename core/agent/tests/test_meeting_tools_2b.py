@@ -884,12 +884,42 @@ def test_p1_and_p2_bridge_fts_erased_shared_merge_statuses_nan_and_summary_fallb
     # P2-4: NaN timestamp does not 500, and zero-placeholder segment 0 does not break epoch around_ms anchoring!
     win = client.get("/internal/worker/meetings/1/transcript-window?around_ms=30000&window=1", headers=hdrs).json()
     assert [s["segment_id"] for s in win["segments"]] == ["s-real"]
+    # Epoch-ms segments expose relative MM:SS timestamp & timestamp_range while preserving raw start_ms/end_ms.
+    assert win["segments"][0]["timestamp"] == "00:30"
+    assert win["segments"][0]["timestamp_range"] == "00:30 - 00:40"
+    # Zero-placeholder segment inside an epoch transcript omits fake 00:00 timestamp.
+    win_zero = client.get("/internal/worker/meetings/1/transcript-window?start_index=0&window=1", headers=hdrs).json()
+    assert "timestamp" not in win_zero["segments"][0]
     # Reverse: epoch around_ms against relative transcript anchors via start_time.
     win_rev = client.get(
         f"/internal/worker/meetings/2/transcript-window?around_ms={int((1797494400 + 10) * 1000)}&window=1",
         headers=hdrs,
     ).json()
     assert [s["segment_id"] for s in win_rev["segments"]] == ["sh-1"]
+    assert win_rev["segments"][0]["timestamp"] == "00:10"
+    assert win_rev["segments"][0]["timestamp_range"] == "00:10 - 00:20"
+    # Search hits also carry human-readable MM:SS timestamps (both FTS and segment-scan paths).
+    assert by_mid[1]["timestamp"] == "00:00"
+    assert by_mid[1]["timestamp_range"] == "00:00 - 00:02"
+    assert by_mid[2]["timestamp"] == "00:10"
+    assert by_mid[2]["timestamp_range"] == "00:10 - 00:20"
+
+    # Epoch-ms transcript WITHOUT start_time anchors to earliest segment (and formats >=1h as H:MM:SS).
+    from control_plane.worker_meeting_bridge import _normalize_segments
+
+    segs_no_start = _normalize_segments({
+        "segments": [
+            {"start_ms": 1798450574012, "end_ms": 1798450582130, "text": "Intro"},
+            {"start_ms": 1798450604670, "end_ms": 1798450613839, "text": "Why Scrum"},
+            {"start_ms": 1798450574012 + 3725000, "end_ms": 1798450574012 + 3730000, "text": "Late wrap"},
+        ]
+    })
+    assert segs_no_start[0]["timestamp"] == "00:00"
+    assert segs_no_start[0]["timestamp_range"] == "00:00 - 00:08"
+    assert segs_no_start[1]["timestamp"] == "00:30"
+    assert segs_no_start[1]["timestamp_range"] == "00:30 - 00:39"
+    assert segs_no_start[2]["timestamp"] == "1:02:05"
+    assert segs_no_start[2]["timestamp_range"] == "1:02:05 - 1:02:10"
 
     # P2-7: Completed meeting without data.summary falls back to data.notes.
     sum1 = client.get("/internal/worker/meetings/1/summary", headers=hdrs).json()

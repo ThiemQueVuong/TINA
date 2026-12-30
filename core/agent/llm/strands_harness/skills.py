@@ -75,7 +75,7 @@ _STATIC_SKILL_SPECS: tuple[_StaticSkillSpec, ...] = (
             "   - **Open questions & risks**\n"
             "4. Run `sync_meeting_tasks` only when the user explicitly asked to sync/create tasks "
             "(dry-run preview first unless confirmed).\n"
-            "5. Cite exact `meeting_id` and timestamp markers for factual claims."
+            "5. Cite exact `meeting_id` and human-readable `timestamp` / `timestamp_range` (`MM:SS` — never raw epoch ms) for factual claims."
         ),
     ),
     _StaticSkillSpec(
@@ -103,7 +103,7 @@ _STATIC_SKILL_SPECS: tuple[_StaticSkillSpec, ...] = (
             "   - **Questions asked** vs **questions from others left unanswered**\n"
             "   - **Clarity & next-step discipline** (were owners/deadlines confirmed verbally?)\n"
             "3. Return concise coaching feedback:\n"
-            "   - 2 concrete strengths (citing speaker + timestamp/segment)\n"
+            "   - 2 concrete strengths (citing speaker + human-readable `timestamp` `MM:SS`, never raw epoch ms)\n"
             "   - 2–3 high-leverage improvements for the next call\n"
             "   - Follow-up answers to any unanswered questions surfaced in the transcript."
         ),
@@ -129,7 +129,7 @@ _STATIC_SKILL_SPECS: tuple[_StaticSkillSpec, ...] = (
             "2. Fetch `get_meeting_summary` to identify key topics, then pull exact evidence with "
             "`search_transcript` (keywords, numbers, decisions, objections) and `get_transcript_window`.\n"
             "3. Return 3–7 standout highlight clips ordered chronologically (or by impact):\n"
-            "   - **Timestamp range** (exact from tool output — never invent timestamps)\n"
+            "   - **Timestamp range** (use the human-readable `timestamp_range` / `timestamp` `MM:SS` field from tool output — never print raw 13-digit Unix epoch milliseconds and never invent timestamps)\n"
             "   - **Speaker** and **Category** (`Decision` / `Metric` / `Objection` / `Risk` / `Key Quote`)\n"
             "   - **Verbatim excerpt** (short exact quote from the transcript)\n"
             "   - **Why it matters** (1 concise line)\n"

@@ -44,6 +44,8 @@ _MAX_SEARCH_LIMIT = 30
 _MAX_WINDOW = 60
 _MAX_FALLBACK_SCAN_MEETINGS = 12
 _SEARCH_WALL_BUDGET_SEC = 10.0
+_EPOCH_MS_THRESHOLD = 1_000_000_000_000
+_MAX_RELATIVE_SPAN_MS = 86_400_000
 _DEFAULT_DEV_SIGNING_KEY = "dev-dispatch-signing-key"
 _B64U_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -345,6 +347,74 @@ def _project_meeting_list_item(row: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _format_offset_ms(ms: int) -> str:
+    total_sec = max(0, int(ms // 1000))
+    hours, rem = divmod(total_sec, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def _format_utc_clock_ms(epoch_ms: int) -> str:
+    try:
+        return datetime.fromtimestamp(epoch_ms / 1000.0, tz=dt_timezone.utc).strftime("%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _resolve_epoch_base_ms(start_time_raw: Any, epoch_samples: list[int]) -> Optional[int]:
+    if not epoch_samples:
+        return None
+    earliest_epoch = min(epoch_samples)
+    start_dt = _parse_iso_dt(start_time_raw)
+    if start_dt is not None:
+        start_epoch = int(start_dt.timestamp() * 1000)
+        if start_epoch <= earliest_epoch and (earliest_epoch - start_epoch) < _MAX_RELATIVE_SPAN_MS:
+            return start_epoch
+    return earliest_epoch
+
+
+def _attach_timestamp_fields(
+    target: dict[str, Any],
+    start_ms: int,
+    *,
+    end_ms: Optional[int] = None,
+    base_ms: Optional[int] = None,
+    transcript_is_epoch: bool = False,
+) -> None:
+    """Attach human-readable ``timestamp`` (and ``timestamp_range`` when ``end_ms`` is given)
+    as relative ``MM:SS`` / ``H:MM:SS`` offsets so models quote readable times instead of raw
+    13-digit Unix epoch milliseconds."""
+    if start_ms > _EPOCH_MS_THRESHOLD:
+        if base_ms is not None and start_ms >= base_ms and (start_ms - base_ms) < _MAX_RELATIVE_SPAN_MS:
+            start_label = _format_offset_ms(start_ms - base_ms)
+            if end_ms is not None:
+                eff_end = end_ms if (end_ms > _EPOCH_MS_THRESHOLD and end_ms >= start_ms) else start_ms
+                end_label = _format_offset_ms(max(0, eff_end - base_ms))
+            else:
+                end_label = ""
+        else:
+            start_label = _format_utc_clock_ms(start_ms)
+            if end_ms is not None and end_ms > _EPOCH_MS_THRESHOLD and end_ms >= start_ms:
+                end_label = _format_utc_clock_ms(end_ms)
+            else:
+                end_label = ""
+    else:
+        if transcript_is_epoch:
+            return
+        start_label = _format_offset_ms(start_ms)
+        end_label = _format_offset_ms(max(start_ms, end_ms)) if end_ms is not None else ""
+
+    if not start_label:
+        return
+    target["timestamp"] = start_label
+    if end_ms is not None:
+        target["timestamp_range"] = (
+            f"{start_label} - {end_label}" if end_label and end_label != start_label else start_label
+        )
+
+
 def _normalize_segments(payload: dict[str, Any]) -> list[dict[str, Any]]:
     raw_segments = payload.get("segments")
     if not isinstance(raw_segments, list):
@@ -379,6 +449,18 @@ def _normalize_segments(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if speaker:
             rec["speaker"] = speaker
         out.append(rec)
+
+    epoch_samples = [s["start_ms"] for s in out if s["start_ms"] > _EPOCH_MS_THRESHOLD]
+    transcript_is_epoch = bool(epoch_samples)
+    base_ms = _resolve_epoch_base_ms(payload.get("start_time"), epoch_samples)
+    for seg in out:
+        _attach_timestamp_fields(
+            seg,
+            seg["start_ms"],
+            end_ms=seg["end_ms"],
+            base_ms=base_ms,
+            transcript_is_epoch=transcript_is_epoch,
+        )
     return out
 
 
@@ -389,6 +471,19 @@ def _project_summary(row: dict[str, Any], live_state: Optional[dict[str, Any]] =
     title = _meeting_title(row)
 
     raw_actions = meta.get("tina_action_items") if isinstance(meta.get("tina_action_items"), list) else []
+    raw_decisions = meta.get("tina_decisions") if isinstance(meta.get("tina_decisions"), list) else []
+    raw_chapters = meta.get("tina_chapters") if isinstance(meta.get("tina_chapters"), list) else []
+    summary_epoch_samples = [
+        ms
+        for grp in (raw_actions[:30], raw_decisions[:30], raw_chapters[:20])
+        for it in grp
+        if isinstance(it, dict)
+        for ms in (_safe_nonneg_int(it.get("start_ms")),)
+        if ms is not None and ms > _EPOCH_MS_THRESHOLD
+    ]
+    summary_is_epoch = bool(summary_epoch_samples)
+    summary_base_ms = _resolve_epoch_base_ms(row.get("start_time"), summary_epoch_samples)
+
     action_items: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_actions[:30]):
         if not isinstance(item, dict):
@@ -412,9 +507,11 @@ def _project_summary(row: dict[str, Any], live_state: Optional[dict[str, Any]] =
         start_ms = _safe_nonneg_int(item.get("start_ms"))
         if start_ms is not None:
             entry["start_ms"] = start_ms
+            _attach_timestamp_fields(
+                entry, start_ms, base_ms=summary_base_ms, transcript_is_epoch=summary_is_epoch
+            )
         action_items.append(entry)
 
-    raw_decisions = meta.get("tina_decisions") if isinstance(meta.get("tina_decisions"), list) else []
     decisions: list[dict[str, Any]] = []
     for item in raw_decisions[:30]:
         if not isinstance(item, dict):
@@ -432,9 +529,11 @@ def _project_summary(row: dict[str, Any], live_state: Optional[dict[str, Any]] =
         start_ms = _safe_nonneg_int(item.get("start_ms"))
         if start_ms is not None:
             entry["start_ms"] = start_ms
+            _attach_timestamp_fields(
+                entry, start_ms, base_ms=summary_base_ms, transcript_is_epoch=summary_is_epoch
+            )
         decisions.append(entry)
 
-    raw_chapters = meta.get("tina_chapters") if isinstance(meta.get("tina_chapters"), list) else []
     chapters: list[dict[str, Any]] = []
     for ch in raw_chapters[:20]:
         if not isinstance(ch, dict):
@@ -449,6 +548,9 @@ def _project_summary(row: dict[str, Any], live_state: Optional[dict[str, Any]] =
         ch_start = _safe_nonneg_int(ch.get("start_ms"))
         if ch_start is not None:
             entry["start_ms"] = ch_start
+            _attach_timestamp_fields(
+                entry, ch_start, base_ms=summary_base_ms, transcript_is_epoch=summary_is_epoch
+            )
         chapters.append(entry)
 
     raw_questions = meta.get("tina_questions") if isinstance(meta.get("tina_questions"), list) else []
@@ -834,6 +936,10 @@ def build_worker_meeting_router(
                     "text": seg["text"][:400],
                     "url": _segment_url(mid, seg_id),
                 }
+                if seg.get("timestamp"):
+                    hit["timestamp"] = seg["timestamp"]
+                if seg.get("timestamp_range"):
+                    hit["timestamp_range"] = seg["timestamp_range"]
                 if seg_id:
                     hit["segment_id"] = seg_id
                 if seg.get("speaker"):
@@ -932,6 +1038,12 @@ def build_worker_meeting_router(
                         "text": text,
                         "url": f"/meetings/{mid}",
                     }
+                    fts_base_ms: Optional[int] = None
+                    if start_ms > _EPOCH_MS_THRESHOLD and isinstance(row_meta, dict):
+                        row_start_dt = _parse_iso_dt(row_meta.get("start_time"))
+                        if row_start_dt is not None:
+                            fts_base_ms = int(row_start_dt.timestamp() * 1000)
+                    _attach_timestamp_fields(hit, start_ms, end_ms=end_ms, base_ms=fts_base_ms)
                     if row_meta is not None:
                         hit["meeting_title"] = _meeting_title(row_meta)
                     if sp:

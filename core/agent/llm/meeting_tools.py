@@ -133,7 +133,8 @@ MEETING_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "search_transcript": {
         "description": (
             "Search meeting transcripts for keywords or quotes (Vietnamese diacritic-insensitive) across all "
-            "accessible meetings or inside a specific meeting_id, optionally filtered by speaker."
+            "accessible meetings or inside a specific meeting_id, optionally filtered by speaker. "
+            "Each hit includes human-readable `timestamp` and `timestamp_range` (MM:SS) — quote those instead of raw `start_ms`/`end_ms`."
         ),
         "required": ("query",),
         "optional": ("meeting_id", "speaker", "limit"),
@@ -142,8 +143,9 @@ MEETING_TOOL_SPECS: dict[str, dict[str, Any]] = {
     },
     "get_transcript_window": {
         "description": (
-            "Read a bounded slice of transcript segments (speaker, timestamps, text) from a meeting_id. "
-            "Anchor around a segment_id, around_ms timestamp, or start_index (default 0) with window size (1..60, default 20)."
+            "Read a bounded slice of transcript segments (speaker, `timestamp`/`timestamp_range` in MM:SS, text) from a meeting_id. "
+            "Anchor around a segment_id, around_ms timestamp, or start_index (default 0) with window size (1..60, default 20). "
+            "Always cite the human-readable `timestamp` / `timestamp_range` (MM:SS) in replies, never raw epoch milliseconds."
         ),
         "required": ("meeting_id",),
         "optional": ("segment_id", "around_ms", "start_index", "window"),
