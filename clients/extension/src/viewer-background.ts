@@ -138,9 +138,16 @@ async function startLogin(terminal: string, gateway: string) {
     try {
       callback = await identity.launchWebAuthFlow({ url: start.href, interactive: true });
     } catch (error) {
-      if (!/not supported|not implemented|unavailable/i.test(error instanceof Error ? error.message : String(error))) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/not supported|not implemented|unavailable/i.test(message)) {
         await chrome.storage.session.remove(FLOW_KEY);
-        throw new Error('The sign-in window was closed. Try again.');
+        if (/authorization page could not be loaded/i.test(message)) {
+          throw new Error(`Could not load the sign-in page at ${flow.terminal}. Check that the server is running and try again.`);
+        }
+        if (/did not approve|cancel|closed/i.test(message)) {
+          throw new Error('The sign-in window was closed. Try again.');
+        }
+        throw new Error(message.trim() || 'Could not complete sign-in. Try again.');
       }
     }
     if (callback) {

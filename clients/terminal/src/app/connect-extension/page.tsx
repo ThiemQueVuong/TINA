@@ -31,9 +31,17 @@ export default function ConnectExtension() {
       return;
     }
     setRequest({ id, challenge, state, tab: query.get("mode") === "tab" });
-    void fetch("/api/auth/session", { cache: "no-store" }).then(async response => {
-      const session = await response.json();
-      if (typeof session?.user?.email === "string") setEmail(session.user.email);
+    void Promise.all([
+      fetch("/api/auth/session", { cache: "no-store" }),
+      fetch("/api/auth/me", { cache: "no-store" }),
+    ]).then(async ([sessionRes, meRes]) => {
+      const session = sessionRes.ok ? await sessionRes.json().catch(() => null) : null;
+      const sessionEmail = typeof session?.user?.email === "string" ? session.user.email : "";
+      if (meRes.ok && sessionEmail) {
+        setEmail(sessionEmail);
+      } else if (meRes.status === 401 && sessionEmail.toLowerCase().endsWith("@gmail.com")) {
+        setError("Your TINA session has expired. Sign in with Google again to connect.");
+      }
     }).catch(() => {}).finally(() => setChecking(false));
   }, []);
 
@@ -58,11 +66,17 @@ export default function ConnectExtension() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ extension_id: request.id, challenge: request.challenge }),
       });
-      const result = await response.json();
-      if (!response.ok || typeof result.code !== "string" || !TOKEN.test(result.code)) {
-        throw new Error(response.status === 401 || response.status === 403
-          ? "Sign in with a Gmail account and try again."
-          : "Could not connect the extension to this TINA instance.");
+      const result = await response.json().catch(() => null);
+      if (!response.ok || typeof result?.code !== "string" || !TOKEN.test(result.code)) {
+        if (response.status === 401) {
+          setEmail("");
+          throw new Error("Your TINA session has expired. Sign in with Google again to connect.");
+        }
+        const detail = typeof result?.error === "string" && result.error.trim() ? result.error.trim() : "";
+        if (response.status === 403) {
+          throw new Error(detail || "This origin is not authorized to connect the extension.");
+        }
+        throw new Error(detail || "Could not connect the extension to this TINA instance.");
       }
       const target = request.tab ? "/connect-extension" : `https://${request.id}.chromiumapp.org/tina`;
       location.replace(`${target}#${new URLSearchParams({ code: result.code, state: request.state })}`);
