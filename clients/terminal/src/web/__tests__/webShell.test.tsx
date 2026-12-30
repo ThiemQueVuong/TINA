@@ -1209,11 +1209,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(transcriptTab.getAttribute("aria-selected")).toBe("true");
 
     // Smart Search & Talk time insights panel renders computed speaker stats
-    const showSmartSearchBtn = screen.queryByRole("button", { name: "Show Smart Search" });
+    const showSmartSearchBtn = screen.queryByRole("button", { name: "Show Insights & Filters" });
     if (showSmartSearchBtn) {
       fireEvent.click(showSmartSearchBtn);
     }
-    expect(await screen.findByText("Talk time & metrics")).toBeTruthy();
+    expect(await screen.findByText("Talk time, metrics & topics")).toBeTruthy();
     expect((await screen.findAllByText("Linh")).length).toBeGreaterThanOrEqual(1);
   });
 
@@ -1227,11 +1227,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
     }
 
     await screen.findByRole("heading", { name: "Design Review" });
-    const smartSearchToggle = screen.getByRole("button", { name: "Show Smart Search" });
+    const smartSearchToggle = screen.getByRole("button", { name: "Show Insights & Filters" });
     const documentTabs = screen.getByRole("tablist", { name: "Meeting document tabs" });
     expect(smartSearchToggle.nextElementSibling).toBe(documentTabs);
     expect(screen.queryByRole("button", { name: "Talk time" })).toBeNull();
-    const sidebarName = "Smart Search and Talk time & metrics";
+    const sidebarName = "Insights & Filters";
     expect(smartSearchToggle.getAttribute("aria-expanded")).toBe("false");
     expect(smartSearchToggle.textContent).toBe("");
     expect(smartSearchToggle.querySelector(".lucide-chevrons-right")).not.toBeNull();
@@ -1239,8 +1239,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     fireEvent.click(smartSearchToggle);
     const sidebar = screen.getByRole("complementary", { name: sidebarName });
-    expect(screen.queryByRole("button", { name: "Show Smart Search" })).toBeNull();
-    const hideSmartSearchBtn = within(sidebar).getByRole("button", { name: "Hide Smart Search" });
+    expect(screen.queryByRole("button", { name: "Show Insights & Filters" })).toBeNull();
+    const hideSmartSearchBtn = within(sidebar).getByRole("button", { name: "Hide Insights & Filters" });
     expect(hideSmartSearchBtn.getAttribute("aria-expanded")).toBe("true");
     expect(hideSmartSearchBtn.getAttribute("aria-controls")).toBe(sidebar.id);
     expect(hideSmartSearchBtn.querySelector(".lucide-chevrons-left")).not.toBeNull();
@@ -1249,9 +1249,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     fireEvent.click(hideSmartSearchBtn);
     expect(screen.queryByRole("complementary", { name: sidebarName })).toBeNull();
-    const reopenBtn = screen.getByRole("button", { name: "Show Smart Search" });
+    const reopenBtn = screen.getByRole("button", { name: "Show Insights & Filters" });
     fireEvent.click(reopenBtn);
-    expect(screen.getByRole("heading", { name: "Smart Search" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Insights & Filters" })).toBeTruthy();
   });
 
   it("uses the same confirmed source segments for Smart Search counts and transcript results", async () => {
@@ -1279,7 +1279,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     render(<WebShell initialMeetingId="102" />);
 
     await screen.findByRole("heading", { name: "Design Review" });
-    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Insights & Filters" }));
     const filters = within(screen.getByRole("region", { name: "AI filters" }));
     const cases = [
       ["Metrics", "Tỷ lệ lỗi 2,3%."],
@@ -1338,7 +1338,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const panel = within(screen.getByRole("complementary", { name: "Ask Tina and Transcript" }));
     const draft = "Keep this unsent question.";
     fireEvent.change(panel.getByRole("combobox", { name: "Ask Tina about this meeting" }), { target: { value: draft } });
-    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Insights & Filters" }));
     fireEvent.click(await screen.findByRole("button", { name: "Key Topics, 3 matching segments" }));
     fireEvent.click(screen.getByRole("button", { name: "Báo giá, 2 matching segments" }));
     expect(await panel.findByText("Gói tiêu chuẩn 500 USD.")).toBeTruthy();
@@ -1412,9 +1412,10 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const fetchMock = mockEnvironment({ admin: false });
     render(<WebShell initialMeetingId="102" />);
 
-    // Center Notes document renders title, code badge, summary card, and action item creator
+    // Center Notes document keeps meeting code only in breadcrumb (no duplicate badge next to <h1>)
     expect(await screen.findByRole("heading", { name: "Design Review" })).toBeTruthy();
-    expect(screen.getByText("#kuz-wvic-dfc")).toBeTruthy();
+    expect(within(screen.getByRole("navigation", { name: "Meeting breadcrumb" })).getByText("kuz-wvic-dfc")).toBeTruthy();
+    expect(screen.queryByText("#kuz-wvic-dfc")).toBeNull();
     expect(screen.getByText("AI Executive Summary")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Meeting tools" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Meeting options" }));
@@ -1441,8 +1442,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(screen.getByRole("button", { name: "What were the main topics?" }));
     expect(await screen.findByText(/Drafted follow-up summary/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
-    expect(screen.getByRole("heading", { name: "Smart Search" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show Insights & Filters" }));
+    expect(screen.getByRole("heading", { name: "Insights & Filters" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Linh/i }));
     expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
 
@@ -2047,7 +2048,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByRole("heading", { name: "Product Weekly Sync" })).toBeTruthy();
 
     // Open Smart Search -> #097 Speaker Donut renders and re-splits when excluding a speaker
-    const showSmartBtn = screen.queryByRole("button", { name: "Show Smart Search" });
+    const showSmartBtn = screen.queryByRole("button", { name: "Show Insights & Filters" });
     if (showSmartBtn) {
       fireEvent.click(showSmartBtn);
     }

@@ -128,9 +128,9 @@ export function MeetingSmartSearch({
   const [openFilters, setOpenFilters] = useState(true);
   const [openSignals, setOpenSignals] = useState(true);
   const [openTalkTime, setOpenTalkTime] = useState(true);
-  const [openCoaching, setOpenCoaching] = useState(true);
+  const [openCoaching, setOpenCoaching] = useState(false);
   const [compareSpeakers, setCompareSpeakers] = useState(false);
-  const [openTrackers, setOpenTrackers] = useState(true);
+  const [openTrackers, setOpenTrackers] = useState(false);
   const [addingTracker, setAddingTracker] = useState(false);
   const [trackerDraft, setTrackerDraft] = useState("");
   const [customTrackers, setCustomTrackers] = useState<string[]>([]);
@@ -252,11 +252,11 @@ export function MeetingSmartSearch({
   };
 
   return (
-    <aside id={id} className={styles.smartRail} aria-label="Smart Search and Talk time & metrics">
+    <aside id={id} className={styles.smartRail} aria-label="Insights & Filters">
       <header className={styles.smartHead}>
         <div className={styles.smartHeadTitle}>
-          <h2>Smart Search</h2>
-          <span className={styles.smartHeadSub}>Talk time &amp; metrics</span>
+          <h2>Insights &amp; Filters</h2>
+          <span className={styles.smartHeadSub}>Talk time, metrics &amp; topics</span>
         </div>
         <div className={styles.smartHeadActions}>
           <button
@@ -276,8 +276,8 @@ export function MeetingSmartSearch({
               type="button"
               className={styles.iconBtn}
               onClick={onClose}
-              title="Hide Smart Search"
-              aria-label="Hide Smart Search"
+              title="Hide Insights & Filters"
+              aria-label="Hide Insights & Filters"
               aria-expanded={true}
               aria-controls={id}
             >
@@ -390,25 +390,25 @@ export function MeetingSmartSearch({
                 </div>
               </div>
             ) : (
-              <div className={styles.metricGrid}>
-                <div className={styles.metricCard}>
-                  <span className={styles.metricCardLabel}>Words</span>
-                  <b className={styles.metricCardValue}>{stats.totalWords.toLocaleString()}</b>
+              <div className={styles.metricList}>
+                <div className={styles.metricRow}>
+                  <span className={styles.metricRowLabel}>Words</span>
+                  <b className={styles.metricRowValue}>{stats.totalWords.toLocaleString()}</b>
                 </div>
-                <div className={styles.metricCard} title={paceBadge?.hint}>
-                  <div className={styles.metricCardTop}>
-                    <span className={styles.metricCardLabel}>Avg pace</span>
+                <div className={styles.metricRow} title={paceBadge?.hint}>
+                  <span className={styles.metricRowLabel}>
+                    <span>Avg pace</span>
                     {paceBadge && (
                       <span className={`${styles.coachingBadge} ${badgeClassFor(paceBadge)}`}>
                         {paceBadge.label}
                       </span>
                     )}
-                  </div>
-                  <b className={styles.metricCardValue}>{stats.avgWpm > 0 ? `${stats.avgWpm} wpm` : "—"}</b>
+                  </span>
+                  <b className={styles.metricRowValue}>{stats.avgWpm > 0 ? `${stats.avgWpm} wpm` : "—"}</b>
                 </div>
-                <div className={styles.metricCard}>
-                  <span className={styles.metricCardLabel}>Turns</span>
-                  <b className={styles.metricCardValue}>{stats.totalConversationTurns.toLocaleString()}</b>
+                <div className={styles.metricRow}>
+                  <span className={styles.metricRowLabel}>Turns</span>
+                  <b className={styles.metricRowValue}>{stats.totalConversationTurns.toLocaleString()}</b>
                 </div>
               </div>
             )}

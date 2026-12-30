@@ -2883,8 +2883,8 @@ export function MeetingSidePanel({
                   sublabel={
                     voiceReplies.length > 0
                       ? tinaOnly
-                        ? "Đang lọc câu trả lời TINA · Nhấn orb để bỏ lọc"
-                        : `${voiceReplies.length} câu trả lời · Nhấn orb để lọc`
+                        ? "Filtering TINA replies · Click orb to clear"
+                        : `${voiceReplies.length} ${voiceReplies.length === 1 ? "reply" : "replies"} · Click orb to filter`
                       : voiceStatus.title
                   }
                   onClick={() => {

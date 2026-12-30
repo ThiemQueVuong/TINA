@@ -245,11 +245,15 @@ describe("Meeting Center Pane Gói 3 — Layout, Tokens, Live Assist & A11y", ()
     expect(document.activeElement).toBe(tasksTab);
     expect(screen.getByRole("heading", { level: 2, name: /All Action Items/i })).toBeTruthy();
 
-    // Task filter buttons use aria-pressed (not aria-selected)
+    // Task filter buttons use aria-pressed (not aria-selected) and expose readable counts + reconciliation
+    expect(skillsTab.textContent?.trim()).toBe("AI Skills");
     const filterGroup = screen.getByRole("group", { name: "Filter action items" });
-    const allFilterBtn = within(filterGroup).getByRole("button", { name: "All" });
+    const allFilterBtn = within(filterGroup).getByRole("button", { name: "All 1" });
     expect(allFilterBtn.getAttribute("aria-pressed")).toBe("true");
     expect(allFilterBtn.getAttribute("aria-selected")).toBeNull();
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "Done 0" }));
+    expect(within(screen.getByTestId("meeting-action-items-card")).getByRole("status").textContent).toContain("Showing 0 of 1");
+    fireEvent.click(allFilterBtn);
 
     fireEvent.keyDown(tasksTab, { key: "Home" });
     expect(notesTab.getAttribute("aria-selected")).toBe("true");

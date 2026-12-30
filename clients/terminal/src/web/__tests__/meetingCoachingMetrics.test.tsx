@@ -264,8 +264,11 @@ describe("Speaker Coaching Metrics — Smart Search UI & AI Skill Integration", 
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Insights & Filters" }));
     const coachingRegion = await screen.findByRole("region", { name: "Speaker coaching metrics" });
+    const coachingToggle = within(coachingRegion).getByRole("button", { name: /Coaching Metrics/i });
+    expect(coachingToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(coachingToggle);
 
     // Meeting-wide coaching stats
     const monoBtn = within(coachingRegion).getByRole("button", {

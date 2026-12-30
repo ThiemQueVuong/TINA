@@ -160,8 +160,8 @@ describe("Smart Search Sidebar Polish — Items 2, 3, 4, 5", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
-      const sidebar = screen.getByRole("complementary", { name: "Smart Search and Talk time & metrics" });
+      fireEvent.click(screen.getByRole("button", { name: "Show Insights & Filters" }));
+      const sidebar = screen.getByRole("complementary", { name: "Insights & Filters" });
 
       // Item 2: AI Recap questions (even without `?`) & action_items populate AI Filters counts
       const filtersRegion = within(sidebar).getByRole("region", { name: "AI filters" });
@@ -195,13 +195,13 @@ describe("Smart Search Sidebar Polish — Items 2, 3, 4, 5", () => {
       expect(screen.queryByRole("button", { name: "Talk time" })).toBeNull();
       const refreshBtn = within(sidebar).getByRole("button", { name: "Refresh speaker metrics" });
       expect(refreshBtn.querySelector("svg")).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Show Smart Search" })).toBeNull();
-      const hideButtons = screen.getAllByRole("button", { name: "Hide Smart Search" });
+      expect(screen.queryByRole("button", { name: "Show Insights & Filters" })).toBeNull();
+      const hideButtons = screen.getAllByRole("button", { name: "Hide Insights & Filters" });
       expect(hideButtons).toHaveLength(1);
       expect(sidebar.contains(hideButtons[0])).toBe(true);
       fireEvent.click(hideButtons[0]);
-      expect(screen.queryByRole("complementary", { name: "Smart Search and Talk time & metrics" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Show Smart Search" })).toBeTruthy();
+      expect(screen.queryByRole("complementary", { name: "Insights & Filters" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Show Insights & Filters" })).toBeTruthy();
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
@@ -275,10 +275,13 @@ describe("Smart Search Sidebar Polish — Items 2, 3, 4, 5", () => {
 
     const trackerRegion = screen.getByRole("region", { name: "Topic trackers" });
 
-    // Single WCAG accordion toggle (no duplicate chevron button)
+    // Single WCAG accordion toggle (no duplicate chevron button), collapsed by default
     const toggleButtons = trackerRegion.querySelectorAll("button[aria-expanded]");
     expect(toggleButtons).toHaveLength(1);
+    expect(toggleButtons[0].getAttribute("aria-expanded")).toBe("false");
     expect(within(trackerRegion).queryByRole("button", { name: /Collapse topic trackers/i })).toBeNull();
+    fireEvent.click(toggleButtons[0]);
+    expect(toggleButtons[0].getAttribute("aria-expanded")).toBe("true");
 
     // Confirmed-only hit count: 1 (draft line excluded)
     const flociBtn = within(trackerRegion).getByRole("button", { name: /^Floci\s*1$/i });

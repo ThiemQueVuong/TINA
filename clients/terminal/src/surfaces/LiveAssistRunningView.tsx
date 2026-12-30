@@ -2523,7 +2523,6 @@ export function LiveAssistRunningView({
               (filter === "review" && agendaHasReview) ||
               (state.readonly && hasOpenLinked));
           const panelId = `${idPrefix}-agenda-${index}`;
-          const indexLabel = String(index + 1).padStart(2, "0");
 
           const isEditingAgenda = editingAgendaId === agenda.id && !state.readonly && !agenda.stale;
 
@@ -2570,9 +2569,12 @@ export function LiveAssistRunningView({
                 ) : (
                   <>
                     <Collapsible.Trigger className={styles.agendaToggleBtn} aria-controls={panelId}>
-                      <span className={styles.agendaNum} aria-hidden="true">
-                        {indexLabel}
-                      </span>
+                      <ChevronRight
+                        size={14}
+                        strokeWidth={1.9}
+                        aria-hidden="true"
+                        className={`${styles.agendaChevron} ${isOpen ? styles.agendaChevronOpen : ""}`}
+                      />
                       <span className={styles.agendaMain}>
                         <span className={styles.agendaSummaryText}>
                           <span className={styles.srOnly}>{index + 1}. </span>

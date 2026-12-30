@@ -931,7 +931,6 @@ export function MeetingDetailView({
   const [copiedFullNotes, setCopiedFullNotes] = useState(false);
   const copyFullNotesTimerRef = useRef<number | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [summaryOverride, setSummaryOverride] = useState<{ id: string; text: string } | null>(null);
   const [personalNotesOverride, setPersonalNotesOverride] = useState<{ id: string; text: string } | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
@@ -3524,10 +3523,9 @@ export function MeetingDetailView({
   const copyMeetingUrl = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 1800);
+      emitWebToast({ message: "Meeting link copied.", tone: "success" });
     } catch {
-      /* ignore */
+      emitWebToast({ message: "Could not copy meeting link.", tone: "error" });
     }
   };
 
@@ -3818,18 +3816,7 @@ export function MeetingDetailView({
           {m && phase !== "prep" && <BotControls m={m} connected={wsConnected} onOpenMeeting={onOpenMeeting} />}
 
           {m?.id && !m.shared && phase !== "prep" && (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <ShareSessionButton key={m.id} meetingId={m.id} />
-              <button
-                type="button"
-                className={styles.iconBtn}
-                aria-label="Copy link"
-                title={copiedLink ? "Link copied" : "Copy meeting link"}
-                onClick={() => void copyMeetingUrl()}
-              >
-                <WebIcon name={copiedLink ? "check" : "link"} size={15} />
-              </button>
-            </div>
+            <ShareSessionButton key={m.id} meetingId={m.id} />
           )}
 
           {onOpenCapture && (
@@ -3975,9 +3962,9 @@ export function MeetingDetailView({
                   <button
                     type="button"
                     className={`${styles.ghostBtn} ${styles.smartSearchToggle}`}
-                    aria-label="Show Smart Search"
+                    aria-label="Show Insights & Filters"
                     aria-expanded={false}
-                    title="Show Smart Search"
+                    title="Show Insights & Filters"
                     onClick={toggleSmartSearch}
                   >
                     <ChevronsRight size={20} strokeWidth={1.6} aria-hidden="true" />
@@ -4041,7 +4028,6 @@ export function MeetingDetailView({
                               id: "skills" as const,
                               label: "AI Skills",
                               icon: <Sparkles size={14} strokeWidth={1.65} aria-hidden="true" />,
-                              badge: MEETING_SKILLS.length,
                             },
                           ]
                         : []),
@@ -4049,7 +4035,7 @@ export function MeetingDetailView({
                         id: "tasks",
                         label: "Action Items",
                         icon: <ListChecks size={14} strokeWidth={1.65} aria-hidden="true" />,
-                        badge: openTaskCount,
+                        badge: openTaskCount > 0 ? openTaskCount : undefined,
                       },
                       ...(liveAssistEnabled
                         ? [
@@ -4273,7 +4259,6 @@ export function MeetingDetailView({
                               )}
                             </h1>
                           )}
-                          <span className={styles.meetingCode}>#{meetingCode}</span>
                         </div>
                         <div className={styles.docTitleActions}>
                           <div className={styles.menuWrap} ref={exportMenuRef}>
@@ -4529,7 +4514,7 @@ export function MeetingDetailView({
                               <span className={styles.countTag}>{outlineChapters.length}</span>
                             </div>
                             <div className={styles.outlineTimeline}>
-                              {outlineChapters.map((chapter, idx) => {
+                              {outlineChapters.map((chapter) => {
                                 const isPlayingChapter = Boolean(
                                   playbackActive &&
                                     (activeChapterId === chapter.id ||
@@ -4541,7 +4526,7 @@ export function MeetingDetailView({
                                     className={`${styles.outlineRow} ${isPlayingChapter ? styles.outlineRowActive : ""}`}
                                     aria-current={isPlayingChapter ? "true" : undefined}
                                   >
-                                    {chapter.time || chapter.segmentId ? (
+                                    {(chapter.time || chapter.segmentId) && (
                                       <button
                                         type="button"
                                         className={styles.outlineTime}
@@ -4555,10 +4540,6 @@ export function MeetingDetailView({
                                         <Play size={10} strokeWidth={1.75} aria-hidden="true" />
                                         <span>{chapter.time || "Jump"}</span>
                                       </button>
-                                    ) : (
-                                      <span className={styles.outlineIndex} aria-hidden="true">
-                                        {String(idx + 1).padStart(2, "0")}
-                                      </span>
                                     )}
                                     <div className={styles.outlineContent}>
                                       <div className={styles.outlineTitleRow}>
@@ -4656,15 +4637,179 @@ export function MeetingDetailView({
                           </div>
                         </div>
 
-                        <div className={styles.skillsGrid}>
+                        {/* Custom Skill composer — single primary action at top */}
+                        {(() => {
+                          const customRun = skillOutputs[CUSTOM_SKILL_ID];
+                          const customExpanded = Boolean(expandedSkills[CUSTOM_SKILL_ID]);
+                          const cleanPrompt = customSkillPrompt.trim();
+                          return (
+                            <article
+                              className={styles.customSkillCard}
+                              aria-label="Custom AI skill"
+                            >
+                              <div>
+                                <h3>Run a Custom Skill</h3>
+                                <p>
+                                  Pick a quick template or write your own prompt to analyze this meeting transcript.
+                                </p>
+                              </div>
+                              <div className={styles.customSkillPresets} role="group" aria-label="Quick skill presets">
+                                {CUSTOM_SKILL_PRESETS.map((preset) => (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    className={styles.customSkillChip}
+                                    disabled={Boolean(customRun?.loading)}
+                                    onClick={() => setCustomSkillPrompt(preset.prompt)}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <textarea
+                                className={styles.customSkillTextarea}
+                                aria-label="Custom skill prompt"
+                                rows={3}
+                                maxLength={1500}
+                                value={customSkillPrompt}
+                                disabled={Boolean(customRun?.loading)}
+                                placeholder="e.g. Extract all customer objections and draft a response matrix…"
+                                onChange={(e) => setCustomSkillPrompt(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && cleanPrompt && !customRun?.loading) {
+                                    e.preventDefault();
+                                    void runMeetingSkill({
+                                      id: CUSTOM_SKILL_ID,
+                                      title: "Custom Analysis",
+                                      prompt: cleanPrompt,
+                                    });
+                                  }
+                                }}
+                              />
+                              {customRun?.error && (
+                                <div role="alert" style={{ fontSize: 12.5, color: "var(--tw-danger)" }}>
+                                  {customRun.error}
+                                </div>
+                              )}
+                              {customRun?.loading && !customRun?.text && (
+                                <div className={styles.skillThinking} role="status">
+                                  <LucianThinkingText
+                                    label={customRun.status || "Analyzing meeting transcript…"}
+                                    compact
+                                  />
+                                </div>
+                              )}
+                              {customRun?.text && (
+                                <div
+                                  className={`${styles.skillOutput} ${customExpanded ? styles.skillOutputExpanded : ""}`}
+                                  data-expanded={customExpanded ? "true" : "false"}
+                                >
+                                  <Markdown>{customRun.text}</Markdown>
+                                </div>
+                              )}
+                              <div className={styles.skillFooter}>
+                                {customRun?.loading ? (
+                                  <button
+                                    type="button"
+                                    className={styles.ghostBtn}
+                                    onClick={() => stopMeetingSkill(CUSTOM_SKILL_ID)}
+                                  >
+                                    <span>Stop</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className={customRun?.text ? styles.ghostBtn : styles.primaryBtn}
+                                    disabled={!cleanPrompt}
+                                    onClick={() =>
+                                      void runMeetingSkill({
+                                        id: CUSTOM_SKILL_ID,
+                                        title: "Custom Analysis",
+                                        prompt: cleanPrompt,
+                                      })
+                                    }
+                                  >
+                                    <span>{customRun?.text ? "Run again" : "Run custom skill"}</span>
+                                  </button>
+                                )}
+                                {customRun?.text && !customRun.loading && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className={styles.ghostBtn}
+                                      aria-expanded={customExpanded}
+                                      onClick={() =>
+                                        setExpandedSkills((prev) => ({
+                                          ...prev,
+                                          [CUSTOM_SKILL_ID]: !prev[CUSTOM_SKILL_ID],
+                                        }))
+                                      }
+                                    >
+                                      <WebIcon name={customExpanded ? "minimize" : "maximize"} size={13} />
+                                      <span>{customExpanded ? "Collapse" : "Expand"}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={styles.ghostBtn}
+                                      onClick={() => void copySkillOutput(CUSTOM_SKILL_ID, customRun.text)}
+                                    >
+                                      <WebIcon name={copiedSkillId === CUSTOM_SKILL_ID ? "check" : "copy"} size={13} />
+                                      <span>{copiedSkillId === CUSTOM_SKILL_ID ? "Copied" : "Copy"}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={styles.ghostBtn}
+                                      disabled={Boolean(savingSkillIds[CUSTOM_SKILL_ID])}
+                                      onClick={() =>
+                                        void saveSkillOutputToWiki(
+                                          { id: CUSTOM_SKILL_ID, title: "Custom Analysis" },
+                                          customRun.text,
+                                        )
+                                      }
+                                    >
+                                      <span>{savingSkillIds[CUSTOM_SKILL_ID] ? "Saving…" : "Save to Wiki"}</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })()}
+
+                        <div className={styles.skillsList}>
                           {MEETING_SKILLS.map((skill) => {
                             const run = skillOutputs[skill.id];
                             const isExpanded = Boolean(expandedSkills[skill.id]);
                             return (
-                              <article key={skill.id} className={styles.skillCard}>
-                                <span className={styles.skillMeta}>{skill.category}</span>
-                                <h3>{skill.title}</h3>
-                                <p>{skill.description}</p>
+                              <article key={skill.id} className={styles.skillRow}>
+                                <div className={styles.skillRowHead}>
+                                  <div className={styles.skillRowInfo}>
+                                    <div className={styles.skillRowTitleLine}>
+                                      <h3>{skill.title}</h3>
+                                      <span className={styles.skillMeta}>{skill.category}</span>
+                                    </div>
+                                    <p>{skill.description}</p>
+                                  </div>
+                                  <div className={styles.skillRowActions}>
+                                    {run?.loading ? (
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        onClick={() => stopMeetingSkill(skill.id)}
+                                      >
+                                        <span>Stop</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        onClick={() => void runMeetingSkill(skill)}
+                                      >
+                                        <span>{run?.text ? "Regenerate" : "Run skill"}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
                                 {run?.error && (
                                   <div role="alert" style={{ fontSize: 12.5, color: "var(--tw-danger)" }}>
                                     {run.error}
@@ -4679,207 +4824,52 @@ export function MeetingDetailView({
                                   </div>
                                 )}
                                 {run?.text && (
-                                  <div
-                                    className={`${styles.skillOutput} ${isExpanded ? styles.skillOutputExpanded : ""}`}
-                                    data-expanded={isExpanded ? "true" : "false"}
-                                  >
-                                    <Markdown>{run.text}</Markdown>
-                                  </div>
+                                  <>
+                                    <div
+                                      className={`${styles.skillOutput} ${isExpanded ? styles.skillOutputExpanded : ""}`}
+                                      data-expanded={isExpanded ? "true" : "false"}
+                                    >
+                                      <Markdown>{run.text}</Markdown>
+                                    </div>
+                                    {!run.loading && (
+                                      <div className={styles.skillFooter}>
+                                        <button
+                                          type="button"
+                                          className={styles.ghostBtn}
+                                          aria-expanded={isExpanded}
+                                          onClick={() =>
+                                            setExpandedSkills((prev) => ({
+                                              ...prev,
+                                              [skill.id]: !prev[skill.id],
+                                            }))
+                                          }
+                                        >
+                                          <WebIcon name={isExpanded ? "minimize" : "maximize"} size={13} />
+                                          <span>{isExpanded ? "Collapse" : "Expand"}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={styles.ghostBtn}
+                                          onClick={() => void copySkillOutput(skill.id, run.text)}
+                                        >
+                                          <WebIcon name={copiedSkillId === skill.id ? "check" : "copy"} size={13} />
+                                          <span>{copiedSkillId === skill.id ? "Copied" : "Copy"}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={styles.ghostBtn}
+                                          disabled={Boolean(savingSkillIds[skill.id])}
+                                          onClick={() => void saveSkillOutputToWiki(skill, run.text)}
+                                        >
+                                          <span>{savingSkillIds[skill.id] ? "Saving…" : "Save to Wiki"}</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </>
                                 )}
-                                <div className={styles.skillFooter}>
-                                  {run?.loading ? (
-                                    <button
-                                      type="button"
-                                      className={styles.ghostBtn}
-                                      onClick={() => stopMeetingSkill(skill.id)}
-                                    >
-                                      <span>Stop</span>
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className={run?.text ? styles.ghostBtn : styles.primaryBtn}
-                                      onClick={() => void runMeetingSkill(skill)}
-                                    >
-                                      <span>{run?.text ? "Regenerate" : "Run skill"}</span>
-                                    </button>
-                                  )}
-                                  {run?.text && !run.loading && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        aria-expanded={isExpanded}
-                                        onClick={() =>
-                                          setExpandedSkills((prev) => ({
-                                            ...prev,
-                                            [skill.id]: !prev[skill.id],
-                                          }))
-                                        }
-                                      >
-                                        <WebIcon name={isExpanded ? "minimize" : "maximize"} size={13} />
-                                        <span>{isExpanded ? "Collapse" : "Expand"}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        onClick={() => void copySkillOutput(skill.id, run.text)}
-                                      >
-                                        <WebIcon name={copiedSkillId === skill.id ? "check" : "copy"} size={13} />
-                                        <span>{copiedSkillId === skill.id ? "Copied" : "Copy"}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        disabled={Boolean(savingSkillIds[skill.id])}
-                                        onClick={() => void saveSkillOutputToWiki(skill, run.text)}
-                                      >
-                                        <span>{savingSkillIds[skill.id] ? "Saving…" : "Save to Wiki"}</span>
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
                               </article>
                             );
                           })}
-
-                          {/* Custom Skill card — reusable grounded prompt with quick templates */}
-                          {(() => {
-                            const customRun = skillOutputs[CUSTOM_SKILL_ID];
-                            const customExpanded = Boolean(expandedSkills[CUSTOM_SKILL_ID]);
-                            const cleanPrompt = customSkillPrompt.trim();
-                            return (
-                              <article
-                                className={`${styles.skillCard} ${styles.customSkillCard}`}
-                                aria-label="Custom AI skill"
-                              >
-                                <span className={styles.skillMeta}>Custom</span>
-                                <h3>Run a Custom Skill</h3>
-                                <p>
-                                  Pick a quick template or write your own prompt to analyze this meeting transcript.
-                                </p>
-                                <div className={styles.customSkillPresets} role="group" aria-label="Quick skill presets">
-                                  {CUSTOM_SKILL_PRESETS.map((preset) => (
-                                    <button
-                                      key={preset.id}
-                                      type="button"
-                                      className={styles.customSkillChip}
-                                      disabled={Boolean(customRun?.loading)}
-                                      onClick={() => setCustomSkillPrompt(preset.prompt)}
-                                    >
-                                      {preset.label}
-                                    </button>
-                                  ))}
-                                </div>
-                                <textarea
-                                  className={styles.customSkillTextarea}
-                                  aria-label="Custom skill prompt"
-                                  rows={3}
-                                  maxLength={1500}
-                                  value={customSkillPrompt}
-                                  disabled={Boolean(customRun?.loading)}
-                                  placeholder="e.g. Extract all customer objections and draft a response matrix…"
-                                  onChange={(e) => setCustomSkillPrompt(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && cleanPrompt && !customRun?.loading) {
-                                      e.preventDefault();
-                                      void runMeetingSkill({
-                                        id: CUSTOM_SKILL_ID,
-                                        title: "Custom Analysis",
-                                        prompt: cleanPrompt,
-                                      });
-                                    }
-                                  }}
-                                />
-                                {customRun?.error && (
-                                  <div role="alert" style={{ fontSize: 12.5, color: "var(--tw-danger)" }}>
-                                    {customRun.error}
-                                  </div>
-                                )}
-                                {customRun?.loading && !customRun?.text && (
-                                  <div className={styles.skillThinking} role="status">
-                                    <LucianThinkingText
-                                      label={customRun.status || "Analyzing meeting transcript…"}
-                                      compact
-                                    />
-                                  </div>
-                                )}
-                                {customRun?.text && (
-                                  <div
-                                    className={`${styles.skillOutput} ${customExpanded ? styles.skillOutputExpanded : ""}`}
-                                    data-expanded={customExpanded ? "true" : "false"}
-                                  >
-                                    <Markdown>{customRun.text}</Markdown>
-                                  </div>
-                                )}
-                                <div className={styles.skillFooter}>
-                                  {customRun?.loading ? (
-                                    <button
-                                      type="button"
-                                      className={styles.ghostBtn}
-                                      onClick={() => stopMeetingSkill(CUSTOM_SKILL_ID)}
-                                    >
-                                      <span>Stop</span>
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className={customRun?.text ? styles.ghostBtn : styles.primaryBtn}
-                                      disabled={!cleanPrompt}
-                                      onClick={() =>
-                                        void runMeetingSkill({
-                                          id: CUSTOM_SKILL_ID,
-                                          title: "Custom Analysis",
-                                          prompt: cleanPrompt,
-                                        })
-                                      }
-                                    >
-                                      <span>{customRun?.text ? "Run again" : "Run custom skill"}</span>
-                                    </button>
-                                  )}
-                                  {customRun?.text && !customRun.loading && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        aria-expanded={customExpanded}
-                                        onClick={() =>
-                                          setExpandedSkills((prev) => ({
-                                            ...prev,
-                                            [CUSTOM_SKILL_ID]: !prev[CUSTOM_SKILL_ID],
-                                          }))
-                                        }
-                                      >
-                                        <WebIcon name={customExpanded ? "minimize" : "maximize"} size={13} />
-                                        <span>{customExpanded ? "Collapse" : "Expand"}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        onClick={() => void copySkillOutput(CUSTOM_SKILL_ID, customRun.text)}
-                                      >
-                                        <WebIcon name={copiedSkillId === CUSTOM_SKILL_ID ? "check" : "copy"} size={13} />
-                                        <span>{copiedSkillId === CUSTOM_SKILL_ID ? "Copied" : "Copy"}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        disabled={Boolean(savingSkillIds[CUSTOM_SKILL_ID])}
-                                        onClick={() =>
-                                          void saveSkillOutputToWiki(
-                                            { id: CUSTOM_SKILL_ID, title: "Custom Analysis" },
-                                            customRun.text,
-                                          )
-                                        }
-                                      >
-                                        <span>{savingSkillIds[CUSTOM_SKILL_ID] ? "Saving…" : "Save to Wiki"}</span>
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </article>
-                            );
-                          })()}
                         </div>
 
                         {phase === "post" && /^[1-9]\d*$/.test(resolvedId) && (

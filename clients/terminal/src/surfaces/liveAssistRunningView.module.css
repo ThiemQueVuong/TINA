@@ -1399,16 +1399,6 @@
   cursor: pointer;
 }
 
-.agendaNum {
-  flex: none;
-  width: 20px;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  line-height: 1.85;
-  color: var(--t3);
-  font-variant-numeric: tabular-nums;
-}
-
 .agendaMain {
   display: flex;
   flex-direction: column;
@@ -1443,7 +1433,7 @@
 }
 
 .agendaBody {
-  padding: 2px 0 12px 30px;
+  padding: 2px 0 12px 24px;
 }
 
 .agendaBody[data-open] {
@@ -1452,6 +1442,7 @@
 
 .agendaChevron {
   flex: none;
+  margin-top: 3px;
   color: var(--t3);
   transition: transform 140ms ease, color 140ms ease;
 }
@@ -1509,10 +1500,8 @@
 
 .topicLabel {
   flex: none;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 500;
   color: var(--t3);
 }
 

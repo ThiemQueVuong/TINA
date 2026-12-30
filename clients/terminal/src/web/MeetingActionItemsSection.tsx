@@ -421,19 +421,31 @@ export function MeetingActionItemsSection({
           }
           headerActions={
             mode === "tasks" ? (
-              <div className={styles.docTabList} role="group" aria-label="Filter action items">
-                {(["all", "pending", "done"] as const).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={styles.docTabBtn}
-                    aria-pressed={taskFilter === f}
-                    data-active={taskFilter === f ? "true" : undefined}
-                    onClick={() => onTaskFilterChange(f)}
-                  >
-                    {f === "all" ? "All" : f === "pending" ? "Pending" : "Done"}
-                  </button>
-                ))}
+              <div className={styles.taskFilterBar}>
+                <div className={styles.taskFilterRow} role="group" aria-label="Filter action items">
+                  {(["all", "pending", "done"] as const).map((f) => {
+                    const count =
+                      f === "all" ? actionItems.length : f === "pending" ? pendingCount : completedCount;
+                    return (
+                      <button
+                        key={f}
+                        type="button"
+                        className={styles.taskFilterBtn}
+                        aria-pressed={taskFilter === f}
+                        data-active={taskFilter === f ? "true" : undefined}
+                        onClick={() => onTaskFilterChange(f)}
+                      >
+                        <span>{f === "all" ? "All" : f === "pending" ? "Pending" : "Done"}</span>{" "}
+                        <span className={styles.taskFilterCount}>{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {taskFilter !== "all" && (
+                  <span className={styles.taskFilterReconcile} role="status">
+                    Showing {displayedTasks.length} of {actionItems.length}
+                  </span>
+                )}
               </div>
             ) : undefined
           }
@@ -531,9 +543,9 @@ export function MeetingActionItemsSection({
             <h2>{mode === "tasks" ? `Key Decisions (${decisions.length})` : "Key Decisions"}</h2>
             {mode === "notes" && <span className={styles.countTag}>{decisions.length}</span>}
           </div>
-          <div className={styles.taskList}>
+          <div className={styles.editorialList}>
             {decisions.map((d) => (
-              <div key={d.id} className={styles.taskRow}>
+              <div key={d.id} className={styles.editorialRow}>
                 {d.segmentId ? (
                   <button
                     type="button"
@@ -568,9 +580,9 @@ export function MeetingActionItemsSection({
                 : `${questions.length} answered`}
             </span>
           </div>
-          <div className={styles.taskList}>
+          <div className={styles.editorialList}>
             {questions.map((q) => (
-              <div key={q.id} className={styles.taskRow}>
+              <div key={q.id} className={styles.editorialRow}>
                 {q.segmentId ? (
                   <button
                     type="button"
