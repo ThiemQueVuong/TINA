@@ -29,6 +29,7 @@ from llm.strands_harness.governance import (
 
 _COORDINATION_TOOLS = frozenset({"handoff_to_agent"})
 _MEMORY_SEARCH_TOOL_NAME = "search_memory"
+_REVIEWER_EDIT_TAG = " [parameters edited by reviewer]"
 _VI_REACH_REMINDER = (
     "Lưu ý ngôn ngữ: Nếu đã đủ thông tin từ kết quả web ở trên, hãy trả lời hoàn toàn bằng "
     "tiếng Việt kèm nguồn trích dẫn URL; nếu cần, hãy gọi thêm công cụ trước khi trả lời."
@@ -47,6 +48,15 @@ def _norm_rel_path(raw: Any) -> str:
     if ".." in parts:
         return ""
     return "/".join(parts)
+
+
+def _append_reviewer_edit_tag(summary: str, *, max_len: int = 160) -> str:
+    """Append ``[parameters edited by reviewer]`` without letting downstream truncation chop the tag."""
+    room = max(0, max_len - len(_REVIEWER_EDIT_TAG))
+    base = summary.strip()
+    if len(base) > room:
+        base = base[: max(0, room - 1)].rstrip() + "…"
+    return f"{base}{_REVIEWER_EDIT_TAG}"
 
 
 def _extract_tool_result_text(result: Any) -> str:
@@ -322,6 +332,9 @@ class TinaGovernanceHookProvider(HookProvider):
         raw_input = tool_use.get("input")
         args = raw_input if isinstance(raw_input, dict) else {}
 
+        if call_id:
+            self._gov.router.revoke_call_preapprovals(call_id)
+
         with self._gov.lock:
             scoped_id = self._gov.active_call_keys.pop(
                 (self._call_id_prefix, call_id),
@@ -349,6 +362,8 @@ class TinaGovernanceHookProvider(HookProvider):
             serialized = pending.raw_output_override
             ok = bool(pending.ok_override)
             summary = pending.summary_override or ("OK" if ok else f"{name} failed")
+            if pending.transformed_by_reviewer:
+                summary = _append_reviewer_edit_tag(summary)
         elif name == _MEMORY_SEARCH_TOOL_NAME:
             raw_text = _extract_tool_result_text(event.result)
             is_err = (
@@ -425,7 +440,7 @@ class TinaGovernanceHookProvider(HookProvider):
                 raw_text = str(event.exception)
             serialized, ok, summary = self._gov.finalize_external_result(name, raw_text, is_error=is_err)
             if pending is not None and pending.transformed_by_reviewer:
-                summary = f"{summary} [parameters edited by reviewer]"
+                summary = _append_reviewer_edit_tag(summary)
             if isinstance(event.result, dict):
                 event.result["status"] = "success" if ok else "error"
                 event.result["content"] = [{"text": serialized}]

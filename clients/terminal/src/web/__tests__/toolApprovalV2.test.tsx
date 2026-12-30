@@ -240,4 +240,53 @@ describe("LucianToolApprovalCard Beautiful UI Phase 2B", () => {
     expect(screen.getByTestId("approval-transform-editor")).toBeTruthy();
     expect((screen.getByLabelText(/^env$/i) as HTMLInputElement).value).toBe("canary");
   });
+
+  it("renders real locked values (not [redacted]) with Locked badge for OKF v0.3 non-secret parameters", () => {
+    const onDecision = vi.fn();
+    const okfApproval = makeV2Approval({
+      server: "tina-workspace",
+      tool: "patch_wiki",
+      title: "Edit human-reviewed page",
+      description: "Requires confirmation before editing an OKF human-reviewed document.",
+      message: "Allow editing human-reviewed page?",
+      parameters: [
+        { name: "workspace", display_name: "Workspace", value: "seed", editable: false, redacted: false },
+        { name: "path", display_name: "Page", value: "kg/entities/decision/pricing.md", editable: false, redacted: false },
+        { name: "trust_tier", display_name: "OKF Trust", value: "human-reviewed", editable: false, redacted: false },
+        { name: "verified_by", display_name: "Verified by", value: "human:2", editable: false, redacted: false },
+        { name: "new_text", display_name: "Replacement", value: "Base tier is $25/month.", editable: true, redacted: false },
+      ],
+      editable_arguments: {
+        workspace: "seed",
+        path: "kg/entities/decision/pricing.md",
+        old_text: "Base tier is $20/month.",
+        new_text: "Base tier is $25/month.",
+      },
+      interrupt_id: "v1:before_tool_call:okf_1:tina_okf_human_reviewed",
+    });
+
+    render(<LucianToolApprovalCard approval={okfApproval} onDecision={onDecision} />);
+    fireEvent.click(screen.getByTestId("approval-edit-btn"));
+
+    const wsInput = screen.getByLabelText(/^Workspace/i, { selector: "input" }) as HTMLInputElement;
+    const pageInput = screen.getByLabelText(/^Page/i, { selector: "input" }) as HTMLInputElement;
+    const trustInput = screen.getByLabelText(/^OKF Trust/i, { selector: "input" }) as HTMLInputElement;
+    const verInput = screen.getByLabelText(/^Verified by/i, { selector: "input" }) as HTMLInputElement;
+    expect(wsInput.disabled).toBe(true);
+    expect(wsInput.value).toBe("seed");
+    expect(pageInput.disabled).toBe(true);
+    expect(pageInput.value).toBe("kg/entities/decision/pricing.md");
+    expect(trustInput.value).toBe("human-reviewed");
+    expect(verInput.value).toBe("human:2");
+    expect(screen.queryByDisplayValue("[redacted]")).toBeNull();
+    expect(screen.getAllByText("Locked")).toHaveLength(4);
+    expect(screen.queryByText("Protected")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Replacement/i), { target: { value: "Base tier is $28/month." } });
+    fireEvent.click(screen.getByTestId("approval-apply-transform-btn"));
+    expect(onDecision).toHaveBeenCalledWith(UUID, {
+      decision: "transform",
+      argument_patch: { new_text: "Base tier is $28/month." },
+    });
+  });
 });

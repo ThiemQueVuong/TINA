@@ -428,3 +428,131 @@ def test_skills_mixed_with_normal_tool_and_tainted_turn_preserves_replay_and_tai
     ui_tools = [s.get("tool") for s in (agent_rec.get("ui_steps") or [])]
     assert SKILLS_TOOL_NAME in ui_tools
     assert "current_datetime" in ui_tools
+
+
+def test_okf_steward_static_skill_capability_filtering_and_invocation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Item 3: `okf-steward` static skill activates for wiki toolbelts, enforces read-only audit defaults,
+    and runs cleanly through `StrandsWorkspaceHarness` with zero taint and ephemeral replay."""
+    # Capability filtering: unlocked by list_entities / search_wiki / list_wiki; NOT unlocked by non-wiki tools
+    assert [s.name for s in build_static_skills(available_tools=("calculate",))] == []
+    steward_skills = build_static_skills(
+        available_tools=("list_wiki", "list_entities", "search_wiki", "read_wiki", "get_backlinks", "current_datetime", "patch_wiki"),
+    )
+    assert [s.name for s in steward_skills] == ["okf-steward"]
+    steward = steward_skills[0]
+    assert steward.path is None
+    assert steward.allowed_tools == [
+        "list_wiki",
+        "list_entities",
+        "search_wiki",
+        "read_wiki",
+        "get_backlinks",
+        "current_datetime",
+        "patch_wiki",
+    ]
+    assert "Contested decisions" in steward.instructions
+    assert "Needs re-review" in steward.instructions
+    assert "Stale / malformed review dates" in steward.instructions
+    assert "stale_malformed" in steward.instructions
+    assert "stale_after" in steward.instructions
+    assert "verified_before_last_change" in steward.instructions
+    assert "contested" in steward.instructions
+    assert "§8.1–8.2" in steward.instructions
+    assert "superseded_by" in steward.instructions
+    assert "not `append`" in steward.instructions
+    assert "NEVER fabricate `verified:`" in steward.instructions
+    assert "Read-only audit by default" in steward.instructions
+    assert "Confirm/Deny" in steward.instructions
+
+    # Read-only capability set omits write tools from steward.allowed_tools (P2-9)
+    ro_skills = build_static_skills(available_tools=("list_entities", "read_wiki", "search_wiki"))
+    assert [s.name for s in ro_skills] == ["okf-steward"]
+    assert ro_skills[0].allowed_tools == ["list_entities", "search_wiki", "read_wiki"]
+
+    # Cross-check exact `list_entities` & `search_wiki` OKF fields referenced by `okf-steward` (P1-2)
+    from llm.workspace_tools import execute_wiki_tool
+
+    audit_ws = tmp_path / "ws_audit_fields"
+    (audit_ws / "kg" / "entities" / "decision").mkdir(parents=True)
+    (audit_ws / "kg" / "entities" / "decision" / "contested-item.md").write_text(
+        "---\ntype: decision\nid: contested-item\ntitle: Contested Item\nstatus: stable\n"
+        "x-tina-decision-status: contested\n---\nConflicting options.\n",
+        encoding="utf-8",
+    )
+    (audit_ws / "kg" / "entities" / "decision" / "needs-rereview.md").write_text(
+        "---\ntype: decision\nid: needs-rereview\ntitle: Needs Re-review Item\nstatus: stable\n"
+        "generated:\n  by: tina-agent/0.12\n  at: '2026-12-20T09:00:00Z'\n"
+        "verified:\n  - by: human:2\n    at: '2026-12-10T09:00:00Z'\n"
+        "stale_after: '2020-01-01'\n---\nEdited after verification.\n",
+        encoding="utf-8",
+    )
+    (audit_ws / "kg" / "entities" / "decision" / "bad-stale.md").write_text(
+        "---\ntype: decision\nid: bad-stale\ntitle: Bad Stale Date\nstatus: stable\n"
+        "stale_after: 'not-a-date'\n---\nMalformed stale_after.\n",
+        encoding="utf-8",
+    )
+    audit_mounts = {"seed": {"slug": "seed", "path": str(audit_ws), "role": "private", "write": True}}
+    listed = execute_wiki_tool(audit_mounts, "list_entities", {"workspace": "seed", "entity_type": "decision"}, "")
+    assert "error" not in listed
+    by_id = {e["id"]: e for e in listed["entities"]}
+    assert by_id["contested-item"].get("contested") is True
+    assert by_id["needs-rereview"].get("verified_before_last_change") is True
+    assert by_id["needs-rereview"].get("stale_after") == "2020-01-01"
+    assert by_id["needs-rereview"].get("stale") is True
+    assert by_id["bad-stale"].get("stale_malformed") is True
+    searched = execute_wiki_tool(audit_mounts, "search_wiki", {"workspace": "seed", "query": "Contested"}, "")
+    assert any(r.get("contested") is True for r in searched.get("matches", []))
+    searched_rr = execute_wiki_tool(audit_mounts, "search_wiki", {"workspace": "seed", "query": "Edited after verification"}, "")
+    assert any(
+        r.get("verified_before_last_change") is True and r.get("stale_after") == "2020-01-01"
+        for r in searched_rr.get("matches", [])
+    )
+
+    # End-to-end invocation via StrandsWorkspaceHarness (including read-only global mount & topology exclusion)
+    ws = tmp_path / "ws_steward"
+    ws.mkdir()
+    chat_root = tmp_path / "chat_steward"
+    monkeypatch.setenv("TINA_STRANDS_SKILLS", "on")
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "off")
+    monkeypatch.setenv("TINA_STRANDS_TODOS", "off")
+    monkeypatch.setenv("TINA_STRANDS_BACKGROUND_TASKS", "off")
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "_global", "role": "global", "path": str(ws), "write": False, "primary": True}]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-steward-test-key-12345")
+    monkeypatch.setenv("LLM_MODEL", "claude-3-5-haiku-latest")
+
+    transport = _ScriptedTransport([
+        [
+            ToolCallComplete(call=ToolCallPart(
+                call_id="st_1",
+                name=SKILLS_TOOL_NAME,
+                arguments={"skill_name": "okf-steward"},
+            )),
+            StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=30, output_tokens=15)),
+        ],
+        [
+            TextDelta(text="Completed OKF v0.3 audit report."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=15)),
+        ],
+    ])
+    h = StrandsWorkspaceHarness(transport_factory=lambda _c: transport)
+    h.prepare(ws, chat_root=chat_root)
+    evs = list(h.run_turn(ws, "Audit stale and contested OKF pages", allowed_tools=("Read", "Glob", "Grep")))
+    assert evs[-1]["ok"] is True
+    assert "<name>okf-steward</name>" in transport.seen_systems[0]
+    t_res = [e for e in evs if e.get("type") == "tool-result" and e.get("callId") == "st_1"]
+    assert t_res and t_res[0]["ok"] is True and "okf-steward" in t_res[0]["summary"]
+    _, tainted = load_session(chat_root, evs[-1]["sessionId"])
+    assert tainted is False
+
+    # Excluded in multi-agent topologies (research_graph / swarm pass voice_sandbox=True into build_skills_plugin)
+    plugin_off, mode_off = build_skills_plugin(
+        voice_sandbox=True,
+        structured_output=False,
+        available_tools=("list_entities", "read_wiki"),
+    )
+    assert plugin_off is None and mode_off == "off"
+

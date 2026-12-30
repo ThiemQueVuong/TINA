@@ -657,6 +657,7 @@ class TinaSteeringHandler(SteeringHandler):
         initial_previewed_sync_meetings: Sequence[int] = (),
         external_tools: Iterable[str] = (),
         is_cancelled: Optional[Callable[[], bool]] = None,
+        hitl_okf_human_reviewed_active: bool = False,
     ) -> None:
         self._state = _SteeringLedgerState(
             initial_read_wiki_keys=initial_read_wiki_keys,
@@ -670,6 +671,7 @@ class TinaSteeringHandler(SteeringHandler):
             str(name).strip() for name in external_tools if str(name).strip()
         )
         self._is_cancelled = is_cancelled
+        self._hitl_okf_human_reviewed_active = bool(hitl_okf_human_reviewed_active)
         super().__init__(
             context_providers=[
                 _TinaSteeringLedgerProvider(
@@ -687,6 +689,13 @@ class TinaSteeringHandler(SteeringHandler):
     def triggered_rules(self) -> tuple[str, ...]:
         with self._state.lock:
             return tuple(self._state.triggered_rules)
+
+    def restore_user_input(self, user_input: str) -> None:
+        """Restore pre-interrupt turn intent when resuming from a durable HITL checkpoint."""
+        cleaned = user_input or ""
+        if cleaned:
+            self._user_input = cleaned
+            self._direct_sync_confirmed = user_confirmed_direct_sync(cleaned)
 
     def _consume_guide_budget(
         self,
@@ -732,6 +741,26 @@ class TinaSteeringHandler(SteeringHandler):
             tool_use = event.tool_use
             if not isinstance(tool_use, Mapping):
                 return
+            # Never cancel the SPECIFIC tool call resuming from an answered Strands HITL Interrupt,
+            # while still steering sibling tool calls in the same multi-tool batch (Strands keeps
+            # `_interrupt_state.activated == True` until every tool_use in the step completes).
+            tool_use_id = str(tool_use.get("toolUseId") or "").strip()
+            intr_state = getattr(event.agent, "_interrupt_state", None)
+            if tool_use_id and intr_state is not None and getattr(intr_state, "activated", False):
+                interrupts_map = getattr(intr_state, "interrupts", None)
+                if isinstance(interrupts_map, Mapping):
+                    id_prefixes = (
+                        f"v1:before_tool_call:{tool_use_id}:",
+                        f"v1:tool_call:{tool_use_id}:",
+                        f"v1:middleware_execute_tool:{tool_use_id}:",
+                    )
+                    if any(
+                        isinstance(intr_id, str)
+                        and intr_id.startswith(id_prefixes)
+                        and getattr(intr, "response", None) is not None
+                        for intr_id, intr in interrupts_map.items()
+                    ):
+                        return
             tool_name = str(tool_use.get("name") or "").strip()
             if not tool_name or tool_name.startswith("mcp__") or tool_name in self._external_tools:
                 return
@@ -920,9 +949,11 @@ class TinaSteeringHandler(SteeringHandler):
                                 )
                             )
 
-                # OKF Rule C1: Warn once before editing, moving, or deleting an OKF `human-reviewed` concept.
+                # OKF Rule C1: Warn once before editing, moving, or deleting an OKF `human-reviewed` concept
+                # when no interactive HITL Confirm/Deny interrupt handler is active.
                 if (
-                    tool_name in (*_WIKI_EDIT_TOOLS, _WIKI_DELETE_TOOL, _WIKI_MOVE_TOOL)
+                    not self._hitl_okf_human_reviewed_active
+                    and tool_name in (*_WIKI_EDIT_TOOLS, _WIKI_DELETE_TOOL, _WIKI_MOVE_TOOL)
                     and is_human_reviewed
                     and existing_okf is not None
                     and self._consume_guide_budget(
@@ -1056,6 +1087,7 @@ def build_steering_plugin(
     prior_messages: Sequence[Any] = (),
     external_tools: Iterable[str] = (),
     is_cancelled: Optional[Callable[[], bool]] = None,
+    hitl_okf_human_reviewed_active: bool = False,
 ) -> tuple[Optional[TinaSteeringHandler], str]:
     """Return ``(steering_plugin, mode_label)`` honoring opt-in flag and isolation gates."""
     if voice_sandbox or structured_output or not has_tools:
@@ -1070,5 +1102,6 @@ def build_steering_plugin(
         initial_previewed_sync_meetings=initial_previews,
         external_tools=external_tools,
         is_cancelled=is_cancelled,
+        hitl_okf_human_reviewed_active=hitl_okf_human_reviewed_active,
     )
     return plugin, "on"

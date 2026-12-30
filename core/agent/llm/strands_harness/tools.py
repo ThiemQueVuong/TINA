@@ -60,6 +60,7 @@ class TinaBuiltinAgentTool(AgentTool):
             remaining_sec=remaining,
             pause_timer=self._gov.pause_timer,
             resume_timer=self._gov.resume_timer,
+            call_id=call_id,
         )
 
         with self._gov.lock:

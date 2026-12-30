@@ -456,16 +456,30 @@ def _protect_transform_value(orig: object, edited: object, *, merge_dicts: bool 
     return edited, ""
 
 
+def _same_json_value(a: object, b: object) -> bool:
+    return type(a) is type(b) and a == b
+
+
 def _merge_and_protect_transform_args(
     original_args: dict | None,
     *,
     arguments: object = None,
     argument_patch: object = None,
+    locked_keys: Iterable[str] = (),
 ) -> tuple[dict | None, str]:
+    locked = frozenset(k for k in locked_keys if isinstance(k, str) and k)
     if arguments is not None:
         valid_full = _validate_transform_dict(arguments)
         if valid_full is None:
             return None, "Transformed arguments must be a valid JSON object <= 64 KiB."
+        for lk in locked:
+            if original_args is not None and lk in original_args:
+                if lk not in valid_full:
+                    return None, f"Locked parameter '{lk}' cannot be removed."
+                if not _same_json_value(valid_full[lk], original_args[lk]):
+                    return None, f"Locked parameter '{lk}' cannot be modified."
+            elif lk in valid_full:
+                return None, f"Locked parameter '{lk}' cannot be added or modified."
         if original_args is None:
             if _contains_unredacted_sensitive_value(valid_full):
                 return None, "Credential-like parameters cannot be modified."
@@ -478,6 +492,10 @@ def _merge_and_protect_transform_args(
         valid_patch = _validate_transform_dict(argument_patch)
         if valid_patch is None:
             return None, "Argument patch must be a valid JSON object <= 64 KiB."
+        for key, edit_val in valid_patch.items():
+            if key in locked:
+                if original_args is None or key not in original_args or not _same_json_value(edit_val, original_args[key]):
+                    return None, f"Locked parameter '{key}' cannot be modified."
         if original_args is None:
             if _contains_unredacted_sensitive_value(valid_patch):
                 return None, "Credential-like parameters cannot be modified."
@@ -503,7 +521,11 @@ def _build_editable_arguments(raw_args: dict | None) -> dict | None:
     if not isinstance(raw_args, dict):
         return None
     redacted = _redact_approval_value(raw_args)
-    return _validate_transform_dict(redacted)
+    valid = _validate_transform_dict(redacted)
+    # tool-approval.v2 enforces maxProperties: 64 on editable_arguments.
+    if valid is None or len(valid) > 64:
+        return None
+    return valid
 
 
 def _redact_approval_value(value: object) -> object:
@@ -543,7 +565,12 @@ class McpApprovalBroker:
         self._timeout_seconds = max(0, timeout_seconds)
 
     @staticmethod
-    def _display_parameters(values: object, *, annotate_editable: bool = False) -> list[dict]:
+    def _display_parameters(
+        values: object,
+        *,
+        annotate_editable: bool = False,
+        allow_transform: bool = True,
+    ) -> list[dict]:
         if not isinstance(values, list):
             return []
         result: list[dict] = []
@@ -591,7 +618,11 @@ class McpApprovalBroker:
             }
             if annotate_editable:
                 entry["redacted"] = is_sensitive
-                entry["editable"] = not is_sensitive
+                entry["editable"] = (
+                    False
+                    if (is_sensitive or not allow_transform or item.get("editable") is False)
+                    else True
+                )
             result.append(entry)
         return result
 
@@ -612,6 +643,14 @@ class McpApprovalBroker:
         secret_values = tuple(
             s for s in (request.get("secret_values") or ()) if isinstance(s, str) and s
         )
+        locked_keys: set[str] = set()
+        raw_params_list = request.get("parameters")
+        if isinstance(raw_params_list, list):
+            for raw_param in raw_params_list:
+                if isinstance(raw_param, dict) and raw_param.get("editable") is False:
+                    pname = raw_param.get("name")
+                    if isinstance(pname, str) and pname:
+                        locked_keys.add(pname)
         use_v2 = bool(interrupt_id or resumable or allow_transform)
 
         event: dict = {
@@ -626,6 +665,7 @@ class McpApprovalBroker:
             "parameters": self._display_parameters(
                 request.get("parameters"),
                 annotate_editable=use_v2,
+                allow_transform=allow_transform,
             ),
             "expires_at": int((time.time() + self._timeout_seconds) * 1000),
         }
@@ -716,6 +756,7 @@ class McpApprovalBroker:
                     raw_arguments,
                     arguments=message.get("arguments"),
                     argument_patch=message.get("argument_patch"),
+                    locked_keys=locked_keys,
                 )
                 if err or merged_args is None:
                     decision = False

@@ -623,6 +623,154 @@ def test_steering_review_regressions_dry_run_string_confirm_regex_and_wiki_mutat
     assert reads_mut == [("seed", "notes/new.md")]
 
 
+def test_steering_hitl_okf_suppresses_soft_warning_preserves_integrity_and_scopes_multi_tool_resume(
+    tmp_path: Path,
+) -> None:
+    """Verify Item 3 + P0-1:
+    1. `hitl_okf_human_reviewed_active=True` suppresses redundant soft `okf_human_reviewed_edit`
+       while hard integrity guards (forged `verified: human:`, stripped `title:`, reserved `type:`)
+       STILL cancel before HITL.
+    2. Multi-tool step resume (`_interrupt_state.activated == True`) skips steering ONLY for the
+       specific answered `toolUseId`, never disabling steering for sibling tool calls in the same batch.
+    """
+    from types import SimpleNamespace
+
+    ws = tmp_path / "ws_okf_p01"
+    (ws / "kg" / "entities" / "decision").mkdir(parents=True)
+    hr_rel = "kg/entities/decision/pricing.md"
+    (ws / hr_rel).write_text(
+        "---\n"
+        "type: decision\n"
+        "id: pricing\n"
+        "title: Pricing\n"
+        "status: stable\n"
+        "verified:\n"
+        "  - by: human:2\n"
+        "    at: '2026-12-10T09:00:00Z'\n"
+        "---\n"
+        "Price is $20.\n",
+        encoding="utf-8",
+    )
+    mounts = {"seed": {"slug": "seed", "path": str(ws), "role": "private", "write": True}}
+    handler = TinaSteeringHandler(
+        user_input="update pricing and create notes",
+        mounts=mounts,
+        initial_read_wiki_keys=[("seed", hr_rel)],
+        hitl_okf_human_reviewed_active=True,
+    )
+
+    # 1. Soft okf_human_reviewed_edit is suppressed when HITL guard is active (Proceed).
+    act_soft = asyncio.run(
+        handler.steer_before_tool(
+            agent=None,
+            tool_use={
+                "toolUseId": "okf_1",
+                "name": "patch_wiki",
+                "input": {
+                    "workspace": "seed",
+                    "path": hr_rel,
+                    "old_text": "Price is $20.",
+                    "new_text": "Price is $25.",
+                },
+            },
+        )
+    )
+    assert isinstance(act_soft, Proceed)
+
+    # Integrity rule (forged verified: human:) STILL fires before HITL even when HITL guard is active.
+    act_forge = asyncio.run(
+        handler.steer_before_tool(
+            agent=None,
+            tool_use={
+                "toolUseId": "okf_forge",
+                "name": "update_wiki",
+                "input": {
+                    "workspace": "seed",
+                    "path": hr_rel,
+                    "mode": "replace",
+                    "text": (
+                        "---\ntype: decision\nid: pricing\ntitle: Pricing\nstatus: stable\n"
+                        "verified:\n  - by: human:2\n    at: '2026-12-10T09:00:00Z'\n"
+                        "  - by: human:forged\n    at: '2026-12-20T09:00:00Z'\n---\nPrice is $25.\n"
+                    ),
+                },
+            },
+        )
+    )
+    assert isinstance(act_forge, Guide)
+
+    # 2. P0-1: Multi-tool batch with answered interrupt for `call_1` skips ONLY `call_1`,
+    #    while sibling `call_2` (unread patch_wiki) and `call_3` (forged create_wiki) STILL trigger steering!
+    (ws / "kg" / "entities" / "decision" / "unread.md").write_text(
+        "---\ntype: decision\nid: unread\ntitle: Unread\nstatus: draft\n---\nDraft.\n",
+        encoding="utf-8",
+    )
+    fake_intr_state = SimpleNamespace(
+        activated=True,
+        interrupts={
+            "v1:before_tool_call:call_1:tina_okf_human_reviewed": SimpleNamespace(
+                id="v1:before_tool_call:call_1:tina_okf_human_reviewed",
+                response={"action": "approve"},
+            ),
+        },
+    )
+    fake_agent = SimpleNamespace(_interrupt_state=fake_intr_state)
+
+    # call_1 matches answered interrupt -> skipped (never cancelled even if unread).
+    ev_call1 = SimpleNamespace(
+        cancel_tool=False,
+        agent=fake_agent,
+        tool_use={
+            "toolUseId": "call_1",
+            "name": "patch_wiki",
+            "input": {
+                "workspace": "seed",
+                "path": "kg/entities/decision/unread.md",
+                "old_text": "Draft.",
+                "new_text": "Edited.",
+            },
+        },
+    )
+    asyncio.run(handler.provide_tool_steering_guidance(ev_call1))  # type: ignore[arg-type]
+    assert ev_call1.cancel_tool is False
+
+    # Sibling call_2 in the SAME step does NOT match `call_1` -> MUST still trigger read_before_edit!
+    ev_call2 = SimpleNamespace(
+        cancel_tool=False,
+        agent=fake_agent,
+        tool_use={
+            "toolUseId": "call_2",
+            "name": "patch_wiki",
+            "input": {
+                "workspace": "seed",
+                "path": "kg/entities/decision/unread.md",
+                "old_text": "Draft.",
+                "new_text": "Edited.",
+            },
+        },
+    )
+    asyncio.run(handler.provide_tool_steering_guidance(ev_call2))  # type: ignore[arg-type]
+    assert isinstance(ev_call2.cancel_tool, str) and "read_wiki" in ev_call2.cancel_tool
+
+    # Sibling call_3 attempting reserved kg/index.md type violation MUST still be blocked!
+    ev_call3 = SimpleNamespace(
+        cancel_tool=False,
+        agent=fake_agent,
+        tool_use={
+            "toolUseId": "call_3",
+            "name": "create_wiki",
+            "input": {
+                "workspace": "seed",
+                "path": "kg/index.md",
+                "text": "---\ntype: concept\ntitle: Bad\n---\nBody\n",
+            },
+        },
+    )
+    asyncio.run(handler.provide_tool_steering_guidance(ev_call3))  # type: ignore[arg-type]
+    assert isinstance(ev_call3.cancel_tool, str) and "type" in ev_call3.cancel_tool.lower()
+
+
+
 def test_steering_fail_open_model_noop_cancel_message_and_external_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -235,6 +235,67 @@ class SharedTurnGovernance:
                 if step_prompt > 0:
                     self.last_step_context_tokens = step_prompt
 
+    @property
+    def has_approval_handler(self) -> bool:
+        return self.router._approval_handler is not None  # noqa: SLF001
+
+    def request_tool_approval(
+        self,
+        *,
+        server: str,
+        tool: str,
+        title: str,
+        description: str,
+        message: str,
+        arguments: dict[str, Any],
+        parameters: Optional[list[dict[str, Any]]] = None,
+        interrupt_id: Optional[str] = None,
+        resumable: bool = False,
+        allow_transform: bool = True,
+    ) -> Any:
+        """Request HITL approval via ``tool-approval.v2`` (used by both MCP and OKF interventions)."""
+        handler = self.router._approval_handler  # noqa: SLF001 — shared handler seam
+        if handler is None:
+            return False
+        secrets = self.all_secrets
+        if parameters is not None:
+            safe_params: list[dict[str, Any]] = []
+            for item in parameters[:20]:
+                if not isinstance(item, dict):
+                    continue
+                entry = {
+                    "name": str(item.get("name") or "")[:128],
+                    "display_name": str(item.get("display_name") or item.get("name") or "")[:128],
+                    "value": redact_secrets(str(item.get("value") or ""), secrets)[:1000],
+                }
+                if item.get("editable") is False:
+                    entry["editable"] = False
+                if entry["name"] and entry["display_name"]:
+                    safe_params.append(entry)
+        else:
+            safe_params = _approval_parameters(arguments, secrets)
+        req: dict[str, Any] = {
+            "server": str(server or "tina-workspace")[:64],
+            "tool": str(tool or "tool")[:128],
+            "title": redact_secrets(title or tool or "Tool approval", secrets)[:160],
+            "description": redact_secrets(description or f"Execute {tool} on {server}", secrets)[:500],
+            "message": redact_secrets(message or f"Allow {server} tool '{tool}'?", secrets)[:500],
+            "parameters": safe_params,
+            "resumable": bool(resumable),
+            "allow_transform": bool(allow_transform),
+            "raw_arguments": dict(arguments),
+            "secret_values": tuple(secrets),
+        }
+        if allow_transform:
+            req["editable_arguments"] = redact_value(arguments, secrets)
+        if interrupt_id:
+            req["interrupt_id"] = str(interrupt_id)[:256]
+        self.pause_timer()
+        try:
+            return handler(req)
+        finally:
+            self.resume_timer()
+
     def request_external_approval(
         self,
         meta: ExternalToolMeta,
@@ -244,36 +305,17 @@ class SharedTurnGovernance:
         resumable: bool = False,
     ) -> Any:
         if interrupt_id or resumable:
-            handler = self.router._approval_handler  # noqa: SLF001 — shared handler seam
-            if handler is None:
-                return False
-            secrets = self.all_secrets
-            req: dict[str, Any] = {
-                "server": meta.server[:64],
-                "tool": meta.raw_name[:128],
-                "title": redact_secrets(meta.raw_name or "MCP tool", secrets)[:160],
-                "description": redact_secrets(
-                    meta.description or f"Execute {meta.raw_name} on {meta.server}",
-                    secrets,
-                )[:500],
-                "message": redact_secrets(
-                    f"Allow {meta.server} tool '{meta.raw_name}'?",
-                    secrets,
-                )[:500],
-                "parameters": _approval_parameters(arguments, secrets),
-                "editable_arguments": redact_value(arguments, secrets),
-                "resumable": bool(resumable),
-                "allow_transform": True,
-                "raw_arguments": dict(arguments),
-                "secret_values": tuple(secrets),
-            }
-            if interrupt_id:
-                req["interrupt_id"] = str(interrupt_id)[:256]
-            self.pause_timer()
-            try:
-                return handler(req)
-            finally:
-                self.resume_timer()
+            return self.request_tool_approval(
+                server=meta.server,
+                tool=meta.raw_name,
+                title=meta.raw_name or "MCP tool",
+                description=meta.description or f"Execute {meta.raw_name} on {meta.server}",
+                message=f"Allow {meta.server} tool '{meta.raw_name}'?",
+                arguments=arguments,
+                interrupt_id=interrupt_id,
+                resumable=resumable,
+                allow_transform=True,
+            )
         return self.router._request_approval(  # noqa: SLF001 — shared canonical tool-approval.v1 payload
             meta.server,
             meta.raw_name,

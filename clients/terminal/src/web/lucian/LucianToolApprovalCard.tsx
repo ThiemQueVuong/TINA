@@ -26,6 +26,7 @@ type EditableField = {
   label: string;
   kind: FieldKind;
   locked: boolean;
+  redacted: boolean;
   initialRaw: unknown;
   initialDraft: string;
 };
@@ -90,20 +91,35 @@ function inferField(
 ): EditableField {
   const hasRaw = Boolean(rawArgs && Object.prototype.hasOwnProperty.call(rawArgs, key));
   const rawVal = hasRaw ? rawArgs![key] : param?.value;
-  const locked = Boolean(
+  const isRedacted = Boolean(
     param?.redacted ||
-      param?.editable === false ||
       param?.value === "[redacted]" ||
       rawVal === "[redacted]",
   );
+  const locked = Boolean(isRedacted || param?.editable === false);
   if (locked) {
-    return { key, label, kind: "string", locked: true, initialRaw: "[redacted]", initialDraft: "[redacted]" };
+    const lockedDisplay = isRedacted
+      ? "[redacted]"
+      : typeof rawVal === "string"
+        ? rawVal
+        : rawVal !== null && typeof rawVal === "object"
+          ? JSON.stringify(rawVal)
+          : String(rawVal ?? "");
+    return {
+      key,
+      label,
+      kind: "string",
+      locked: true,
+      redacted: isRedacted,
+      initialRaw: isRedacted ? "[redacted]" : rawVal,
+      initialDraft: lockedDisplay,
+    };
   }
   if (typeof rawVal === "boolean") {
-    return { key, label, kind: "boolean", locked: false, initialRaw: rawVal, initialDraft: rawVal ? "true" : "false" };
+    return { key, label, kind: "boolean", locked: false, redacted: false, initialRaw: rawVal, initialDraft: rawVal ? "true" : "false" };
   }
   if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
-    return { key, label, kind: "number", locked: false, initialRaw: rawVal, initialDraft: String(rawVal) };
+    return { key, label, kind: "number", locked: false, redacted: false, initialRaw: rawVal, initialDraft: String(rawVal) };
   }
   if (rawVal !== null && typeof rawVal === "object") {
     return {
@@ -111,12 +127,13 @@ function inferField(
       label,
       kind: "json",
       locked: false,
+      redacted: false,
       initialRaw: rawVal,
       initialDraft: JSON.stringify(rawVal, null, 2),
     };
   }
   const strVal = typeof rawVal === "string" ? rawVal : String(rawVal ?? "");
-  return { key, label, kind: "string", locked: false, initialRaw: strVal, initialDraft: strVal };
+  return { key, label, kind: "string", locked: false, redacted: false, initialRaw: strVal, initialDraft: strVal };
 }
 
 function buildEditableFields(approval: ToolApprovalState): EditableField[] {
@@ -378,18 +395,22 @@ export function LucianToolApprovalCard({
               {!editing && approval.parameters.length > 0 && (
                 <dl className="u455-params">
                   {approval.parameters.map((param) => {
-                    const isLocked = Boolean(param.redacted || param.editable === false || param.value === "[redacted]");
+                    const isRedacted = Boolean(param.redacted || param.value === "[redacted]");
+                    const isLocked = Boolean(isRedacted || param.editable === false);
                     return (
                       <div key={param.name} className="u455-param-row">
                         <dt>
                           {param.display_name}
                           {isLocked && (
-                            <span className="u455-lock-pill" aria-label="Protected parameter">
+                            <span
+                              className="u455-lock-pill"
+                              aria-label={isRedacted ? "Protected parameter" : "Locked parameter"}
+                            >
                               <Lock size={9} strokeWidth={2.2} aria-hidden="true" />
                             </span>
                           )}
                         </dt>
-                        <dd className={isLocked ? "u455-param-redacted" : undefined}>{param.value}</dd>
+                        <dd className={isRedacted ? "u455-param-redacted" : undefined}>{param.value}</dd>
                       </div>
                     );
                   })}
@@ -414,7 +435,7 @@ export function LucianToolApprovalCard({
                           {field.locked && (
                             <span className="u455-protected-tag">
                               <Lock size={9} strokeWidth={2.2} aria-hidden="true" />
-                              Protected
+                              {field.redacted ? "Protected" : "Locked"}
                             </span>
                           )}
                         </label>
@@ -423,7 +444,7 @@ export function LucianToolApprovalCard({
                             id={`u455-f-${approval.approval_id}-${field.key}`}
                             type="text"
                             className="u455-field-input u455-field-input-locked"
-                            value="[redacted]"
+                            value={field.initialDraft}
                             disabled
                             readOnly
                             aria-readonly="true"

@@ -145,6 +145,7 @@ class ToolRouter:
         self._require_destructive_approval = bool(require_destructive_approval)
         self.structured_output = bool(structured_output)
         self._denied_destructive: set[tuple[str, str, str, str]] = set()
+        self._preapproved_wiki: dict[tuple[str, str, str, str, str], tuple[int, int, int, int]] = {}
         self._secrets: list[str] = [s for s in secrets if isinstance(s, str) and s]
         self._http_transport = http_transport
         self._meeting_bridge_url = (os.environ.get("TINA_MEETING_BRIDGE_URL") or "").strip()
@@ -325,6 +326,80 @@ class ToolRouter:
     def all_secrets(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(self._secrets))
 
+    @property
+    def write_intent_text(self) -> str:
+        return self._write_intent_text
+
+    def restore_checkpoint_context(
+        self,
+        *,
+        external_taint: bool = False,
+        write_intent_text: str = "",
+        writes_used: int = 0,
+    ) -> None:
+        """Restore persisted turn governance state when resuming a durable interrupt checkpoint."""
+        with self._state_lock:
+            if external_taint:
+                self.external_taint = True
+            if write_intent_text and not self._write_intent_text:
+                self._write_intent_text = write_intent_text
+            if writes_used > self.writes_used:
+                self.writes_used = int(writes_used)
+
+    def grant_one_shot_wiki_approval(
+        self,
+        name: str,
+        workspace: str,
+        path: str,
+        destination: str,
+        fingerprint: tuple[int, int, int, int],
+        *,
+        call_id: str = "",
+    ) -> None:
+        """Record call-scoped one-shot HITL pre-approval & TOCTOU fingerprint from Strands InterventionHandler."""
+        with self._state_lock:
+            self._preapproved_wiki[(call_id or "", name, workspace, path, destination)] = fingerprint
+
+    def grant_one_shot_destructive_approval(
+        self,
+        name: str,
+        workspace: str,
+        path: str,
+        destination: str,
+        fingerprint: tuple[int, int, int, int],
+        *,
+        call_id: str = "",
+    ) -> None:
+        """Record one-shot destructive HITL pre-approval to avoid duplicate prompts on delete/move."""
+        self.grant_one_shot_wiki_approval(
+            name, workspace, path, destination, fingerprint, call_id=call_id,
+        )
+
+    def consume_one_shot_wiki_approval(
+        self,
+        name: str,
+        workspace: str,
+        path: str,
+        destination: str,
+        *,
+        call_id: str = "",
+    ) -> Optional[tuple[int, int, int, int]]:
+        with self._state_lock:
+            if call_id:
+                fp = self._preapproved_wiki.pop((call_id, name, workspace, path, destination), None)
+                if fp is not None:
+                    return fp
+            return self._preapproved_wiki.pop(("", name, workspace, path, destination), None)
+
+    def revoke_call_preapprovals(self, call_id: str) -> None:
+        """Revoke any unconsumed one-shot wiki pre-approval tickets scoped to ``call_id``."""
+        if not call_id:
+            return
+        with self._state_lock:
+            stale_keys = [k for k in self._preapproved_wiki if k[0] == call_id]
+            for k in stale_keys:
+                self._preapproved_wiki.pop(k, None)
+
     def _record_sources(self, items: object) -> None:
         if not isinstance(items, list):
             return
@@ -376,6 +451,7 @@ class ToolRouter:
         remaining_sec: float = 30.0,
         pause_timer: Optional[Callable[[], None]] = None,
         resume_timer: Optional[Callable[[], None]] = None,
+        call_id: str = "",
     ) -> tuple[str, bool, str]:
         """Execute one tool call. Returns ``(result_json, ok, short_summary)``."""
         args = {k: v for k, v in (arguments or {}).items() if v is not None}
@@ -425,37 +501,60 @@ class ToolRouter:
                             "this turn. Do not retry this action unless the user explicitly asks again in a new message."
                         )
                     expected_fp = destructive_wiki_fingerprint(self.mounts, meta)
-                    if name == "delete_wiki":
-                        ap_title = f"Delete {meta['path']}"
-                        ap_desc = "Permanently delete this Markdown page from your Knowledge workspace."
-                        ap_msg = f"Permanently delete '{meta['path']}' in workspace '{meta['workspace']}'?"
-                    else:
-                        ap_title = f"Move {meta['path']}"
-                        ap_desc = "Move or rename this Markdown page inside your Knowledge workspace."
-                        ap_msg = (
-                            f"Move '{meta['path']}' -> '{meta['destination']}' "
-                            f"in workspace '{meta['workspace']}'?"
-                        )
-                    decision = self._request_approval(
-                        "tina-workspace",
-                        name,
-                        ap_desc,
-                        meta,
-                        title=ap_title,
-                        message=ap_msg,
-                        pause_timer=pause_timer,
-                        resume_timer=resume_timer,
+                    preapproved_fp = self.consume_one_shot_wiki_approval(
+                        name, meta["workspace"], meta["path"], meta.get("destination", ""),
+                        call_id=call_id,
                     )
-                    if decision is None:
-                        self.cancelled = True
-                        raise ValueError(f"Approval for '{name}' was cancelled or timed out.")
-                    if decision is not True:
-                        self._denied_destructive.add(deny_key)
-                        raise ValueError(
-                            f"User denied '{name}' on '{meta['path']}' in workspace '{meta['workspace']}'. "
-                            "Do not retry this action unless the user explicitly asks again in a new message."
+                    if preapproved_fp is not None:
+                        if preapproved_fp != expected_fp:
+                            raise ValueError(
+                                f"Wiki file '{meta['path']}' changed while awaiting approval; re-read before retrying."
+                            )
+                        wiki_exec_args = meta
+                    else:
+                        if name == "delete_wiki":
+                            ap_title = f"Delete {meta['path']}"
+                            ap_desc = "Permanently delete this Markdown page from your Knowledge workspace."
+                            ap_msg = f"Permanently delete '{meta['path']}' in workspace '{meta['workspace']}'?"
+                        else:
+                            ap_title = f"Move {meta['path']}"
+                            ap_desc = "Move or rename this Markdown page inside your Knowledge workspace."
+                            ap_msg = (
+                                f"Move '{meta['path']}' -> '{meta['destination']}' "
+                                f"in workspace '{meta['workspace']}'?"
+                            )
+                        decision = self._request_approval(
+                            "tina-workspace",
+                            name,
+                            ap_desc,
+                            meta,
+                            title=ap_title,
+                            message=ap_msg,
+                            pause_timer=pause_timer,
+                            resume_timer=resume_timer,
                         )
-                    wiki_exec_args = meta
+                        if decision is None:
+                            self.cancelled = True
+                            raise ValueError(f"Approval for '{name}' was cancelled or timed out.")
+                        if decision is not True:
+                            self._denied_destructive.add(deny_key)
+                            raise ValueError(
+                                f"User denied '{name}' on '{meta['path']}' in workspace '{meta['workspace']}'. "
+                                "Do not retry this action unless the user explicitly asks again in a new message."
+                            )
+                        wiki_exec_args = meta
+                elif name in ("patch_wiki", "update_wiki"):
+                    # Consume call-scoped TOCTOU fingerprint from TinaOkfHumanReviewedIntervention if present.
+                    from llm.workspace_tools import normalize_relative_path, resolve_mount
+
+                    res_m = resolve_mount(self.mounts, args.get("workspace"))
+                    if res_m is not None:
+                        m_slug, m_obj = res_m
+                        m_rel = normalize_relative_path(m_obj, args.get("path"))
+                        if m_rel:
+                            expected_fp = self.consume_one_shot_wiki_approval(
+                                name, m_slug, m_rel, "", call_id=call_id,
+                            )
                 value = execute_wiki_tool(
                     self.mounts,
                     name,
@@ -661,6 +760,9 @@ class ToolRouter:
             detail = redact_secrets(str(exc).strip(), self._secrets) or "Tool action unavailable or denied."
             value = {"error": detail[:240]}
             ok = False
+        finally:
+            if call_id:
+                self.revoke_call_preapprovals(call_id)
 
         with self._state_lock:
             remaining_budget = max(0, MAX_TOOL_RESULT_TOTAL_CHARS - self.tool_result_chars)

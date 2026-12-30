@@ -76,12 +76,15 @@ from llm.strands_harness.governance import (
 )
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.interventions import (
+    PendingInterruptMeta,
     TinaMcpApprovalIntervention,
+    TinaOkfHumanReviewedIntervention,
     clear_interrupt_checkpoint,
     contains_redacted_placeholder,
     load_interrupt_checkpoint,
     normalize_approval_decision,
     parse_interrupt_resume_prompt,
+    rehydrate_okf_pending_meta,
     restore_agent_interrupt_state,
     save_interrupt_checkpoint,
 )
@@ -140,6 +143,78 @@ _MAX_STREAMED_THINKING_CHARS = 32_000
 _THINKING_COALESCE_CHARS = 120
 _THINKING_COALESCE_SEC = 0.10
 _OFFLOAD_REF_RE = re.compile(r"\[ref:\s*[^\]]+\]")
+
+
+def _rehydrate_pending_tool_execution_history(agent: Any, gov: SharedTurnGovernance) -> None:
+    """Rehydrate completed sibling tool results from a restored Strands interrupt checkpoint.
+
+    When a multi-tool step pauses partway through and resumes in a fresh worker process, Strands
+    replays only the unfinished tool calls; completed sibling results live on
+    ``agent._interrupt_state.pending_tool_execution.completed_tool_results``. Mirroring them into
+    ``gov`` keeps persisted canonical JSONL history complete and properly paired.
+    """
+    intr_state = getattr(agent, "_interrupt_state", None)
+    pte = getattr(intr_state, "pending_tool_execution", None) if intr_state is not None else None
+    if pte is None:
+        return
+    assistant_msg = getattr(pte, "assistant_message", None)
+    completed_results = getattr(pte, "completed_tool_results", None)
+    if not isinstance(assistant_msg, dict) or not isinstance(completed_results, list) or not completed_results:
+        return
+    tool_uses_by_id: dict[str, tuple[str, dict[str, Any]]] = {}
+    for block in assistant_msg.get("content") or ():
+        if not isinstance(block, dict):
+            continue
+        tu = block.get("toolUse")
+        if not isinstance(tu, dict):
+            continue
+        tid = str(tu.get("toolUseId") or "").strip()
+        tname = str(tu.get("name") or "").strip()
+        if not tid or not tname:
+            continue
+        raw_input = tu.get("input")
+        tool_uses_by_id[tid] = (tname, dict(raw_input) if isinstance(raw_input, dict) else {})
+
+    secrets = gov.all_secrets
+    with gov.lock:
+        for res in completed_results:
+            if not isinstance(res, dict):
+                continue
+            tid = str(res.get("toolUseId") or "").strip()
+            if not tid or tid not in tool_uses_by_id or tid in gov.seen_call_ids:
+                continue
+            tname, tinput = tool_uses_by_id[tid]
+            chunks: list[str] = []
+            for cblock in res.get("content") or ():
+                if not isinstance(cblock, dict):
+                    continue
+                if isinstance(cblock.get("text"), str):
+                    chunks.append(cblock["text"])
+                elif "json" in cblock:
+                    try:
+                        chunks.append(json.dumps(cblock["json"], ensure_ascii=False))
+                    except (TypeError, ValueError):
+                        chunks.append(str(cblock["json"]))
+            content_text = redact_secrets("\n".join(chunks), secrets)
+            is_err = str(res.get("status") or "").strip().lower() == "error"
+            redacted_args = redact_value(tinput, secrets)
+            tc = ToolCallPart(
+                call_id=tid,
+                name=tname,
+                arguments=redacted_args if isinstance(redacted_args, dict) else {},
+                provider_meta={},
+            )
+            tr = ToolResultPart(
+                call_id=tid,
+                name=tname,
+                content=content_text,
+                is_error=is_err,
+            )
+            gov.seen_call_ids.add(tid)
+            gov.step_tool_calls.append(tc)
+            gov.step_tool_results.append(tr)
+            gov.turn_tool_calls.append(tc)
+            gov.turn_tool_results.append(tr)
 
 
 def _extract_offloaded_tool_results(messages: Iterable[Any]) -> dict[str, str]:
@@ -366,19 +441,38 @@ class StrandsWorkspaceHarness:
         prior_messages: list[CanonicalMessage] = []
         initial_taint = False
         resumed_root: Optional[Path] = None
+        resume_prompt_spec = (
+            parse_interrupt_resume_prompt(prompt)
+            if (not voice_sandbox and not is_live_lookup and session is not None)
+            else None
+        )
+        session_persisted = False
+        checkpoint_saved_ref: list[bool] = [False]
         if session and not voice_sandbox and not is_live_lookup:
             history_root = chat_root or work
             try:
                 prior_messages, initial_taint = load_session(history_root, session)
+                session_persisted = True
             except (OSError, ValueError):
-                yield {
-                    "type": "done",
-                    "reply": "Workspace session expired or unavailable.",
-                    "sessionId": None,
-                    "ok": False,
-                    "staleSession": True,
-                }
-                return
+                if (
+                    resume_prompt_spec is not None
+                    and load_interrupt_checkpoint(history_root, session) is not None
+                ):
+                    # Turn-1 interrupt paused before any completed turn was written to JSONL;
+                    # allow resuming strictly from the durable interrupt checkpoint.
+                    prior_messages = []
+                    initial_taint = False
+                    checkpoint_saved_ref[0] = True
+                else:
+                    clear_interrupt_checkpoint(history_root, session)
+                    yield {
+                        "type": "done",
+                        "reply": "Workspace session expired or unavailable.",
+                        "sessionId": None,
+                        "ok": False,
+                        "staleSession": True,
+                    }
+                    return
             resumed_root = history_root
             sid: Optional[str] = session
         elif not voice_sandbox and not is_live_lookup and chat_root is not None:
@@ -387,7 +481,6 @@ class StrandsWorkspaceHarness:
             sid = None
 
         persist_root = chat_root or resumed_root
-        session_persisted = bool(session and not voice_sandbox and not is_live_lookup)
         turn_context_raw, raw_user_text, raw_write_intent = split_prompt(prompt)
         has_prompt_sentinel = bool(raw_write_intent)
         write_intent_text = "" if (voice_sandbox or is_live_lookup) else raw_write_intent
@@ -396,11 +489,15 @@ class StrandsWorkspaceHarness:
             # Server-injected `/research` block (strictly before CONTEXT_SENTINEL) explicitly authorizes
             # saving one research note; in research_graph mode, note_writer is further locked to that 1 path.
             write_intent_text = f"{write_intent_text}\nSave research note to wiki".strip()
-        persisted_user_text = raw_user_text or prompt.strip()
+        persisted_user_text = (
+            "[Resumed tool approval]"
+            if resume_prompt_spec is not None
+            else (raw_user_text or prompt.strip())
+        )
         folded_untrusted_context = has_untrusted_context_markers(turn_context_raw)
 
         def _error_session_id() -> Optional[str]:
-            return sid if session_persisted else None
+            return sid if (session_persisted or checkpoint_saved_ref[0]) else None
 
         router: Optional[ToolRouter] = None
         router_transferred = False
@@ -522,8 +619,9 @@ class StrandsWorkspaceHarness:
 
             # Resolve topology BEFORE single-turn OpenUI routing so stripping `/ui` can never
             # hijack `/council` or `/research` topologies (multi-agent OpenUI is wired per-node below).
-            if is_live_lookup:
+            if is_live_lookup or resume_prompt_spec is not None:
                 topology = "single"
+                routing_source = "interrupt_resume" if resume_prompt_spec is not None else "live_lookup"
                 parsed_research_spec = None
                 research_spec = None
             else:
@@ -538,6 +636,7 @@ class StrandsWorkspaceHarness:
                         secrets=all_secrets,
                     )
                 topology = routing_decision.topology
+                routing_source = routing_decision.source
                 parsed_research_spec = None if voice_sandbox else parse_research_request(prompt, router.mounts)
                 research_spec = parsed_research_spec if topology == "research_graph" else None
                 if topology == "research_graph" and research_spec is None:
@@ -809,6 +908,14 @@ class StrandsWorkspaceHarness:
                 if (not voice_sandbox and not is_live_lookup)
                 else None
             )
+            okf_intervention = (
+                TinaOkfHumanReviewedIntervention(gov, cancel_signal=cancel_signal)
+                if (not voice_sandbox and not is_live_lookup)
+                else None
+            )
+            okf_hitl_guard_active = bool(
+                okf_intervention is not None and router.is_interactive and gov.has_approval_handler
+            )
             todos_plugin, todos_mode = build_todos_plugin(
                 voice_sandbox=(voice_sandbox or is_live_lookup),
                 structured_output=(output_schema is not None),
@@ -839,6 +946,7 @@ class StrandsWorkspaceHarness:
                 prior_messages=prior_messages,
                 external_tools=frozenset(gov.external_tools.keys()),
                 is_cancelled=lambda: bool(gov.cancelled or cancel_signal.is_set()),
+                hitl_okf_human_reviewed_active=okf_hitl_guard_active,
             )
             cost_plugin, cost_mode = build_cost_estimator_plugin(
                 voice_sandbox=voice_sandbox,
@@ -885,7 +993,7 @@ class StrandsWorkspaceHarness:
                     "tina.provider": cfg.provider_label,
                     "tina.voice_sandbox": voice_sandbox,
                     "tina.multiagent.mode": topology,
-                    "tina.routing.source": routing_decision.source,
+                    "tina.routing.source": routing_source,
                     "tina.parallel_tools": hybrid_executor._parallel_enabled,  # noqa: SLF001
                     "tina.context_compression": compression_enabled,
                     "tina.archive_enabled": compression_enabled,
@@ -897,11 +1005,13 @@ class StrandsWorkspaceHarness:
                     "tina.steering_mode": steering_mode,
                     "tina.cost_estimator": cost_mode,
                     "tina.hitl_mode": "strands_interventions" if mcp_intervention is not None else "off",
+                    "tina.okf_hitl_guard": "on" if okf_hitl_guard_active else "off",
                     "session.id": sid or "ephemeral",
                 },
             }
-            if mcp_intervention is not None:
-                agent_kwargs["interventions"] = [mcp_intervention]
+            active_interventions = [iv for iv in (mcp_intervention, okf_intervention) if iv is not None]
+            if active_interventions:
+                agent_kwargs["interventions"] = active_interventions
             if memory_manager is not None:
                 agent_kwargs["memory_manager"] = memory_manager
             if bg_config is not None:
@@ -915,21 +1025,27 @@ class StrandsWorkspaceHarness:
             active_bg_plugin[0] = getattr(agent, "_background_tasks", None)
 
             # Check for a durable interrupt checkpoint left by a restarted worker on this session.
-            resume_prompt_spec = (
-                parse_interrupt_resume_prompt(prompt)
-                if (not voice_sandbox and not is_live_lookup and session is not None)
-                else None
-            )
             restored_checkpoint: Optional[dict[str, Any]] = None
             if not voice_sandbox and not is_live_lookup and session is not None and persist_root is not None and sid is not None:
                 saved_chk = load_interrupt_checkpoint(persist_root, sid)
                 if saved_chk is not None:
                     if (
                         resume_prompt_spec is not None
-                        and mcp_intervention is not None
+                        and bool(active_interventions)
                         and restore_agent_interrupt_state(agent, saved_chk)
                     ):
                         restored_checkpoint = saved_chk
+                        checkpoint_saved_ref[0] = True
+                        router.restore_checkpoint_context(
+                            external_taint=bool(saved_chk.get("external_taint")),
+                            write_intent_text=str(saved_chk.get("write_intent_text") or ""),
+                            writes_used=int(saved_chk.get("writes_used") or 0),
+                        )
+                        if router.external_taint:
+                            effective_initial_taint = True
+                        if steering_plugin is not None and router.write_intent_text:
+                            steering_plugin.restore_user_input(router.write_intent_text)
+                        _rehydrate_pending_tool_execution_history(agent, gov)
                     else:
                         # User sent a new unrelated prompt abandoning the interrupted turn -> clean up stale file.
                         clear_interrupt_checkpoint(persist_root, sid)
@@ -1134,7 +1250,7 @@ class StrandsWorkspaceHarness:
 
                         if (
                             use_tools
-                            and mcp_intervention is not None
+                            and active_interventions
                             and stream_result is not None
                             and getattr(stream_result, "stop_reason", None) == "interrupt"
                             and getattr(stream_result, "interrupts", None)
@@ -1142,50 +1258,89 @@ class StrandsWorkspaceHarness:
                             and not gov.cancelled
                         ):
                             interrupts_list = list(stream_result.interrupts or [])
+
+                            def _lookup_pending(intr_id: str) -> Optional[PendingInterruptMeta]:
+                                for iv in active_interventions:
+                                    hit = iv.pending_interrupt_meta.get(intr_id)
+                                    if hit is not None:
+                                        return hit
+                                return None
+
                             pending_metas = [
-                                mcp_intervention.pending_interrupt_meta[intr.id]
+                                m
                                 for intr in interrupts_list
-                                if intr.id in mcp_intervention.pending_interrupt_meta
+                                if (m := _lookup_pending(intr.id)) is not None
                             ]
-                            save_interrupt_checkpoint(
+                            saved_chk_path = save_interrupt_checkpoint(
                                 persist_root,
                                 sid,
                                 agent=active_agent,
                                 pending_meta=pending_metas,
                                 secrets=gov.all_secrets,
+                                external_taint=router.external_taint,
+                                write_intent_text=router.write_intent_text,
+                                writes_used=router.writes_used,
                             )
+                            if saved_chk_path is not None:
+                                checkpoint_saved_ref[0] = True
                             resume_responses: list[dict[str, Any]] = []
                             all_explicitly_decided = True
                             cancel_reason = ""
-                            for intr in interrupts_list:
-                                meta = mcp_intervention.pending_interrupt_meta.get(intr.id)
-                                if meta is None:
-                                    decision = normalize_approval_decision(False)
-                                else:
-                                    raw_decision = await asyncio.to_thread(
-                                        gov.request_external_approval,
-                                        meta.ext_meta,
-                                        meta.arguments,
-                                        interrupt_id=intr.id,
-                                        resumable=True,
-                                    )
-                                    decision = normalize_approval_decision(raw_decision)
-                                if decision.action == "cancel":
-                                    all_explicitly_decided = False
-                                    cancel_reason = decision.reason or "Approval timed out or was cancelled."
+                            try:
+                                for intr in interrupts_list:
+                                    meta = _lookup_pending(intr.id)
+                                    if meta is None:
+                                        decision = normalize_approval_decision(False)
+                                    elif meta.kind == "okf_wiki":
+                                        raw_decision = await asyncio.to_thread(
+                                            gov.request_tool_approval,
+                                            server=meta.server or "tina-workspace",
+                                            tool=meta.tool_name,
+                                            title=meta.title,
+                                            description=meta.description,
+                                            message=meta.message,
+                                            arguments=meta.arguments,
+                                            parameters=meta.parameters,
+                                            interrupt_id=intr.id,
+                                            resumable=True,
+                                            allow_transform=meta.allow_transform,
+                                        )
+                                        decision = normalize_approval_decision(raw_decision)
+                                    elif meta.ext_meta is not None:
+                                        raw_decision = await asyncio.to_thread(
+                                            gov.request_external_approval,
+                                            meta.ext_meta,
+                                            meta.arguments,
+                                            interrupt_id=intr.id,
+                                            resumable=True,
+                                        )
+                                        decision = normalize_approval_decision(raw_decision)
+                                    else:
+                                        decision = normalize_approval_decision(False)
+                                    if decision.action == "cancel":
+                                        all_explicitly_decided = False
+                                        cancel_reason = decision.reason or "Approval timed out or was cancelled."
+                                        resume_responses.append({
+                                            "interruptResponse": {
+                                                "interruptId": intr.id,
+                                                "response": decision.to_interrupt_response(),
+                                            }
+                                        })
+                                        break
                                     resume_responses.append({
                                         "interruptResponse": {
                                             "interruptId": intr.id,
                                             "response": decision.to_interrupt_response(),
                                         }
                                     })
-                                    break
-                                resume_responses.append({
-                                    "interruptResponse": {
-                                        "interruptId": intr.id,
-                                        "response": decision.to_interrupt_response(),
-                                    }
-                                })
+                            except BaseException:
+                                with gov.lock:
+                                    gov.cancelled = True
+                                gov.flush_orphaned_pending_calls(
+                                    "Approval handler failed before a decision was recorded."
+                                )
+                                cancel_signal.set()
+                                raise
                             # Only clear durable checkpoint AFTER explicit human decisions (approve/deny/transform);
                             # timeouts/cancellations/crashes preserve the checkpoint so Resume can reopen it.
                             if all_explicitly_decided:
@@ -1193,8 +1348,10 @@ class StrandsWorkspaceHarness:
                             else:
                                 with gov.lock:
                                     gov.cancelled = True
+                                gov.flush_orphaned_pending_calls(
+                                    cancel_reason or "Workspace turn cancelled or timed out during approval."
+                                )
                                 cancel_signal.set()
-                                gov.flush_orphaned_pending_calls(cancel_reason or "Workspace turn cancelled or timed out during approval.")
                                 raise TurnCancelledError(cancel_reason or "Approval timed out or was cancelled.")
                             if cancel_signal.is_set():
                                 gov.flush_orphaned_pending_calls("Workspace turn cancelled or timed out during approval.")
@@ -1279,7 +1436,7 @@ class StrandsWorkspaceHarness:
                         on_final_text_delta=_on_multiagent_text,
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
-                        routing_source=routing_decision.source,
+                        routing_source=routing_source,
                         enable_openui=multiagent_openui_enabled,
                     )
                     _flush_multiagent_nova()
@@ -1305,7 +1462,7 @@ class StrandsWorkspaceHarness:
                         on_final_text_delta=_on_multiagent_text,
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
-                        routing_source=routing_decision.source,
+                        routing_source=routing_source,
                         enable_openui=multiagent_openui_enabled,
                         allow_followup_actions=not effective_initial_taint,
                     )
@@ -1343,74 +1500,124 @@ class StrandsWorkspaceHarness:
                         for k in ("arguments", "transformed_arguments", "input", "argument_patch", "patch")
                     )
                     all_restored_decided = True
-                    for intr_id in list(agent._interrupt_state.interrupts.keys()):  # noqa: SLF001
-                        meta_dict = pending_by_id.get(intr_id) or {}
-                        saved_args = meta_dict.get("arguments") if isinstance(meta_dict.get("arguments"), dict) else {}
-                        if intr_id in per_id_map:
-                            decision = normalize_approval_decision(per_id_map[intr_id])
-                        elif (
-                            spec_verb
-                            and spec_verb != "resume"
-                            and (not spec_target_id or spec_target_id == intr_id)
-                        ) or (spec_verb == "resume" and spec_has_args and (not spec_target_id or spec_target_id == intr_id)):
-                            decision = normalize_approval_decision(resume_prompt_spec)
-                        else:
-                            tname = str(meta_dict.get("tool_name") or "")
-                            ext_meta = gov.external_tools.get(tname)
-                            if ext_meta is None:
-                                decision = normalize_approval_decision(False)
-                            else:
+                    restore_cancel_reason = ""
+                    try:
+                        for intr_id, intr_obj in list(agent._interrupt_state.interrupts.items()):  # noqa: SLF001
+                            # Never re-prompt or overwrite interrupts already answered earlier in this step.
+                            if getattr(intr_obj, "response", None) is not None:
+                                continue
+                            meta_dict = pending_by_id.get(intr_id) or {}
+                            saved_args = meta_dict.get("arguments") if isinstance(meta_dict.get("arguments"), dict) else {}
+                            rehydrated_okf = (
+                                rehydrate_okf_pending_meta(meta_dict)
+                                if str(meta_dict.get("kind") or "") == "okf_wiki"
+                                else None
+                            )
+                            if rehydrated_okf is not None and okf_intervention is not None:
+                                okf_intervention.pending_interrupt_meta[intr_id] = rehydrated_okf
+                            if intr_id in per_id_map:
+                                decision = normalize_approval_decision(per_id_map[intr_id])
+                            elif (
+                                spec_verb
+                                and spec_verb != "resume"
+                                and (not spec_target_id or spec_target_id == intr_id)
+                            ) or (spec_verb == "resume" and spec_has_args and (not spec_target_id or spec_target_id == intr_id)):
+                                decision = normalize_approval_decision(resume_prompt_spec)
+                            elif rehydrated_okf is not None:
                                 raw_dec = await asyncio.to_thread(
-                                    gov.request_external_approval,
-                                    ext_meta,
-                                    saved_args,
+                                    gov.request_tool_approval,
+                                    server=rehydrated_okf.server or "tina-workspace",
+                                    tool=rehydrated_okf.tool_name,
+                                    title=rehydrated_okf.title,
+                                    description=rehydrated_okf.description,
+                                    message=rehydrated_okf.message,
+                                    arguments=saved_args,
+                                    parameters=rehydrated_okf.parameters,
                                     interrupt_id=intr_id,
                                     resumable=True,
+                                    allow_transform=rehydrated_okf.allow_transform,
                                 )
                                 decision = normalize_approval_decision(raw_dec)
-                        # Fail closed if checkpoint redaction left literal [redacted] placeholders in MCP args.
-                        if decision.action == "approve" and contains_redacted_placeholder(saved_args):
-                            decision = normalize_approval_decision({
-                                "action": "deny",
-                                "reason": "Resumed arguments contain redacted placeholder values; re-submit full arguments.",
-                            })
-                        elif decision.action == "transform":
-                            eff_args = decision.arguments if decision.arguments is not None else saved_args
-                            if decision.arguments is not None and contains_redacted_placeholder(eff_args):
+                            else:
+                                tname = str(meta_dict.get("tool_name") or "")
+                                ext_meta = gov.external_tools.get(tname)
+                                if ext_meta is None:
+                                    decision = normalize_approval_decision(False)
+                                else:
+                                    raw_dec = await asyncio.to_thread(
+                                        gov.request_external_approval,
+                                        ext_meta,
+                                        saved_args,
+                                        interrupt_id=intr_id,
+                                        resumable=True,
+                                    )
+                                    decision = normalize_approval_decision(raw_dec)
+                            # Fail closed only when checkpoint redaction ACTUALLY redacted secrets (or legacy
+                            # checkpoints lacking the explicit flag still contain `[redacted]` placeholders).
+                            args_were_redacted = (
+                                bool(meta_dict.get("args_redacted"))
+                                if "args_redacted" in meta_dict
+                                else contains_redacted_placeholder(saved_args)
+                            )
+                            if decision.action == "approve" and args_were_redacted:
                                 decision = normalize_approval_decision({
                                     "action": "deny",
-                                    "reason": "Transformed arguments contain redacted placeholder values; re-submit full arguments.",
+                                    "reason": "Resumed arguments contain redacted placeholder values; re-submit full arguments.",
                                 })
-                            elif decision.argument_patch is not None:
-                                merged_check = {**saved_args, **decision.argument_patch}
-                                if contains_redacted_placeholder(merged_check):
+                            elif decision.action == "transform" and args_were_redacted:
+                                if decision.arguments is not None:
+                                    if contains_redacted_placeholder(decision.arguments):
+                                        decision = normalize_approval_decision({
+                                            "action": "deny",
+                                            "reason": "Transformed arguments contain redacted placeholder values; re-submit full arguments.",
+                                        })
+                                elif decision.argument_patch is not None:
+                                    merged_check = {**saved_args, **decision.argument_patch}
+                                    if contains_redacted_placeholder(merged_check):
+                                        decision = normalize_approval_decision({
+                                            "action": "deny",
+                                            "reason": "Patched arguments still contain redacted placeholder values; re-submit full arguments.",
+                                        })
+                                else:
                                     decision = normalize_approval_decision({
                                         "action": "deny",
-                                        "reason": "Patched arguments still contain redacted placeholder values; re-submit full arguments.",
+                                        "reason": "Resumed arguments contain redacted placeholder values; re-submit full arguments.",
                                     })
-                        if decision.action == "cancel":
-                            all_restored_decided = False
+                            if decision.action == "cancel":
+                                all_restored_decided = False
+                                restore_cancel_reason = decision.reason or "Approval timed out or was cancelled."
+                                restored_responses.append({
+                                    "interruptResponse": {
+                                        "interruptId": intr_id,
+                                        "response": decision.to_interrupt_response(),
+                                    }
+                                })
+                                break
                             restored_responses.append({
                                 "interruptResponse": {
                                     "interruptId": intr_id,
                                     "response": decision.to_interrupt_response(),
                                 }
                             })
-                            break
-                        restored_responses.append({
-                            "interruptResponse": {
-                                "interruptId": intr_id,
-                                "response": decision.to_interrupt_response(),
-                            }
-                        })
+                    except BaseException:
+                        with gov.lock:
+                            gov.cancelled = True
+                        gov.flush_orphaned_pending_calls(
+                            "Approval handler failed before a resumed decision was recorded."
+                        )
+                        cancel_signal.set()
+                        raise
                     if all_restored_decided:
                         clear_interrupt_checkpoint(persist_root, sid)
                     else:
-                        gov.flush_orphaned_pending_calls("Workspace turn cancelled or timed out during approval resume.")
-                        return (
-                            "Đã tạm dừng tiếp tục phê duyệt công cụ."
-                            if prefers_vi
-                            else "Paused tool approval resume."
+                        with gov.lock:
+                            gov.cancelled = True
+                        gov.flush_orphaned_pending_calls(
+                            restore_cancel_reason or "Workspace turn cancelled or timed out during approval resume."
+                        )
+                        cancel_signal.set()
+                        raise TurnCancelledError(
+                            restore_cancel_reason or "Approval timed out or was cancelled."
                         )
                     initial_stream_input = restored_responses
                 elif resume_prompt_spec is not None:

@@ -7,6 +7,7 @@ so ``llm/`` remains liftable as a standalone brick.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -28,11 +29,13 @@ from llm.task_tools import (
 )
 from shared.okf import (
     OKF_VERSION,
+    build_generated,
     extract_okf_metadata,
     is_reserved_okf_path,
     okf_rank_key,
     okf_summary_rank_key,
     parse_frontmatter as _okf_parse_frontmatter,
+    parse_rfc3339,
     read_bundle_okf_version,
 )
 
@@ -902,10 +905,23 @@ def _extract_entity_record(
     }
     if okf.lifecycle_status != "stable":
         record["status"] = okf.raw_status or okf.lifecycle_status
+    is_contested = (
+        okf.lifecycle_status != "deprecated"
+        and (
+            (okf.raw_status or "").strip().lower() == "contested"
+            or str(fm.get("x-tina-decision-status") or "").strip().lower() == "contested"
+        )
+    )
+    if is_contested:
+        record["contested"] = True
+    if okf.stale_after:
+        record["stale_after"] = okf.stale_after
     if okf.is_stale:
         record["stale"] = True
         if okf.stale_malformed:
             record["stale_malformed"] = True
+    if okf.stale_verifications_count > 0 and not okf.current_verifications:
+        record["verified_before_last_change"] = True
     if okf.superseded_by and is_allowed_wiki_path(okf.superseded_by, is_global=is_global, writing=False):
         record["superseded_by"] = okf.superseded_by
     if tags:
@@ -922,6 +938,105 @@ def _read_entity_frontmatter_head(directory: int, filename: str) -> str:
     if normalized.startswith("---\n") and _FRONTMATTER_RE.match(normalized) is None:
         return read_regular_file(directory, filename, max_bytes=MAX_BYTES)
     return head
+
+
+def _read_regular_file_with_fingerprint(
+    directory: int,
+    filename: str,
+    *,
+    max_bytes: int = MAX_BYTES,
+    expected_fingerprint: tuple[int, int, int, int] | None = None,
+    tool_name: str = "wiki",
+    relative: str = "",
+) -> str:
+    """Read a regular Wiki file while verifying optional ``expected_fingerprint`` on the open fd."""
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("Not a regular Wiki file.")
+        if expected_fingerprint is not None and (
+            st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+        ) != expected_fingerprint:
+            raise ValueError(
+                f"Aborted '{tool_name}': '{relative}' changed while waiting for approval. "
+                "Re-read the page and ask again."
+            )
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Wiki file is too large.")
+    return data.decode("utf-8", errors="replace")
+
+
+def _bump_okf_generated_on_verified_edit(
+    relative: str,
+    existing_text: str,
+    updated_text: str,
+    *,
+    workspace_root: Path,
+) -> str:
+    """Bump ``generated.at`` strictly past the latest verification when modifying a verified OKF page.
+
+    Ensures OKF v0.3 §5.3 compliance across ``patch_wiki`` and ``update_wiki`` (including ``mode='append'``,
+    ``TINA_STRANDS_STEERING=off``, and HITL reviewer ``Transform``) so edits to ``human-reviewed`` or
+    ``machine-confirmed`` documents deterministically transition to ``Needs re-review`` while preserving
+    the full ``verified:`` audit history. Pure deprecation transitions (unchanged body) are left untouched.
+    """
+    if is_reserved_okf_path(relative) or existing_text == updated_text:
+        return updated_text
+    existing_norm = existing_text.replace("\r\n", "\n")
+    updated_norm = updated_text.replace("\r\n", "\n")
+    existing_fm, existing_body = _okf_parse_frontmatter(existing_norm)
+    if not existing_fm:
+        return updated_text
+    okf_ver = read_bundle_okf_version(workspace_root)
+    existing_okf = extract_okf_metadata(
+        existing_fm, rel_path=relative, okf_version=okf_ver, workspace_root=workspace_root,
+    )
+    if not existing_okf.current_verifications:
+        return updated_text
+
+    updated_fm, updated_body = _okf_parse_frontmatter(updated_norm)
+    if not updated_fm:
+        return updated_text
+    updated_okf = extract_okf_metadata(
+        updated_fm, rel_path=relative, okf_version=okf_ver, workspace_root=workspace_root,
+    )
+    if not updated_okf.current_verifications:
+        return updated_text
+    # Pure deprecation transition (metadata-only status->deprecated with unchanged body) keeps provenance intact.
+    if updated_okf.lifecycle_status == "deprecated" and existing_body.strip() == updated_body.strip():
+        return updated_text
+
+    now_utc = datetime.now(timezone.utc)
+    latest_ver_dt = now_utc
+    for ev in updated_okf.current_verifications:
+        parsed_ev = parse_rfc3339(ev.get("at"))
+        if parsed_ev is not None and parsed_ev > latest_ver_dt:
+            latest_ver_dt = parsed_ev
+    bump_dt = max(now_utc, latest_ver_dt + timedelta(seconds=1))
+    if bump_dt <= latest_ver_dt:
+        bump_dt = latest_ver_dt + timedelta(seconds=1)
+
+    actor = existing_okf.generated_by or "tina-agent/0.12"
+    if isinstance(updated_fm.get("generated"), dict):
+        cand_by = updated_fm["generated"].get("by")
+        if isinstance(cand_by, str) and cand_by.strip():
+            actor = cand_by.strip()
+
+    import yaml
+
+    out_fm = dict(updated_fm)
+    out_fm["generated"] = build_generated(actor, at=bump_dt)
+    header = yaml.safe_dump(out_fm, allow_unicode=True, sort_keys=False, width=10_000).strip()
+    match = _FRONTMATTER_RE.match(updated_norm)
+    if match is None:
+        return updated_text
+    tail = updated_norm[match.end() :]
+    rebuilt = f"---\n{header}\n---\n{tail}"
+    if not rebuilt.endswith("\n"):
+        rebuilt += "\n"
+    return rebuilt
 
 
 def _atomic_replace_wiki_file(directory: int, filename: str, data: bytes) -> None:
@@ -989,6 +1104,8 @@ def preflight_destructive_wiki(
         raise ValueError(
             "Destination must be an allowed Markdown path under kg/, wiki/, notes/, sources/, concepts/, or docs/."
         )
+    if dest_relative is not None and is_reserved_okf_path(dest_relative):
+        raise ValueError(f"Cannot move a page onto reserved OKF bundle file: {dest_relative}")
     if dest_relative == relative:
         raise ValueError("Destination must differ from source path.")
     assert dest_relative is not None
@@ -1395,10 +1512,22 @@ def execute_wiki_tool(
                         entry["trust_tier"] = okf.trust_tier
                         if okf.lifecycle_status != "stable":
                             entry["status"] = okf.raw_status or okf.lifecycle_status
+                        if (
+                            okf.lifecycle_status != "deprecated"
+                            and (
+                                (okf.raw_status or "").strip().lower() == "contested"
+                                or str(fm.get("x-tina-decision-status") or "").strip().lower() == "contested"
+                            )
+                        ):
+                            entry["contested"] = True
+                        if okf.stale_after:
+                            entry["stale_after"] = okf.stale_after
                         if okf.is_stale:
                             entry["stale"] = True
                             if okf.stale_malformed:
                                 entry["stale_malformed"] = True
+                        if okf.stale_verifications_count > 0 and not okf.current_verifications:
+                            entry["verified_before_last_change"] = True
                         if okf.superseded_by and is_allowed_wiki_path(
                             okf.superseded_by, is_global=mount_is_global, writing=False
                         ):
@@ -1457,7 +1586,13 @@ def execute_wiki_tool(
             raise ValueError("mode must be 'append' or 'replace'. Use delete_wiki to delete a page.")
         try:
             with wiki_parent(mount["path"], relative, create_dirs=False) as (directory, file):
-                existing = read_regular_file(directory, file)
+                existing = _read_regular_file_with_fingerprint(
+                    directory,
+                    file,
+                    expected_fingerprint=expected_fingerprint,
+                    tool_name="update_wiki",
+                    relative=relative,
+                )
                 if mode == "append":
                     if not existing or existing.endswith("\n\n"):
                         separator = ""
@@ -1469,6 +1604,12 @@ def execute_wiki_tool(
                 else:
                     updated_text = text if text.endswith("\n") else f"{text}\n"
                 validate_entity_frontmatter(relative, updated_text)
+                updated_text = _bump_okf_generated_on_verified_edit(
+                    relative,
+                    existing,
+                    updated_text,
+                    workspace_root=Path(mount["path"]),
+                )
                 data = updated_text.encode("utf-8")
                 if not data or len(data) > MAX_BYTES:
                     raise ValueError("Updated Wiki file is empty or exceeds size limit.")
@@ -1492,7 +1633,13 @@ def execute_wiki_tool(
         old_bytes = len(old_text.encode("utf-8"))
         try:
             with wiki_parent(mount["path"], relative, create_dirs=False) as (directory, file):
-                raw_existing = read_regular_file(directory, file)
+                raw_existing = _read_regular_file_with_fingerprint(
+                    directory,
+                    file,
+                    expected_fingerprint=expected_fingerprint,
+                    tool_name="patch_wiki",
+                    relative=relative,
+                )
                 had_crlf = "\r\n" in raw_existing and "\n" not in raw_existing.replace("\r\n", "")
                 existing = raw_existing.replace("\r\n", "\n")
                 occurrences = existing.count(old_text)
@@ -1519,6 +1666,12 @@ def execute_wiki_tool(
                 if not updated_text.endswith("\n"):
                     updated_text += "\n"
                 validate_entity_frontmatter(relative, updated_text)
+                updated_text = _bump_okf_generated_on_verified_edit(
+                    relative,
+                    existing,
+                    updated_text,
+                    workspace_root=Path(mount["path"]),
+                )
                 final_text = updated_text.replace("\n", "\r\n") if had_crlf else updated_text
                 data = final_text.encode("utf-8")
                 if len(data) > MAX_BYTES:
@@ -1559,6 +1712,8 @@ def execute_wiki_tool(
             raise ValueError(
                 "Destination must be an allowed Markdown path under kg/, wiki/, notes/, sources/, concepts/, or docs/."
             )
+        if dest_relative is not None and is_reserved_okf_path(dest_relative):
+            raise ValueError(f"Cannot move a page onto reserved OKF bundle file: {dest_relative}")
         if dest_relative == relative:
             raise ValueError("Destination must differ from source path.")
         assert dest_relative is not None
