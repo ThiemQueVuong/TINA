@@ -1,0 +1,97 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { sanitizeToolUiPayload, type UiTranscriptHitsPayload, type UiTranscriptWindowPayload } from "../../surfaces/chatMeta";
+import { ToolCardUserContext, TranscriptExcerptCard } from "../ToolResultCards";
+
+const USER_PHOTO = "https://lh3.googleusercontent.com/a/quang-photo=s96-c";
+const ALICE_PHOTO = "https://lh5.googleusercontent.com/a/alice-meet=s96-c";
+
+afterEach(cleanup);
+
+describe("TranscriptExcerptCard speaker avatars", () => {
+  it("sanitizes speaker_avatar_url strictly in chatMeta for both transcript_window and transcript_hits", () => {
+    const win = sanitizeToolUiPayload({
+      kind: "transcript_window",
+      version: 1,
+      meeting_id: 12,
+      title: "Sync",
+      total: 4,
+      truncated: false,
+      segments: [
+        { start_ms: 0, end_ms: 1000, speaker: "Alice", speaker_avatar_url: ALICE_PHOTO, text: "Valid" },
+        { start_ms: 1000, end_ms: 2000, speaker: "Bob", speaker_avatar_url: "https://evil.example/a.png", text: "Evil host" },
+        { start_ms: 2000, end_ms: 3000, speaker: "Unknown Speaker", speaker_avatar_url: ALICE_PHOTO, text: "Unknown" },
+        { start_ms: 3000, end_ms: 4000, speaker: "Alice (unverified)", speaker_avatar_url: ALICE_PHOTO, text: "Unverified" },
+      ],
+    }) as UiTranscriptWindowPayload;
+
+    expect(win.segments[0].speaker_avatar_url).toBe(ALICE_PHOTO);
+    expect(win.segments[1].speaker_avatar_url).toBeUndefined();
+    expect(win.segments[2].speaker_avatar_url).toBeUndefined();
+    expect(win.segments[3].speaker_avatar_url).toBeUndefined();
+
+    const hits = sanitizeToolUiPayload({
+      kind: "transcript_hits",
+      version: 1,
+      query: "sync",
+      total: 2,
+      truncated: false,
+      hits: [
+        { meeting_id: 12, meeting_title: "Sync", start_ms: 0, speaker: "Alice", speaker_avatar_url: ALICE_PHOTO, text: "Valid hit" },
+        { meeting_id: 12, meeting_title: "Sync", start_ms: 1000, speaker: "Carol", speaker_avatar_url: "http://lh3.googleusercontent.com/insecure.png", text: "HTTP" },
+      ],
+    }) as UiTranscriptHitsPayload;
+
+    expect(hits.hits[0].speaker_avatar_url).toBe(ALICE_PHOTO);
+    expect(hits.hits[1].speaker_avatar_url).toBeUndefined();
+  });
+
+  it("renders signed-in user avatar on matching speaker, captured Google avatar on others, and initials fallback", () => {
+    const payload: UiTranscriptHitsPayload = {
+      kind: "transcript_hits",
+      version: 1,
+      query: "roadmap",
+      total: 3,
+      truncated: false,
+      hits: [
+        {
+          meeting_id: 1,
+          meeting_title: "Weekly",
+          segment_id: "s1",
+          speaker: "Quang Thanh",
+          start_ms: 1000,
+          text: "Let us review roadmap",
+        },
+        {
+          meeting_id: 1,
+          meeting_title: "Weekly",
+          segment_id: "s2",
+          speaker: "Alice Nguyen",
+          speaker_avatar_url: ALICE_PHOTO,
+          start_ms: 2000,
+          text: "Roadmap looks great",
+        },
+        {
+          meeting_id: 1,
+          meeting_title: "Weekly",
+          segment_id: "s3",
+          speaker: "David",
+          start_ms: 3000,
+          text: "Roadmap agreed",
+        },
+      ],
+    };
+
+    const { container } = render(
+      <ToolCardUserContext.Provider value={{ name: "Thanh Quang", image: USER_PHOTO }}>
+        <TranscriptExcerptCard payload={payload} />
+      </ToolCardUserContext.Provider>,
+    );
+
+    const imgs = [...container.querySelectorAll("img")].map((el) => el.getAttribute("src"));
+    expect(imgs).toEqual([USER_PHOTO, ALICE_PHOTO]);
+    expect(screen.getByText("D")).toBeTruthy();
+    expect(screen.queryByText("Q")).toBeNull();
+    expect(screen.queryByText("A")).toBeNull();
+  });
+});

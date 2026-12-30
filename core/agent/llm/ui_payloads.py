@@ -13,6 +13,7 @@ import json
 import math
 import re
 from typing import Any, Iterable, Optional
+from urllib.parse import urlsplit
 
 from llm.http_client import redact_secrets
 from llm.utility_tools import (
@@ -35,6 +36,30 @@ _MCP_WS_PREFIX_RE = re.compile(r"\Amcp__tina[_-]workspace__")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u2028\u2029]+")
 _SAFE_TASK_PATH_RE = re.compile(r"\Akg/entities/task/(?!(?i:index|log)\.md\Z)(?!\.)[^\x00-\x1f\x7f/\\]+\.md\Z")
 _DONE_TASK_STATUSES = frozenset({"done", "completed", "accepted"})
+_GOOGLE_AVATAR_HOST_RE = re.compile(r"\Alh\d+\.googleusercontent\.com\Z")
+_UNVERIFIED_SPEAKER_RE = re.compile(r"\(\s*unverified\s*\)", re.IGNORECASE)
+
+
+def _valid_google_avatar_url(value: Any, speaker: str = "") -> Optional[str]:
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        return None
+    sp = speaker.strip()
+    if sp and (sp.lower() == "unknown speaker" or _UNVERIFIED_SPEAKER_RE.search(sp)):
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port is not None
+        or not parsed.hostname
+        or not _GOOGLE_AVATAR_HOST_RE.fullmatch(parsed.hostname.lower())
+    ):
+        return None
+    return value
 
 
 def _is_safe_task_path(raw: str) -> bool:
@@ -310,6 +335,9 @@ def _project_transcript_window(parsed: dict[str, Any], secrets: tuple[str, ...])
         speaker = _clean_str(seg.get("speaker"), secrets, max_len=100)
         if speaker:
             rec["speaker"] = speaker
+        avatar_url = _valid_google_avatar_url(seg.get("speaker_avatar_url"), speaker)
+        if avatar_url:
+            rec["speaker_avatar_url"] = avatar_url
         segments.append(rec)
     if not segments:
         return None
@@ -355,6 +383,9 @@ def _project_transcript_hits(parsed: dict[str, Any], secrets: tuple[str, ...]) -
         speaker = _clean_str(h.get("speaker"), secrets, max_len=100)
         if speaker:
             rec["speaker"] = speaker
+        avatar_url = _valid_google_avatar_url(h.get("speaker_avatar_url"), speaker)
+        if avatar_url:
+            rec["speaker_avatar_url"] = avatar_url
         hits.append(rec)
     if not hits:
         return None

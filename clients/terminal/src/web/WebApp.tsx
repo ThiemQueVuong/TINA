@@ -520,7 +520,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
 
   return (
     <ServicesProvider container={webContainer}>
-      <TinaCopilotProvider enabled={!meetOnly}>
+      <TinaCopilotProvider enabled={!meetOnly} user={user}>
       <TinaShellUiStateSync state={meetOnly ? null : shellUiState} />
       <div className="tina-web">
         <TetPetalsLayer />

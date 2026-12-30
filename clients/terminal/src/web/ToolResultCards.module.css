@@ -520,6 +520,12 @@
 }
 
 /* ── Speaker Avatar & Transcript Excerpts ─────────────────────────────────── */
+.speakerAvatarPhoto {
+  flex: 0 0 auto;
+  display: inline-flex;
+  margin-top: 1px;
+}
+
 .speakerAvatar {
   flex: 0 0 auto;
   display: inline-flex;

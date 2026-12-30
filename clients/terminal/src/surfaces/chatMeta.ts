@@ -29,6 +29,7 @@ export interface UiTaskListPayload {
 export interface UiTranscriptSegment {
   segment_id?: string;
   speaker?: string;
+  speaker_avatar_url?: string;
   start_ms: number;
   end_ms: number;
   text: string;
@@ -49,6 +50,7 @@ export interface UiTranscriptHit {
   meeting_title: string;
   segment_id?: string;
   speaker?: string;
+  speaker_avatar_url?: string;
   start_ms: number;
   text: string;
 }
@@ -778,6 +780,32 @@ function sanitizeCandidates(raw: unknown, limit = 12): UiMeetingActionCandidate[
   return out;
 }
 
+const GOOGLE_AVATAR_HOST_RE = /^lh\d+\.googleusercontent\.com$/;
+const UNVERIFIED_SPEAKER_RE = /\(\s*unverified\s*\)/i;
+
+function cleanGoogleAvatarUrl(value: unknown, speaker?: string): string | undefined {
+  if (typeof value !== "string" || !value || value.length > 2048) return undefined;
+  const sp = (speaker || "").trim();
+  if (sp && (sp.toLowerCase() === "unknown speaker" || UNVERIFIED_SPEAKER_RE.test(sp))) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(value);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      GOOGLE_AVATAR_HOST_RE.test(parsed.hostname.toLowerCase())
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Validate and strip unknown fields from a tool-result GenUI payload before rendering. */
 export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -841,12 +869,14 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       const endMs = rawEnd !== undefined && rawEnd >= startMs ? rawEnd : startMs;
       const seg = cleanUiStr(s.segment_id, 120);
       const speaker = cleanUiStr(s.speaker, 100);
+      const avatarUrl = cleanGoogleAvatarUrl(s.speaker_avatar_url, speaker);
       segments.push({
         start_ms: startMs,
         end_ms: endMs,
         text,
         ...(seg ? { segment_id: seg } : {}),
         ...(speaker ? { speaker } : {}),
+        ...(avatarUrl ? { speaker_avatar_url: avatarUrl } : {}),
       });
       if (segments.length >= 20) break;
     }
@@ -873,6 +903,7 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       if (!mid || !text) continue;
       const seg = cleanUiStr(h.segment_id, 120);
       const speaker = cleanUiStr(h.speaker, 100);
+      const avatarUrl = cleanGoogleAvatarUrl(h.speaker_avatar_url, speaker);
       hits.push({
         meeting_id: mid,
         meeting_title: cleanUiStr(h.meeting_title, 200) || `Meeting #${mid}`,
@@ -880,6 +911,7 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
         text,
         ...(seg ? { segment_id: seg } : {}),
         ...(speaker ? { speaker } : {}),
+        ...(avatarUrl ? { speaker_avatar_url: avatarUrl } : {}),
       });
       if (hits.length >= 15) break;
     }

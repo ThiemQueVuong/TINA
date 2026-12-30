@@ -57,7 +57,12 @@ import type {
 } from "../surfaces/chatStream";
 import { parseToolApprovalRequest, parseToolApprovalResolved } from "../workbench/toolApproval";
 import { WebIcon } from "./Icons";
-import { ToolCardDensityContext, ToolCardSkeleton, renderToolUiPayload } from "./ToolResultCards";
+import {
+  ToolCardDensityContext,
+  ToolCardSkeleton,
+  ToolCardUserContext,
+  renderToolUiPayload,
+} from "./ToolResultCards";
 import { TinaVisualComponentsRegistry } from "./VizCards";
 import { TinaHitlComponentsRegistry, ToolCardHitlContext, type ToolCardHitlContextValue } from "./HitlCards";
 import {
@@ -199,11 +204,19 @@ function mintId(prefix: string): string {
 
 export function TinaCopilotProvider({
   enabled = true,
+  user = null,
   children,
 }: {
   enabled?: boolean;
+  user?: { name?: string | null; image?: string | null } | null;
   children: ReactNode;
 }) {
+  const userName = user?.name ?? null;
+  const userImage = user?.image ?? null;
+  const cardUserValue = useMemo(
+    () => (userName || userImage ? { name: userName, image: userImage } : null),
+    [userName, userImage],
+  );
   // Keep a single stable provider tree & CopilotKitCoreReact instance so toggling `enabled`
   // (e.g. when workspacePilot finishes resolving) never remounts `.tina-web` or drops route state.
   const coreRef = useRef<CopilotKitCoreReact | null>(null);
@@ -269,10 +282,12 @@ export function TinaCopilotProvider({
           <CopilotKitAgentIdContext.Provider value={TINA_AGENT_ID}>
             <CopilotKitContext.Provider value={contextValue}>
               <CopilotChatConfigurationProvider agentId={TINA_AGENT_ID}>
-                {enabled && <TinaVisualComponentsRegistry />}
-                {enabled && <TinaHitlComponentsRegistry />}
-                {enabled && uiSnapshot && <TinaUiContextPublisher snapshot={uiSnapshot} />}
-                {children}
+                <ToolCardUserContext.Provider value={cardUserValue}>
+                  {enabled && <TinaVisualComponentsRegistry />}
+                  {enabled && <TinaHitlComponentsRegistry />}
+                  {enabled && uiSnapshot && <TinaUiContextPublisher snapshot={uiSnapshot} />}
+                  {children}
+                </ToolCardUserContext.Provider>
               </CopilotChatConfigurationProvider>
             </CopilotKitContext.Provider>
           </CopilotKitAgentIdContext.Provider>

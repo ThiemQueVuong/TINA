@@ -1196,4 +1196,67 @@ def test_meeting_bridge_list_and_summary_include_local_time_for_timezone():
     assert "timezone=Asia%2FHo_Chi_Minh" in captured_urls[0]
 
 
+def test_worker_bridge_forwards_and_enriches_speaker_avatar_url():
+    from control_plane.worker_meeting_bridge import build_worker_meeting_router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from shared.adapters import LocalIdentityMinter
+
+    alice_url = "https://lh3.googleusercontent.com/a/alice=s96-c"
+    bob_url = "https://lh5.googleusercontent.com/a/bob=s96-c"
+
+    def _fake_fetch(_base, _subject, _mid, path, **_kw):
+        if path.startswith("/meetings?"):
+            return {"meetings": [{"id": 10, "title": "Avatar Call", "status": "completed", "start_time": "2026-12-20T09:00:00Z"}]}
+        if path.startswith("/transcripts/search?"):
+            return {
+                "hits": [
+                    {"meeting_db_id": 10, "speaker": "Alice", "start": 1.0, "end": 2.0, "text": "budget plan"},
+                    {"meeting_db_id": 10, "speaker": "Unknown Speaker", "start": 3.0, "end": 4.0, "text": "budget maybe"},
+                    {"meeting_db_id": 10, "speaker": "Sam", "start": 5.0, "end": 6.0, "text": "budget ambiguous"},
+                ]
+            }
+        if path == "/transcripts/by-id/10":
+            return {
+                "title": "Avatar Call",
+                "start_time": "2026-12-20T09:00:00Z",
+                "segments": [
+                    {"segment_id": "s1", "speaker": "Alice", "speaker_avatar_url": alice_url, "start_ms": 1000, "end_ms": 2000, "text": "budget plan"},
+                    {"segment_id": "s2", "speaker": "Bob", "speaker_avatar_url": bob_url, "start_ms": 2000, "end_ms": 3000, "text": "agreed"},
+                    {"segment_id": "s3", "speaker": "Unknown Speaker", "speaker_avatar_url": alice_url, "start_ms": 3000, "end_ms": 4000, "text": "budget maybe"},
+                    {"segment_id": "s4", "speaker": "Eve", "speaker_avatar_url": "https://evil.example/e.png", "start_ms": 4000, "end_ms": 5000, "text": "spoof"},
+                    {"segment_id": "s5", "speaker": "Sam", "speaker_avatar_url": alice_url, "start_ms": 5000, "end_ms": 6000, "text": "budget ambiguous"},
+                    {"segment_id": "s6", "speaker": "Sam", "speaker_avatar_url": bob_url, "start_ms": 6000, "end_ms": 7000, "text": "other sam"},
+                ],
+            }
+        return {}
+
+    key = "bridge-test-signing-key-32bytes!!"
+    tok = LocalIdentityMinter(key).mint("2", "user:2", [{"id": "2", "mode": "rw"}], ["meetings.bridge"])
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    app = FastAPI()
+    app.include_router(
+        build_worker_meeting_router(
+            get_signing_key=lambda: key,
+            get_meeting_api_url=lambda: "http://meeting-api.test",
+            list_subject_workspaces=lambda _s: [],
+            fetch_meeting_json=_fake_fetch,
+        )
+    )
+    client = TestClient(app)
+
+    win = client.get("/internal/worker/meetings/10/transcript-window?start_index=0&window=6", headers=hdrs).json()
+    assert win["segments"][0]["speaker_avatar_url"] == alice_url
+    assert win["segments"][1]["speaker_avatar_url"] == bob_url
+    assert "speaker_avatar_url" not in win["segments"][2]
+    assert "speaker_avatar_url" not in win["segments"][3]
+
+    sr = client.get("/internal/worker/meetings/transcript-search?query=budget&limit=5", headers=hdrs).json()
+    assert sr["hits"][0]["speaker_avatar_url"] == alice_url
+    assert "speaker_avatar_url" not in sr["hits"][1]
+    assert "speaker_avatar_url" not in sr["hits"][2]
+
+
+
 

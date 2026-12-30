@@ -23,7 +23,7 @@ import re
 import time
 import unicodedata
 from typing import Any, Callable, Literal, Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -415,6 +415,32 @@ def _attach_timestamp_fields(
         )
 
 
+_GOOGLE_AVATAR_HOST_RE = re.compile(r"\Alh\d+\.googleusercontent\.com\Z")
+_UNVERIFIED_SPEAKER_RE = re.compile(r"\(\s*unverified\s*\)", re.IGNORECASE)
+
+
+def _valid_google_avatar_url(value: Any, speaker: str = "") -> Optional[str]:
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        return None
+    sp = speaker.strip()
+    if sp and (sp.lower() == "unknown speaker" or _UNVERIFIED_SPEAKER_RE.search(sp)):
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port is not None
+        or not parsed.hostname
+        or not _GOOGLE_AVATAR_HOST_RE.fullmatch(parsed.hostname.lower())
+    ):
+        return None
+    return value
+
+
 def _normalize_segments(payload: dict[str, Any]) -> list[dict[str, Any]]:
     raw_segments = payload.get("segments")
     if not isinstance(raw_segments, list):
@@ -438,6 +464,7 @@ def _normalize_segments(payload: dict[str, Any]) -> list[dict[str, Any]]:
             end_ms = start_ms
         speaker = _clean_text(seg.get("speaker") or seg.get("speaker_name"), max_len=120)
         seg_id = _clean_text(seg.get("segment_id"), max_len=120)
+        avatar_url = _valid_google_avatar_url(seg.get("speaker_avatar_url"), speaker)
         rec: dict[str, Any] = {
             "index": len(out),
             "start_ms": start_ms,
@@ -448,6 +475,8 @@ def _normalize_segments(payload: dict[str, Any]) -> list[dict[str, Any]]:
             rec["segment_id"] = seg_id
         if speaker:
             rec["speaker"] = speaker
+        if avatar_url:
+            rec["speaker_avatar_url"] = avatar_url
         out.append(rec)
 
     epoch_samples = [s["start_ms"] for s in out if s["start_ms"] > _EPOCH_MS_THRESHOLD]
@@ -944,6 +973,8 @@ def build_worker_meeting_router(
                     hit["segment_id"] = seg_id
                 if seg.get("speaker"):
                     hit["speaker"] = seg["speaker"]
+                if seg.get("speaker_avatar_url"):
+                    hit["speaker_avatar_url"] = seg["speaker_avatar_url"]
                 out.append(hit)
                 if len(out) >= cap:
                     break
@@ -1048,6 +1079,9 @@ def build_worker_meeting_router(
                         hit["meeting_title"] = _meeting_title(row_meta)
                     if sp:
                         hit["speaker"] = sp
+                    fts_avatar = _valid_google_avatar_url(h.get("speaker_avatar_url"), sp)
+                    if fts_avatar:
+                        hit["speaker_avatar_url"] = fts_avatar
                     if _append_hit(hit):
                         fts_matched_any = True
                         if len(merged) >= probe_cap:
@@ -1087,6 +1121,43 @@ def build_worker_meeting_router(
 
         truncated = len(merged) > limit or scan_cut_short
         hits = merged[:limit]
+        # Enrich FTS hits (which do not carry avatar columns in Postgres FTS) from meeting transcripts.
+        avatar_cache: dict[int, tuple[dict[str, str], dict[str, Optional[str]]]] = {}
+        for hit in hits:
+            if hit.get("speaker_avatar_url") or not hit.get("speaker"):
+                continue
+            mid = int(hit["meeting_id"])
+            if mid not in avatar_cache:
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    t_payload = fetch_meeting_json(
+                        base, subject, mid, f"/transcripts/by-id/{mid}", workspace_ids=workspace_ids,
+                    )
+                except HTTPException:
+                    avatar_cache[mid] = ({}, {})
+                else:
+                    by_seg: dict[str, str] = {}
+                    by_speaker: dict[str, Optional[str]] = {}
+                    if isinstance(t_payload, dict) and not _is_erased(t_payload):
+                        for seg in _normalize_segments(t_payload):
+                            av = seg.get("speaker_avatar_url")
+                            if not av:
+                                continue
+                            if seg.get("segment_id"):
+                                by_seg[seg["segment_id"]] = av
+                            sp_key = _fold_text(seg.get("speaker", ""))
+                            if sp_key:
+                                # Only keep unambiguous speaker -> avatar mappings within the meeting.
+                                if sp_key not in by_speaker:
+                                    by_speaker[sp_key] = av
+                                elif by_speaker[sp_key] != av:
+                                    by_speaker[sp_key] = None
+                    avatar_cache[mid] = (by_seg, by_speaker)
+            by_seg, by_speaker = avatar_cache[mid]
+            resolved = by_seg.get(hit.get("segment_id") or "") or by_speaker.get(_fold_text(hit["speaker"]))
+            if resolved:
+                hit["speaker_avatar_url"] = resolved
         return {
             "query": q_clean,
             "total_hits": len(hits),

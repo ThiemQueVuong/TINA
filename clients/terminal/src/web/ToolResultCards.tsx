@@ -37,6 +37,7 @@ import {
   saveTaskDoneToggle,
   type TasksChangedEventDetail,
 } from "./taskMutations";
+import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import { emitWebToast } from "./lucian/webToast";
 import { ChartCard, ComparisonTableCard, KpiGridCard } from "./VizCards";
@@ -52,6 +53,8 @@ const COMPACT_VISIBLE_CHIPS = 6;
 
 /** Adaptive density context set by `ToolStepGenUiCards` when >= 2 cards stack in one turn. */
 export const ToolCardDensityContext = createContext<{ compact: boolean }>({ compact: false });
+/** Optional signed-in user identity provided by `TinaCopilotProvider` for speaker avatar matching. */
+export const ToolCardUserContext = createContext<{ name?: string | null; image?: string | null } | null>(null);
 
 function CardCollapseButton({
   collapsed,
@@ -264,6 +267,7 @@ export function TranscriptExcerptCard({
 }) {
   const bodyId = useId();
   const { compact } = useContext(ToolCardDensityContext);
+  const currentUser = useContext(ToolCardUserContext);
   const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
   const [expanded, setExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -285,6 +289,7 @@ export function TranscriptExcerptCard({
         meetingTitle: "",
         segmentId: s.segment_id,
         speaker: s.speaker,
+        speakerAvatarUrl: s.speaker_avatar_url,
         startMs: s.start_ms,
         text: s.text,
       }))
@@ -294,6 +299,7 @@ export function TranscriptExcerptCard({
         meetingTitle: h.meeting_title,
         segmentId: h.segment_id,
         speaker: h.speaker,
+        speakerAvatarUrl: h.speaker_avatar_url,
         startMs: h.start_ms,
         text: h.text,
       }));
@@ -333,12 +339,19 @@ export function TranscriptExcerptCard({
             {visibleRows.map((row) => {
               const ts = formatMoment(row.startMs);
               const avatar = speakerAvatarMeta(row.speaker);
+              const avatarUrl = resolveSpeakerAvatarImage(row.speakerAvatarUrl, row.speaker, currentUser);
               return (
                 <div key={row.key} className={`${styles.row} ${ui.rowCompact}`}>
                   {avatar && (
-                    <span className={`${styles.speakerAvatar} ${avatar.toneClass}`} aria-hidden="true">
-                      {avatar.initial}
-                    </span>
+                    avatarUrl ? (
+                      <span className={styles.speakerAvatarPhoto} aria-hidden="true">
+                        <WebAvatar name={row.speaker || "User"} image={avatarUrl} size={24} />
+                      </span>
+                    ) : (
+                      <span className={`${styles.speakerAvatar} ${avatar.toneClass}`} aria-hidden="true">
+                        {avatar.initial}
+                      </span>
+                    )
                   )}
                   <div className={styles.rowMain}>
                     <div className={styles.rowMeta}>

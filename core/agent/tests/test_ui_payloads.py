@@ -2108,6 +2108,43 @@ def test_pack1_pack2_review_regressions_backend(tmp_path: Path, monkeypatch):
     assert sec[:12] not in json.dumps(red)
 
 
+def test_transcript_ui_payloads_forward_only_valid_google_avatar_urls():
+    alice_url = "https://lh4.googleusercontent.com/a/alice-avatar=s96-c"
+    win = project_tool_ui_data(
+        "get_transcript_window",
+        {
+            "meeting_id": 12,
+            "title": "Product Sync",
+            "segments": [
+                {"segment_id": "s1", "speaker": "Alice", "speaker_avatar_url": alice_url, "start_ms": 0, "end_ms": 1000, "text": "Hello"},
+                {"segment_id": "s2", "speaker": "Bob", "speaker_avatar_url": "https://evil.example/x.png", "start_ms": 1000, "end_ms": 2000, "text": "Nope"},
+                {"segment_id": "s3", "speaker": "Unknown Speaker", "speaker_avatar_url": alice_url, "start_ms": 2000, "end_ms": 3000, "text": "Anon"},
+                {"segment_id": "s4", "speaker": "Alice (unverified)", "speaker_avatar_url": alice_url, "start_ms": 3000, "end_ms": 4000, "text": "Guess"},
+            ],
+        },
+    )
+    assert win is not None
+    assert win["segments"][0]["speaker_avatar_url"] == alice_url
+    assert "speaker_avatar_url" not in win["segments"][1]
+    assert "speaker_avatar_url" not in win["segments"][2]
+    assert "speaker_avatar_url" not in win["segments"][3]
+
+    hits = project_tool_ui_data(
+        "search_transcript",
+        {
+            "query": "hello",
+            "hits": [
+                {"meeting_id": 12, "meeting_title": "Sync", "speaker": "Alice", "speaker_avatar_url": alice_url, "start_ms": 0, "text": "Hello"},
+                {"meeting_id": 12, "meeting_title": "Sync", "speaker": "Carol", "speaker_avatar_url": "http://lh3.googleusercontent.com/a/x", "start_ms": 1000, "text": "Hello"},
+            ],
+        },
+    )
+    assert hits is not None
+    assert hits["hits"][0]["speaker_avatar_url"] == alice_url
+    assert "speaker_avatar_url" not in hits["hits"][1]
+
+
+
 
 
 
