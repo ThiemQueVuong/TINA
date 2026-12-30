@@ -1,6 +1,6 @@
 "use client";
 // Lucian UX/UI Prompt #046 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#046
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { WebIcon, type WebIconName } from "../Icons";
 import "./lucian-046.css";
 
@@ -237,7 +237,7 @@ export function LucianCommandPalette({
                 lastGroup = item.group;
                 const selected = idx === safeIdx;
                 return (
-                  <div key={item.id} role="presentation">
+                  <Fragment key={item.id}>
                     {showGroup && (
                       <li className="u046-g" role="presentation">
                         {item.group}
@@ -277,7 +277,7 @@ export function LucianCommandPalette({
                         </span>
                       )}
                     </li>
-                  </div>
+                  </Fragment>
                 );
               })}
 

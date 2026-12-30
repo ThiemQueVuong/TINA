@@ -2458,7 +2458,12 @@ export function AskTinaView({
 
   useEffect(() => {
     syncSessionListFades();
-  }, [syncSessionListFades, sessions.length, filteredSessions.length, sidebarCollapsed]);
+    const el = sessionListRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => syncSessionListFades());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [syncSessionListFades, sessions.length, filteredSessions.length, sidebarCollapsed, isActive]);
 
   const sessionTitleCounts = useMemo(() => {
     const counts = new Map<string, number>();

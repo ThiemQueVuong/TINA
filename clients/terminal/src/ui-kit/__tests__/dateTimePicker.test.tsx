@@ -105,3 +105,33 @@ it("supports iconOnly date trigger mode for compact inline fields", () => {
   fireEvent.click(screen.getByRole("button", { name: "Today" }));
   expect(change).toHaveBeenCalledWith("2027-01-27");
 });
+
+it("ignores free-text labels and impossible ISO calendar dates in date-only mode", () => {
+  const change = vi.fn();
+  const { rerender } = render(
+    <DateTimePicker
+      mode="date"
+      compact
+      iconOnly
+      ariaLabel="Action due date"
+      value="Sprint 1"
+      onChange={change}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Action due date" });
+  expect(trigger.getAttribute("data-has-value")).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByText(/2027/)).toBeTruthy();
+
+  rerender(
+    <DateTimePicker
+      mode="date"
+      compact
+      iconOnly
+      ariaLabel="Action due date"
+      value="2026-02-31"
+      onChange={change}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Action due date" }).getAttribute("data-has-value")).toBeNull();
+});

@@ -21,7 +21,7 @@ function timeText(date: Date): string {
 }
 
 function toIsoDate(date: Date): string {
-  const y = date.getFullYear();
+  const y = String(date.getFullYear()).padStart(4, "0");
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
@@ -33,10 +33,23 @@ function parseDateValue(raw: string | null | undefined, dateOnly: boolean): Date
   if (!trimmed) return null;
   if (dateOnly) {
     const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
-    if (iso) {
-      const parsed = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), 12);
-      return Number.isFinite(parsed.getTime()) ? parsed : null;
+    if (!iso) return null;
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const parsed = new Date(0);
+    parsed.setFullYear(y, m - 1, d);
+    parsed.setHours(12, 0, 0, 0);
+    if (
+      !Number.isFinite(parsed.getTime()) ||
+      parsed.getFullYear() !== y ||
+      parsed.getMonth() !== m - 1 ||
+      parsed.getDate() !== d
+    ) {
+      return null;
     }
+    return parsed;
   }
   const parsed = new Date(trimmed);
   return Number.isFinite(parsed.getTime()) ? parsed : null;
