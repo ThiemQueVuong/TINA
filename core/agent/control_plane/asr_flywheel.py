@@ -40,18 +40,33 @@ class HarvestRequest(BaseModel):
     meeting_ids: list[int] | None = Field(default=None, max_length=10)
 
 
+class FlywheelSampleInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    meeting_id: int = Field(default=0, ge=0)
+    segment_id: str = Field(default='', max_length=256)
+    raw_text: str = Field(default='', max_length=500)
+    corrected_text: str = Field(default='', max_length=500)
+
+
+class FlywheelUtteranceInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    raw_text: str = Field(default='', max_length=500)
+    corrected_text: str = Field(default='', max_length=500)
+    reference: str = Field(default='', max_length=500)
+
+
 class ManualRuleInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     heard: str = Field(min_length=2, max_length=48)
     canonical: str = Field(min_length=2, max_length=48)
-    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+    samples: list[FlywheelSampleInput] = Field(default_factory=list, max_length=8)
 
 
 class EvaluateRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     rule_ids: list[str] = Field(default_factory=list, max_length=32)
     extra_rules: list[ManualRuleInput] = Field(default_factory=list, max_length=16)
-    utterances: list[dict[str, Any]] = Field(default_factory=list, max_length=64)
+    utterances: list[FlywheelUtteranceInput] = Field(default_factory=list, max_length=64)
 
 
 class PromoteRequest(BaseModel):
@@ -59,7 +74,28 @@ class PromoteRequest(BaseModel):
     rule_ids: list[str] = Field(default_factory=list, max_length=32)
     heard: str | None = Field(default=None, min_length=2, max_length=48)
     canonical: str | None = Field(default=None, min_length=2, max_length=48)
-    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+    samples: list[FlywheelSampleInput] = Field(default_factory=list, max_length=8)
+
+
+def _clean_sample_dict(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, FlywheelSampleInput):
+        raw = raw.model_dump()
+    if not isinstance(raw, dict):
+        return None
+    raw_t = str(raw.get('raw_text') or '').strip()[:300]
+    cor_t = str(raw.get('corrected_text') or '').strip()[:300]
+    if not raw_t or not cor_t:
+        return None
+    try:
+        mid = max(0, int(raw.get('meeting_id') or 0))
+    except (TypeError, ValueError):
+        mid = 0
+    return {
+        'meeting_id': mid,
+        'segment_id': str(raw.get('segment_id') or '')[:256],
+        'raw_text': raw_t,
+        'corrected_text': cor_t,
+    }
 
 
 def _rule_id(owner: str, heard_norm: str) -> str:
@@ -315,7 +351,7 @@ class AsrFlywheelStore:
         }
 
     def get_rules_by_ids(self, owner: str, rule_ids: list[str]) -> list[dict[str, Any]]:
-        clean_ids = [str(rid).strip() for rid in rule_ids if isinstance(rid, str) and rid.strip()]
+        clean_ids = list(dict.fromkeys(str(rid).strip() for rid in rule_ids if isinstance(rid, str) and rid.strip()))
         if not clean_ids:
             return []
         placeholders = ','.join('?' for _ in clean_ids)
@@ -367,41 +403,45 @@ class AsrFlywheelStore:
                 inc_occ = max(1, int(cand.get('occurrences') or 1))
                 inc_mids = [int(m) for m in (cand.get('meeting_ids') or []) if isinstance(m, int) and m > 0]
                 inc_samples = [
-                    {
-                        'meeting_id': int(s.get('meeting_id') or 0),
-                        'segment_id': str(s.get('segment_id') or ''),
-                        'raw_text': str(s.get('raw_text') or '')[:300],
-                        'corrected_text': str(s.get('corrected_text') or '')[:300],
-                    }
-                    for s in (cand.get('samples') or [])
-                    if isinstance(s, dict) and s.get('raw_text') and s.get('corrected_text')
-                ]
+                    cs for s in (cand.get('samples') or [])
+                    if (cs := _clean_sample_dict(s)) is not None
+                ][:8]
                 kenlm = extract_canonical_kenlm_tokens([clean_c])
                 eval_snapshot = (eval_by_heard or {}).get(h_norm)
 
                 if existing is not None:
                     prev = _row_to_rule(existing)
-                    merged_mids = sorted(set(prev['meeting_ids']) | set(inc_mids))[:50]
-                    merged_samples = list(prev['samples'])
-                    for s in inc_samples:
-                        if s not in merged_samples and len(merged_samples) < 8:
-                            merged_samples.append(s)
-                    # Count occurrences accurately without double-counting the exact same meeting+segment sample.
-                    new_unique_samples = sum(1 for s in inc_samples if s not in prev['samples'])
-                    occurrences = max(prev['occurrences'] + new_unique_samples, len(merged_samples), inc_occ)
                     status = prev['status']
                     canonical = prev['canonical']
+                    canonical_matches = normalize_rule_key(clean_c) == normalize_rule_key(canonical)
+                    merged_mids = sorted(set(prev['meeting_ids']) | set(inc_mids))[:50]
+                    merged_samples = list(prev['samples'])
+                    allow_sample_merge = status in ('candidate', 'rolled_back') or canonical_matches
+                    new_unique_samples = 0
+                    if allow_sample_merge:
+                        for s in inc_samples:
+                            if s not in merged_samples and len(merged_samples) < 8:
+                                merged_samples.append(s)
+                        new_unique_samples = sum(1 for s in inc_samples if s not in prev['samples'])
+                    occurrences = max(prev['occurrences'] + new_unique_samples, len(merged_samples), inc_occ if allow_sample_merge else prev['occurrences'])
                     if status == 'candidate':
                         canonical = clean_c
                         kenlm = extract_canonical_kenlm_tokens([canonical])
+                        last_eval = eval_snapshot if eval_snapshot is not None else prev['last_eval']
                     elif status == 'rolled_back' and new_unique_samples > 0:
                         status = 'candidate'
                         canonical = clean_c
                         kenlm = extract_canonical_kenlm_tokens([canonical])
+                        last_eval = eval_snapshot if eval_snapshot is not None else prev['last_eval']
                     else:
-                        # Keep promoted or rejected status intact; only refresh evidence/eval metadata.
+                        # Keep promoted/rejected canonical, kenlm, and verified eval intact when
+                        # a later harvest proposes a conflicting canonical.
                         kenlm = prev['kenlm_tokens']
-                    last_eval = eval_snapshot if eval_snapshot is not None else prev['last_eval']
+                        last_eval = (
+                            eval_snapshot
+                            if (eval_snapshot is not None and canonical_matches and status != 'promoted')
+                            else prev['last_eval']
+                        )
                     db.execute(
                         """
                         UPDATE asr_flywheel_rules
@@ -457,6 +497,19 @@ class AsrFlywheelStore:
                     saved.append(rule_obj)
                     touched_ids.append(rule_obj['id'])
 
+            # Enforce bounded candidate table size per owner (keep highest-signal / newest candidates).
+            db.execute(
+                """
+                DELETE FROM asr_flywheel_rules
+                WHERE owner = ? AND status = 'candidate' AND id NOT IN (
+                    SELECT id FROM asr_flywheel_rules
+                    WHERE owner = ? AND status = 'candidate'
+                    ORDER BY occurrences DESC, updated_at DESC
+                    LIMIT ?
+                )
+                """,
+                (owner, owner, MAX_CANDIDATE_RULES_PER_OWNER),
+            )
             if harvest_metrics is not None:
                 self._record_run(
                     db,
@@ -520,15 +573,9 @@ class AsrFlywheelStore:
                     prev = _row_to_rule(existing)
                     merged_samples = list(prev['samples'])
                     for s in (item.get('samples') or []):
-                        if isinstance(s, dict) and s.get('raw_text') and s.get('corrected_text'):
-                            clean_s = {
-                                'meeting_id': int(s.get('meeting_id') or 0),
-                                'segment_id': str(s.get('segment_id') or ''),
-                                'raw_text': str(s.get('raw_text') or '')[:300],
-                                'corrected_text': str(s.get('corrected_text') or '')[:300],
-                            }
-                            if clean_s not in merged_samples and len(merged_samples) < 8:
-                                merged_samples.append(clean_s)
+                        clean_s = _clean_sample_dict(s)
+                        if clean_s is not None and clean_s not in merged_samples and len(merged_samples) < 8:
+                            merged_samples.append(clean_s)
                     db.execute(
                         """
                         UPDATE asr_flywheel_rules
@@ -551,14 +598,8 @@ class AsrFlywheelStore:
                     )
                 else:
                     clean_samples = [
-                        {
-                            'meeting_id': int(s.get('meeting_id') or 0),
-                            'segment_id': str(s.get('segment_id') or ''),
-                            'raw_text': str(s.get('raw_text') or '')[:300],
-                            'corrected_text': str(s.get('corrected_text') or '')[:300],
-                        }
-                        for s in (item.get('samples') or [])
-                        if isinstance(s, dict) and s.get('raw_text') and s.get('corrected_text')
+                        cs for s in (item.get('samples') or [])
+                        if (cs := _clean_sample_dict(s)) is not None
                     ][:8]
                     db.execute(
                         """
@@ -699,25 +740,48 @@ def register_asr_flywheel(
     def _sync_promoted_to_glossary(subject: str, promoted_rules: list[dict[str, Any]]) -> bool:
         if translation_store is None or not promoted_rules:
             return False
-        entries = []
+        entries: list[str] = []
+        replaced_heards: set[str] = set()
         for rule in promoted_rules:
             h = str(rule.get('heard') or '').strip()
             c = str(rule.get('canonical') or '').strip()
+            if h:
+                replaced_heards.add(normalize_rule_key(h))
             mapping = f'{h} -> {c}'
             entries.append(mapping if len(mapping) <= 64 else c[:64])
         try:
-            _, _, added = translation_store.add_glossary_terms(subject, entries)
+            # Replace stale mappings with the same heard_norm before adding so re-promotion
+            # never leaves two conflicting rules in the Word List.
+            if hasattr(translation_store, 'get_glossary') and hasattr(translation_store, 'save_glossary'):
+                existing, _ = translation_store.get_glossary(subject)
+                entry_keys = {e.casefold() for e in entries}
+                cleaned = [
+                    e for e in existing
+                    if not (
+                        (eh := parse_glossary_mapping(e)[0]) is not None
+                        and normalize_rule_key(eh) in replaced_heards
+                        and e.casefold() not in entry_keys
+                    )
+                ]
+                if len(cleaned) != len(existing):
+                    translation_store.save_glossary(subject, cleaned)
+            saved_terms, _, added = translation_store.add_glossary_terms(subject, entries)
             if added > 0 and hasattr(translation_store, 'clear_owner_drafts'):
                 translation_store.clear_owner_drafts(subject)
-            return True
+            saved_keys = {str(t).casefold() for t in (saved_terms or ())}
+            return added > 0 or all(e.casefold() in saved_keys for e in entries)
         except Exception:  # noqa: BLE001
             return False
 
     def _remove_rolled_back_from_glossary(subject: str, rule: dict[str, Any]) -> bool:
         if translation_store is None:
             return False
-        h_key = normalize_rule_key(str(rule.get('heard') or ''))
-        c_key = normalize_rule_key(str(rule.get('canonical') or ''))
+        h_raw = str(rule.get('heard') or '').strip()
+        c_raw = str(rule.get('canonical') or '').strip()
+        h_key = normalize_rule_key(h_raw)
+        c_key = normalize_rule_key(c_raw)
+        long_fallback = len(f'{h_raw} -> {c_raw}') > 64
+        c_fallback_key = normalize_rule_key(c_raw[:64])
         try:
             existing, _ = translation_store.get_glossary(subject)
             kept = []
@@ -725,6 +789,9 @@ def register_asr_flywheel(
             for entry in existing:
                 eh, ec = parse_glossary_mapping(entry)
                 if eh is not None and normalize_rule_key(eh) == h_key and normalize_rule_key(ec) == c_key:
+                    removed = True
+                    continue
+                if eh is None and long_fallback and normalize_rule_key(ec) == c_fallback_key:
                     removed = True
                     continue
                 kept.append(entry)
@@ -877,20 +944,21 @@ def register_asr_flywheel(
     def flywheel_evaluate(request: Request, response: Response, body: EvaluateRequest):
         response.headers['Cache-Control'] = 'no-store'
         subject = str(subject_of(request))
-        target_rules = store.get_rules_by_ids(subject, body.rule_ids) if body.rule_ids else []
-        if body.rule_ids and len(target_rules) != len(set(body.rule_ids)):
+        unique_ids = list(dict.fromkeys(str(rid).strip() for rid in body.rule_ids if isinstance(rid, str) and rid.strip()))
+        target_rules = store.get_rules_by_ids(subject, unique_ids) if unique_ids else []
+        if unique_ids and len(target_rules) != len(unique_ids):
             raise HTTPException(404, 'One or more ASR flywheel rules were not found')
         for manual in body.extra_rules:
             target_rules.append({
                 'heard': manual.heard,
                 'canonical': manual.canonical,
-                'samples': manual.samples,
+                'samples': [s.model_dump() for s in manual.samples],
             })
         if not target_rules:
             state = store.list_rules(subject)
-            target_rules = state['candidates']
+            target_rules = state['candidates'][:64]
         active_rules, _ = store.active_lexicon(subject)
-        utterances = list(body.utterances) + _collect_owner_utterances(subject, target_rules)
+        utterances = [u.model_dump() for u in body.utterances] + _collect_owner_utterances(subject, target_rules)
         return evaluate_flywheel_candidates(
             target_rules,
             active_rules=active_rules,
@@ -904,8 +972,9 @@ def register_asr_flywheel(
         subject = str(subject_of(request))
         targets: list[dict[str, Any]] = []
         if body.rule_ids:
-            targets = store.get_rules_by_ids(subject, body.rule_ids)
-            if len(targets) != len(set(body.rule_ids)):
+            unique_ids = list(dict.fromkeys(str(rid).strip() for rid in body.rule_ids if isinstance(rid, str) and rid.strip()))
+            targets = store.get_rules_by_ids(subject, unique_ids)
+            if len(targets) != len(unique_ids):
                 raise HTTPException(404, 'One or more ASR flywheel rules were not found')
         if body.heard is not None or body.canonical is not None:
             if not body.heard or not body.canonical:
@@ -913,7 +982,7 @@ def register_asr_flywheel(
             targets.append({
                 'heard': body.heard,
                 'canonical': body.canonical,
-                'samples': body.samples,
+                'samples': [s.model_dump() for s in body.samples],
             })
         if not targets:
             raise HTTPException(422, 'Specify rule_ids or heard/canonical to promote')
