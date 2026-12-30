@@ -534,3 +534,110 @@ def test_flight_recorder_replay_and_tina_cli_flywheel_gate(tmp_path: Path, monke
     assert env['ok'] is True
     assert env['data']['strict_flywheel'] is True
     assert env['data']['flywheel_lexicon'] == str(good_lexicon.resolve())
+
+
+def test_asr_flywheel_audit_regressions(tmp_path: Path):
+    """Deep-audit regressions: alphanumeric-digit rules, protected spans, empty-RHS glossary, strict replay, strict API models."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from control_plane.asr_flywheel import register_asr_flywheel
+    from eval.replay.engine import compare_profiles
+    from eval.replay.schema import load_flywheel_lexicon
+    from shared.voice_asr_repair import apply_learned_asr_lexicon, parse_glossary_mapping
+    from shared.voice_lexical import DEFAULT_DOMAIN, merge_learned_aliases
+
+    # 1. Alphanumeric-digit rules (kê 8 ét -> K8s, ec 2 -> EC2, api v 2 -> API v2) work at runtime while numeric mutations remain blocked
+    fixed_num, applied_num = apply_learned_asr_lexicon(
+        'Kiểm tra kê 8 ét và ec 2 cho api v 2 với mã 200',
+        [
+            {'heard': 'kê 8 ét', 'canonical': 'K8s'},
+            {'heard': 'ec 2', 'canonical': 'EC2'},
+            {'heard': 'api v 2', 'canonical': 'API v2'},
+            {'heard': '200', 'canonical': '300'},
+            {'heard': 'kê 8 ét', 'canonical': 'K9s'},
+        ],
+    )
+    assert fixed_num == 'Kiểm tra K8s và EC2 cho API v2 với mã 200'
+    assert len(applied_num) == 3
+
+    merged_num = merge_learned_aliases(DEFAULT_DOMAIN, [
+        {'heard': 'kê 8 ét', 'canonical': 'K8s'},
+        {'heard': 'ec 2', 'canonical': 'EC2'},
+        {'heard': 'nhóm 2', 'canonical': 'nhóm 3'},
+    ])
+    assert 'kê 8 ét' in merged_num.get('k8s', [])
+    assert 'ec 2' in merged_num.get('ec2', [])
+    assert 'nhóm 3' not in merged_num
+
+    # 2. Protected spans (code, URLs, emails, paths, identifiers) untouched while prose alongside URL is still repaired
+    prose_with_url, applied_url = apply_learned_asr_lexicon(
+        'Chạy valki ở valki_client.py, ops@valki.io, /etc/valki/config.yml, `valki` và xem https://docs.valki.io/guide',
+        [{'heard': 'valki', 'canonical': 'Valkey'}],
+    )
+    assert prose_with_url == 'Chạy Valkey ở valki_client.py, ops@valki.io, /etc/valki/config.yml, `valki` và xem https://docs.valki.io/guide'
+    assert len(applied_url) == 1
+
+    # 3. Trailing-arrow glossary entry must not leak misheard LHS into canonical KenLM tokens
+    assert parse_glossary_mapping('garbledword -> ') == (None, '')
+
+    # 4. load_flywheel_lexicon respects empty "rules": [] and filters rejected/rolled_back statuses
+    lex_path = tmp_path / 'lex.json'
+    lex_path.write_text(json.dumps({
+        'rules': [],
+        'promoted': [{'heard': 'vây ki', 'canonical': 'Valkey'}],
+    }), encoding='utf-8')
+    assert load_flywheel_lexicon(lex_path) == []
+
+    lex_status_path = tmp_path / 'lex_status.json'
+    lex_status_path.write_text(json.dumps({
+        'rules': [
+            {'heard': 'vây ki', 'canonical': 'Valkey', 'status': 'promoted'},
+            {'heard': 'phít cô', 'canonical': 'Fisco', 'status': 'rejected'},
+            {'heard': 'rê đít', 'canonical': 'Redis', 'status': 'rolled_back'},
+        ],
+    }), encoding='utf-8')
+    assert load_flywheel_lexicon(lex_status_path) == [{'heard': 'vây ki', 'canonical': 'Valkey'}]
+
+    # 5. Replay --strict-flywheel MUST fail on destructive lexicon or invalid unsafe rules even when comparing baseline -> sovereign
+    comp_destructive = compare_profiles(
+        'baseline',
+        'sovereign',
+        flywheel_lexicon=[
+            {'heard': 'staging', 'canonical': 'CORRUPTED_GARBAGE_TOKEN_XYZ'},
+            {'heard': 'FastAPI', 'canonical': 'WRONG_FW'},
+        ],
+    )
+    assert comp_destructive['flywheel_gate_passed'] is False
+    assert (comp_destructive['run_b']['diagnostics'].get('flywheel_wer_delta_vs_profile_b_pct') or 0) > 0.0
+
+    comp_unsafe = compare_profiles(
+        'baseline',
+        'sovereign',
+        flywheel_lexicon=[{'heard': '200', 'canonical': '300'}],
+    )
+    assert comp_unsafe['flywheel_gate_passed'] is False
+    assert len(comp_unsafe['run_b']['diagnostics'].get('flywheel_invalid_rules') or []) == 1
+
+    # 6. Strict Pydantic sample validation prevents HTTP 500 on non-int meeting_id, and duplicate rule_ids do not 404
+    app = FastAPI()
+    register_asr_flywheel(app, lambda _req: 'u-audit', tmp_path, '')
+    client = TestClient(app)
+
+    bad_sample_resp = client.post('/api/asr-flywheel/promote', json={
+        'heard': 'vây ki',
+        'canonical': 'Valkey',
+        'samples': [{'meeting_id': 'abc', 'raw_text': 'dùng vây ki', 'corrected_text': 'dùng Valkey'}],
+    })
+    assert bad_sample_resp.status_code == 422
+
+    ok_resp = client.post('/api/asr-flywheel/promote', json={
+        'heard': 'vây ki',
+        'canonical': 'Valkey',
+        'samples': [{'meeting_id': 7, 'raw_text': 'dùng vây ki', 'corrected_text': 'dùng Valkey'}],
+    })
+    assert ok_resp.status_code == 200
+    rid = ok_resp.json()['promoted'][0]['id']
+    dup_eval = client.post('/api/asr-flywheel/evaluate', json={'rule_ids': [rid, rid]})
+    assert dup_eval.status_code == 200
+

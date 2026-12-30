@@ -110,12 +110,19 @@ def load_flywheel_lexicon(path: Path) -> list[dict[str, str]]:
     raw = json.loads(path.read_text(encoding='utf-8'))
     items = raw
     if isinstance(raw, dict):
-        items = raw.get('rules') or raw.get('promoted') or raw.get('terms') or []
+        items = []
+        for key in ('rules', 'promoted', 'terms'):
+            if key in raw:
+                items = raw[key]
+                break
     if not isinstance(items, list):
         raise ValueError('Flywheel lexicon JSON must be a list or an object with rules/promoted/terms')
     out: list[dict[str, str]] = []
     for entry in items:
         if isinstance(entry, dict):
+            status = str(entry.get('status') or '').strip().lower()
+            if status in ('rejected', 'rolled_back'):
+                continue
             h = str(entry.get('heard') or '').strip()
             c = str(entry.get('canonical') or '').strip()
             if h and c:

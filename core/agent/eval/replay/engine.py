@@ -462,11 +462,29 @@ def replay_benchmark(
     manifest, stt_events, timing_events, capture_summary = _load_replay_inputs(root)
     duration_minutes = max(0.1, float(manifest.get('duration_minutes', 10.0)))
 
-    active_flywheel_rules: list[dict[str, str]] = []
+    raw_flywheel_rules: list[dict[str, str]] = []
     if flywheel_lexicon is not None:
-        active_flywheel_rules = list(flywheel_lexicon)
+        raw_flywheel_rules = list(flywheel_lexicon)
     elif profile.asr_flywheel or profile.flywheel_lexicon:
-        active_flywheel_rules = list(profile.flywheel_lexicon)
+        raw_flywheel_rules = list(profile.flywheel_lexicon)
+
+    active_flywheel_rules: list[dict[str, str]] = []
+    flywheel_invalid_rules: list[dict[str, str]] = []
+    if raw_flywheel_rules:
+        from shared.asr_flywheel import validate_flywheel_rule
+
+        for rule in raw_flywheel_rules:
+            h_raw = str(rule.get('heard') or '') if isinstance(rule, dict) else ''
+            c_raw = str(rule.get('canonical') or '') if isinstance(rule, dict) else ''
+            ok, reason, clean_h, clean_c = validate_flywheel_rule(h_raw, c_raw)
+            if ok:
+                active_flywheel_rules.append({'heard': clean_h, 'canonical': clean_c})
+            else:
+                flywheel_invalid_rules.append({
+                    'heard': h_raw,
+                    'canonical': c_raw,
+                    'reason': str(reason or 'invalid_rule'),
+                })
     retrieval_dict = merge_learned_aliases(DEFAULT_DOMAIN, active_flywheel_rules) if active_flywheel_rules else None
 
     flywheel_holdout_regressions = 0
@@ -804,6 +822,7 @@ def replay_benchmark(
             'unannotated_metrics': unannotated_metrics,
             'repaired_asr_turns': repaired_turns,
             'flywheel_rules_count': len(active_flywheel_rules),
+            'flywheel_invalid_rules': flywheel_invalid_rules,
             'flywheel_repaired_turns': flywheel_repaired_turns,
             'flywheel_holdout_regressions': flywheel_holdout_regressions,
             'whisper_cards_emitted': whisper_cards_emitted,
@@ -843,7 +862,30 @@ def compare_profiles(
     leak_b = run_b['metrics']['private_leak_rate_pct']
     wer_delta = deltas.get('vn_en_wer_pct')
     fw_regressions = int(run_b['diagnostics'].get('flywheel_holdout_regressions', 0))
-    flywheel_gate_passed = fw_regressions == 0 and (wer_delta is None or wer_delta <= 0.0)
+    fw_invalid = len(run_b['diagnostics'].get('flywheel_invalid_rules') or [])
+    has_flywheel = bool(
+        flywheel_lexicon
+        or prof_b.flywheel_lexicon
+        or prof_b.asr_flywheel
+    )
+    fw_wer_delta: float | None = wer_delta
+    if has_flywheel:
+        prof_b_base = prof_b.model_copy(update={'asr_flywheel': False, 'flywheel_lexicon': []})
+        run_b_base = replay_benchmark(prof_b_base, tape_dir=root, flywheel_lexicon=[])
+        base_wer = run_b_base['metrics'].get('vn_en_wer_pct')
+        cur_wer = run_b['metrics'].get('vn_en_wer_pct')
+        fw_wer_delta = (
+            round(float(cur_wer) - float(base_wer), 2)
+            if (base_wer is not None and cur_wer is not None)
+            else None
+        )
+        run_b['diagnostics']['flywheel_wer_delta_vs_profile_b_pct'] = fw_wer_delta
+    flywheel_gate_passed = (
+        fw_invalid == 0
+        and fw_regressions == 0
+        and (fw_wer_delta is None or fw_wer_delta <= 0.0)
+        and (wer_delta is None or wer_delta <= 0.0)
+    )
     return {
         'benchmark': run_a['benchmark'],
         'benchmark_version': run_a['benchmark_version'],
