@@ -1,7 +1,9 @@
 """Bounded, fail-open bilingual Vietnamese-English Post-ASR question normalization."""
 from collections import Counter
+from functools import lru_cache
 import json
 import re
+from typing import Any, Sequence
 import unicodedata
 
 STATIC_TECH_GLOSSARY: tuple[str, ...] = (
@@ -123,12 +125,178 @@ _BROKEN_COMPARISON_RE = re.compile(
 _COMPARISON_TAIL_STOP = frozenset({'trong', 'trên', 'khi', 'ở', 'cho', 'của', 'này', 'đó', 'nhé', 'ạ', 'không', 'hệ', 'thống'})
 
 
-def _has_broken_tech_comparison(q: str) -> bool:
+_ARROW_SPLIT_RE = re.compile(r'\s*(?:->|=>|→)\s*')
+
+
+def parse_glossary_mapping(entry: str) -> tuple[str | None, str]:
+    """Parse a Word List entry into ``(heard, canonical)``.
+
+    Supports ``"vây ki -> Valkey"`` (also ``=>`` and ``→``) as well as plain canonical terms
+    like ``"Valkey"`` (returning ``(None, "Valkey")``).
+    """
+    if not isinstance(entry, str):
+        return None, ''
+    cleaned = ' '.join(unicodedata.normalize('NFC', entry).split()).strip()
+    if not cleaned:
+        return None, ''
+    parts = _ARROW_SPLIT_RE.split(cleaned)
+    if len(parts) >= 2:
+        heard = parts[0].strip(' ,;:.()[]{}"\'')
+        canonical = parts[-1].strip(' ,;:.()[]{}"\'')
+        if heard and canonical:
+            return heard, canonical
+        return None, canonical or heard
+    return None, cleaned.strip(' ,;:.()[]{}"\'')
+
+
+def _normalize_learned_rules(
+    rules: Sequence[Any] | None,
+) -> list[tuple[str, str]]:
+    """Extract clean, deduplicated ``(heard, canonical)`` pairs ordered longest-heard-first."""
+    if not rules:
+        return []
+    pairs: dict[str, tuple[str, str]] = {}
+    for item in rules:
+        heard: str | None = None
+        canonical = ''
+        if isinstance(item, dict):
+            h_raw = item.get('heard')
+            c_raw = item.get('canonical')
+            if isinstance(h_raw, str) and isinstance(c_raw, str):
+                heard = ' '.join(unicodedata.normalize('NFC', h_raw).split()).strip()
+                canonical = ' '.join(unicodedata.normalize('NFC', c_raw).split()).strip()
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            if isinstance(item[0], str) and isinstance(item[1], str):
+                heard = ' '.join(unicodedata.normalize('NFC', item[0]).split()).strip()
+                canonical = ' '.join(unicodedata.normalize('NFC', item[1]).split()).strip()
+        elif isinstance(item, str):
+            heard, canonical = parse_glossary_mapping(item)
+        if not heard or not canonical:
+            continue
+        if len(heard) < 2 or len(heard) > 48 or len(canonical) < 2 or len(canonical) > 48:
+            continue
+        if _UNSAFE_OUTPUT_RE.search(heard) or _UNSAFE_OUTPUT_RE.search(canonical):
+            continue
+        key = unicodedata.normalize('NFKC', heard).casefold()
+        if key == unicodedata.normalize('NFKC', canonical).casefold():
+            continue
+        pairs.setdefault(key, (heard, canonical))
+    return sorted(pairs.values(), key=lambda kv: (-len(kv[0]), kv[0].casefold()))
+
+
+@lru_cache(maxsize=128)
+def _compile_learned_rules_matcher(
+    normalized_rules: tuple[tuple[str, str], ...],
+) -> tuple[re.Pattern[str], dict[str, tuple[str, str]]]:
+    lookup: dict[str, tuple[str, str]] = {}
+    patterns: list[str] = []
+    for h, c in normalized_rules:
+        h_nfkc = unicodedata.normalize('NFKC', h)
+        key = ' '.join(h_nfkc.casefold().split())
+        lookup[key] = (h, c)
+        tokens = h_nfkc.split()
+        patterns.append(r'\s+'.join(re.escape(tok) for tok in tokens))
+    regex = re.compile(r'(?<![^\W_])(?:' + '|'.join(patterns) + r')(?![^\W_])', re.IGNORECASE | re.UNICODE)
+    return regex, lookup
+
+
+def apply_learned_asr_lexicon(
+    text: str,
+    rules: Sequence[Any] | None,
+) -> tuple[str, list[dict[str, str]]]:
+    """Deterministically apply promoted domain ``heard -> canonical`` rules in <1ms.
+
+    Uses a cached, single non-cascading Unicode word-boundary regex pass (longest-match first,
+    whitespace-tolerant between multi-word tokens) so one replacement can never trigger another,
+    while enforcing hard safety invariants (unsafe output, standalone digits, negations, length).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return text, []
+    normalized_rules = tuple(_normalize_learned_rules(rules))
+    if not normalized_rules:
+        return text, []
+
+    regex, lookup = _compile_learned_rules_matcher(normalized_rules)
+
+    source = unicodedata.normalize('NFKC', text)
+    applied_map: dict[str, dict[str, str]] = {}
+
+    def _replace(match: re.Match[str]) -> str:
+        key = ' '.join(match.group(0).casefold().split())
+        pair = lookup.get(key)
+        if pair is None:
+            return match.group(0)
+        h_orig, c_orig = pair
+        applied_map.setdefault(key, {'heard': h_orig, 'canonical': c_orig})
+        return c_orig
+
+    candidate = regex.sub(_replace, source)
+    if not applied_map or candidate == source:
+        return text, []
+
+    # Deterministic verified-lexicon replacements leave every untouched word verbatim, so collapsing
+    # multiple Vietnamese phonetic syllables into short English acronyms (e.g. "kê tám ét" -> "K8s")
+    # must NOT be rejected by the LLM free-form drift ratio. Still enforce all hard safety invariants.
+    cand_clean = ' '.join(candidate.split())
+    raw_clean = ' '.join(source.split())
+    max_len = max(500, int(len(raw_clean) * 1.5) + 64)
+    if not cand_clean or len(cand_clean) > max_len or _UNSAFE_OUTPUT_RE.search(candidate):
+        return text, []
+    if _extract_standalone_numbers(raw_clean) != _extract_standalone_numbers(cand_clean):
+        return text, []
+    if _extract_negations(raw_clean) != _extract_negations(cand_clean):
+        return text, []
+    return cand_clean, list(applied_map.values())
+
+
+def build_asr_repair_system_prompt(
+    *,
+    extra_glossary: Sequence[str] = (),
+    learned_rules: Sequence[Any] = (),
+) -> str:
+    """Build ``VOICE_ASR_REPAIR_SYSTEM`` enriched with bounded, sanitized domain vocabulary."""
+    clean_terms: list[str] = []
+    seen_terms: set[str] = {t.casefold() for t in STATIC_TECH_GLOSSARY}
+    for raw in extra_glossary or ():
+        if not isinstance(raw, str):
+            continue
+        _, canonical = parse_glossary_mapping(raw)
+        term = ' '.join(canonical.split()).strip(' ,;:.()[]{}"\'`')
+        if not (2 <= len(term) <= 48) or _UNSAFE_OUTPUT_RE.search(term) or '\n' in term:
+            continue
+        key = term.casefold()
+        if key not in seen_terms:
+            seen_terms.add(key)
+            clean_terms.append(term)
+        if len(clean_terms) >= 48:
+            break
+
+    clean_pairs = _normalize_learned_rules(learned_rules)[:24]
+    for _, canonical in clean_pairs:
+        key = canonical.casefold()
+        if key not in seen_terms and len(clean_terms) < 48:
+            seen_terms.add(key)
+            clean_terms.append(canonical)
+
+    if not clean_terms and not clean_pairs:
+        return VOICE_ASR_REPAIR_SYSTEM
+
+    additions: list[str] = []
+    if clean_terms:
+        additions.append('7. Workspace domain vocabulary (prefer exact spelling when phonetically garbled): ' + ', '.join(clean_terms) + '.')
+    if clean_pairs:
+        hints = '; '.join(f'"{h}" -> "{c}"' for h, c in clean_pairs)
+        additions.append('8. Verified workspace ASR phonetic corrections: ' + hints + '.')
+    return VOICE_ASR_REPAIR_SYSTEM + '\n' + '\n'.join(additions)
+
+
+def _has_broken_tech_comparison(q: str, extra_terms: frozenset[str] = frozenset()) -> bool:
     match = _BROKEN_COMPARISON_RE.search(q)
     if not match:
         return False
+    vocab = _GLOSSARY_TERMS | extra_terms if extra_terms else _GLOSSARY_TERMS
     left_tokens = [w.casefold() for w in _WORD_RE.findall(match.group('a'))]
-    if not any(tok in _GLOSSARY_TERMS for tok in left_tokens):
+    if not any(tok in vocab for tok in left_tokens):
         return False
     right_tokens = [w.casefold() for w in _WORD_RE.findall(match.group('b'))]
     right_operand = []
@@ -140,16 +308,27 @@ def _has_broken_tech_comparison(q: str) -> bool:
             break
     if not right_operand:
         return True
-    return not any(tok in _GLOSSARY_TERMS for tok in right_operand)
+    return not any(tok in vocab for tok in right_operand)
 
 
-def should_repair_question(question: str) -> bool:
+def should_repair_question(
+    question: str,
+    *,
+    extra_glossary: Sequence[str] = (),
+    learned_rules: Sequence[Any] = (),
+) -> bool:
     """Fast (<1ms) heuristic gate so clean turns incur 0ms repair latency."""
     if not isinstance(question, str):
         return False
     q = ' '.join(unicodedata.normalize('NFKC', question).split())
     if not q or len(q) > 500 or len(q.split()) < 3:
         return False
+    if learned_rules:
+        norm_rules = tuple(_normalize_learned_rules(learned_rules))
+        if norm_rules:
+            regex, _ = _compile_learned_rules_matcher(norm_rules)
+            if regex.search(q):
+                return True
     if _GARBLE_PHRASES_RE.search(q):
         return True
     if _ISOLATED_ASCII_RE.search(q):
@@ -158,7 +337,14 @@ def should_repair_question(question: str) -> bool:
         return False
     if _TECH_CONTEXT_RE.search(q) and _SUSPICIOUS_TECH_FRAG_RE.search(q):
         return True
-    if _has_broken_tech_comparison(q):
+    extra_set = frozenset(
+        tok.casefold()
+        for entry in (extra_glossary or ())
+        if isinstance(entry, str)
+        for tok in _WORD_RE.findall(parse_glossary_mapping(entry)[1])
+        if len(tok) >= 2
+    )
+    if _has_broken_tech_comparison(q, extra_terms=extra_set):
         return True
     return False
 

@@ -3303,15 +3303,33 @@ def create_app(
     _asr_sync_pending: dict[str, list[str]] = {}
     _asr_sync_active: set[str] = set()
     _asr_sync_last_ok: dict[str, float] = {}
+    _asr_sync_last_ok_wall: dict[str, float] = {}
     _ASR_SYNC_REFRESH_TTL_S = 300.0
+    asr_flywheel_store_ref: list[Any] = []
+
+    def _merged_viegem_words_for(subject: str, glossary_terms: list[str] | None = None) -> list[str]:
+        from shared.asr_flywheel import extract_canonical_kenlm_tokens
+        terms: list[str] = list(glossary_terms or [])
+        if asr_flywheel_store_ref:
+            try:
+                promoted_rules, _ = asr_flywheel_store_ref[0].active_lexicon(subject)
+                terms.extend(r["canonical"] for r in promoted_rules if r.get("canonical"))
+            except Exception:  # noqa: BLE001
+                pass
+        return extract_canonical_kenlm_tokens(terms, max_words=256)
 
     def _enqueue_asr_glossary_sync(subject: str, terms: list[str], *, lazy: bool = False) -> None:
-        """Serialized, fail-open, no-redirect async sync of user Word List terms to VieGem POST /custom-words."""
+        """Serialized, fail-open, no-redirect async sync of canonical Word List + Flywheel tokens to VieGem."""
         now_mono = time.monotonic()
+        if lazy:
+            with _asr_sync_lock:
+                if (now_mono - _asr_sync_last_ok.get(subject, -1e9)) < _ASR_SYNC_REFRESH_TTL_S:
+                    return
+        merged_words = _merged_viegem_words_for(subject, terms)
         with _asr_sync_lock:
             if lazy and (now_mono - _asr_sync_last_ok.get(subject, -1e9)) < _ASR_SYNC_REFRESH_TTL_S:
                 return
-            _asr_sync_pending[subject] = list(terms[:256])
+            _asr_sync_pending[subject] = merged_words[:256]
             if subject in _asr_sync_active:
                 return
             _asr_sync_active.add(subject)
@@ -3344,6 +3362,7 @@ def create_app(
                             if 200 <= getattr(resp, "status", 200) < 300:
                                 with _asr_sync_lock:
                                     _asr_sync_last_ok[subject] = time.monotonic()
+                                    _asr_sync_last_ok_wall[subject] = time.time()
                     except Exception:  # noqa: BLE001 — fail-open; backends without /custom-words return 404/405
                         pass
             finally:
@@ -3366,10 +3385,40 @@ def create_app(
         on_glossary_loaded=lambda subj, terms: _enqueue_asr_glossary_sync(subj, terms, lazy=True),
         redis_url=redis_url,
     )
+    from control_plane.asr_flywheel import register_asr_flywheel
+
+    def _sync_owner_lexicon_to_viegem(subj: str) -> None:
+        user_terms, _ = translation_store.get_glossary(subj)
+        _enqueue_asr_glossary_sync(subj, user_terms, lazy=False)
+
+    asr_flywheel_store = register_asr_flywheel(
+        app,
+        subject_of,
+        wsr.root,
+        settings.meeting_api_url if settings else '',
+        translation_store=translation_store,
+        on_lexicon_change=_sync_owner_lexicon_to_viegem,
+        last_viegem_sync_lookup=lambda subj: _asr_sync_last_ok_wall.get(subj),
+    )
+    asr_flywheel_store_ref.append(asr_flywheel_store)
+
+    def _asr_lexicon_lookup(subj: str) -> tuple[list[dict[str, str]], list[str], str]:
+        promoted_rules, fw_ver = asr_flywheel_store.active_lexicon(subj)
+        user_terms, updated_at = translation_store.get_glossary(subj)
+        # Only Replay-verified promoted Flywheel rules drive unconditional <1ms deterministic rewrites
+        # and BM25 alias expansion; raw Word List terms still enrich LLM repair glossary & VieGem KenLM.
+        ver_tag = f"{fw_ver}:{int((updated_at or 0) * 1000)}"
+        return list(promoted_rules), list(user_terms), ver_tag
+
     if dispatcher is not None:
         try:
+            synced_owners: set[str] = set()
             for saved_owner, saved_terms in translation_store.list_glossaries():
+                synced_owners.add(saved_owner)
                 _enqueue_asr_glossary_sync(saved_owner, saved_terms, lazy=False)
+            for saved_owner, _promoted_terms in asr_flywheel_store.list_all_promoted_by_owner():
+                if saved_owner not in synced_owners:
+                    _enqueue_asr_glossary_sync(saved_owner, [], lazy=False)
         except Exception:  # noqa: BLE001 — never block API startup on best-effort ASR warmup sync
             pass
 
@@ -3744,9 +3793,8 @@ def create_app(
 
         def list_workspace_mounts():
             private_mounts = active_workspaces(wsr.root, subject)
-            try:
-                memberships = mindex.list(subject)
-            except Exception:  # noqa: BLE001 — unavailable membership index must not drop private workspaces
+            memberships = _get_memberships()
+            if not memberships:
                 return private_mounts
             return private_mounts + shared_active_mounts(wsr.root, subject, memberships)
 
@@ -4253,7 +4301,8 @@ def create_app(
     register_meeting_knowledge(app, subject_of, _read_target, wsr, settings.meeting_api_url if settings else '',
                                lambda request, text: _transcript_completion(request, text=text, task='knowledge'),
                                list_workspaces=lambda request: ws_active(request)['active'],
-                               prewarm_voice=(lambda: _voice_completion.prewarm_async(redis_url)) if redis_url else None)
+                               prewarm_voice=(lambda: _voice_completion.prewarm_async(redis_url)) if redis_url else None,
+                               asr_lexicon_lookup=_asr_lexicon_lookup)
 
     def _private_write_target(request, slug):
         subject = subject_of(request)

@@ -8,6 +8,7 @@ import sys
 
 from .ablation import render_ablation_markdown
 from .engine import compare_profiles
+from .schema import load_flywheel_lexicon
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,10 +41,27 @@ def main(argv: list[str] | None = None) -> int:
         action='store_true',
         help='Exit non-zero if Config B has Private Leak Rate > 0%',
     )
+    parser.add_argument(
+        '--flywheel-lexicon',
+        type=Path,
+        default=None,
+        help='Optional JSON file of promoted ASR Flywheel rules to apply to Config B',
+    )
+    parser.add_argument(
+        '--strict-flywheel',
+        action='store_true',
+        help='Exit non-zero if Config B ASR Flywheel causes holdout regressions or WER increase',
+    )
     args = parser.parse_args(argv)
 
     try:
-        comparison = compare_profiles(args.compare[0], args.compare[1], tape_dir=args.tape)
+        lexicon = load_flywheel_lexicon(args.flywheel_lexicon) if args.flywheel_lexicon is not None else None
+        comparison = compare_profiles(
+            args.compare[0],
+            args.compare[1],
+            tape_dir=args.tape,
+            flywheel_lexicon=lexicon,
+        )
         markdown = render_ablation_markdown(comparison)
     except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
         print(f'replay error: {exc}', file=sys.stderr)
@@ -74,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.strict_privacy and not comparison['privacy_gate_passed']:
         return 2
+    if args.strict_flywheel and not comparison.get('flywheel_gate_passed', True):
+        return 4
     return 0
 
 

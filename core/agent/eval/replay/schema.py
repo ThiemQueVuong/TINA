@@ -26,6 +26,8 @@ class ReplayProfile(BaseModel):
     decision_drift_guardrails: bool = True
     clock_slew_csrc: bool = True
     tts_mode: Literal['lock_free_drain', 'legacy_locked'] = 'lock_free_drain'
+    asr_flywheel: bool = False
+    flywheel_lexicon: list[dict[str, str]] = Field(default_factory=list)
 
 
 BUILTIN_PROFILES: dict[str, ReplayProfile] = {
@@ -97,6 +99,32 @@ def load_profile(spec: str, *, profiles_dir: Path | None = None) -> ReplayProfil
             return ReplayProfile.model_validate(json.loads(path.read_text(encoding='utf-8')))
     known = ', '.join(sorted(BUILTIN_PROFILES))
     raise ValueError(f"Unknown replay profile '{spec}'. Built-in profiles: {known}")
+
+
+def load_flywheel_lexicon(path: Path) -> list[dict[str, str]]:
+    """Load promoted ``heard -> canonical`` ASR Flywheel rules from a JSON export or lexicon file."""
+    from shared.voice_asr_repair import parse_glossary_mapping
+
+    if not path.is_file():
+        raise FileNotFoundError(f'Flywheel lexicon file not found: {path}')
+    raw = json.loads(path.read_text(encoding='utf-8'))
+    items = raw
+    if isinstance(raw, dict):
+        items = raw.get('rules') or raw.get('promoted') or raw.get('terms') or []
+    if not isinstance(items, list):
+        raise ValueError('Flywheel lexicon JSON must be a list or an object with rules/promoted/terms')
+    out: list[dict[str, str]] = []
+    for entry in items:
+        if isinstance(entry, dict):
+            h = str(entry.get('heard') or '').strip()
+            c = str(entry.get('canonical') or '').strip()
+            if h and c:
+                out.append({'heard': h, 'canonical': c})
+        elif isinstance(entry, str):
+            h, c = parse_glossary_mapping(entry)
+            if h and c:
+                out.append({'heard': h, 'canonical': c})
+    return out
 
 
 def percentile(values: list[float], pct: float) -> float:

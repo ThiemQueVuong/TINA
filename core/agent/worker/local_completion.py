@@ -73,7 +73,16 @@ def run_job(task: str, inline: str, *, meeting_title: str = "") -> dict:
 
     if task in ("canonical_notes", "meeting_state"):
         import redis
-        client = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+        from redis.backoff import ExponentialBackoff
+        from redis.retry import Retry
+        client = redis.from_url(
+            os.environ["REDIS_URL"],
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=10,
+            retry=Retry(ExponentialBackoff(cap=1.0, base=0.2), 3),
+            retry_on_error=[redis.exceptions.ConnectionError, redis.exceptions.TimeoutError],
+        )
         try:
             if task == "canonical_notes":
                 from worker.processed_notes import run as run_canonical_notes

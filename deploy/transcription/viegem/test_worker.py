@@ -681,6 +681,24 @@ class CustomWordsHotReloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_zero['extra_count'], 0)
         self.assertEqual(res_zero['total_custom_words'], 0)
 
+    def test_filter_glossary_tokens_extracts_canonical_rhs_only_for_arrow_mappings(self):
+        from engine import filter_glossary_tokens
+
+        tokens = filter_glossary_tokens([
+            'kê tám ét -> K8s',
+            'vây ki => Valkey',
+            'Ti na → TINA',
+            'redis -> Valkey',
+            'ây pi ai -> API',
+            'phít cô -> Fisco.',
+            'nét giây ét -> Next.js',
+            'OpenTelemetry',
+        ])
+        self.assertEqual(tokens, ['api', 'fisco', 'k8s', 'opentelemetry', 'valkey'])
+        self.assertNotIn('redis', tokens)
+        self.assertNotIn('tina', tokens)
+        self.assertNotIn('next.js', tokens)
+
     async def test_custom_words_endpoint_auth_validation_and_limits(self):
         class ReloadEngine:
             def __init__(self):

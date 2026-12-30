@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import time
@@ -30,7 +31,7 @@ from shared.voice_knowledge import (voice_sources, current_history, validate_voi
     pending_clarification, semantic_assistant_intent, dialogue_context, live_state_sources)
 from llm import safe_web_source
 from control_plane.voice_retrieval import semantic_rank, schedule_index, last_rank_complete
-from shared.voice_lexical import domain_dictionary
+from shared.voice_lexical import domain_dictionary, merge_learned_aliases
 from shared.voice_evidence import evidence_pack
 from shared.voice_tools import LIVE_AGENDA_SECTIONS, SEARCH_TOOLS, parse_search_query
 from control_plane.voice_summary import recap
@@ -50,6 +51,30 @@ from shared.voice_firewall import (
     build_private_whisper,
     partition_dual_channel_sources,
 )
+
+
+def _decision_drift_enabled(subject: str) -> bool:
+    """Read per-user Decision Drift auto-check preference from admin-api (fail-open to True)."""
+    admin_url = (os.environ.get('TINA_ADMIN_API_URL') or '').strip().rstrip('/')
+    secret = (os.environ.get('TINA_INTERNAL_API_SECRET') or os.environ.get('INTERNAL_API_SECRET') or '').strip()
+    if not admin_url or not secret or not subject or not re.fullmatch(r'[A-Za-z0-9._-]+', str(subject)):
+        return True
+    req = urllib.request.Request(
+        f'{admin_url}/internal/users/{urllib.parse.quote(str(subject), safe="")}/bot-context',
+        headers={'X-Internal-Secret': secret, 'Accept': 'application/json'},
+        method='GET',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            if resp.status != 200:
+                return True
+            payload = json.loads(resp.read().decode('utf-8'))
+            voice = payload.get('voice') if isinstance(payload, dict) else None
+            if isinstance(voice, dict) and isinstance(voice.get('decision_drift_enabled'), bool):
+                return voice['decision_drift_enabled']
+    except Exception:
+        return True
+    return True
 
 
 class TranscriptSelection(BaseModel):
@@ -254,7 +279,30 @@ def safe_dir(reader, base, relative):
     return target
 
 
-def register(app, subject_of, read_target, reader, meeting_api_url, complete, list_workspaces=None, prewarm_voice=None):
+def register(app, subject_of, read_target, reader, meeting_api_url, complete, list_workspaces=None, prewarm_voice=None, asr_lexicon_lookup=None):
+    def _owner_asr_lexicon(request):
+        if asr_lexicon_lookup is None:
+            return [], [], 0
+        state = getattr(request, 'state', None)
+        cached = getattr(state, '_tina_asr_lexicon', None) if state is not None else None
+        if cached is not None:
+            return cached
+        try:
+            rules, terms, ver = asr_lexicon_lookup(str(subject_of(request)))
+            result = (list(rules or []), list(terms or []), ver)
+        except Exception:  # noqa: BLE001 — fail-open
+            result = ([], [], 0)
+        if state is not None:
+            try:
+                setattr(state, '_tina_asr_lexicon', result)
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+
+    def effective_domain_dictionary(request, base):
+        base_dict = domain_dictionary(base)
+        rules, _, _ = _owner_asr_lexicon(request)
+        return merge_learned_aliases(base_dict, rules) if rules else base_dict
     def content_path(base, path):
         parts = Path(path).parts
         if (not parts or Path(path).is_absolute() or Path(path).suffix != '.md'
@@ -1101,14 +1149,32 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     asr_repairs_lock = threading.Lock()
 
     def repair_voice_question(request, raw_question, policy, deadline_ms=None):
-        from shared.voice_asr_repair import should_repair_question, parse_asr_repair
-        if not isinstance(raw_question, str) or not should_repair_question(raw_question):
+        from shared.voice_asr_repair import (
+            apply_learned_asr_lexicon,
+            parse_asr_repair,
+            should_repair_question,
+        )
+        if not isinstance(raw_question, str) or not raw_question.strip():
             return raw_question
+        learned_rules, extra_glossary, lex_ver = _owner_asr_lexicon(request)
+        # Fast (<1ms) deterministic pass using Replay-verified domain ASR lexicon rules first.
+        repaired_base, applied_rules = apply_learned_asr_lexicon(raw_question, learned_rules)
+        needs_llm = should_repair_question(
+            repaired_base,
+            extra_glossary=extra_glossary,
+            learned_rules=(),
+        )
+        if not needs_llm:
+            if applied_rules:
+                with voice_span('asr_repair') as metrics:
+                    metrics['outcome'] = 'applied_lexicon'
+                    metrics['lexicon_rules'] = len(applied_rules)
+            return repaired_base
         now_ms = int(time.time() * 1000)
         if deadline_ms is not None and deadline_ms <= now_ms:
-            return raw_question
+            return repaired_base
         turn = request.headers.get('x-tina-voice-request-id')
-        cache_key = (subject_of(request), turn, policy.get('revision'), raw_question)
+        cache_key = (subject_of(request), turn, policy.get('revision'), lex_ver, repaired_base)
         now = time.monotonic()
         with asr_repairs_lock:
             for key, (stamp, _) in list(asr_repairs.items()):
@@ -1116,7 +1182,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                     asr_repairs.pop(key, None)
             if turn and cache_key in asr_repairs:
                 return asr_repairs[cache_key][1]
-        repaired = raw_question
+        repaired = repaired_base
         outcome = 'skipped'
         with voice_span('asr_repair') as metrics:
             try:
@@ -1125,11 +1191,19 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                     repair_deadline_ms = min(deadline_ms, repair_deadline_ms)
                 payload = {
                     'mode': 'voice_asr_repair',
-                    'question': raw_question,
+                    'question': repaired_base,
                     'retrieval_deadline_ms': repair_deadline_ms,
                 }
+                if extra_glossary:
+                    payload['extra_glossary'] = extra_glossary[:48]
+                if learned_rules:
+                    payload['learned_rules'] = [
+                        {'heard': r['heard'], 'canonical': r['canonical']}
+                        for r in learned_rules[:24]
+                        if isinstance(r, dict) and r.get('heard') and r.get('canonical')
+                    ]
                 raw_reply = voice_complete(request, policy, json.dumps(payload, ensure_ascii=False))
-                repaired, outcome = parse_asr_repair(raw_question, raw_reply)
+                repaired, outcome = parse_asr_repair(repaired_base, raw_reply)
             except (HTTPException, ValueError, TypeError, TimeoutError):
                 outcome = 'timeout'
             metrics['outcome'] = outcome
@@ -1139,8 +1213,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                     asr_repairs.pop(next(iter(asr_repairs)), None)
                 stamp = time.monotonic()
                 asr_repairs[cache_key] = (stamp, repaired)
-                if repaired != raw_question:
-                    asr_repairs[(subject_of(request), turn, policy.get('revision'), repaired)] = (stamp, repaired)
+                if repaired != repaired_base:
+                    asr_repairs[(subject_of(request), turn, policy.get('revision'), lex_ver, repaired)] = (stamp, repaired)
         return repaired
 
     source_routes = {}
@@ -1273,9 +1347,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             if kind == 'draft':
                 selected=[]
             elif body.lookups:
-                selected,_=lookup_voice_sources(candidates,[],[c.model_dump() for c in body.lookups],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
+                selected,_=lookup_voice_sources(candidates,[],[c.model_dump() for c in body.lookups],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=effective_domain_dictionary(request,base))
             else:
-                selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
+                selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=effective_domain_dictionary(request,base))
             selected=[s|({'context_handle':context_handle(s)} if context_handle(s) in body.context_handles else {}) for s in selected]
             fast_plan_skip = (
                 kind == 'meeting'
@@ -1350,7 +1424,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                                       **({'firewall_blocked': True} if firewall_blocked else {})}}
             else:
                 turn_id=request.headers.get('x-tina-voice-request-id')
-                selected,trace=lookup_voice_sources(candidates,[],[lookup],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
+                selected,trace=lookup_voice_sources(candidates,[],[lookup],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=effective_domain_dictionary(request,base))
                 plan_complete = (
                     trace[0]['source_count'] > 0
                     and not body.lookups
@@ -1455,7 +1529,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 result=apply_decision_patch(body.question,state.model_dump(),raw)
                 current=DecisionState.model_validate(result['state'])
                 if result['action']=='update' and current.node=='decision_evidence' and current.evidence_status=='unchecked':
-                    selected,_=voice_sources(candidates,current.title+' '+current.source_hint,[],int(time.time()*1000),semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+                    selected,_=voice_sources(candidates,current.title+' '+current.source_hint,[],int(time.time()*1000),semantic=semantic_for(row,policy),dictionary=effective_domain_dictionary(request,base))
                     if selected:
                         try:
                             raw=voice_complete(request,policy,json.dumps({'mode':'voice_decision_evidence','title':current.title,
@@ -1631,7 +1705,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         elif kind == 'meeting':
             turn_id = request.headers.get('x-tina-voice-request-id')
             history = current_history([t.model_dump() for t in body.history], candidates, now_ms)
-            selected, recent_ids = voice_sources(candidates, body.question, history, now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
+            selected, recent_ids = voice_sources(candidates, body.question, history, now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=effective_domain_dictionary(request,base))
             recent_keys = {s['key'] for s in selected if s['id'] in recent_ids}
             indices = {s['key']: i for i, s in enumerate(candidates)}
             selected = [s | {'id': f"s{indices[s['key']]}"} for s in selected]
@@ -1642,7 +1716,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                        or c['name']=='search_shared_meetings' and not policy.get('shared_meeting_ids')
                        or c['name'] in ('search_meeting','get_recent_transcript','get_live_agenda') and not policy.get('include_transcript') for c in requested):
                     raise HTTPException(403,'Lookup is not authorized for this room')
-                selected,trace=lookup_voice_sources(candidates,selected,requested,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
+                selected,trace=lookup_voice_sources(candidates,selected,requested,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=effective_domain_dictionary(request,base))
             def conversation_for(rows):
                 ids = {s['key']: s['id'] for s in rows}
                 return [{'question': t['question'], 'answer': t['answer'],
@@ -1671,7 +1745,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                         calls = voice_tool_calls(raw)
                         if calls is not None:
                             if not remaining: raise ValueError('Voice lookup budget exhausted')
-                            selected, trace = lookup_voice_sources(candidates, selected, calls, now_ms,semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+                            selected, trace = lookup_voice_sources(candidates, selected, calls, now_ms,semantic=semantic_for(row,policy),dictionary=effective_domain_dictionary(request,base))
                             continue
                         validated = validate_voice_answer(raw, selected)
                         reason = json.loads(raw).get('reason')
@@ -1824,8 +1898,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 except HTTPException:
                     drift_base = base
                     effective_drift_slug = None
+        drift_enabled = _decision_drift_enabled(str(subject_of(request)))
         drift_alerts = []
-        if whole_transcript:
+        if whole_transcript and drift_enabled:
             try:
                 from control_plane.decision_memory import list_workspace_decisions
                 from shared.decision_drift import detect_decision_drift
@@ -1849,6 +1924,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         return {'documents': [{'path': path, 'title': Path(path).stem} for path in documents],
                 'answers': answers, 'segment_count': len(canonical.get('segments', [])),
                 'facts': facts(request, meeting_id, base) if whole_transcript else [],
+                'drift_enabled': drift_enabled,
                 'drift_alerts': drift_alerts,
                 'drift_workspace_slug': effective_drift_slug}
 
