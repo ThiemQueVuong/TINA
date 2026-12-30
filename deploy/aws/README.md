@@ -313,7 +313,7 @@ callbacks, MCP public origins, and Chrome Extension CORS stay fixed across rebui
 
 ## GitHub Actions to Amazon ECR (OIDC)
 
-[`staging-github-ecr.yml`](staging-github-ecr.yml) provisions the publisher role scoped to `poor-frog/TINA` on `main`. Set repository variables `TINA_ECR_ROLE_ARN` to the destination stack's `PublisherRoleArn` and `TINA_ECR_ACCOUNT_ID` to that AWS account ID. The ARM64 workflow checks the AWS account before publishing. Mirror any pinned patch base images by digest to the destination ECR first. GitHub Packages (GHCR) and Amazon ECR publish separate images. ECS uses the digest specified in its CloudFormation stack, so publishing a new tag leaves the running task definition on its current image until it is updated.
+[`staging-github-ecr.yml`](staging-github-ecr.yml) provisions the publisher role scoped to `ThiemQueVuong/TINA` on `main`. Set repository variables `TINA_ECR_ROLE_ARN` to the destination stack's `PublisherRoleArn` and `TINA_ECR_ACCOUNT_ID` to that AWS account ID. The ARM64 workflow checks the AWS account before publishing. Mirror any pinned patch base images by digest to the destination ECR first. GitHub Packages (GHCR) and Amazon ECR publish separate images. ECS uses the digest specified in its CloudFormation stack, so publishing a new tag leaves the running task definition on its current image until it is updated.
 
 ## Staging power management
 

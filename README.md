@@ -45,7 +45,7 @@ Python 3.10+, Git, Bash, Make, and OpenSSL. On macOS, start OrbStack or Docker D
 On Windows, run the commands in WSL2 with Docker integration enabled.
 
 ```bash
-git clone https://github.com/poor-frog/TINA.git
+git clone https://github.com/ThiemQueVuong/TINA.git
 cd TINA
 ```
 

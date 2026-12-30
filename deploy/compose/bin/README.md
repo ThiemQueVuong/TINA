@@ -45,7 +45,7 @@ runtime status request. Native MPS VieGem is still checked through its host endp
 
 ### First installation (CLI 0.4.0)
 
-Clone `https://github.com/poor-frog/TINA.git` or use an existing checkout. On macOS install and
+Clone `https://github.com/ThiemQueVuong/TINA.git` or use an existing checkout. On macOS install and
 start OrbStack or Docker Desktop. On Linux start a local Docker engine.
 You need Python 3.10+, make (for CLI installation), git, bash, openssl and Docker engine >=26 with
 Compose supporting `up --wait` and optional `env_file` entries. Builds download dependencies and

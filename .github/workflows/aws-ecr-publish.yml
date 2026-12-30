@@ -53,7 +53,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'poor-frog/TINA' && vars.TINA_ECR_ROLE_ARN != '' && vars.TINA_ECR_ACCOUNT_ID != ''
+    if: github.repository == 'ThiemQueVuong/TINA' && vars.TINA_ECR_ROLE_ARN != '' && vars.TINA_ECR_ACCOUNT_ID != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

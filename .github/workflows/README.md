@@ -17,7 +17,7 @@ count as passing checks. The separate TTS test step retains its Python 3.11 runt
 
 Once `ghcr-publish.yml` is on `main`, a successful `gates` run for a push to
 `main` (or a manual `workflow_dispatch` run) triggers publishing to the
-`ghcr.io/poor-frog/tina-<service>` packages. The workflow builds the exact
+`ghcr.io/thiemquevuong/tina-<service>` packages. The workflow builds the exact
 tested commit for Linux x86-64 (with `provenance: false` and `sbom: false` for
 clean AWS ECR/ECS manifests) and publishes each image under its full commit SHA,
 including `tina-tts` (VieNeu CPU). It calls `ghcr-publish-extras.yml` to build

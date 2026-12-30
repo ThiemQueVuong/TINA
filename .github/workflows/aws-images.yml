@@ -45,7 +45,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          tags: ghcr.io/poor-frog/tina-terminal:${{ github.sha }}
+          tags: ghcr.io/thiemquevuong/tina-terminal:${{ github.sha }}
 
   bot:
     permissions:
@@ -85,6 +85,6 @@ jobs:
             exit 0
           fi
           for service in terminal bot; do
-            image="ghcr.io/poor-frog/tina-$service"
+            image="ghcr.io/thiemquevuong/tina-$service"
             docker buildx imagetools create --prefer-index=false --tag "$image:prod" "$image:$BUILD_SHA"
           done

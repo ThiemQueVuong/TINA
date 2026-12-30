@@ -56,15 +56,15 @@ jobs:
             --build-arg TINA_IMAGE_VERSION="$BUILD_SHA" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=$BUILD_SHA" \
-            -t ghcr.io/poor-frog/tina-bot:"$BUILD_SHA" .
-          docker push ghcr.io/poor-frog/tina-bot:"$BUILD_SHA"
+            -t ghcr.io/thiemquevuong/tina-bot:"$BUILD_SHA" .
+          docker push ghcr.io/thiemquevuong/tina-bot:"$BUILD_SHA"
           if [[ "$BUILD_LIVEKIT" == "true" ]]; then
             docker build --platform linux/amd64 -f deploy/livekit/Dockerfile \
-              --build-arg TINA_BOT_IMAGE="ghcr.io/poor-frog/tina-bot:$BUILD_SHA" \
+              --build-arg TINA_BOT_IMAGE="ghcr.io/thiemquevuong/tina-bot:$BUILD_SHA" \
               --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
               --label "org.opencontainers.image.revision=$BUILD_SHA" \
-              -t ghcr.io/poor-frog/tina-livekit-agent:"$BUILD_SHA" .
-            docker push ghcr.io/poor-frog/tina-livekit-agent:"$BUILD_SHA"
+              -t ghcr.io/thiemquevuong/tina-livekit-agent:"$BUILD_SHA" .
+            docker push ghcr.io/thiemquevuong/tina-livekit-agent:"$BUILD_SHA"
           fi
 
   viegem:
@@ -101,7 +101,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ inputs.revision }}
-          tags: ghcr.io/poor-frog/tina-viegem:${{ inputs.revision }}
+          tags: ghcr.io/thiemquevuong/tina-viegem:${{ inputs.revision }}
 
   gipformer:
     if: inputs.build-asr && inputs.build-gipformer
@@ -136,4 +136,4 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ inputs.revision }}
-          tags: ghcr.io/poor-frog/tina-gipformer:${{ inputs.revision }}
+          tags: ghcr.io/thiemquevuong/tina-gipformer:${{ inputs.revision }}
