@@ -12,6 +12,7 @@ FROM python:3.12-slim
 RUN pip install --no-cache-dir uv==0.9.22
 
 ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
@@ -42,6 +43,7 @@ COPY core/agent/worker ./worker
 COPY core/agent/llm ./llm
 COPY core/agent/shared ./shared
 COPY core/agent/contracts ./contracts
+RUN python -m compileall -q /app/worker /app/llm /app/shared /app/contracts
 # The registry of per-person workspace templates the worker seeds new workspaces from (Phase 3) +
 # the tool registry. workspace-seeds/<name>/ — one validated seed per subdir (today: default, finos).
 COPY core/agent/workspace-seeds ./workspace-seeds

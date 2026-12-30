@@ -296,6 +296,48 @@ def _current_policy_entries(work: Path) -> set[str]:
     return entries
 
 
+def _policy_matches_baseline(work: Path, base_sha: Optional[str]) -> bool:
+    """Return True only when ``policy/`` is provably unchanged vs ``base_sha`` (fail-closed)."""
+    if not base_sha or not (work / ".git").exists():
+        return False
+    policy_root = work / _POLICY_DIR
+    if policy_root.is_symlink():
+        return False
+    try:
+        cur_head = _git(work, "rev-parse", "HEAD")
+        if cur_head != base_sha:
+            if _git(work, "diff", "--name-only", base_sha, "HEAD", "--", _POLICY_DIR):
+                return False
+        if _git(work, "status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--", _POLICY_DIR):
+            return False
+        if policy_root.exists():
+            if not policy_root.is_dir():
+                return False
+            if not _list_policy_paths_at(work, base_sha):
+                return False
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    return True
+
+
+def _mount_is_clean_at_baseline(mount: Path, base_sha: Optional[str]) -> bool:
+    """Fast-path check for read-only/conversational turns: True only when HEAD, working tree, index,
+    and ``policy/`` are provably unchanged from ``base_sha`` (fail-closed on any ambiguity)."""
+    if not base_sha or not (mount / ".git").exists():
+        return False
+    try:
+        if _git(mount, "rev-parse", "HEAD") != base_sha:
+            return False
+        if _git(mount, "status", "--porcelain=v1", "--untracked-files=all"):
+            return False
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    policy_root = mount / _POLICY_DIR
+    if not policy_root.exists() and not policy_root.is_symlink():
+        return True
+    return _policy_matches_baseline(mount, base_sha)
+
+
 def _revert_policy_writes(work: Path, base_sha: Optional[str]) -> list[str]:
     """Make ``policy/`` HEAD-AUTHORITATIVE, not working-tree-scanned — the Q3 write-guard (default:
     post-turn validation + revert). policy/ is PLATFORM-WRITE-ONLY; the platform's last policy commit is
@@ -306,10 +348,15 @@ def _revert_policy_writes(work: Path, base_sha: Optional[str]) -> list[str]:
     policy/ whether COMMITTED (self-commit), staged, uncommitted, a symlink, or a brand-new policy/ in a
     freshly-seeded workspace. Returns the affected paths so the caller can flag them.
 
-    Mechanism: (1) delete everything currently under policy/ from index + disk; (2) restore the baseline
-    policy/ files from ``base_sha`` (a no-op if the baseline had no policy/). The subsequent turn commit
-    therefore records the PLATFORM's policy tree, never the agent's."""
+    Mechanism: (0) skip cleanly if policy/ is provably identical to ``base_sha`` (avoids destructive
+    delete+checkout churn and spurious ``policy-reverted`` events on clean turns); (1) delete everything
+    currently under policy/ from index + disk; (2) restore the baseline policy/ files from ``base_sha``
+    (a no-op if the baseline had no policy/). The subsequent turn commit therefore records the PLATFORM's
+    policy tree, never the agent's."""
     import shutil
+
+    if _policy_matches_baseline(work, base_sha):
+        return []
 
     baseline = _list_policy_paths_at(work, base_sha) if base_sha else set()
     current = _current_policy_entries(work)
@@ -552,6 +599,8 @@ def run_harness_turn(
         if not mount.is_dir():
             continue
         base_sha = policy_baselines.get(str(mount.resolve()))
+        if _mount_is_clean_at_baseline(mount, base_sha):
+            continue
         try:
             reverted = _revert_policy_writes(mount, base_sha)  # policy/ is PLATFORM-WRITE-ONLY (Q3 guard)
         except subprocess.CalledProcessError:

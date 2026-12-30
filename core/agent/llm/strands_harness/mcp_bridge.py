@@ -11,11 +11,13 @@ security invariants:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -182,81 +184,112 @@ class StrandsMcpBridge:
     ) -> None:
         self._work = work
         self._clients: list[MCPClient] = []
+        self._clients_lock = threading.Lock()
         self._tools: list[AgentTool] = []
         self._meta: dict[str, ExternalToolMeta] = {}
         self.secrets: list[str] = []
+        self._secrets_lock = threading.Lock()
 
         if not mcp_servers:
             return
         env_map = dict(mcp_env or {})
         tools_map = mcp_tools if isinstance(mcp_tools, dict) else {}
 
+        eligible: list[tuple[str, dict[str, Any], list[str]]] = []
+        for server, spec in sorted(mcp_servers.items()):
+            if server in ("tina-workspace", "tina-reach"):
+                continue
+            if not isinstance(server, str) or not _SAFE_SERVER_RE.fullmatch(server):
+                continue
+            if not isinstance(spec, dict):
+                continue
+            # Fail-closed authorization: require explicit mcp__<server> or gated listing AND explicit mcp_tools[server].
+            if f"mcp__{server}" not in allowed_tools and server not in gated_servers:
+                continue
+            raw_allowed = tools_map.get(server)
+            if not isinstance(raw_allowed, list):
+                continue
+            allowed_names = [str(n).strip() for n in raw_allowed if isinstance(n, str) and str(n).strip()]
+            if not allowed_names:
+                continue
+            eligible.append((server, spec, allowed_names))
+
+        if not eligible:
+            return
+
+        def _connect_one(
+            server: str,
+            spec: dict[str, Any],
+            allowed_names: list[str],
+        ) -> tuple[str, Optional[MCPClient], list[AgentTool]]:
+            startup_budget = 15
+            if deadline is not None:
+                rem_startup = deadline - time.monotonic()
+                if rem_startup <= 0.5:
+                    logger.warning("Skipping MCP server %r startup: turn deadline exhausted.", server)
+                    return server, None, []
+                startup_budget = max(1, min(15, int(rem_startup)))
+
+            client = self._create_client(
+                server=server,
+                spec=spec,
+                mcp_env=env_map,
+                allowed_names=allowed_names,
+                http_transport=http_transport,
+                startup_timeout=startup_budget,
+            )
+            if client is None:
+                return server, None, []
+            try:
+                client.start()
+                with self._clients_lock:
+                    self._clients.append(client)
+                loaded = list(client.list_tools_sync())
+                return server, client, loaded
+            except Exception as exc:  # noqa: BLE001 — fail-soft per external MCP server
+                logger.warning("Failed to start Strands MCPClient for server %r: %s", server, type(exc).__name__)
+                with self._clients_lock:
+                    if client in self._clients:
+                        self._clients.remove(client)
+                try:
+                    client.stop(None, None, None)
+                except Exception:  # noqa: BLE001
+                    pass
+                return server, None, []
+
         try:
-            for server, spec in sorted(mcp_servers.items()):
-                if server in ("tina-workspace", "tina-reach"):
-                    continue
-                if not isinstance(server, str) or not _SAFE_SERVER_RE.fullmatch(server):
-                    continue
-                if not isinstance(spec, dict):
-                    continue
-                # Fail-closed authorization: require explicit mcp__<server> or gated listing AND explicit mcp_tools[server].
-                if f"mcp__{server}" not in allowed_tools and server not in gated_servers:
-                    continue
-                raw_allowed = tools_map.get(server)
-                if not isinstance(raw_allowed, list):
-                    continue
-                allowed_names = [str(n).strip() for n in raw_allowed if isinstance(n, str) and str(n).strip()]
-                if not allowed_names:
-                    continue
+            if len(eligible) == 1:
+                results = [_connect_one(*eligible[0])]
+            else:
+                # Start multiple external MCP servers concurrently while keeping registration
+                # deterministic in sorted(server) order.
+                with ThreadPoolExecutor(max_workers=min(4, len(eligible))) as pool:
+                    futures = [pool.submit(_connect_one, srv, spc, names) for srv, spc, names in eligible]
+                    results = [fut.result() for fut in futures]
 
-                startup_budget = 15
-                if deadline is not None:
-                    rem_startup = deadline - time.monotonic()
-                    if rem_startup <= 0.5:
-                        logger.warning("Skipping MCP server %r startup: turn deadline exhausted.", server)
-                        continue
-                    startup_budget = max(1, min(15, int(rem_startup)))
-
-                client = self._create_client(
-                    server=server,
-                    spec=spec,
-                    mcp_env=env_map,
-                    allowed_names=allowed_names,
-                    http_transport=http_transport,
-                    startup_timeout=startup_budget,
-                )
+            for server, client, loaded in results:
                 if client is None:
                     continue
-                try:
-                    client.start()
-                    loaded = client.list_tools_sync()
-                    self._clients.append(client)
-                    for tool in loaded:
-                        qname = tool.tool_name
-                        if qname in self._meta:
-                            logger.warning(
-                                "Skipping colliding MCP tool name %r from server %r (already registered by %r).",
-                                qname,
-                                server,
-                                self._meta[qname].server,
-                            )
-                            continue
-                        prefix_token = f"mcp__{server}__"
-                        raw_name = qname[len(prefix_token):] if qname.startswith(prefix_token) else qname
-                        desc = str(tool.tool_spec.get("description") or "")
-                        self._tools.append(tool)
-                        self._meta[qname] = ExternalToolMeta(
-                            qualified_name=qname,
-                            server=server,
-                            raw_name=raw_name,
-                            description=desc,
+                for tool in loaded:
+                    qname = tool.tool_name
+                    if qname in self._meta:
+                        logger.warning(
+                            "Skipping colliding MCP tool name %r from server %r (already registered by %r).",
+                            qname,
+                            server,
+                            self._meta[qname].server,
                         )
-                except Exception as exc:  # noqa: BLE001 — fail-soft per external MCP server
-                    logger.warning("Failed to start Strands MCPClient for server %r: %s", server, type(exc).__name__)
-                    try:
-                        client.stop(None, None, None)
-                    except Exception:  # noqa: BLE001
-                        pass
+                        continue
+                    prefix_token = f"mcp__{server}__"
+                    raw_name = qname[len(prefix_token):] if qname.startswith(prefix_token) else qname
+                    desc = str(tool.tool_spec.get("description") or "")
+                    self._tools.append(tool)
+                    self._meta[qname] = ExternalToolMeta(
+                        qualified_name=qname,
+                        server=server,
+                        raw_name=raw_name,
+                        description=desc,
+                    )
         except BaseException:
             self.close()
             raise
@@ -279,7 +312,8 @@ class StrandsMcpBridge:
             command = spec["command"].strip()
             raw_args = spec.get("args") or []
             args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
-            env = _build_server_env(server, spec, mcp_env, self.secrets)
+            with self._secrets_lock:
+                env = _build_server_env(server, spec, mcp_env, self.secrets)
             cwd = str(spec.get("cwd") or self._work)
             params = StdioServerParameters(command=command, args=args, env=env, cwd=cwd)
             return MCPClient(
@@ -291,7 +325,8 @@ class StrandsMcpBridge:
 
         if isinstance(spec.get("url"), str) and spec["url"].strip():
             url = _validate_mcp_url(spec["url"])
-            headers = _build_server_headers(server, spec, mcp_env, self.secrets)
+            with self._secrets_lock:
+                headers = _build_server_headers(server, spec, mcp_env, self.secrets)
             transport_kind = str(spec.get("transport") or "streamable_http").strip().lower()
             if http_transport is not None and not isinstance(http_transport, httpx2.AsyncBaseTransport):
                 logger.warning(

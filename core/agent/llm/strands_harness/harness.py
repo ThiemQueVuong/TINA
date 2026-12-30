@@ -21,7 +21,7 @@ import queue
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
 import httpx
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -88,7 +88,8 @@ from llm.strands_harness.interventions import (
     restore_agent_interrupt_state,
     save_interrupt_checkpoint,
 )
-from llm.strands_harness.mcp_bridge import StrandsMcpBridge
+if TYPE_CHECKING:
+    from llm.strands_harness.mcp_bridge import StrandsMcpBridge
 from llm.strands_harness.memory import (
     MEMORY_SEARCH_TOOL_NAME,
     build_memory_manager,
@@ -336,6 +337,23 @@ def _canonical_to_strands_messages(
 _flatten_messages_for_toolless_pass = flatten_messages_for_toolless_pass
 
 
+def __getattr__(name: str) -> Any:
+    """Lazy-load ``StrandsMcpBridge`` (avoids ~0.7s ``mcp`` SDK import on turns with no external
+    MCP servers while preserving ``monkeypatch.setattr('llm.strands_harness.harness.StrandsMcpBridge', ...)``)."""
+    if name == "StrandsMcpBridge":
+        from llm.strands_harness.mcp_bridge import StrandsMcpBridge
+
+        return StrandsMcpBridge
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _resolve_mcp_bridge_cls() -> Any:
+    patched = globals().get("StrandsMcpBridge")
+    if patched is not None:
+        return patched
+    return __getattr__("StrandsMcpBridge")
+
+
 class StrandsWorkspaceHarness:
     """AWS Strands Agents ``HarnessPort`` implementation (``TINA_RUNNER=strands``)."""
 
@@ -572,17 +590,23 @@ class StrandsWorkspaceHarness:
             timeout_sec = harness_turn_timeout_sec(300.0)
             deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
 
-            if not voice_sandbox and not is_live_lookup and router.trusted_trigger and mcp_servers:
-                mcp_bridge = StrandsMcpBridge(
-                    work=work,
-                    allowed_tools=allowed_set,
-                    gated_servers=gated_set,
-                    mcp_servers=mcp_servers,
-                    mcp_env=mcp_env,
-                    mcp_tools=mcp_tools,
-                    http_transport=self._http_transport,
-                    deadline=deadline,
+            if not voice_sandbox and not is_live_lookup and router.trusted_trigger and isinstance(mcp_servers, dict) and mcp_servers:
+                has_external_mcp = any(
+                    isinstance(srv, str) and srv not in ("tina-workspace", "tina-reach")
+                    for srv in mcp_servers
                 )
+                if has_external_mcp or globals().get("StrandsMcpBridge") is not None:
+                    bridge_cls = _resolve_mcp_bridge_cls()
+                    mcp_bridge = bridge_cls(
+                        work=work,
+                        allowed_tools=allowed_set,
+                        gated_servers=gated_set,
+                        mcp_servers=mcp_servers,
+                        mcp_env=mcp_env,
+                        mcp_tools=mcp_tools,
+                        http_transport=self._http_transport,
+                        deadline=deadline,
+                    )
 
             all_secrets = tuple(dict.fromkeys((
                 *cfg.secrets,

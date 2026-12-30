@@ -3779,13 +3779,22 @@ def create_app(
         from control_plane.voice_handoff import grounding as handoff_grounding
         base = settings.meeting_api_url if settings else ""
         meeting_source = []
+        _memberships_loaded = False
+        _memberships_cache: list = []
+
+        def _get_memberships():
+            nonlocal _memberships_loaded, _memberships_cache
+            if not _memberships_loaded:
+                try:
+                    _memberships_cache = mindex.list(subject) or []
+                    _memberships_loaded = True
+                except Exception:  # noqa: BLE001 — fail-soft: unavailable index grants no shared access
+                    return []
+            return _memberships_cache
 
         def read_meeting(meeting_id: int):
             # Like the schedule, the workspace grants come from Identity, never from the focus payload.
-            try:
-                membership = mindex.list(subject)
-            except Exception:  # noqa: BLE001 — an unavailable index grants no workspace access
-                membership = []
+            membership = _get_memberships()
             workspace_ids = [m["workspace_id"] for m in membership or []
                              if isinstance(m, dict) and isinstance(m.get("workspace_id"), str)]
             return meeting_get(base, subject, meeting_id, f"/transcripts/by-id/{meeting_id}",
@@ -3877,17 +3886,22 @@ def create_app(
                 # Refuse HERE with an actionable frame instead: no worker spawn, no ghost session
                 # entry. A FAILED config lookup (None) fails OPEN — a down identity service must
                 # never block a turn; the worker-side auth taxonomy still catches it cleanly.
+                _prefetched_cfg_loaded = False
+                _prefetched_cfg = None
                 if capability_state("model_inference") == NOT_CONFIGURED:
                     cfg = dispatcher.resolve_model_config(subject)
-                    from control_plane.aws_voice_chatgpt import workspace_connected
-                    if cfg is not None and not _has_custom_model_endpoint(cfg) and not workspace_connected(subject) and not bedrock_workspace:
-                        return StreamingResponse(
-                            _sse([{"type": "error", "message": _model_creds_error_message()},
-                                  {"type": "turn-complete"}]),
-                            media_type="text/event-stream",
-                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
-                                     "X-Unit-Id": unit_id, "X-Chat-Session": session},
-                        )
+                    _prefetched_cfg_loaded = True
+                    _prefetched_cfg = cfg
+                    if cfg is not None and not _has_custom_model_endpoint(cfg) and not bedrock_workspace:
+                        from control_plane.aws_voice_chatgpt import workspace_connected
+                        if not workspace_connected(subject):
+                            return StreamingResponse(
+                                _sse([{"type": "error", "message": _model_creds_error_message()},
+                                      {"type": "turn-complete"}]),
+                                media_type="text/event-stream",
+                                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                                         "X-Unit-Id": unit_id, "X-Chat-Session": session},
+                            )
                 # Snapshot the out-Stream tail BEFORE dispatching and attach the reader from
                 # it — attaching at ``$`` raced the worker (events written between dispatch and attach,
                 # or a whole turn that finished in the gap, were invisible: the 'Reconnecting' hang).
@@ -3902,11 +3916,19 @@ def create_app(
                     sess.upsert(subject, session,
                                 title=_truncate_title(body.prompt) if is_new else None)
                 stream_nonce = f"{unit_id}:{time.time_ns()}"
+                dispatch_extra: dict[str, Any] = {}
+                if _memberships_loaded and getattr(dispatcher, "_membership_index", None) is mindex:
+                    dispatch_extra["prefetched_memberships"] = _memberships_cache
+                if _prefetched_cfg_loaded:
+                    dispatch_extra["prefetched_model_config"] = _prefetched_cfg
                 try:
                     try:
-                        unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce)  # refresh immutable settings before warm delivery
+                        unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce, **dispatch_extra)  # refresh immutable settings before warm delivery
                     except TypeError:
-                        unit_id = dispatcher.dispatch(inv)
+                        try:
+                            unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce)
+                        except TypeError:
+                            unit_id = dispatcher.dispatch(inv)
                 except ModelConfigRefreshError as exc:
                     raise HTTPException(status_code=exc.status, detail=str(exc)) from None
                 if body.turn_id and start is not None:

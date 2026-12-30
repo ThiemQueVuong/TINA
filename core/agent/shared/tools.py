@@ -13,11 +13,16 @@ code.
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
 import contracts
+
+_REGISTRY_CACHE_LOCK = threading.Lock()
+_REGISTRY_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], "ToolRegistry"]] = {}
+_REGISTRY_CACHE_MAX = 32
 
 
 @dataclass
@@ -46,15 +51,35 @@ class ToolRegistry:
 
     @classmethod
     def from_dir(cls, path: str | Path) -> "ToolRegistry":
-        specs: dict = {}
         p = Path(path)
-        if p.exists():
-            for f in sorted(p.glob("*.json")):
-                spec = json.loads(f.read_text())
-                tool = spec["tool"]
-                contracts.validate_tool(tool)        # fail loud on a non-conformant descriptor (P8)
-                specs[tool["name"]] = spec
-        return cls(specs)
+        if not p.exists():
+            return cls({})
+        resolved = p.resolve()
+        files = sorted(resolved.glob("*.json"))
+        sig_items: list[tuple[str, int, int]] = []
+        for f in files:
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            sig_items.append((f.name, st.st_mtime_ns, st.st_size))
+        sig = tuple(sig_items)
+        with _REGISTRY_CACHE_LOCK:
+            cached = _REGISTRY_CACHE.get(resolved)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+        specs: dict = {}
+        for f in files:
+            spec = json.loads(f.read_text())
+            tool = spec["tool"]
+            contracts.validate_tool(tool)        # fail loud on a non-conformant descriptor (P8)
+            specs[tool["name"]] = spec
+        reg = cls(specs)
+        with _REGISTRY_CACHE_LOCK:
+            if len(_REGISTRY_CACHE) >= _REGISTRY_CACHE_MAX:
+                _REGISTRY_CACHE.clear()
+            _REGISTRY_CACHE[resolved] = (sig, reg)
+        return reg
 
     def names(self) -> list[str]:
         return sorted(self._specs)
