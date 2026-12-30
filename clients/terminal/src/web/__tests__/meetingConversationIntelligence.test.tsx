@@ -238,7 +238,9 @@ describe("1A + 2 — MeetingSmartSearch Sentiment, Talk-to-Listen, Badges & Comp
     fireEvent.click(momentBtn);
     expect(onJumpToMoment).toHaveBeenCalledWith(meeting.sentiment!.moments[1]);
 
-    // 2: Talk-to-Listen card + Long monologue badge + Compare speaker matrix
+    // 2: Talk-to-Listen card + Long monologue badge + Compare speaker matrix (expand Coaching Metrics accordion)
+    const coachingRegion = screen.getByRole("region", { name: "Speaker coaching metrics" });
+    fireEvent.click(within(coachingRegion).getByRole("button", { name: /Coaching Metrics/i }));
     expect(screen.getByLabelText(/Talk to listen ratio for Quang Thanh/i)).toBeTruthy();
     expect(screen.getByText("Talk-heavy")).toBeTruthy();
     expect(screen.getByText("Long")).toBeTruthy();

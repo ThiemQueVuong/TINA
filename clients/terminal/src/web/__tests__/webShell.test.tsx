@@ -2855,9 +2855,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     // Settings search highlights matches with <mark> and clears cleanly via × button
     const searchInput = screen.getByLabelText("Search settings") as HTMLInputElement;
-    fireEvent.change(searchInput, { target: { value: "Gloss" } });
+    fireEvent.change(searchInput, { target: { value: "Flywheel" } });
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(nav.querySelector("mark.u027-mark")?.textContent).toBe("Gloss");
+    expect(nav.querySelector("mark.u027-mark")?.textContent).toBe("Flywheel");
     fireEvent.click(screen.getByRole("button", { name: "Clear settings search" }));
     expect(searchInput.value).toBe("");
     expect(nav.querySelector("mark.u027-mark")).toBeNull();
