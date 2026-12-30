@@ -18,6 +18,8 @@ const UNVERIFIED_RE = /\(\s*unverified\s*\)/i;
 const ROLE_SUFFIX_RE =
   /\s*\((?:guest|external|organizer|presenter|host|you|ban|khach)\)\s*$/i;
 const GOOGLE_AVATAR_HOST_RE = /^lh\d+\.googleusercontent\.com$/;
+const STORED_SPEAKER_AVATAR_PATH_RE =
+  /^\/(?:api\/)?transcripts\/by-id\/[1-9]\d*\/speakers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/avatar(?:\?v=[0-9a-f]{8,16})?$/i;
 
 /** Strictly validate a captured Google Meet participant avatar URL. */
 export function validGoogleAvatarUrl(value: unknown): string | null {
@@ -37,6 +39,16 @@ export function validGoogleAvatarUrl(value: unknown): string | null {
     return null;
   }
   return null;
+}
+
+/** Validate any speaker avatar URL: either a public Google avatar URL or an authenticated
+ *  meeting-local speaker avatar path served by meeting-api (normalized under `/api/`). */
+export function validSpeakerAvatarUrl(value: unknown): string | null {
+  const google = validGoogleAvatarUrl(value);
+  if (google) return google;
+  if (typeof value !== "string" || !value || value.length > 256) return null;
+  if (!STORED_SPEAKER_AVATAR_PATH_RE.test(value)) return null;
+  return value.startsWith("/api/") ? value : `/api${value}`;
 }
 
 function normalizePersonTokens(raw?: string | null): string[] {
@@ -90,13 +102,85 @@ function matchesAbbreviatedTokens(shorter: string[], longer: string[]): boolean 
   return true;
 }
 
+function matchesViaEmail(
+  personTokens: string[],
+  userTokens: string[],
+  email?: string | null,
+): boolean {
+  if (!email || personTokens.length < 2) return false;
+  const at = email.indexOf("@");
+  const rawLocal = (at > 0 ? email.slice(0, at) : email)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase();
+  if (!rawLocal) return false;
+
+  const userSet = new Set(userTokens);
+  const matchedInName = personTokens.filter((t) => userSet.has(t));
+  const extraTokens = personTokens.filter((t) => !userSet.has(t));
+  // Must share at least one substantive (>=2-letter) name token with user.name and have >=1 extra alpha token.
+  if (!matchedInName.some((t) => /^[a-z]{2,}$/.test(t))) return false;
+  if (extraTokens.length === 0 || extraTokens.some((t) => !/^[a-z]{2,}$/.test(t))) return false;
+
+  // Replace non-letters with `|`, then strip userTokens (longest-first) so substrings of user.name
+  // (e.g. "anh" inside "thanh") can never masquerade as a surname/middle name.
+  let masked = rawLocal.replace(/[^a-z]+/g, "|");
+  const removable = [...new Set(userTokens.filter((t) => /^[a-z]{2,}$/.test(t)))].sort(
+    (a, b) => b.length - a.length,
+  );
+  let removedCount = 0;
+  for (const tok of removable) {
+    const idx = masked.indexOf(tok);
+    if (idx >= 0) {
+      masked = `${masked.slice(0, idx)}|${masked.slice(idx + tok.length)}`;
+      removedCount += 1;
+    }
+  }
+  if (removedCount === 0) return false;
+
+  const residuals = masked.split("|").filter(Boolean);
+  if (residuals.length === 0) return false;
+
+  // Each extra token must match a distinct residual chunk completely, or partition a residual chunk cleanly.
+  const used = new Array<boolean>(residuals.length).fill(false);
+  const remaining: string[] = [];
+  for (const tok of extraTokens) {
+    const exactIdx = residuals.findIndex((seg, i) => !used[i] && seg === tok);
+    if (exactIdx >= 0) {
+      used[exactIdx] = true;
+    } else {
+      remaining.push(tok);
+    }
+  }
+  if (remaining.length === 0) return true;
+
+  // Allow compound residual chunks like "levan" to be partitioned cleanly by remaining extra tokens.
+  const unusedResiduals = residuals.filter((_, i) => !used[i]);
+  for (const seg of unusedResiduals) {
+    let cursor = 0;
+    const picked = new Set<number>();
+    while (cursor < seg.length) {
+      const nextIdx = remaining.findIndex(
+        (tok, idx) => !picked.has(idx) && seg.startsWith(tok, cursor),
+      );
+      if (nextIdx < 0) break;
+      picked.add(nextIdx);
+      cursor += remaining[nextIdx].length;
+    }
+    if (cursor === seg.length && picked.size === remaining.length) return true;
+  }
+  return false;
+}
+
 /** Match a speaker/participant display name against the signed-in user so we show
  *  their real profile photo (including Vietnamese diacritics, reversed name order,
- *  and abbreviated Teams forms like "v nam" for "Nam Thái Việt") without leaking
- *  the user's photo onto other meeting participants. */
+ *  abbreviated Teams forms like "v nam" for "Nam Thái Việt", and surname differences
+ *  confirmed by the user's email local-part like "Le Quang" for "Quang Thanh" +
+ *  "lethanhquang094@gmail.com") without leaking the user's photo onto other participants. */
 export function resolveUserAvatarImage(
   personName?: string | null,
-  user?: { name?: string | null; image?: string | null } | null,
+  user?: { name?: string | null; email?: string | null; image?: string | null } | null,
 ): string | null {
   if (!user?.image || !personName || UNVERIFIED_RE.test(personName)) return null;
   const personTokens = normalizePersonTokens(personName);
@@ -117,21 +201,24 @@ export function resolveUserAvatarImage(
   if (matchesAbbreviatedTokens(personTokens, userTokens)) {
     return user.image;
   }
+  if (matchesViaEmail(personTokens, userTokens, user.email)) {
+    return user.image;
+  }
   return null;
 }
 
-/** Resolve any meeting speaker's avatar: prefer a validated Google Meet participant
- *  photo captured by the bot (works for all participants, live and post-meeting),
+/** Resolve any meeting speaker's avatar: prefer a validated participant photo captured
+ *  by the bot (Google Meet public URL or authenticated Teams/meeting-local avatar path),
  *  then fall back to the signed-in user's own profile photo when the speaker matches them. */
 export function resolveSpeakerAvatarImage(
   speakerAvatarUrl?: string | null,
   personName?: string | null,
-  user?: { name?: string | null; image?: string | null } | null,
+  user?: { name?: string | null; email?: string | null; image?: string | null } | null,
 ): string | null {
   if (!personName || UNVERIFIED_RE.test(personName)) return null;
   const trimmed = personName.trim();
   if (!trimmed || trimmed.toLowerCase() === "unknown speaker") return null;
-  const captured = validGoogleAvatarUrl(speakerAvatarUrl);
+  const captured = validSpeakerAvatarUrl(speakerAvatarUrl);
   if (captured) return captured;
   return resolveUserAvatarImage(trimmed, user);
 }

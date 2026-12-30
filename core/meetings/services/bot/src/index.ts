@@ -320,7 +320,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       {meetingId:inv.meeting_id,service:text=>api?.speechService?.(text),profile:()=>api?.speechProfile?.()}));
     const reporter = createSpeechReporter(inv);
     const speechHandler = createSpeechHandler(speak, reporter);
-    const reportParticipantAvatars = inv.platform === 'google_meet' ? createParticipantAvatarReporter(inv) : undefined;
+    const reportParticipantAvatars =
+      inv.platform === 'google_meet' || inv.platform === 'teams'
+        ? createParticipantAvatarReporter(inv)
+        : undefined;
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
     const rawSttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN

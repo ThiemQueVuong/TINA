@@ -683,6 +683,12 @@ export interface TeamsSpeakersOptions {
   /** Every typed producer observation, name-unresolved included. These are
    * DIAGNOSTICS: a consumer must never turn one into a speaker hint. */
   onObservation?: (observation: TeamsProducerObservation) => void;
+  /** Reported when the observed map of remote Teams participant avatars changes.
+   *  Keys are `name:<normalized-display-name>`; values are compact `data:image/...` thumbnails
+   *  or validated Teams/Microsoft HTTPS image URLs (when canvas export is CORS-tainted). */
+  onAvatars?: (avatars: Record<string, string>) => void;
+  /** Minimum interval (ms) between avatar DOM scans. Default 5000. */
+  avatarPollMs?: number;
   log?: (msg: string) => void;
   /** Debounce for state-change emission (ms). Default 300 — matches the bot. */
   debounceMs?: number;
@@ -707,9 +713,117 @@ export interface TeamsSpeakersOptions {
 export interface TeamsSpeakers {
   /** Names currently in 'speaking' state. */
   getSpeaking(): string[];
+  /** Snapshot of observed Teams participant avatars keyed by `name:<normalized-display-name>`. */
+  getAvatars(): Record<string, string>;
   /** Coverage + liveness snapshot; callers surface it, never act on it. */
   health(): TeamsSpeakerHealth;
   destroy(): void;
+}
+
+const TEAMS_AVATAR_DATA_URL_RE = /^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/]+=*$/;
+const TEAMS_AVATAR_MAX_DATA_URL_LEN = 34_000;
+const TEAMS_AVATAR_MAX_ENTRIES = 50;
+const TEAMS_AVATAR_CANVAS_PX = 64;
+const TEAMS_AVATAR_HOST_RE =
+  /^(?:teams\.microsoft\.com|teams\.live\.com|graph\.microsoft\.com|substrate\.office\.com|(?:[a-z0-9-]+\.)+(?:teams\.microsoft\.com|teams\.live\.com|skype\.com|cdn\.office\.net|office365\.com|sharepoint\.com))$/i;
+const TEAMS_AVATAR_CONTAINER_SELECTOR =
+  '[data-tid*="avatar"], [class*="avatar" i], [class*="fui-Avatar"], [class*="profile-picture" i]';
+
+export function validTeamsAvatarDataUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length < 32 || value.length > TEAMS_AVATAR_MAX_DATA_URL_LEN) {
+    return undefined;
+  }
+  return TEAMS_AVATAR_DATA_URL_RE.test(value) ? value : undefined;
+}
+
+export function validTeamsAvatarFetchUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return undefined;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      TEAMS_AVATAR_HOST_RE.test(url.hostname)
+    ) {
+      return url.href;
+    }
+  } catch { /* invalid URL */ }
+  return undefined;
+}
+
+function isLikelyTeamsAvatarImg(img: HTMLImageElement, surface: HTMLElement): boolean {
+  const closestSurface = typeof img.closest === 'function'
+    ? img.closest(STABLE_PARTICIPANT_ROOT_SELECTOR)
+    : null;
+  if (closestSurface && closestSurface !== surface && typeof surface.contains === 'function' && surface.contains(closestSurface)) {
+    return false;
+  }
+  const rawSrc = img.currentSrc || img.src || img.getAttribute?.('src') || '';
+  if (!rawSrc || /^data:image\/svg\+xml/i.test(rawSrc) || /\.svg(?:[?#]|$)/i.test(rawSrc)) {
+    return false;
+  }
+  if (img.complete === false) return false;
+  const nw = Number(img.naturalWidth || 0);
+  const nh = Number(img.naturalHeight || 0);
+  if (nw > 0 && nh > 0) {
+    if (nw < 16 || nh < 16) return false;
+    const ratio = Math.max(nw / nh, nh / nw);
+    if (ratio > 1.8) return false;
+  }
+  const inAvatarContainer = typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR));
+  if (inAvatarContainer) return true;
+  if (img.getAttribute?.('role') === 'presentation') return false;
+  const alt = (img.getAttribute?.('alt') || '').toLowerCase();
+  if (/\b(?:emoji|reaction|icon|badge|logo|screen|share)\b/.test(alt)) return false;
+  return nw >= 24 && nh >= 24;
+}
+
+function rasterizeTeamsAvatarImg(img: HTMLImageElement): string | undefined {
+  const rawSrc = img.currentSrc || img.src || img.getAttribute?.('src') || '';
+  if (!rawSrc) return undefined;
+  try {
+    const nw = Number(img.naturalWidth || 0);
+    const nh = Number(img.naturalHeight || 0);
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function' && nw >= 16 && nh >= 16) {
+      const canvas = document.createElement('canvas') as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext?.('2d');
+      if (canvas && ctx) {
+        canvas.width = TEAMS_AVATAR_CANVAS_PX;
+        canvas.height = TEAMS_AVATAR_CANVAS_PX;
+        const side = Math.min(nw, nh);
+        const sx = Math.floor((nw - side) / 2);
+        const sy = Math.floor((nh - side) / 2);
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX);
+        const webp = validTeamsAvatarDataUrl(canvas.toDataURL('image/webp', 0.82));
+        if (webp && webp.startsWith('data:image/webp;base64,')) return webp;
+        const jpeg = validTeamsAvatarDataUrl(canvas.toDataURL('image/jpeg', 0.82));
+        if (jpeg) return jpeg;
+      }
+    }
+  } catch {
+    // Tainted cross-origin image: fall through to validated data/HTTPS URL handling below.
+  }
+  const inline = validTeamsAvatarDataUrl(rawSrc);
+  if (inline) return inline;
+  return validTeamsAvatarFetchUrl(rawSrc);
+}
+
+function extractTeamsSurfaceAvatar(surface: HTMLElement): string | undefined {
+  const imgs = Array.from(surface.querySelectorAll('img')) as HTMLImageElement[];
+  if (imgs.length === 0) return undefined;
+  // Prefer images inside explicit avatar containers first.
+  const ordered = [
+    ...imgs.filter((img) => typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR))),
+    ...imgs.filter((img) => !(typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR)))),
+  ];
+  for (const img of ordered) {
+    if (!isLikelyTeamsAvatarImg(img, surface)) continue;
+    const extracted = rasterizeTeamsAvatarImg(img);
+    if (extracted) return extracted;
+  }
+  return undefined;
 }
 
 type SpeakingState = 'speaking' | 'silent' | 'unknown';
@@ -721,7 +835,11 @@ export function createTeamsSpeakers(opts: TeamsSpeakersOptions): TeamsSpeakers {
   const indicatorSilentMs = opts.indicatorSilentMs ?? 60_000;
   const indicatorHoldMs = opts.indicatorHoldMs ?? 400;
   const rosterEmitScans = opts.rosterEmitScans ?? 3;
+  const avatarPollMs = opts.avatarPollMs ?? 5000;
   const now = opts.now ?? (() => Date.now());
+  const avatarCache = new Map<string, string>();
+  let lastAvatarScanMs = -Infinity;
+  let lastAvatarDigest = '';
 
   // ── Coverage accounting (Gate A) ──
   // Every canonical participant surface is COUNTED, whether or not it is observable.
@@ -1293,6 +1411,24 @@ export function createTeamsSpeakers(opts: TeamsSpeakersOptions): TeamsSpeakers {
   function scanAndObserveAll(): void {
     const allSelectors = [...teamsParticipantSelectors, '[role="menuitem"]'];
     const seen = new WeakSet<HTMLElement>();
+    const avatarCandidates = new Map<string, string>();
+    const avatarAmbiguous = new Set<string>();
+    const recordAvatarCandidate = (displayName: string, surface: HTMLElement) => {
+      if (!opts.onAvatars) return;
+      const norm = normalizeDisplayNameForIdentity(displayName);
+      if (!norm) return;
+      const key = `name:${norm}`;
+      if (avatarAmbiguous.has(key)) return;
+      const val = extractTeamsSurfaceAvatar(surface);
+      if (!val) return;
+      const existing = avatarCandidates.get(key);
+      if (existing && existing !== val) {
+        avatarCandidates.delete(key);
+        avatarAmbiguous.add(key);
+      } else if (!existing) {
+        avatarCandidates.set(key, val);
+      }
+    };
     let found = 0; let observable = 0;
     scanCounter++;
     const namesThisScan = new Set<string>();
@@ -1307,6 +1443,28 @@ export function createTeamsSpeakers(opts: TeamsSpeakersOptions): TeamsSpeakers {
     catch { panelState = { names: [], entries: [] }; }
     const panelNames = panelState.names;
     const nameContext: TeamsNameCandidateContext = { rosterNames: panelNames };
+    if (opts.onAvatars) {
+      const seenRosterRows = new WeakSet<HTMLElement>();
+      for (const panelSel of teamsRosterPanelSelectors) {
+        let panels: Element[] = [];
+        try { panels = Array.from(document.querySelectorAll(panelSel)); } catch { continue; }
+        for (const panel of panels) {
+          for (const entrySel of teamsRosterEntrySelectors) {
+            let rows: Element[] = [];
+            try { rows = Array.from(panel.querySelectorAll(entrySel)); } catch { continue; }
+            for (const row of rows) {
+              if (!(row instanceof HTMLElement) || seenRosterRows.has(row)) continue;
+              seenRosterRows.add(row);
+              if (isSelfParticipantSurface(row, opts.selfName)) continue;
+              const name = extractTeamsSpeakerName(row, { nameContext: { rosterAuthoritative: true } });
+              if (name && !isSelfDisplayName(name, opts.selfName)) {
+                recordAvatarCandidate(name, row);
+              }
+            }
+          }
+        }
+      }
+    }
     for (const selector of allSelectors) {
       document.querySelectorAll(selector).forEach(el => {
         if (el instanceof HTMLElement) {
@@ -1326,13 +1484,40 @@ export function createTeamsSpeakers(opts: TeamsSpeakersOptions): TeamsSpeakers {
           if (isSelfParticipantSurface(surface, opts.selfName)) { /* local bot */ }
           else {
             const rosterName = extractTeamsSpeakerName(surface, { nameContext });
-            if (rosterName) namesThisScan.add(rosterName);
+            if (rosterName) {
+              namesThisScan.add(rosterName);
+              recordAvatarCandidate(rosterName, surface);
+            }
             else unresolvedParticipantSurfaces++;
           }
           if (hasRequiredSignal(surface)) { observable++; observeParticipant(surface); }
           else emitSignalAbsent(surface);   // counted and reported, never hinted
         }
       });
+    }
+    if (opts.onAvatars) {
+      const ts = now();
+      if (ts - lastAvatarScanMs >= avatarPollMs) {
+        lastAvatarScanMs = ts;
+        for (const key of avatarAmbiguous) avatarCache.delete(key);
+        for (const [key, val] of avatarCandidates) {
+          avatarCache.delete(key);
+          avatarCache.set(key, val);
+        }
+        while (avatarCache.size > TEAMS_AVATAR_MAX_ENTRIES) {
+          const oldest = avatarCache.keys().next().value;
+          if (oldest === undefined) break;
+          avatarCache.delete(oldest);
+        }
+        const entries = [...avatarCache.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        const digest = entries.length ? JSON.stringify(entries) : '';
+        if (digest && digest !== lastAvatarDigest) {
+          lastAvatarDigest = digest;
+          const snapshot: Record<string, string> = {};
+          for (const [k, v] of entries) snapshot[k] = v;
+          try { opts.onAvatars(snapshot); } catch { /* consumer error */ }
+        }
+      }
     }
     for (const n of panelNames) if (!isSelfDisplayName(n, opts.selfName)) namesThisScan.add(n);
     lastPanelCount = panelNames.length;
@@ -1446,6 +1631,11 @@ export function createTeamsSpeakers(opts: TeamsSpeakersOptions): TeamsSpeakers {
         for (const ident of cache.values()) if (ident.id === id) { names.push(ident.name); break; }
       }
       return names;
+    },
+    getAvatars(): Record<string, string> {
+      const out: Record<string, string> = {};
+      for (const [k, v] of avatarCache) out[k] = v;
+      return out;
     },
     health(): TeamsSpeakerHealth {
       let named = 0; let nameUnresolved = 0;

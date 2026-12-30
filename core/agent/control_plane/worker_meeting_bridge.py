@@ -416,6 +416,10 @@ def _attach_timestamp_fields(
 
 
 _GOOGLE_AVATAR_HOST_RE = re.compile(r"\Alh\d+\.googleusercontent\.com\Z")
+_STORED_AVATAR_PATH_RE = re.compile(
+    r"\A/transcripts/by-id/[1-9]\d*/speakers/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/avatar(?:\?v=[0-9a-f]{8,16})?\Z",
+    re.IGNORECASE,
+)
 _UNVERIFIED_SPEAKER_RE = re.compile(r"\(\s*unverified\s*\)", re.IGNORECASE)
 
 
@@ -425,6 +429,8 @@ def _valid_google_avatar_url(value: Any, speaker: str = "") -> Optional[str]:
     sp = speaker.strip()
     if sp and (sp.lower() == "unknown speaker" or _UNVERIFIED_SPEAKER_RE.search(sp)):
         return None
+    if len(value) <= 256 and _STORED_AVATAR_PATH_RE.fullmatch(value):
+        return value
     try:
         parsed = urlsplit(value)
     except ValueError:

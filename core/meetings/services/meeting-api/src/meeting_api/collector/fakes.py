@@ -198,7 +198,7 @@ class InMemoryTranscriptStore:
         meeting = self._meetings.get(meeting_id)
         if (
             meeting is None
-            or meeting.get("platform") != "google_meet"
+            or meeting.get("platform") not in ("google_meet", "teams")
             or meeting.get("status") not in active_statuses
             or meeting["data"].get("artifact_deletion")
         ):
@@ -206,8 +206,38 @@ class InMemoryTranscriptStore:
         sessions = meeting.get("sessions")
         if sessions is not None and session_uid not in sessions:
             return None
-        _, accepted = record_avatars(meeting["data"], avatars)
+        _, accepted = record_avatars(
+            meeting["data"],
+            avatars,
+            meeting_id=meeting_id,
+            platform=str(meeting.get("platform") or "google_meet"),
+        )
         return {"stored": accepted}
+
+    async def get_speaker_avatar(
+        self,
+        user_id: int,
+        meeting_id: int,
+        speaker_id: str,
+        member_workspaces=None,
+    ) -> Optional[tuple[str, bytes, str]]:
+        from .speakers import speaker_avatar_blob
+
+        meeting = self._meetings.get(meeting_id)
+        if meeting is None:
+            return None
+        data = meeting.get("data") or {}
+        deletion = data.get("artifact_deletion") or {}
+        if deletion and deletion.get("state", "completed") == "completed":
+            return None
+        authorized = (
+            meeting["user_id"] == user_id
+            or user_id in (data.get("transcript_viewers") or [])
+            or (bool(member_workspaces) and data.get("workspace_id") in member_workspaces)
+        )
+        if not authorized:
+            return None
+        return speaker_avatar_blob(data, speaker_id)
 
     async def get_transcript_document(self, user_id, meeting_id):
         from .transcript_document import document

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Invocation } from './config.js';
-import { createParticipantAvatarReporter, validGoogleAvatarUrl } from './participant-avatars.js';
+import {
+  createParticipantAvatarReporter,
+  validAvatarDataUrl,
+  validGoogleAvatarUrl,
+  validTeamsAvatarSourceUrl,
+} from './participant-avatars.js';
 
 const INV = {
   meetingApiCallbackUrl: 'http://meeting-api.internal/bots/internal/callback/lifecycle',
@@ -63,4 +68,38 @@ test('createParticipantAvatarReporter is a silent no-op without callback configu
   }) as typeof fetch);
   await report({ p1: 'https://lh3.googleusercontent.com/a/alice=s96-c' });
   assert.equal(called, false);
+});
+
+test('Teams avatar data URLs & source URLs enforce magic bytes, size bounds, and Microsoft hosts', async () => {
+  // Minimal valid 16-byte WebP header payload
+  const webpBytes = Buffer.from([
+    0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00,
+    0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  ]);
+  const validWebp = `data:image/webp;base64,${webpBytes.toString('base64')}`;
+  assert.equal(validAvatarDataUrl(validWebp), validWebp);
+  assert.equal(validAvatarDataUrl(`data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`), undefined);
+  assert.equal(validAvatarDataUrl(`data:image/png;base64,${webpBytes.toString('base64')}`), undefined);
+
+  assert.equal(
+    validTeamsAvatarSourceUrl('https://teams.microsoft.com/api/mt/part/amer-01/beta/users/photo'),
+    'https://teams.microsoft.com/api/mt/part/amer-01/beta/users/photo',
+  );
+  assert.equal(validTeamsAvatarSourceUrl('https://evil.example/photo.png'), undefined);
+  assert.equal(validTeamsAvatarSourceUrl('http://teams.microsoft.com/photo.png'), undefined);
+
+  const calls: Array<any> = [];
+  const teamsInv = { ...INV, platform: 'teams' } as Invocation;
+  const report = createParticipantAvatarReporter(teamsInv, (async (_url: any, init: any) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch);
+
+  await report({
+    'name:le quang': validWebp,
+    'bad-key': validWebp,
+    'name:spoof': 'https://evil.example/a.png',
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].avatars, { 'name:le quang': validWebp });
 });

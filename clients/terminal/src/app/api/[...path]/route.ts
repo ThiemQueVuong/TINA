@@ -156,8 +156,26 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
       return new Response(null, { status: upstream.status, headers: { "Cache-Control": "no-cache" } });
     }
 
-    if (contentType.startsWith("audio/") || contentType.startsWith("video/") || contentType === "application/octet-stream") {
-      const mediaHeaders = new Headers({ "Content-Type": contentType, "Cache-Control": "no-store" });
+    const isSafeRasterImage =
+      contentType.startsWith("image/webp")
+      || contentType.startsWith("image/jpeg")
+      || contentType.startsWith("image/png");
+    if (
+      contentType.startsWith("audio/")
+      || contentType.startsWith("video/")
+      || contentType === "application/octet-stream"
+      || isSafeRasterImage
+    ) {
+      const upstreamCache = upstream.headers.get("cache-control");
+      const cacheControl =
+        isSafeRasterImage && upstream.ok && upstreamCache && upstreamCache.toLowerCase().includes("private")
+          ? upstreamCache
+          : "no-store";
+      const mediaHeaders = new Headers({
+        "Content-Type": contentType,
+        "Cache-Control": cacheControl,
+        "X-Content-Type-Options": "nosniff",
+      });
       for (const name of ["content-length", "content-range", "accept-ranges", "content-disposition", "etag", "last-modified", "x-voice-audio-cache"]) {
         const value = upstream.headers.get(name);
         if (value) mediaHeaders.set(name, value);

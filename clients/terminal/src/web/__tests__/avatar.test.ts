@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { resolveSpeakerAvatarImage, resolveUserAvatarImage, validGoogleAvatarUrl } from "../Avatar";
+import {
+  resolveSpeakerAvatarImage,
+  resolveUserAvatarImage,
+  validGoogleAvatarUrl,
+  validSpeakerAvatarUrl,
+} from "../Avatar";
 
 describe("resolveUserAvatarImage", () => {
   const user = { name: "Nam Thái Việt", image: "https://example.com/nam.jpg" };
@@ -46,6 +51,26 @@ describe("resolveUserAvatarImage", () => {
     expect(resolveUserAvatarImage("", user)).toBeNull();
   });
 
+  it("matches surname variants confirmed by the signed-in user's email without substring leaks", () => {
+    const quang = {
+      name: "Quang Thanh",
+      email: "lethanhquang094@gmail.com",
+      image: "https://lh3.googleusercontent.com/a/quang=s96-c",
+    };
+    expect(resolveUserAvatarImage("Le Quang", quang)).toBe(quang.image);
+    expect(resolveUserAvatarImage("Lê Quang", quang)).toBe(quang.image);
+    expect(resolveUserAvatarImage("Quang Lê", quang)).toBe(quang.image);
+    expect(resolveUserAvatarImage("Le Thanh Quang", quang)).toBe(quang.image);
+    expect(resolveUserAvatarImage("Le Quang (Guest)", quang)).toBe(quang.image);
+
+    // Must not match unrelated surnames, substrings of user.name ("anh" inside "thanh"), or unverified labels
+    expect(resolveUserAvatarImage("Tran Quang", quang)).toBeNull();
+    expect(resolveUserAvatarImage("Anh Quang", quang)).toBeNull();
+    expect(resolveUserAvatarImage("Le Minh", quang)).toBeNull();
+    expect(resolveUserAvatarImage("Quang", quang)).toBeNull();
+    expect(resolveUserAvatarImage("Le Quang (Unverified)", quang)).toBeNull();
+  });
+
   it("returns null when the signed-in user has no avatar image", () => {
     expect(resolveUserAvatarImage("v nam", { name: "Nam Thái Việt", image: null })).toBeNull();
   });
@@ -63,6 +88,17 @@ describe("resolveSpeakerAvatarImage", () => {
     expect(resolveSpeakerAvatarImage(otherAvatar, "Quang Thanh", currentUser)).toBe(otherAvatar);
     expect(resolveSpeakerAvatarImage(undefined, "Quang Thanh", currentUser)).toBe(currentUser.image);
     expect(resolveSpeakerAvatarImage(undefined, "Minh Anh", currentUser)).toBeNull();
+  });
+
+  it("normalizes authenticated Teams/meeting-local speaker avatar paths and blocks traversal", () => {
+    const rawPath = "/transcripts/by-id/122/speakers/01234567-89ab-cdef-0123-456789abcdef/avatar?v=a1b2c3d4e5f6";
+    const apiPath = `/api${rawPath}`;
+    expect(validSpeakerAvatarUrl(rawPath)).toBe(apiPath);
+    expect(validSpeakerAvatarUrl(apiPath)).toBe(apiPath);
+    expect(resolveSpeakerAvatarImage(rawPath, "Alice Nguyen", currentUser)).toBe(apiPath);
+    expect(validSpeakerAvatarUrl("/transcripts/by-id/122/speakers/../evil/avatar")).toBeNull();
+    expect(validSpeakerAvatarUrl("/transcripts/by-id/122/speakers/not-a-uuid/avatar")).toBeNull();
+    expect(validSpeakerAvatarUrl("/api/admin/users")).toBeNull();
   });
 
   it("rejects untrusted URLs, unknown speakers, and unverified labels", () => {

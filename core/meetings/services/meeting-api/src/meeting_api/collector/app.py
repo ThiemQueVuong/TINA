@@ -447,6 +447,32 @@ def build_router(
             raise HTTPException(404, "Meeting not found")
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
+    @router.get("/transcripts/by-id/{meeting_id}/speakers/{speaker_id}/avatar")
+    async def get_speaker_avatar(
+        meeting_id: int,
+        speaker_id: str,
+        x_user_id: Optional[str] = Header(default=None),
+        x_user_workspaces: Optional[str] = Header(default=None),
+    ):
+        user_id = _resolve_user_id(x_user_id)
+        member_workspaces = {w.strip() for w in (x_user_workspaces or "").split(",") if w.strip()}
+        getter = getattr(store, "get_speaker_avatar", None)
+        if getter is None:
+            raise HTTPException(404, "Speaker avatar not found")
+        blob = await getter(user_id, meeting_id, speaker_id, member_workspaces)
+        if blob is None:
+            raise HTTPException(404, "Speaker avatar not found")
+        mime, raw_bytes, digest = blob
+        return Response(
+            raw_bytes,
+            media_type=mime,
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "ETag": f'"{digest}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @router.patch("/transcripts/by-id/{meeting_id}/speakers/{speaker_id}")
     async def update_speaker(meeting_id: int, speaker_id: str, update: SpeakerUpdate, x_user_id: Optional[str] = Header(default=None)):
         try:

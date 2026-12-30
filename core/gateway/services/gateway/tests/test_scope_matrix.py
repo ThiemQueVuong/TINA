@@ -99,6 +99,7 @@ CASES = [
     ("POST", "/transcripts/by-id/42/state/configure", "/transcripts/by-id/{meeting_id}/state/{action}"),
     ("GET", "/transcripts/by-id/42", "/transcripts/by-id/{meeting_id}"),
     ("GET", "/transcripts/by-id/42/speakers", "/transcripts/by-id/{meeting_id}/speakers"),
+    ("GET", "/transcripts/by-id/42/speakers/person/avatar", "/transcripts/by-id/{meeting_id}/speakers/{speaker_id}/avatar"),
     ("PATCH", "/transcripts/by-id/42/speakers/person", "/transcripts/by-id/{meeting_id}/speakers/{speaker_id}"),
     ("GET", "/transcripts/by-id/42/diarization", "/transcripts/by-id/{meeting_id}/diarization"),
     ("POST", "/transcripts/by-id/42/diarization/start", "/transcripts/by-id/{meeting_id}/diarization/{action}"),

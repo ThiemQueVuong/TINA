@@ -22,6 +22,8 @@ export {
   teamsParticipantIdSelectors,
   teamsMeetingContainerSelectors,
   plausibleNameFromLeaves,
+  validTeamsAvatarDataUrl,
+  validTeamsAvatarFetchUrl,
 } from './msteams-speakers.js';
 export type {
   TeamsSpeakers,

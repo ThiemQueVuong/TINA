@@ -46,6 +46,7 @@ import { createTtsPlayback, type TtsPlayback, type PlaybackOutcome, type Prepare
 import type {NoiseFrame} from './noise-suppression.js';
 import {setMeetingMicrophone} from './meeting-microphone.js';
 import { decodePcmWire, type PcmWirePayload } from './pcm-wire.js';
+import { hasValidImageMagic, validAvatarDataUrl, validTeamsAvatarSourceUrl } from './participant-avatars.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @tina/capture-codec (encode→decode→same PCM). */
@@ -1075,10 +1076,116 @@ export async function startCaptureBridge(
   await page.exposeFunction('__tinaChatMessage', (sender: string, text: string): void => {
     try { onChat?.(sender, text); } catch (e) { console.error(`[bot] chat sink rejected: ${String(e)}`); }
   }).catch(() => { /* optional */ });
-  // gmeet participant avatars → internal meeting-api callback (best-effort, validated on both sides).
-  if (inv.platform === 'google_meet') {
+  // participant avatars (Google Meet public URLs + Teams compact thumbnails) → internal meeting-api callback.
+  if (inv.platform === 'google_meet' || inv.platform === 'teams') {
+    const resolvedTeamsUrlCache = new Map<string, string | null>();
+    const resolveTeamsRemoteAvatar = async (rawUrl: string): Promise<string | undefined> => {
+      const safeUrl = validTeamsAvatarSourceUrl(rawUrl);
+      if (!safeUrl) return undefined;
+      if (resolvedTeamsUrlCache.has(safeUrl)) return resolvedTeamsUrlCache.get(safeUrl) ?? undefined;
+      try {
+        const res = await page.context().request.get(safeUrl, { timeout: 4000 });
+        if (!res.ok()) {
+          resolvedTeamsUrlCache.set(safeUrl, null);
+          return undefined;
+        }
+        const ct = (res.headers()['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
+        const mime = ct === 'image/jpg' ? 'image/jpeg' : ct;
+        if (mime !== 'image/webp' && mime !== 'image/jpeg' && mime !== 'image/png') {
+          resolvedTeamsUrlCache.set(safeUrl, null);
+          return undefined;
+        }
+        const buf = await res.body();
+        if (!buf || buf.length < 16 || buf.length > 512 * 1024 || !hasValidImageMagic(mime, buf)) {
+          resolvedTeamsUrlCache.set(safeUrl, null);
+          return undefined;
+        }
+        let dataUrl = validAvatarDataUrl(`data:${mime};base64,${buf.toString('base64')}`);
+        if (!dataUrl) {
+          // Oversized (>24 KB): safely resize on an untainted 64×64 canvas inside the page.
+          const resized = await evaluateMainWorld(page, (srcDataUrl: string) => new Promise<string | null>((resolve) => {
+            let done = false;
+            const finish = (val: string | null) => {
+              if (done) return;
+              done = true;
+              resolve(val);
+            };
+            const timer = setTimeout(() => finish(null), 2000);
+            try {
+              const g = globalThis as unknown as {
+                Image: new () => {
+                  naturalWidth?: number;
+                  naturalHeight?: number;
+                  onload: (() => void) | null;
+                  onerror: (() => void) | null;
+                  src: string;
+                };
+                document: {
+                  createElement: (tag: string) => {
+                    width: number;
+                    height: number;
+                    getContext: (id: string) => { drawImage: (...args: unknown[]) => void } | null;
+                    toDataURL: (type?: string, quality?: number) => string;
+                  };
+                };
+              };
+              const img = new g.Image();
+              img.onload = () => {
+                clearTimeout(timer);
+                try {
+                  const nw = img.naturalWidth || 0;
+                  const nh = img.naturalHeight || 0;
+                  if (nw < 16 || nh < 16) { finish(null); return; }
+                  const canvas = g.document.createElement('canvas');
+                  canvas.width = 64;
+                  canvas.height = 64;
+                  const ctx = canvas.getContext('2d');
+                  if (!ctx) { finish(null); return; }
+                  const side = Math.min(nw, nh);
+                  ctx.drawImage(img, Math.floor((nw - side) / 2), Math.floor((nh - side) / 2), side, side, 0, 0, 64, 64);
+                  const wUrl = canvas.toDataURL('image/webp', 0.82);
+                  finish(wUrl.startsWith('data:image/webp;base64,') ? wUrl : canvas.toDataURL('image/jpeg', 0.82));
+                } catch { finish(null); }
+              };
+              img.onerror = () => { clearTimeout(timer); finish(null); };
+              img.src = srcDataUrl;
+            } catch { clearTimeout(timer); finish(null); }
+          }), `data:${mime};base64,${buf.toString('base64')}`).catch(() => null);
+          dataUrl = validAvatarDataUrl(resized);
+        }
+        if (resolvedTeamsUrlCache.size > 100) {
+          const oldest = resolvedTeamsUrlCache.keys().next().value;
+          if (oldest !== undefined) resolvedTeamsUrlCache.delete(oldest);
+        }
+        resolvedTeamsUrlCache.set(safeUrl, dataUrl ?? null);
+        return dataUrl;
+      } catch {
+        return undefined;
+      }
+    };
+
     await page.exposeFunction('__tinaParticipantAvatars', (avatars: Record<string, string>): void => {
-      try { onParticipantAvatars?.(avatars); } catch { /* best-effort */ }
+      if (!onParticipantAvatars || !avatars || typeof avatars !== 'object' || Array.isArray(avatars)) return;
+      if (inv.platform !== 'teams') {
+        try { onParticipantAvatars(avatars); } catch { /* best-effort */ }
+        return;
+      }
+      void (async () => {
+        const resolved: Record<string, string> = {};
+        for (const [key, val] of Object.entries(avatars)) {
+          if (!key.startsWith('name:')) continue;
+          const inline = validAvatarDataUrl(val);
+          if (inline) {
+            resolved[key] = inline;
+            continue;
+          }
+          const fetched = await resolveTeamsRemoteAvatar(val);
+          if (fetched) resolved[key] = fetched;
+        }
+        if (Object.keys(resolved).length > 0) {
+          try { onParticipantAvatars(resolved); } catch { /* best-effort */ }
+        }
+      })();
     }).catch(() => { /* optional */ });
   }
 
@@ -1697,6 +1804,9 @@ export async function startCaptureBridge(
             onObservation: (o: Record<string, unknown>) => {
               w.logBot?.('[TeamsSpeakers] observation ' + JSON.stringify(o));
               w.__tinaObservation?.('teams-speakers', o, Date.now());
+            },
+            onAvatars: (avatars: Record<string, string>) => {
+              try { w.__tinaParticipantAvatars?.(avatars); } catch { /* best-effort */ }
             },
           });
           // Coverage + liveness of the WHO signal, alongside the hint counters.

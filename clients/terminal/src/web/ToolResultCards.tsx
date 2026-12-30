@@ -54,7 +54,11 @@ const COMPACT_VISIBLE_CHIPS = 6;
 /** Adaptive density context set by `ToolStepGenUiCards` when >= 2 cards stack in one turn. */
 export const ToolCardDensityContext = createContext<{ compact: boolean }>({ compact: false });
 /** Optional signed-in user identity provided by `TinaCopilotProvider` for speaker avatar matching. */
-export const ToolCardUserContext = createContext<{ name?: string | null; image?: string | null } | null>(null);
+export const ToolCardUserContext = createContext<{
+  name?: string | null;
+  email?: string | null;
+  image?: string | null;
+} | null>(null);
 
 function CardCollapseButton({
   collapsed,

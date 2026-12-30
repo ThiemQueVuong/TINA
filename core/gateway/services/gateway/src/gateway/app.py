@@ -246,7 +246,7 @@ _AUTHORITY_HEADER_EXACT = frozenset({"x-admin-api-key", "x-gateway-verified"})
 _EXTENSION_ROUTES = {
     "GET": re.compile(
         r"/(?:meetings(?:/[1-9]\d*(?:/(?:voice-assistant(?:/(?:sources|whisper)/[^/]+)?|off-the-record|capture-mode))?)?"
-        r"|transcripts/by-id/[1-9]\d*(?:/processed-notes|/speakers)?"
+        r"|transcripts/by-id/[1-9]\d*(?:/processed-notes|/speakers(?:/[^/]+/avatar)?)?"
         r"|agent/(?:meeting-translations/[1-9]\d*(?:/stream)?|workspace/(?:meeting-knowledge/[1-9]\d*|decisions(?:/[^/]+/history)?)))"
     ),
     "POST": re.compile(
@@ -605,6 +605,8 @@ def create_app(
                 "content-disposition",
                 "x-voice-audio-cache",
                 "cache-control",
+                "etag",
+                "x-content-type-options",
                 "x-okf-export-count",
                 "x-okf-export-truncated",
             ) + _MCP_HEADERS
@@ -736,6 +738,13 @@ def create_app(
     @app.get("/transcripts/by-id/{meeting_id}/speakers")
     async def speaker_registry(meeting_id: int, request: Request):
         return await _forward("GET", _meeting(f"/transcripts/by-id/{meeting_id}/speakers"), request)
+
+    @app.get("/transcripts/by-id/{meeting_id}/speakers/{speaker_id}/avatar")
+    async def speaker_avatar(meeting_id: int, speaker_id: str, request: Request):
+        seg, err = _path_segment(speaker_id)
+        if err is not None or seg is None:
+            return err
+        return await _forward("GET", _meeting(f"/transcripts/by-id/{meeting_id}/speakers/{seg}/avatar"), request)
 
     @app.patch("/transcripts/by-id/{meeting_id}/speakers/{speaker_id}")
     async def update_speaker_identity(meeting_id: int, speaker_id: str, request: Request):

@@ -5,6 +5,8 @@ import { ToolCardUserContext, TranscriptExcerptCard } from "../ToolResultCards";
 
 const USER_PHOTO = "https://lh3.googleusercontent.com/a/quang-photo=s96-c";
 const ALICE_PHOTO = "https://lh5.googleusercontent.com/a/alice-meet=s96-c";
+const TEAMS_AVATAR_RAW = "/transcripts/by-id/122/speakers/11111111-1111-4111-8111-111111111111/avatar?v=deadbeef01";
+const TEAMS_AVATAR_API = "/api/transcripts/by-id/122/speakers/11111111-1111-4111-8111-111111111111/avatar?v=deadbeef01";
 
 afterEach(cleanup);
 
@@ -22,6 +24,8 @@ describe("TranscriptExcerptCard speaker avatars", () => {
         { start_ms: 1000, end_ms: 2000, speaker: "Bob", speaker_avatar_url: "https://evil.example/a.png", text: "Evil host" },
         { start_ms: 2000, end_ms: 3000, speaker: "Unknown Speaker", speaker_avatar_url: ALICE_PHOTO, text: "Unknown" },
         { start_ms: 3000, end_ms: 4000, speaker: "Alice (unverified)", speaker_avatar_url: ALICE_PHOTO, text: "Unverified" },
+        { start_ms: 4000, end_ms: 5000, speaker: "Minh Tran", speaker_avatar_url: TEAMS_AVATAR_RAW, text: "Teams avatar" },
+        { start_ms: 5000, end_ms: 6000, speaker: "Mallory", speaker_avatar_url: "/api/admin/secret", text: "Bad path" },
       ],
     }) as UiTranscriptWindowPayload;
 
@@ -29,6 +33,8 @@ describe("TranscriptExcerptCard speaker avatars", () => {
     expect(win.segments[1].speaker_avatar_url).toBeUndefined();
     expect(win.segments[2].speaker_avatar_url).toBeUndefined();
     expect(win.segments[3].speaker_avatar_url).toBeUndefined();
+    expect(win.segments[4].speaker_avatar_url).toBe(TEAMS_AVATAR_API);
+    expect(win.segments[5].speaker_avatar_url).toBeUndefined();
 
     const hits = sanitizeToolUiPayload({
       kind: "transcript_hits",
@@ -58,7 +64,7 @@ describe("TranscriptExcerptCard speaker avatars", () => {
           meeting_id: 1,
           meeting_title: "Weekly",
           segment_id: "s1",
-          speaker: "Quang Thanh",
+          speaker: "Le Quang",
           start_ms: 1000,
           text: "Let us review roadmap",
         },
@@ -75,6 +81,15 @@ describe("TranscriptExcerptCard speaker avatars", () => {
           meeting_id: 1,
           meeting_title: "Weekly",
           segment_id: "s3",
+          speaker: "Minh Tran",
+          speaker_avatar_url: TEAMS_AVATAR_RAW,
+          start_ms: 2500,
+          text: "Teams thumbnail works",
+        },
+        {
+          meeting_id: 1,
+          meeting_title: "Weekly",
+          segment_id: "s4",
           speaker: "David",
           start_ms: 3000,
           text: "Roadmap agreed",
@@ -83,15 +98,18 @@ describe("TranscriptExcerptCard speaker avatars", () => {
     };
 
     const { container } = render(
-      <ToolCardUserContext.Provider value={{ name: "Thanh Quang", image: USER_PHOTO }}>
+      <ToolCardUserContext.Provider
+        value={{ name: "Quang Thanh", email: "lethanhquang094@gmail.com", image: USER_PHOTO }}
+      >
         <TranscriptExcerptCard payload={payload} />
       </ToolCardUserContext.Provider>,
     );
 
     const imgs = [...container.querySelectorAll("img")].map((el) => el.getAttribute("src"));
-    expect(imgs).toEqual([USER_PHOTO, ALICE_PHOTO]);
+    expect(imgs).toEqual([USER_PHOTO, ALICE_PHOTO, TEAMS_AVATAR_API]);
     expect(screen.getByText("D")).toBeTruthy();
-    expect(screen.queryByText("Q")).toBeNull();
+    expect(screen.queryByText("L")).toBeNull();
     expect(screen.queryByText("A")).toBeNull();
+    expect(screen.queryByText("M")).toBeNull();
   });
 });

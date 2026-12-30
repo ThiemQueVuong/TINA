@@ -145,7 +145,7 @@ function connect(e: Entry, meetingId: string, sessionUid: string): void {
       // Prefer the bot's canonical ABSOLUTE wall-clock (`ev.tsMs`, epoch ms) carried through the
       // agent-api seam; fall back to the connect-time anchor only when the event lacks it (old/seed data).
       const tsMs = (typeof ev.tsMs === "number" && Number.isFinite(ev.tsMs)) ? ev.tsMs : absMs(ev.t);
-      const seg: LiveSegment = { speaker: ev.speaker ?? "?", text: ev.text ?? "", t: ev.t, tsMs, id: ev.id, speakerId: ev.speakerId, speakerKey: ev.speakerKey, speakerStatus: ev.speakerStatus, speakerRevision: ev.speakerRevision, speakerAvatarUrl: typeof ev.speakerAvatarUrl === "string" && ev.speakerAvatarUrl.startsWith("https://") ? ev.speakerAvatarUrl : undefined, completed: ev.completed !== false };
+      const seg: LiveSegment = { speaker: ev.speaker ?? "?", text: ev.text ?? "", t: ev.t, tsMs, id: ev.id, speakerId: ev.speakerId, speakerKey: ev.speakerKey, speakerStatus: ev.speakerStatus, speakerRevision: ev.speakerRevision, speakerAvatarUrl: typeof ev.speakerAvatarUrl === "string" && (ev.speakerAvatarUrl.startsWith("https://") || ev.speakerAvatarUrl.startsWith("/transcripts/by-id/") || ev.speakerAvatarUrl.startsWith("/api/transcripts/by-id/")) ? ev.speakerAvatarUrl : undefined, completed: ev.completed !== false };
       if (ev.id && s.retractedIds?.length) {
         s.retractedIds = s.retractedIds.filter((id) => id !== ev.id);
       }

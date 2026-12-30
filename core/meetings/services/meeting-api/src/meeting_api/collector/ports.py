@@ -191,7 +191,17 @@ class TranscriptStore(Protocol):
         ...
 
     async def record_speaker_avatars(self, meeting_id: int, session_uid: str, avatars: dict[str, str]) -> Optional[dict]:
-        """Bot-internal update: attach validated Google Meet participant avatar URLs for an active session."""
+        """Bot-internal update: attach validated Google Meet / Teams participant avatars for an active session."""
+        ...
+
+    async def get_speaker_avatar(
+        self,
+        user_id: int,
+        meeting_id: int,
+        speaker_id: str,
+        member_workspaces: Optional[set[str]] = None,
+    ) -> Optional[tuple[str, bytes, str]]:
+        """Authorized binary read of a stored meeting-local speaker avatar thumbnail."""
         ...
 
     async def get_meeting_participants(

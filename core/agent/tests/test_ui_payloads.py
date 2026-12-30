@@ -2110,6 +2110,7 @@ def test_pack1_pack2_review_regressions_backend(tmp_path: Path, monkeypatch):
 
 def test_transcript_ui_payloads_forward_only_valid_google_avatar_urls():
     alice_url = "https://lh4.googleusercontent.com/a/alice-avatar=s96-c"
+    teams_path = "/transcripts/by-id/122/speakers/01234567-89ab-cdef-0123-456789abcdef/avatar?v=a1b2c3d4e5f6"
     win = project_tool_ui_data(
         "get_transcript_window",
         {
@@ -2120,6 +2121,8 @@ def test_transcript_ui_payloads_forward_only_valid_google_avatar_urls():
                 {"segment_id": "s2", "speaker": "Bob", "speaker_avatar_url": "https://evil.example/x.png", "start_ms": 1000, "end_ms": 2000, "text": "Nope"},
                 {"segment_id": "s3", "speaker": "Unknown Speaker", "speaker_avatar_url": alice_url, "start_ms": 2000, "end_ms": 3000, "text": "Anon"},
                 {"segment_id": "s4", "speaker": "Alice (unverified)", "speaker_avatar_url": alice_url, "start_ms": 3000, "end_ms": 4000, "text": "Guess"},
+                {"segment_id": "s5", "speaker": "Le Quang", "speaker_avatar_url": teams_path, "start_ms": 4000, "end_ms": 5000, "text": "Teams"},
+                {"segment_id": "s6", "speaker": "Mallory", "speaker_avatar_url": "/api/admin/secret", "start_ms": 5000, "end_ms": 6000, "text": "Bad path"},
             ],
         },
     )
@@ -2128,6 +2131,8 @@ def test_transcript_ui_payloads_forward_only_valid_google_avatar_urls():
     assert "speaker_avatar_url" not in win["segments"][1]
     assert "speaker_avatar_url" not in win["segments"][2]
     assert "speaker_avatar_url" not in win["segments"][3]
+    assert win["segments"][4]["speaker_avatar_url"] == teams_path
+    assert "speaker_avatar_url" not in win["segments"][5]
 
     hits = project_tool_ui_data(
         "search_transcript",

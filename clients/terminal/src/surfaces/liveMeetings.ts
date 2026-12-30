@@ -656,7 +656,11 @@ export async function fetchDurableTranscript(
         t: formatTranscriptTime(s.start), speaker: s.speaker ?? "Speaker", text: s.text ?? "",
         id: s.segment_id, revision: s.revision ?? 0, speakerId: s.speaker_id, speakerKey: s.speaker_key, speakerStatus: s.speaker_status,
         speakerRevision: s.speaker_revision ?? 0,
-        speakerAvatarUrl: typeof s.speaker_avatar_url === "string" && s.speaker_avatar_url.startsWith("https://") ? s.speaker_avatar_url : undefined,
+        speakerAvatarUrl:
+          typeof s.speaker_avatar_url === "string"
+            && (s.speaker_avatar_url.startsWith("https://") || s.speaker_avatar_url.startsWith("/transcripts/by-id/") || s.speaker_avatar_url.startsWith("/api/transcripts/by-id/"))
+            ? s.speaker_avatar_url
+            : undefined,
         tsMs: epochMs(s.start), endTsMs: epochMs(s.end),
         sessionUid: s.session_uid ?? undefined,
         completed: s.completed !== false,

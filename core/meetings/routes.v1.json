@@ -335,6 +335,13 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/transcripts/by-id/{meeting_id}/speakers/{speaker_id}/avatar",
+      "scopes": [
+        "tx"
+      ]
+    },
+    {
       "method": "PATCH",
       "path": "/transcripts/by-id/{meeting_id}/speakers/{speaker_id}",
       "scopes": [

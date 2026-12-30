@@ -781,13 +781,18 @@ function sanitizeCandidates(raw: unknown, limit = 12): UiMeetingActionCandidate[
 }
 
 const GOOGLE_AVATAR_HOST_RE = /^lh\d+\.googleusercontent\.com$/;
+const STORED_SPEAKER_AVATAR_PATH_RE =
+  /^\/(?:api\/)?transcripts\/by-id\/[1-9]\d*\/speakers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/avatar(?:\?v=[0-9a-f]{8,16})?$/i;
 const UNVERIFIED_SPEAKER_RE = /\(\s*unverified\s*\)/i;
 
-function cleanGoogleAvatarUrl(value: unknown, speaker?: string): string | undefined {
+function cleanSpeakerAvatarUrl(value: unknown, speaker?: string): string | undefined {
   if (typeof value !== "string" || !value || value.length > 2048) return undefined;
   const sp = (speaker || "").trim();
   if (sp && (sp.toLowerCase() === "unknown speaker" || UNVERIFIED_SPEAKER_RE.test(sp))) {
     return undefined;
+  }
+  if (value.length <= 256 && STORED_SPEAKER_AVATAR_PATH_RE.test(value)) {
+    return value.startsWith("/api/") ? value : `/api${value}`;
   }
   try {
     const parsed = new URL(value);
@@ -869,7 +874,7 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       const endMs = rawEnd !== undefined && rawEnd >= startMs ? rawEnd : startMs;
       const seg = cleanUiStr(s.segment_id, 120);
       const speaker = cleanUiStr(s.speaker, 100);
-      const avatarUrl = cleanGoogleAvatarUrl(s.speaker_avatar_url, speaker);
+      const avatarUrl = cleanSpeakerAvatarUrl(s.speaker_avatar_url, speaker);
       segments.push({
         start_ms: startMs,
         end_ms: endMs,
@@ -903,7 +908,7 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       if (!mid || !text) continue;
       const seg = cleanUiStr(h.segment_id, 120);
       const speaker = cleanUiStr(h.speaker, 100);
-      const avatarUrl = cleanGoogleAvatarUrl(h.speaker_avatar_url, speaker);
+      const avatarUrl = cleanSpeakerAvatarUrl(h.speaker_avatar_url, speaker);
       hits.push({
         meeting_id: mid,
         meeting_title: cleanUiStr(h.meeting_title, 200) || `Meeting #${mid}`,

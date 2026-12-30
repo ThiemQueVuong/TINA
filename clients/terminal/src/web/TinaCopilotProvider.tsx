@@ -208,14 +208,15 @@ export function TinaCopilotProvider({
   children,
 }: {
   enabled?: boolean;
-  user?: { name?: string | null; image?: string | null } | null;
+  user?: { name?: string | null; email?: string | null; image?: string | null } | null;
   children: ReactNode;
 }) {
   const userName = user?.name ?? null;
+  const userEmail = user?.email ?? null;
   const userImage = user?.image ?? null;
   const cardUserValue = useMemo(
-    () => (userName || userImage ? { name: userName, image: userImage } : null),
-    [userName, userImage],
+    () => (userName || userEmail || userImage ? { name: userName, email: userEmail, image: userImage } : null),
+    [userName, userEmail, userImage],
   );
   // Keep a single stable provider tree & CopilotKitCoreReact instance so toggling `enabled`
   // (e.g. when workspacePilot finishes resolving) never remounts `.tina-web` or drops route state.

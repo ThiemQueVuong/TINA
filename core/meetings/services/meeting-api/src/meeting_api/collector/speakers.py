@@ -1,7 +1,9 @@
 """Meeting-local speaker identities. Platform IDs bind voices; names alone never merge people."""
 from __future__ import annotations
 
+import base64
 import copy
+import hashlib
 import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -35,10 +37,23 @@ def _now():
 
 
 _GOOGLE_AVATAR_HOST = re.compile(r"^lh\d+\.googleusercontent\.com$")
+_STORED_AVATAR_PATH = re.compile(
+    r"^/transcripts/by-id/[1-9]\d*/speakers/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/avatar(?:\?v=[0-9a-f]{8,16})?$",
+    re.IGNORECASE,
+)
+_DATA_AVATAR_RE = re.compile(r"^data:(image/(?:webp|jpeg|png));base64,([A-Za-z0-9+/]+={0,2})$")
+_NAME_QUALIFIER_RE = re.compile(
+    r"\s*\((?:unverified|guest|bot|external|extern|invit[ée]|gast|gość|гость|外部|khách|chưa xác minh|bên ngoài|ẩn danh)\)\s*$",
+    re.IGNORECASE,
+)
+_NAME_COLLISION_PAREN_RE = re.compile(r"\s+\(\d+\)\s*$")
+_NAME_COLLISION_NUM_RE = re.compile(r"\s+\d+$")
 _MAX_AVATAR_ENTRIES = 500
+_MAX_BLOB_ENTRIES = 50
+_MAX_BLOB_BYTES = 24 * 1024
 
 
-def valid_avatar_url(value: object) -> str | None:
+def _valid_google_avatar_url(value: object) -> str | None:
     if not isinstance(value, str) or not value or len(value) > 2048:
         return None
     try:
@@ -57,7 +72,81 @@ def valid_avatar_url(value: object) -> str | None:
     return value
 
 
-def _entry_avatar_url(registry: dict, entry: dict | None) -> str | None:
+def valid_avatar_url(value: object) -> str | None:
+    google = _valid_google_avatar_url(value)
+    if google:
+        return google
+    if isinstance(value, str) and len(value) <= 256 and _STORED_AVATAR_PATH.fullmatch(value):
+        return value
+    return None
+
+
+def _has_valid_image_magic(mime: str, raw: bytes) -> bool:
+    if len(raw) < 16:
+        return False
+    if mime == "image/png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/jpeg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if mime == "image/webp":
+        return raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return False
+
+
+def decode_avatar_data_url(value: object) -> tuple[str, bytes, str] | None:
+    """Strictly validate a compact base64 WebP/JPEG/PNG avatar thumbnail (<= 24 KB, magic-checked)."""
+    if not isinstance(value, str) or len(value) < 32 or len(value) > 34_000:
+        return None
+    match = _DATA_AVATAR_RE.fullmatch(value)
+    if not match:
+        return None
+    mime, b64 = match.group(1), match.group(2)
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (ValueError, TypeError):
+        return None
+    if len(raw) < 16 or len(raw) > _MAX_BLOB_BYTES or not _has_valid_image_magic(mime, raw):
+        return None
+    digest = hashlib.sha256(raw).hexdigest()[:12]
+    return mime, raw, digest
+
+
+def _normalize_name_key(name: object) -> str | None:
+    if not isinstance(name, str):
+        return None
+    text = normalize(name).rstrip()
+    if not text:
+        return None
+    while True:
+        prev = text
+        text = _NAME_QUALIFIER_RE.sub("", text)
+        text = _NAME_COLLISION_PAREN_RE.sub("", text)
+        text = _NAME_COLLISION_NUM_RE.sub("", text)
+        text = text.rstrip()
+        if text == prev:
+            break
+    cleaned = text.strip().lower()
+    if not cleaned or len(cleaned) > 120:
+        return None
+    return f"name:{cleaned}"
+
+
+def _stored_avatar_path(meeting_id: int, speaker_id: str, digest: str) -> str:
+    return f"/transcripts/by-id/{meeting_id}/speakers/{speaker_id}/avatar?v={digest}"
+
+
+def _unambiguous_name_keys(speakers: dict) -> set[str]:
+    counts: dict[str, int] = {}
+    for entry in speakers.values():
+        if not isinstance(entry, dict) or entry.get("status") == "unknown":
+            continue
+        nk = _normalize_name_key(entry.get("name") or entry.get("candidate_name"))
+        if nk:
+            counts[nk] = counts.get(nk, 0) + 1
+    return {k for k, c in counts.items() if c == 1}
+
+
+def _entry_avatar_url(registry: dict, entry: dict | None, *, meeting_id: int | None = None) -> str | None:
     if not entry or entry.get("status") == "unknown":
         return None
     candidate = entry.get("avatar_url")
@@ -65,28 +154,124 @@ def _entry_avatar_url(registry: dict, entry: dict | None) -> str | None:
         pid = entry.get("participant_id")
         if isinstance(pid, str) and pid:
             candidate = (registry.get("avatars") or {}).get(pid)
+    if not candidate and meeting_id is not None:
+        blob_key = entry.get("avatar_blob_key")
+        if isinstance(blob_key, str) and blob_key:
+            blob = (registry.get("avatar_blobs") or {}).get(blob_key)
+            if isinstance(blob, dict) and isinstance(blob.get("digest"), str):
+                candidate = _stored_avatar_path(meeting_id, str(entry.get("speaker_id") or ""), blob["digest"])
     return valid_avatar_url(candidate)
+
+
+def speaker_avatar_blob(data: dict, speaker_id: str) -> tuple[str, bytes, str] | None:
+    """Return validated ``(mime, bytes, digest)`` for a stored Teams/meeting-local speaker avatar."""
+    registry = data.get("speaker_registry")
+    if not isinstance(registry, dict):
+        return None
+    speakers = registry.get("speakers")
+    blobs = registry.get("avatar_blobs")
+    if not isinstance(speakers, dict) or not isinstance(blobs, dict):
+        return None
+    entry = speakers.get(speaker_id)
+    if not isinstance(entry, dict) or entry.get("status") == "unknown":
+        return None
+    blob_key = entry.get("avatar_blob_key")
+    if not isinstance(blob_key, str) or blob_key not in blobs:
+        nk = _normalize_name_key(entry.get("name") or entry.get("candidate_name"))
+        if nk and nk in _unambiguous_name_keys(speakers) and nk in blobs:
+            blob_key = nk
+        else:
+            return None
+    rec = blobs.get(blob_key)
+    if not isinstance(rec, dict):
+        return None
+    mime = rec.get("mime")
+    b64 = rec.get("b64")
+    if not isinstance(mime, str) or not isinstance(b64, str):
+        return None
+    return decode_avatar_data_url(f"data:{mime};base64,{b64}")
 
 
 def _registry(data):
     return copy.deepcopy(data.get("speaker_registry") or {"version": "speaker-registry.v1", "speakers": {}, "bindings": {}, "segments": {}})
 
 
-def record_avatars(data: dict, avatars: dict[str, str]) -> tuple[bool, int]:
-    """Store strictly validated Google Meet participant avatar URLs inside speaker_registry."""
+def record_avatars(
+    data: dict,
+    avatars: dict[str, str],
+    *,
+    meeting_id: int | None = None,
+    platform: str = "google_meet",
+) -> tuple[bool, int]:
+    """Store strictly validated participant avatars inside speaker_registry.
+
+    - Google Meet: stores public ``lh*.googleusercontent.com`` URLs keyed by ``participant_id``.
+    - MS Teams: stores compact magic-checked WebP/JPEG/PNG thumbnails (<= 24 KB) keyed by
+      ``name:<normalized-display-name>`` and attaches authenticated meeting-local avatar URLs
+      to matching unambiguous Teams speakers.
+    """
     if not isinstance(avatars, dict) or not avatars:
         return False, 0
     registry = _registry(data)
+    changed = False
+    accepted = 0
+
+    if platform == "teams":
+        blobs = registry.setdefault("avatar_blobs", {})
+        if not isinstance(blobs, dict):
+            blobs = {}
+            registry["avatar_blobs"] = blobs
+        for raw_key, raw_val in avatars.items():
+            if not isinstance(raw_key, str) or not raw_key.startswith("name:") or len(raw_key) > 160:
+                continue
+            norm_key = _normalize_name_key(raw_key[5:])
+            if not norm_key:
+                continue
+            decoded = decode_avatar_data_url(raw_val)
+            if not decoded:
+                continue
+            mime, raw_bytes, digest = decoded
+            canonical_b64 = base64.b64encode(raw_bytes).decode("ascii")
+            accepted += 1
+            existing = blobs.get(norm_key)
+            if not isinstance(existing, dict) or existing.get("digest") != digest or existing.get("mime") != mime:
+                blobs.pop(norm_key, None)
+                blobs[norm_key] = {"mime": mime, "b64": canonical_b64, "digest": digest}
+                changed = True
+        while len(blobs) > _MAX_BLOB_ENTRIES:
+            blobs.pop(next(iter(blobs)))
+            changed = True
+        speakers = registry.get("speakers") or {}
+        unique_names = _unambiguous_name_keys(speakers)
+        for entry in speakers.values():
+            if not isinstance(entry, dict) or entry.get("status") == "unknown":
+                continue
+            nk = entry.get("avatar_blob_key") or _normalize_name_key(entry.get("name") or entry.get("candidate_name"))
+            if not isinstance(nk, str) or nk not in blobs:
+                continue
+            if entry.get("avatar_blob_key") != nk and nk not in unique_names:
+                continue
+            blob = blobs[nk]
+            if entry.get("avatar_blob_key") != nk:
+                entry["avatar_blob_key"] = nk
+                changed = True
+            if meeting_id is not None and isinstance(blob.get("digest"), str):
+                url = _stored_avatar_path(meeting_id, str(entry.get("speaker_id") or ""), blob["digest"])
+                if entry.get("avatar_url") != url:
+                    entry["avatar_url"] = url
+                    changed = True
+        if changed:
+            data["speaker_registry"] = registry
+        return changed, accepted
+
     avatar_map = registry.setdefault("avatars", {})
     if not isinstance(avatar_map, dict):
         avatar_map = {}
         registry["avatars"] = avatar_map
-    changed = False
-    accepted = 0
     for pid, raw_url in avatars.items():
         if not isinstance(pid, str) or not pid or len(pid) > 512:
             continue
-        url = valid_avatar_url(raw_url)
+        url = _valid_google_avatar_url(raw_url)
         if not url:
             continue
         accepted += 1
@@ -175,9 +360,26 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
         candidate = raw_name if raw_name and not re.fullmatch(r"(?i)(speaker(?: [a-z0-9]+)?|unknown(?: speaker)?|ch-\d+)", raw_name) else None
         entry = registry["speakers"].get(speaker_id)
         avatar_from_map = (registry.get("avatars") or {}).get(participant) if trusted_meet else None
-        avatar_url = valid_avatar_url(avatar_from_map) if avatar_from_map else None
+        avatar_url = _valid_google_avatar_url(avatar_from_map) if avatar_from_map else None
+        teams_blob_key: str | None = None
+        if trusted_teams and candidate:
+            nk = _normalize_name_key(candidate)
+            blobs = registry.get("avatar_blobs") or {}
+            if nk and isinstance(blobs, dict) and nk in blobs and isinstance(blobs[nk], dict):
+                other_same_name = any(
+                    sid_other != speaker_id
+                    and isinstance(other, dict)
+                    and other.get("status") != "unknown"
+                    and _normalize_name_key(other.get("name") or other.get("candidate_name")) == nk
+                    for sid_other, other in registry["speakers"].items()
+                )
+                if not other_same_name and isinstance(blobs[nk].get("digest"), str):
+                    teams_blob_key = nk
+                    avatar_url = _stored_avatar_path(int(meeting["id"]), speaker_id, blobs[nk]["digest"])
         if entry is None:
             entry = {"speaker_id": speaker_id, "candidate_name": candidate, "participant_id": participant if trusted_meet else None, "manual": False, "history": []}
+            if teams_blob_key:
+                entry["avatar_blob_key"] = teams_blob_key
             if avatar_url:
                 entry["avatar_url"] = avatar_url
             _record(entry, name=candidate if trusted else None, status="observed" if trusted and candidate else "unknown", source=trusted_source if trusted else "unattributed")
@@ -203,6 +405,9 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
             _record(entry, name=candidate, status="observed", source="teams_csrc")
             _event(data, meeting, entry)
             changed = True
+        if teams_blob_key and entry.get("avatar_blob_key") != teams_blob_key:
+            entry["avatar_blob_key"] = teams_blob_key
+            changed = True
         if avatar_url and entry.get("avatar_url") != avatar_url:
             entry["avatar_url"] = avatar_url
             changed = True
@@ -213,7 +418,7 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
         if registry["segments"].get(sid) != speaker_id:
             registry["segments"][sid] = speaker_id
             changed = True
-        resolved_avatar = _entry_avatar_url(registry, entry)
+        resolved_avatar = _entry_avatar_url(registry, entry, meeting_id=int(meeting["id"]))
         segment.update(raw_speaker=segment.get("raw_speaker", segment.get("speaker")), speaker=entry["name"] or "Unknown speaker",
                        speaker_id=speaker_id, speaker_revision=entry["revision"], speaker_status=entry["status"])
         if resolved_avatar:
@@ -248,7 +453,8 @@ def view(data, meeting_id):
     for sid, entry in registry["speakers"].items():
         if sid in counts or (job.get("applied_at") and any(h.get("job_id") == job.get("id") for h in entry.get("history", []))):
             item = {**entry, "segment_count": counts.get(sid, 0)}
-            avatar = _entry_avatar_url(registry, entry)
+            item.pop("avatar_blob_key", None)
+            avatar = _entry_avatar_url(registry, entry, meeting_id=meeting_id)
             if avatar:
                 item["avatar_url"] = avatar
             else:

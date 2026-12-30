@@ -9,7 +9,7 @@
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
-import { WebAvatar, resolveSpeakerAvatarImage, validGoogleAvatarUrl } from "./Avatar";
+import { WebAvatar, resolveSpeakerAvatarImage, validSpeakerAvatarUrl } from "./Avatar";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
@@ -469,7 +469,7 @@ export function MeetingSidePanel({
   meeting?: MeetingMock;
   meetings?: MeetingMock[];
   firstName: string;
-  currentUser?: { name?: string | null; image?: string | null } | null;
+  currentUser?: { name?: string | null; email?: string | null; image?: string | null } | null;
   meetingsOnly: boolean;
   sideTab: "ask" | "transcript";
   onSideTabChange: (tab: "ask" | "transcript") => void;
@@ -1629,7 +1629,7 @@ export function MeetingSidePanel({
     const map = new Map<string, string>();
     for (const line of lines) {
       if (!line.speakerId || line.speakerStatus === "unknown") continue;
-      const valid = validGoogleAvatarUrl(line.speakerAvatarUrl);
+      const valid = validSpeakerAvatarUrl(line.speakerAvatarUrl);
       if (valid) map.set(line.speakerId, valid);
     }
     return map;

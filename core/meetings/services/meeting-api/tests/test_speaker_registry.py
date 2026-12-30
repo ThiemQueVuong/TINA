@@ -273,3 +273,96 @@ def test_participant_avatars_validate_persist_overlay_and_respect_unknown_and_de
     assert owner_doc["segments"][0]["speaker_avatar_url"] == alice_url
     assert shared_doc["segments"][0]["speaker_avatar_url"] == alice_url
     assert "speaker_registry" not in shared_doc["data"]
+
+
+def test_teams_participant_avatars_stored_served_and_scoped(monkeypatch):
+    import base64
+    from fastapi.testclient import TestClient
+    from meeting_api.collector.app import create_app
+    from meeting_api.collector.fakes import InMemoryTranscriptStore
+    from meeting_api.collector.speakers import decode_avatar_data_url
+
+    monkeypatch.setenv("INTERNAL_API_SECRET", "top-secret-teams-avatar")
+    webp_bytes = bytes([
+        0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00,
+        0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    ])
+    webp_data_url = f"data:image/webp;base64,{base64.b64encode(webp_bytes).decode('ascii')}"
+    assert decode_avatar_data_url(webp_data_url) is not None
+    assert decode_avatar_data_url("data:image/svg+xml;base64,PHN2Zy8+") is None
+    assert decode_avatar_data_url(f"data:image/png;base64,{base64.b64encode(webp_bytes).decode('ascii')}") is None
+
+    store = InMemoryTranscriptStore()
+    teams_seg = {
+        "segment_id": "csrc-101:1000",
+        "speaker_key": "csrc:101",
+        "speaker": "Le Quang",
+        "text": "Xin chào mọi người",
+        "start": 1.0,
+        "end": 2.0,
+        "completed": True,
+        "source": "merged",
+        "session_uid": "sess-teams",
+    }
+    mid = store.seed_meeting(
+        user_id=7,
+        platform="teams",
+        native_meeting_id="9326252912771",
+        status="active",
+        sessions=["sess-teams"],
+        data={"transcript_viewers": [88]},
+        segments=[teams_seg],
+    )
+    client = TestClient(create_app(store, None))
+
+    # First observe the Teams CSRC segment, then deliver the Teams thumbnail callback.
+    observe(store._meetings[mid]["data"], {"id": mid, "platform": "teams", "native_meeting_id": "9326252912771"}, [teams_seg])
+
+    resp = client.post(
+        "/bots/internal/callback/participant-avatars",
+        headers={"x-internal-secret": "top-secret-teams-avatar"},
+        json={
+            "meeting_id": mid,
+            "session_uid": "sess-teams",
+            "avatars": {
+                "name:Le Quang (Guest)": webp_data_url,
+                "name:BadSvg": "data:image/svg+xml;base64,PHN2Zy8+",
+            },
+        },
+    )
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "stored": 1}
+
+    speakers_resp = client.get(f"/transcripts/by-id/{mid}/speakers", headers={"x-user-id": "7"}).json()
+    assert len(speakers_resp["speakers"]) == 1
+    sp = speakers_resp["speakers"][0]
+    assert "avatar_blob_key" not in sp
+    avatar_path = sp["avatar_url"]
+    assert avatar_path.startswith(f"/transcripts/by-id/{mid}/speakers/{sp['speaker_id']}/avatar?v=")
+
+    # Owner and shared viewer both receive the image bytes; unauthorized caller gets 404.
+    owner_img = client.get(avatar_path, headers={"x-user-id": "7"})
+    assert owner_img.status_code == 200
+    assert owner_img.headers["content-type"] == "image/webp"
+    assert owner_img.headers["x-content-type-options"] == "nosniff"
+    assert owner_img.content == webp_bytes
+
+    shared_img = client.get(avatar_path, headers={"x-user-id": "88"})
+    assert shared_img.status_code == 200 and shared_img.content == webp_bytes
+
+    stranger_img = client.get(avatar_path, headers={"x-user-id": "999"})
+    assert stranger_img.status_code == 404
+
+    # Transcript overlay includes the meeting-local avatar path without leaking raw base64 blobs.
+    owner_doc = client.get(f"/transcripts/by-id/{mid}", headers={"x-user-id": "7"}).json()
+    assert owner_doc["segments"][0]["speaker_avatar_url"] == avatar_path
+    assert "speaker_registry" not in owner_doc["data"]
+
+    # Marking the speaker unknown hides the avatar and causes the avatar endpoint to return 404.
+    patch_res = client.patch(
+        f"/transcripts/by-id/{mid}/speakers/{sp['speaker_id']}",
+        headers={"x-user-id": "7"},
+        json={"expected_revision": sp["revision"], "name": None},
+    )
+    assert patch_res.status_code == 200
+    assert client.get(avatar_path, headers={"x-user-id": "7"}).status_code == 404
+

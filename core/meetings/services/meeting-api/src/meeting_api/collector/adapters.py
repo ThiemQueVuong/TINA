@@ -894,7 +894,7 @@ class SqlAlchemyTranscriptStore:
             meeting = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalars().first()
             if (
                 meeting is None
-                or meeting.platform != "google_meet"
+                or meeting.platform not in ("google_meet", "teams")
                 or meeting.status not in active_statuses
                 or (meeting.data or {}).get("artifact_deletion")
             ):
@@ -910,11 +910,39 @@ class SqlAlchemyTranscriptStore:
             if session_row is None:
                 return None
             data = copy.deepcopy(meeting.data or {})
-            changed, accepted = record_avatars(data, avatars)
+            changed, accepted = record_avatars(data, avatars, meeting_id=meeting.id, platform=meeting.platform)
             if changed:
                 meeting.data = data
                 await db.commit()
             return {"stored": accepted}
+
+    async def get_speaker_avatar(
+        self,
+        user_id: int,
+        meeting_id: int,
+        speaker_id: str,
+        member_workspaces=None,
+    ) -> Optional[tuple[str, bytes, str]]:
+        from sqlalchemy import select
+        from .models import Meeting
+        from .speakers import speaker_avatar_blob
+
+        async with self._session_factory() as db:
+            meeting = (await db.execute(select(Meeting).where(Meeting.id == meeting_id))).scalars().first()
+            if meeting is None:
+                return None
+            data = meeting.data if isinstance(meeting.data, dict) else {}
+            deletion_state = data.get("artifact_deletion") or {}
+            if deletion_state and deletion_state.get("state", "completed") == "completed":
+                return None
+            authorized = (
+                meeting.user_id == user_id
+                or user_id in (data.get("transcript_viewers") or [])
+                or (bool(member_workspaces) and data.get("workspace_id") in member_workspaces)
+            )
+            if not authorized:
+                return None
+            return speaker_avatar_blob(data, speaker_id)
 
     async def get_transcript_document(self, user_id, meeting_id):
         from sqlalchemy import select
