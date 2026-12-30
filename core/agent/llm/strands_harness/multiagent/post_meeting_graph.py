@@ -1150,6 +1150,8 @@ async def run_post_meeting_graph_async(
         allow_text_stream=False,
     )
 
+    extractor_model: Any = None
+    checker_model: Any = None
     try:
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         extractor_sys = (
@@ -1398,6 +1400,13 @@ async def run_post_meeting_graph_async(
             auth_error=is_auth,
         )
     finally:
+        for model_obj in (extractor_model, checker_model):
+            aclose_fn = getattr(model_obj, "aclose", None)
+            if callable(aclose_fn):
+                try:
+                    await aclose_fn()
+                except Exception:  # noqa: BLE001 — best-effort connection teardown
+                    pass
         router.close()
         force_flush_strands_telemetry()
 

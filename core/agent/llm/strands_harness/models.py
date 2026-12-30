@@ -910,6 +910,89 @@ class _ErrorNormalizingModel(Model):
         self._model_id = resolved_id
         self._gov = gov
         self._track_context_tokens = track_context_tokens
+        self._gemini_owned_client: Any = None
+        self._gemini_client_loop: Any = None
+
+    async def _ensure_gemini_loop_client(self) -> None:
+        """Bind one reusable ``google.genai.Client`` per active event loop on real ``GeminiModel``
+        instances so multi-step tool turns share HTTP/2 + TLS connections instead of opening and
+        leaking a new client on every step. Never overrides a caller-injected ``_custom_client``."""
+        if self._dialect != "gemini":
+            return
+        if getattr(type(self._inner), "__module__", "") != "strands.models.gemini":
+            return
+        if not hasattr(self._inner, "_custom_client"):
+            return
+        client_args = getattr(self._inner, "client_args", None)
+        if not isinstance(client_args, dict):
+            return
+        existing = getattr(self._inner, "_custom_client", None)
+        if existing is not None and existing is not self._gemini_owned_client:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._gemini_owned_client is not None and self._gemini_client_loop is loop:
+            self._inner._custom_client = self._gemini_owned_client  # noqa: SLF001
+            return
+        if self._gemini_owned_client is not None:
+            stale = self._gemini_owned_client
+            stale_loop = self._gemini_client_loop
+            self._gemini_owned_client = None
+            self._gemini_client_loop = None
+            if getattr(self._inner, "_custom_client", None) is stale:
+                self._inner._custom_client = None  # noqa: SLF001
+            try:
+                aio = getattr(stale, "aio", None)
+                aclose_fn = getattr(aio, "aclose", None)
+                if callable(aclose_fn) and (stale_loop is None or stale_loop.is_closed()):
+                    await aclose_fn()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                close_fn = getattr(stale, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception:  # noqa: BLE001
+                pass
+        from google import genai
+
+        client = genai.Client(**client_args)
+        self._gemini_owned_client = client
+        self._gemini_client_loop = loop
+        self._inner._custom_client = client  # noqa: SLF001
+
+    async def aclose(self) -> None:
+        """Close any turn-scoped Gemini client bound to the current (or already-closed) event loop."""
+        client = self._gemini_owned_client
+        if client is None:
+            return
+        client_loop = self._gemini_client_loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        loop_closed = bool(client_loop is not None and client_loop.is_closed())
+        if client_loop is not None and running is not None and running is not client_loop and not loop_closed:
+            return
+        self._gemini_owned_client = None
+        self._gemini_client_loop = None
+        if getattr(self._inner, "_custom_client", None) is client:
+            self._inner._custom_client = None  # noqa: SLF001
+        try:
+            aio = getattr(client, "aio", None)
+            aclose_fn = getattr(aio, "aclose", None)
+            if callable(aclose_fn) and (client_loop is None or running is client_loop or loop_closed):
+                await aclose_fn()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                close_fn()
+        except Exception:  # noqa: BLE001
+            pass
 
     @property
     def context_window_limit(self) -> int:
@@ -960,6 +1043,7 @@ class _ErrorNormalizingModel(Model):
 
     async def structured_output(self, output_model: Type[T], prompt: list[Message], system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]:
         try:
+            await self._ensure_gemini_loop_client()
             async for ev in self._inner.structured_output(output_model, prompt, system_prompt=system_prompt, **kwargs):
                 if isinstance(ev, dict):
                     inner_ev = ev.get("event")
@@ -1012,6 +1096,7 @@ class _ErrorNormalizingModel(Model):
             reasoning_redacted = ""
 
         try:
+            await self._ensure_gemini_loop_client()
             async for ev in self._inner.stream(messages, tool_specs=tool_specs, system_prompt=system_prompt, **kwargs):
                 if isinstance(ev, dict):
                     cbs = ev.get("contentBlockStart")
