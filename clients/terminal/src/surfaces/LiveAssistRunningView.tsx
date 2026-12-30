@@ -1835,6 +1835,28 @@ export function LiveAssistRunningView({
   const pendingCount =
     (effectiveDraft.goal !== null ? 1 : 0) + effectiveDraft.agendaItems.length + effectiveDraft.agendaEdits.length;
   const displayGoal = goalEditing && !state.readonly ? goal : (effectiveDraft.goal ?? state.goal?.text ?? "");
+  const hasActiveFilters = filter !== "all" || typeFilter !== "all" || normalizedQuery.length > 0;
+  const filteredDisplayItemCount = (() => {
+    const matchedIds = new Set<string>();
+    for (const item of unlinkedItems) matchedIds.add(item.id);
+    for (const agenda of visibleAgendas) {
+      const linked = items.filter((item) => item.type !== "agenda" && linkedAgendaIds(item, itemById).includes(agenda.id));
+      const agendaSelfMatched = !normalizedQuery || itemMatchesText(agenda, normalizedQuery);
+      for (const item of linked) {
+        if (item.type === "topic") continue;
+        if ((agendaSelfMatched || itemMatchesText(item, normalizedQuery)) && itemMatchesFilter(item)) {
+          matchedIds.add(item.id);
+        }
+      }
+    }
+    return matchedIds.size;
+  })();
+  const clearAllFilters = () => {
+    setFilter("all");
+    setTypeFilter("all");
+    setQuery("");
+  };
+  const showReadonlyGoalRow = Boolean(displayGoal) || !state.readonly;
   const showLiveFocusStrip = !state.readonly && Boolean(activeAgenda || openQuestion);
   const isIncompleteSnapshot = Boolean(state.readonly && state.final && state.final !== "complete");
   const syncLabel = state.readonly
@@ -1877,12 +1899,12 @@ export function LiveAssistRunningView({
         <header className={styles.folioHead}>
           <div className={styles.folioTopRow}>
             <div className={styles.folioTitleGroup}>
-              <span className={styles.goalKicker}>{copy.goalKicker}</span>
+              {showReadonlyGoalRow && <span className={styles.goalKicker}>{copy.goalKicker}</span>}
               {!state.readonly && displayGoal && !goalEditing && (
                 <button
                   type="button"
-                  aria-label="Edit meeting goal"
-                  title="Edit goal"
+                  aria-label={copy.editGoalAria}
+                  title={copy.editGoalAria}
                   disabled={busy}
                   onClick={() => setGoalEditing(true)}
                   className={styles.folioEditBtn}
@@ -1921,49 +1943,49 @@ export function LiveAssistRunningView({
             </div>
           </div>
 
-          <div className={styles.folioGoalRow}>
-            {goalEditing && !state.readonly ? (
-              <form className={styles.inlineForm} onSubmit={(event) => void saveGoal(event)}>
-                <input
-                  autoFocus
-                  aria-label="Meeting goal text"
-                  placeholder="What should this meeting decide?"
-                  value={goal}
-                  maxLength={2000}
+          {showReadonlyGoalRow && (
+            <div className={styles.folioGoalRow}>
+              {goalEditing && !state.readonly ? (
+                <form className={styles.inlineForm} onSubmit={(event) => void saveGoal(event)}>
+                  <input
+                    autoFocus
+                    aria-label="Meeting goal text"
+                    placeholder="What should this meeting decide?"
+                    value={goal}
+                    maxLength={2000}
+                    disabled={busy}
+                    onChange={(event) => setGoal(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        cancelGoal();
+                      }
+                    }}
+                    className={styles.textInput}
+                  />
+                  <button type="submit" disabled={busy} className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}>
+                    {copy.save}
+                  </button>
+                  <button type="button" disabled={busy} onClick={cancelGoal} className={styles.actionBtn}>
+                    {copy.cancel}
+                  </button>
+                </form>
+              ) : displayGoal ? (
+                <p className={styles.goalHeadline}>{displayGoal}</p>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="Set meeting goal"
                   disabled={busy}
-                  onChange={(event) => setGoal(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      cancelGoal();
-                    }
-                  }}
-                  className={styles.textInput}
-                />
-                <button type="submit" disabled={busy} className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}>
-                  {copy.save}
+                  onClick={() => setGoalEditing(true)}
+                  className={styles.subtleActionBtn}
+                >
+                  <Plus size={12.5} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{copy.setGoal}</span>
                 </button>
-                <button type="button" disabled={busy} onClick={cancelGoal} className={styles.actionBtn}>
-                  {copy.cancel}
-                </button>
-              </form>
-            ) : displayGoal ? (
-              <p className={styles.goalHeadline}>{displayGoal}</p>
-            ) : !state.readonly ? (
-              <button
-                type="button"
-                aria-label="Set meeting goal"
-                disabled={busy}
-                onClick={() => setGoalEditing(true)}
-                className={styles.subtleActionBtn}
-              >
-                <Plus size={12.5} strokeWidth={1.8} aria-hidden="true" />
-                <span>{copy.setGoal}</span>
-              </button>
-            ) : (
-              <p className={styles.goalEmptyLine}>{copy.noGoalEmpty}</p>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           <div className={styles.folioMetaRow}>
             <div className={styles.outcomeChips}>
@@ -2076,7 +2098,7 @@ export function LiveAssistRunningView({
           locale={effectiveLocale}
           busy={busy}
           canVote={canVote}
-          label="Pending meeting goal proposals"
+          label={copy.pendingGoalProposalsAria}
           onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
         />
 
@@ -2252,7 +2274,7 @@ export function LiveAssistRunningView({
                   locale={effectiveLocale}
                   busy={busy}
                   canVote={canVote}
-                  label="Pending summary proposals"
+                  label={copy.pendingSummaryProposalsAria}
                   onVote={(proposalId, approve) => void onAction("vote", { id: proposalId, approve })}
                 />
               </Collapsible.Panel>
@@ -2378,7 +2400,7 @@ export function LiveAssistRunningView({
                 className={styles.searchInput}
               />
             </div>
-            <div className={styles.segmentedControl} role="group" aria-label="Filter meeting items">
+            <div className={styles.segmentedControl} role="group" aria-label={copy.filterItemsAria}>
               {filterSegments.map((seg) => {
                 const active = filter === seg.id;
                 return (
@@ -2402,7 +2424,7 @@ export function LiveAssistRunningView({
         )}
 
         {showFilterBar && showTypeFilters && (
-          <div className={styles.typeFilterRow} role="group" aria-label="Filter by item type">
+          <div className={styles.typeFilterRow} role="group" aria-label={copy.filterTypeAria}>
             <button
               type="button"
               className={styles.typeFilterBtn}
@@ -2410,7 +2432,7 @@ export function LiveAssistRunningView({
               aria-pressed={typeFilter === "all"}
               onClick={() => setTypeFilter("all")}
             >
-              <span>{copy.allTypes}</span>
+              <span>{copy.allTypes}</span>{" "}
               <span className={styles.typeFilterCount}>{typedCategoryTotal}</span>
             </button>
             {activeCategoryDefs.map((cat) => {
@@ -2425,42 +2447,31 @@ export function LiveAssistRunningView({
                   aria-pressed={active}
                   onClick={() => setTypeFilter(cat.id)}
                 >
-                  <span>{copy.categories[cat.id].label}</span>
+                  <span>{copy.categories[cat.id].label}</span>{" "}
                   <span className={styles.typeFilterCount}>{categoryCounts[cat.id]}</span>
                 </button>
               );
             })}
-            {unlinkedItems.length > 0 && typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
-              <div className={styles.viewModeSwitch} role="group" aria-label="Items layout">
-                <button
-                  type="button"
-                  className={styles.viewModeBtn}
-                  data-active={otherLayout === "grouped" ? "true" : undefined}
-                  aria-pressed={otherLayout === "grouped"}
-                  onClick={() => setOtherLayout("grouped")}
-                >
-                  <Layers size={11.5} strokeWidth={1.8} aria-hidden="true" />
-                  <span>{copy.grouped}</span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.viewModeBtn}
-                  data-active={otherLayout === "timeline" ? "true" : undefined}
-                  aria-pressed={otherLayout === "timeline"}
-                  onClick={() => setOtherLayout("timeline")}
-                >
-                  <List size={11.5} strokeWidth={1.8} aria-hidden="true" />
-                  <span>{copy.timeline}</span>
-                </button>
-              </div>
-            )}
+          </div>
+        )}
+
+        {hasActiveFilters && (
+          <div className={styles.filterReconcileRow} role="status">
+            <span>{copy.showingItemsCount(filteredDisplayItemCount, displayItems.length)}</span>
+            <button type="button" className={styles.clearFiltersBtn} onClick={clearAllFilters}>
+              {copy.clearFilters}
+            </button>
           </div>
         )}
 
         {visibleAgendas.length > 0 && (
           <div className={styles.sectionSubhead}>
             <h2 className={styles.sectionTitle}>{copy.agenda}</h2>
-            <span className={styles.bucketCount}>{visibleAgendas.length}</span>
+            <span className={styles.bucketCount}>
+              {hasActiveFilters && visibleAgendas.length !== agendas.length
+                ? `${visibleAgendas.length}/${agendas.length}`
+                : visibleAgendas.length}
+            </span>
             {onPromoteTaskToBoard && visibleAgendaUnpromotedTasks.length >= 2 && (
               <>
                 <div className={styles.headSpacer} />
@@ -2485,11 +2496,16 @@ export function LiveAssistRunningView({
         {visibleAgendas.length === 0 &&
           unlinkedItems.length === 0 &&
           !(filter === "review" && (summaryProposals.length > 0 || goalProposals.length > 0)) && (
-          <p className={styles.emptyState}>
-            {agendas.length || normalizedQuery || filter !== "all" || typeFilter !== "all"
-              ? copy.emptyFiltered
-              : copy.emptyDefault}
-          </p>
+          <div className={styles.emptyStateWrap}>
+            <p className={styles.emptyState}>
+              {agendas.length || hasActiveFilters ? copy.emptyFiltered : copy.emptyDefault}
+            </p>
+            {hasActiveFilters && (
+              <button type="button" className={styles.actionBtn} onClick={clearAllFilters}>
+                {copy.clearFilters}
+              </button>
+            )}
+          </div>
         )}
         {visibleAgendas.map((agenda, index) => {
           const allLinked = items.filter((item) => item.type !== "agenda" && linkedAgendaIds(item, itemById).includes(agenda.id));
@@ -2608,8 +2624,8 @@ export function LiveAssistRunningView({
                     {!state.readonly && !agenda.stale && (
                       <button
                         type="button"
-                        aria-label="Edit agenda"
-                        title="Edit agenda"
+                        aria-label={copy.editAgendaAria}
+                        title={copy.editAgendaAria}
                         disabled={busy}
                         onClick={() => {
                           setEditingAgendaId(agenda.id);
@@ -2680,7 +2696,7 @@ export function LiveAssistRunningView({
                         data-highlighted={highlightedItemId === topic.id ? "true" : undefined}
                       >
                         <Hash size={12} strokeWidth={1.9} aria-hidden="true" className={styles.topicIcon} />
-                        <span className={styles.topicLabel}>{copy.topicPrefix}</span>
+                        <span className={styles.srOnly}>{copy.topicPrefix}: </span>
                         <span className={styles.topicText}>{topic.text}</span>
                       </div>
                       {topicItems.map(renderStateItem)}
@@ -2722,8 +2738,8 @@ export function LiveAssistRunningView({
                     </span>
                   </button>
                 )}
-                {!showTypeFilters && typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
-                  <div className={styles.viewModeSwitch} role="group" aria-label="Items layout">
+                {typeFilter === "all" && distinctUnlinkedBuckets >= 2 && (
+                  <div className={styles.viewModeSwitch} role="group" aria-label={copy.itemsLayoutAria}>
                     <button
                       type="button"
                       className={styles.viewModeBtn}

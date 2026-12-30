@@ -342,7 +342,7 @@
 
 .summaryCopyBtn {
   min-height: 24px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .goalLabel {
@@ -533,7 +533,7 @@
 
 .syncStamp {
   color: var(--t3);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -551,7 +551,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -634,10 +634,10 @@
 
 .summaryStaleTag {
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--warn) 12%, transparent);
   color: var(--warn);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.7;
 }
@@ -825,8 +825,8 @@
   flex: none;
   width: 16px;
   font-family: var(--mono);
-  font-size: 10.5px;
-  line-height: 1.75;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--t3);
   font-variant-numeric: tabular-nums;
 }
@@ -951,12 +951,12 @@
   align-items: center;
   padding: 0 8px;
   line-height: 1.7;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--warn) 36%, var(--line));
   background: color-mix(in srgb, var(--warn) 12%, var(--panel));
   color: var(--t1);
-  font-size: 11px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .proposalText {
@@ -999,7 +999,7 @@
 .proposalNote {
   margin: 4px 0 0;
   color: var(--t3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .proposalActions {
@@ -1048,56 +1048,90 @@
   color: var(--accent);
 }
 
-/* ---------- Type Filter Pills & Priority Buckets ---------- */
+/* ---------- Type Filter Underline Row & Filter Reconciliation ---------- */
 
 .typeFilterRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
-}
-
-.typeFilterRow .viewModeSwitch {
-  margin-inline-start: auto;
+  gap: 2px 16px;
+  border-bottom: 1px solid var(--line);
 }
 
 .typeFilterBtn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 2px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
   background: transparent;
-  color: var(--t2);
-  font: 500 11.5px/1 var(--sans);
+  color: var(--t3);
+  font: 500 12.5px/1 var(--sans);
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+  transition: border-color 120ms ease, color 120ms ease;
 }
 
 .typeFilterBtn:hover {
-  border-color: var(--line2, var(--line));
-  background: var(--subtle);
   color: var(--t1);
 }
 
 .typeFilterBtn[data-active="true"] {
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  border-bottom-color: var(--accent);
   color: var(--t1);
+  font-weight: 600;
 }
 
 .typeFilterCount {
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--t3);
 }
 
 .typeFilterBtn[data-active="true"] .typeFilterCount {
   color: var(--accent);
+}
+
+.filterReconcileRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--t3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clearFiltersBtn {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 500 12px/1.2 var(--sans);
+  cursor: pointer;
+}
+
+.clearFiltersBtn:hover {
+  text-decoration: underline;
+}
+
+.clearFiltersBtn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.emptyStateWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
 }
 
 .freshnessErrorBanner {
@@ -1290,12 +1324,12 @@
 }
 
 .segmentCount {
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   padding: 0 4px;
-  line-height: 1.5;
-  border-radius: 999px;
+  line-height: 1.4;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--t1) 8%, transparent);
   color: var(--t2);
 }
@@ -1462,13 +1496,13 @@
 
 .inferredPill {
   border: 1px solid color-mix(in srgb, var(--violet) 32%, var(--line));
-  border-radius: 999px;
-  padding: 0 8px;
-  line-height: 1.8;
+  border-radius: 5px;
+  padding: 0 6px;
+  line-height: 1.65;
   color: var(--violet);
   background: var(--violetbg);
-  font-size: 10.5px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -1642,10 +1676,10 @@
 }
 
 .groundBadge {
-  padding-inline: 8px;
+  padding-inline: 6px;
   border-color: transparent;
   background: transparent;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -1753,31 +1787,23 @@
   gap: 4px;
   max-width: 300px;
   min-height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--subtle);
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
   color: var(--t2);
-  font: 500 11px/1.2 var(--sans);
+  font: 500 12px/1.25 var(--sans);
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease, transform 90ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .relationPill:hover {
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: var(--subtle);
   color: var(--t1);
-}
-
-.relationPill[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--warn) 34%, var(--line));
 }
 
 .relationPill[data-tone="warn"] .relationKind {
   color: var(--warn);
-}
-
-.relationPill[data-tone="done"] {
-  border-color: color-mix(in srgb, var(--green) 34%, var(--line));
 }
 
 .relationPill[data-tone="done"] .relationKind {
@@ -1812,7 +1838,7 @@
   border: 0;
   background: transparent;
   color: var(--accent);
-  font: 500 11px/1.2 var(--sans);
+  font: 500 12px/1.2 var(--sans);
   padding: 2px 4px;
   cursor: pointer;
 }
@@ -1896,13 +1922,13 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 17px;
-  height: 17px;
+  min-width: 18px;
+  height: 18px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--t1) 10%, transparent);
   color: var(--t2);
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1940,13 +1966,13 @@
   background: var(--panel);
   color: var(--t1);
   font-size: 12.5px;
-  box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--bg) 60%, transparent);
   transform-origin: var(--transform-origin);
   transition: opacity 120ms ease, transform 120ms ease;
 }
 
 :global(html[data-theme="light"]) .citedPreviewPopup {
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 12%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--t1) 12%, transparent);
 }
 
 .citedPreviewPopup[data-starting-style],
@@ -2007,8 +2033,8 @@
 .citedPreviewCount {
   padding: 0 3px;
   color: var(--t3);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2017,7 +2043,7 @@
   align-items: center;
   gap: 8px;
   color: var(--t3);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -2036,7 +2062,7 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
-  font: 550 10.5px/1 var(--sans);
+  font: 550 12px/1 var(--sans);
   cursor: pointer;
 }
 
@@ -2081,12 +2107,12 @@
   align-items: center;
   gap: 4px;
   min-height: 26px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
-  border-radius: 999px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--accent) 10%, var(--panel));
   color: var(--accent);
-  font: 550 11px/1 var(--sans);
+  font: 500 12px/1 var(--sans);
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
@@ -2132,7 +2158,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--t3);
-  font: 500 11px/1 var(--sans);
+  font: 500 12px/1 var(--sans);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, transform 90ms ease;
 }
@@ -2181,19 +2207,19 @@
 }
 
 .bucketCount {
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  padding: 0 8px;
-  border-radius: 999px;
+  padding: 0 6px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--t1) 7%, transparent);
   color: var(--t2);
-  line-height: 1.65;
+  line-height: 1.5;
 }
 
 .bucketHint {
   color: var(--t3);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -2480,26 +2506,26 @@
 }
 
 .lookupCountPill {
-  padding: 0 8px;
-  line-height: 1.65;
-  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+  border-radius: 5px;
   border: 1px solid var(--line);
   background: var(--subtle);
   color: var(--t2);
-  font-size: 10.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .lookupEphemeralNote {
   color: var(--t3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .lookupTextBtn {
   border: 0;
   background: transparent;
   color: var(--t3);
-  font: 500 11px/1.2 var(--sans);
+  font: 500 12px/1.2 var(--sans);
   cursor: pointer;
   padding: 4px;
 }
@@ -2567,12 +2593,12 @@
   align-items: center;
   gap: 4px;
   flex: none;
-  padding: 0 8px;
-  line-height: 1.65;
-  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+  border-radius: 5px;
   border: 1px solid var(--line);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -2619,7 +2645,7 @@
 .lookupJumpStamp {
   flex: none;
   color: var(--t3);
-  font-size: 10.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2691,7 +2717,7 @@
   border: 0;
   background: transparent;
   color: var(--accent);
-  font: 500 11px/1.2 var(--sans);
+  font: 500 12px/1.2 var(--sans);
   cursor: pointer;
 }
 
@@ -2720,7 +2746,7 @@
   border-radius: var(--radius-small, 6px);
   background: var(--panel);
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   text-decoration: none;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2747,7 +2773,7 @@
   border-radius: var(--radius-small, 6px);
   background: var(--panel);
   color: var(--t2);
-  font: 500 11px/1.2 var(--sans);
+  font: 500 12px/1.2 var(--sans);
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }

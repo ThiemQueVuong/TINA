@@ -42,6 +42,11 @@ export interface LiveAssistCopy {
   filterAll: string;
   filterReview: string;
   filterOpen: string;
+  filterItemsAria: string;
+  filterTypeAria: string;
+  itemsLayoutAria: string;
+  clearFilters: string;
+  showingItemsCount: (shown: number, total: number) => string;
   allTypes: string;
   grouped: string;
   timeline: string;
@@ -55,6 +60,10 @@ export interface LiveAssistCopy {
   showClaims: string;
   showTopics: string;
   topicPrefix: string;
+  editGoalAria: string;
+  editAgendaAria: string;
+  pendingGoalProposalsAria: string;
+  pendingSummaryProposalsAria: string;
   autoPill: string;
   autoPillTitle: string;
   approvalNeeded: string;
@@ -179,6 +188,11 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
     filterAll: "All",
     filterReview: "Needs review",
     filterOpen: "Open",
+    filterItemsAria: "Filter meeting items",
+    filterTypeAria: "Filter by item type",
+    itemsLayoutAria: "Items layout",
+    clearFilters: "Clear filters",
+    showingItemsCount: (shown, total) => `Showing ${shown} of ${total}`,
     allTypes: "All types",
     grouped: "Grouped",
     timeline: "Timeline",
@@ -192,6 +206,10 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
     showClaims: "Show claims",
     showTopics: "Show topics",
     topicPrefix: "Topic",
+    editGoalAria: "Edit meeting goal",
+    editAgendaAria: "Edit agenda",
+    pendingGoalProposalsAria: "Pending meeting goal proposals",
+    pendingSummaryProposalsAria: "Pending summary proposals",
     autoPill: "Auto",
     autoPillTitle: "Auto-detected from meeting discussion",
     approvalNeeded: "Approval needed",
@@ -312,6 +330,11 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
     filterAll: "Tất cả",
     filterReview: "Cần xem lại",
     filterOpen: "Đang mở",
+    filterItemsAria: "Lọc mục cuộc họp",
+    filterTypeAria: "Lọc theo loại mục",
+    itemsLayoutAria: "Bố cục danh sách",
+    clearFilters: "Xóa bộ lọc",
+    showingItemsCount: (shown, total) => `Đang hiện ${shown}/${total}`,
     allTypes: "Tất cả loại",
     grouped: "Theo nhóm",
     timeline: "Dòng thời gian",
@@ -325,6 +348,10 @@ export const LIVE_ASSIST_COPY: Record<LiveAssistLocale, LiveAssistCopy> = {
     showClaims: "Hiện nhận định",
     showTopics: "Hiện chủ đề",
     topicPrefix: "Chủ đề",
+    editGoalAria: "Sửa mục tiêu cuộc họp",
+    editAgendaAria: "Sửa agenda",
+    pendingGoalProposalsAria: "Đề xuất sửa mục tiêu đang chờ",
+    pendingSummaryProposalsAria: "Đề xuất sửa tóm tắt đang chờ",
     autoPill: "Tự động",
     autoPillTitle: "Tự động phát hiện từ nội dung cuộc họp",
     approvalNeeded: "Cần duyệt",

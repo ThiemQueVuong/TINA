@@ -1115,10 +1115,10 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     expect(within(typeGroup).getByRole("button", { name: /Claims\s*1/i })).toBeTruthy();
     expect(within(typeGroup).getByRole("button", { name: /Topics\s*1/i })).toBeTruthy();
 
-    // 5. Linked topic shows explicit "Topic" label prefix when Agenda expands
+    // 5. Linked topic keeps sr-only "Topic:" context alongside # icon without repeating visible label
     fireEvent.click(screen.getByRole("button", { name: /1\.\s*Sprint Goal/i }));
     const linkedTopicEl = document.querySelector('[data-item-id="tp-linked"]') as HTMLElement;
-    expect(within(linkedTopicEl).getByText("Topic")).toBeTruthy();
+    expect(within(linkedTopicEl).getByText("Topic:")).toBeTruthy();
     expect(within(linkedTopicEl).getByText("Planning cadence")).toBeTruthy();
 
     // 6. Filtering by Topics shows only standalone unlinked topics (matching Topics 1 pill)
@@ -1227,7 +1227,7 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     expect(agenda1Btn.textContent).toContain("1 open question");
     expect(agenda1Btn.textContent).toContain("1 claim");
     expect(agenda1Btn.textContent).toContain("1 topic");
-    expect(screen.getByText("Topic")).toBeTruthy();
+    expect(screen.getByText("Topic:")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Check Wiki & Tasks" })).toBeTruthy();
 
     // Filter bar is tucked away initially on clean readonly meetings with <= 5 items
@@ -1335,7 +1335,7 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     );
 
     // 1. Word-level diff renders Vietnamese sr-only labels inside <del>/<ins>
-    const goalProposal = screen.getByRole("region", { name: "Pending meeting goal proposals" });
+    const goalProposal = screen.getByRole("region", { name: "Đề xuất sửa mục tiêu đang chờ" });
     expect(Array.from(goalProposal.querySelectorAll("del")).map((el) => el.textContent)).toEqual([
       "bỏ: v2",
       "bỏ: safely",
@@ -1536,5 +1536,37 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Minh/i })[0]);
     const terminalPopup = await screen.findByRole("dialog", { name: /Citation 1/i });
     expect(terminalPopup.closest(".tina-web-portal")).toBeNull();
+  });
+
+  it("hides empty goal row in readonly mode, reconciles filter counts, and offers Clear filters in empty state", () => {
+    const emptyGoalState: LiveMeetingStateSnapshot = {
+      ...makeRichState(true),
+      goal: undefined,
+    };
+    render(
+      <LiveAssistRunningView
+        meetingId="120"
+        meetingTitle="Empty Goal Sync"
+        state={emptyGoalState}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={vi.fn(async () => true)}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Meeting goal")).toBeNull();
+    expect(screen.queryByText("No goal supplied")).toBeNull();
+
+    const search = screen.getByRole("searchbox", { name: "Search agenda and notes" });
+    fireEvent.change(search, { target: { value: "zzzz-no-match" } });
+    expect(screen.getByRole("status").textContent).toContain("Showing 0 of");
+    const clearButtons = screen.getAllByRole("button", { name: "Clear filters" });
+    expect(clearButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(clearButtons[clearButtons.length - 1]);
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("Ship v2.4 on Thursday after staging soak", { selector: "p" })).toBeTruthy();
   });
 });
