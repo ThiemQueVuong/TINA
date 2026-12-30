@@ -18,6 +18,7 @@ import { AsrStatusPanel } from "./asrStatus";
 import { TranscriptionPicker } from "./transcriptionPicker";
 import { VoiceSettings } from './voiceSettings';
 import { WordListCard } from './WordListCard';
+import { AsrFlywheelPanel } from './AsrFlywheelPanel';
 import { workspacePilotMode } from "../app/mode";
 import { WorkspaceChatGPTConnection } from "./WorkspaceChatGPTConnection";
 import transcriptionStyles from "./transcriptionPicker.module.css";
@@ -658,7 +659,7 @@ export function SettingsBody({ hideHeading = false }: { hideHeading?: boolean } 
   const bodies: Record<SectionId, ReactNode> = {
     calendar: <CalendarConnectionsPanel />,
     models: <ModelsSection />,
-    "word-list": <WordListCard />,
+    "word-list": <div style={{ display: "grid", gap: 16 }}><WordListCard /><AsrFlywheelPanel /></div>,
     voice: <VoiceSettings />,
     asr: <AsrStatusPanel />,
     tokens: <TokensPanel />,

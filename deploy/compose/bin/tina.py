@@ -92,6 +92,8 @@ def parser():
             sub.add_argument("--tape", default=None, help="Captured-signal or benchmark tape directory")
             sub.add_argument("--out", default=None, help="Optional directory to write comparison.json and ablation.md")
             sub.add_argument("--strict-privacy", action="store_true", help="Fail if Config B Private Leak Rate > 0%%")
+            sub.add_argument("--flywheel-lexicon", default=None, help="Optional JSON file of ASR Flywheel rules for Config B")
+            sub.add_argument("--strict-flywheel", action="store_true", help="Fail if ASR Flywheel regresses WER or holdouts")
         if name == "asr":
             actions = sub.add_subparsers(dest="asr_action")
             sub.set_defaults(asr_action="status", scope=None)
@@ -480,6 +482,7 @@ def main(argv=None):
             compare_b = _resolve_compare_arg(args.compare[1])
             tape_path = str(Path(args.tape).resolve()) if args.tape else None
             out_path = str(Path(args.out).resolve()) if args.out else None
+            lexicon_path = str(Path(args.flywheel_lexicon).resolve()) if args.flywheel_lexicon else None
 
             if hasattr(sys.stdout, "reconfigure"):
                 try:
@@ -496,6 +499,8 @@ def main(argv=None):
                     "tape": tape_path or str((repo_root / "benchmarks" / "vn-en-meeting-v1").resolve()),
                     "out": out_path,
                     "strict_privacy": bool(args.strict_privacy),
+                    "flywheel_lexicon": lexicon_path,
+                    "strict_flywheel": bool(args.strict_flywheel),
                     "impact": (
                         "Read-only offline replay"
                         if not out_path
@@ -510,10 +515,14 @@ def main(argv=None):
                 replay_argv += ["--tape", tape_path]
             if out_path:
                 replay_argv += ["--out", out_path]
+            if lexicon_path:
+                replay_argv += ["--flywheel-lexicon", lexicon_path]
             if json_mode:
                 replay_argv.append("--json")
             if args.strict_privacy:
                 replay_argv.append("--strict-privacy")
+            if args.strict_flywheel:
+                replay_argv.append("--strict-flywheel")
 
             comparison_data = None
             markdown_out = None
@@ -522,10 +531,13 @@ def main(argv=None):
                     sys.path.insert(0, str(agent_root))
                 from eval.replay.ablation import render_ablation_markdown
                 from eval.replay.engine import compare_profiles
+                from eval.replay.schema import load_flywheel_lexicon
+                lexicon_rules = load_flywheel_lexicon(Path(lexicon_path)) if lexicon_path else None
                 comparison_data = compare_profiles(
                     compare_a,
                     compare_b,
                     tape_dir=Path(tape_path) if tape_path else None,
+                    flywheel_lexicon=lexicon_rules,
                 )
                 markdown_out = render_ablation_markdown(comparison_data)
                 if out_path is not None:
@@ -553,6 +565,8 @@ def main(argv=None):
                     if proc.returncode != 0:
                         if args.strict_privacy and proc.returncode == 2:
                             raise CliError("privacy_gate_failed", "Replay failed strict privacy gate (Private Leak Rate > 0%).", 1)
+                        if args.strict_flywheel and proc.returncode == 4:
+                            raise CliError("flywheel_gate_failed", "Replay failed strict ASR Flywheel gate (holdout regression or WER increase).", 1)
                         if proc.returncode == 3:
                             raise CliError("replay_invalid_input", "Invalid replay tape or profile.", 1)
                         raise CliError("replay_failed", f"Replay exited with code {proc.returncode}.", proc.returncode)
@@ -580,6 +594,13 @@ def main(argv=None):
                             1,
                             comparison_data,
                         )
+                    if comparison_data is not None and args.strict_flywheel and not comparison_data.get("flywheel_gate_passed", True):
+                        raise CliError(
+                            "flywheel_gate_failed",
+                            "Replay failed strict ASR Flywheel gate (holdout regression or WER increase).",
+                            1,
+                            comparison_data,
+                        )
                     detail = (proc.stderr or "").strip() or f"Replay exited with code {proc.returncode}."
                     code_name = "replay_invalid_input" if proc.returncode == 3 else "replay_failed"
                     raise CliError(code_name, detail, 1 if proc.returncode == 3 else proc.returncode, comparison_data)
@@ -590,6 +611,15 @@ def main(argv=None):
                 raise CliError(
                     "privacy_gate_failed",
                     "Replay failed strict privacy gate (Private Leak Rate > 0%).",
+                    1,
+                    comparison_data,
+                )
+            if args.strict_flywheel and comparison_data is not None and not comparison_data.get("flywheel_gate_passed", True):
+                if not json_mode and markdown_out is not None:
+                    print(markdown_out)
+                raise CliError(
+                    "flywheel_gate_failed",
+                    "Replay failed strict ASR Flywheel gate (holdout regression or WER increase).",
                     1,
                     comparison_data,
                 )

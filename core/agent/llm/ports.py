@@ -21,11 +21,13 @@ This module imports NOTHING from product code — it must stay liftable into a s
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -296,6 +298,110 @@ def _current_policy_entries(work: Path) -> set[str]:
     return entries
 
 
+def _has_non_normal_index_flags(work: Path, *pathspecs: str) -> bool:
+    """Return True if any tracked entry carries assume-unchanged, skip-worktree, or other non-normal
+    index state in ``git ls-files -v`` (fail-closed against index-flag hiding of working-tree edits)."""
+    args = ["ls-files", "-v"]
+    if pathspecs:
+        args.extend(["--", *pathspecs])
+    out = _git(work, *args)
+    return any(line and not line.startswith("H ") for line in out.splitlines())
+
+
+def _baseline_policy_blobs(work: Path, base_sha: str) -> Optional[dict[str, str]]:
+    """Map ``policy/...`` relative paths in ``base_sha`` to exact git blob SHAs.
+    Returns None (fail-closed) on symlinks, submodules, or git errors."""
+    out = _git(work, "-c", "core.quotepath=false", "ls-tree", "-r", base_sha, "--", _POLICY_DIR)
+    blobs: dict[str, str] = {}
+    for line in out.splitlines():
+        if not line:
+            continue
+        if "\t" not in line:
+            return None
+        meta, rel_path = line.split("\t", 1)
+        parts = meta.split(" ", 2)
+        if len(parts) != 3:
+            return None
+        mode, obj_type, blob_sha = parts
+        if obj_type != "blob" or mode == "120000":
+            return None
+        blobs[rel_path] = blob_sha
+    return blobs
+
+
+def _policy_matches_baseline(work: Path, base_sha: Optional[str]) -> bool:
+    """Return True only when ``policy/`` is provably identical to ``base_sha`` across HEAD, index,
+    and physical files on disk (fail-closed against ``--assume-unchanged``, ``--skip-worktree``,
+    symlinks, nested ``.git``, extra untracked files, and silent disk overwrites)."""
+    if not base_sha or not (work / ".git").exists():
+        return False
+    policy_root = work / _POLICY_DIR
+    if policy_root.is_symlink():
+        return False
+    try:
+        cur_head = _git(work, "rev-parse", "HEAD")
+        if cur_head != base_sha:
+            if _git(work, "diff", "--name-only", base_sha, "HEAD", "--", _POLICY_DIR):
+                return False
+        if _has_non_normal_index_flags(work, _POLICY_DIR):
+            return False
+        if _git(work, "diff-index", "--cached", "--name-only", base_sha, "--", _POLICY_DIR):
+            return False
+        if _git(work, "status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--", _POLICY_DIR):
+            return False
+        baseline_blobs = _baseline_policy_blobs(work, base_sha)
+        if baseline_blobs is None:
+            return False
+        if not baseline_blobs:
+            return not policy_root.exists() and not policy_root.is_symlink()
+        root_st = os.lstat(policy_root)
+        if not stat.S_ISDIR(root_st.st_mode):
+            return False
+        seen: set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(policy_root, followlinks=False):
+            dp = Path(dirpath)
+            for dname in dirnames:
+                dpath = dp / dname
+                if dname == ".git" or dpath.is_symlink():
+                    return False
+            for fname in filenames:
+                fpath = dp / fname
+                fst = os.lstat(fpath)
+                if not stat.S_ISREG(fst.st_mode):
+                    return False
+                rel = fpath.relative_to(work).as_posix()
+                exp_sha = baseline_blobs.get(rel)
+                if exp_sha is None:
+                    return False
+                data = fpath.read_bytes()
+                actual_sha = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+                if actual_sha != exp_sha:
+                    return False
+                seen.add(rel)
+        if seen != set(baseline_blobs):
+            return False
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    return True
+
+
+def _mount_is_clean_at_baseline(mount: Path, base_sha: Optional[str]) -> bool:
+    """Fast-path check for read-only/conversational turns: True only when HEAD, working tree, index
+    flags, and ``policy/`` are provably unchanged from ``base_sha`` (fail-closed on any ambiguity)."""
+    if not base_sha or not (mount / ".git").exists():
+        return False
+    try:
+        if _git(mount, "rev-parse", "HEAD") != base_sha:
+            return False
+        if _has_non_normal_index_flags(mount):
+            return False
+        if _git(mount, "status", "--porcelain=v1", "--untracked-files=all"):
+            return False
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    return _policy_matches_baseline(mount, base_sha)
+
+
 def _revert_policy_writes(work: Path, base_sha: Optional[str]) -> list[str]:
     """Make ``policy/`` HEAD-AUTHORITATIVE, not working-tree-scanned — the Q3 write-guard (default:
     post-turn validation + revert). policy/ is PLATFORM-WRITE-ONLY; the platform's last policy commit is
@@ -306,10 +412,15 @@ def _revert_policy_writes(work: Path, base_sha: Optional[str]) -> list[str]:
     policy/ whether COMMITTED (self-commit), staged, uncommitted, a symlink, or a brand-new policy/ in a
     freshly-seeded workspace. Returns the affected paths so the caller can flag them.
 
-    Mechanism: (1) delete everything currently under policy/ from index + disk; (2) restore the baseline
-    policy/ files from ``base_sha`` (a no-op if the baseline had no policy/). The subsequent turn commit
-    therefore records the PLATFORM's policy tree, never the agent's."""
+    Mechanism: (0) skip cleanly if policy/ is provably identical to ``base_sha`` (avoids destructive
+    delete+checkout churn and spurious ``policy-reverted`` events on clean turns); (1) delete everything
+    currently under policy/ from index + disk; (2) restore the baseline policy/ files from ``base_sha``
+    (a no-op if the baseline had no policy/). The subsequent turn commit therefore records the PLATFORM's
+    policy tree, never the agent's."""
     import shutil
+
+    if _policy_matches_baseline(work, base_sha):
+        return []
 
     baseline = _list_policy_paths_at(work, base_sha) if base_sha else set()
     current = _current_policy_entries(work)
@@ -320,8 +431,18 @@ def _revert_policy_writes(work: Path, base_sha: Optional[str]) -> list[str]:
     if not affected:
         return []
 
-    # 1) Purge the current policy/ subtree from index + working tree (handles committed, staged,
-    #    untracked, symlink, and directory cases uniformly).
+    # 1) Clear any index-hiding flags (--assume-unchanged / --skip-worktree) in separate calls
+    #    (git update-index treats those mode flags as mutually exclusive per invocation) so
+    #    git rm & checkout always rewrite both index and working tree.
+    tracked_policy = [
+        p for p in _git(work, "ls-files", "--", _POLICY_DIR).splitlines() if p
+    ] if (work / ".git").exists() else []
+    if tracked_policy:
+        for flag in ("--no-assume-unchanged", "--no-skip-worktree"):
+            try:
+                _git(work, "update-index", flag, "--", *tracked_policy)
+            except subprocess.CalledProcessError:
+                pass
     try:
         _git(work, "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", _POLICY_DIR)
     except subprocess.CalledProcessError:
@@ -552,6 +673,8 @@ def run_harness_turn(
         if not mount.is_dir():
             continue
         base_sha = policy_baselines.get(str(mount.resolve()))
+        if _mount_is_clean_at_baseline(mount, base_sha):
+            continue
         try:
             reverted = _revert_policy_writes(mount, base_sha)  # policy/ is PLATFORM-WRITE-ONLY (Q3 guard)
         except subprocess.CalledProcessError:

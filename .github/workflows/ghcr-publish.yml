@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   revision:
     if: >-
-      github.repository == 'poor-frog/TINA' && (
+      github.repository == 'ThiemQueVuong/TINA' && (
         github.event_name == 'workflow_dispatch' || (
           github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.event == 'push' &&
@@ -150,7 +150,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.revision.outputs.sha }}
-          tags: ghcr.io/poor-frog/tina-${{ matrix.name }}:${{ needs.revision.outputs.sha }}
+          tags: ghcr.io/thiemquevuong/tina-${{ matrix.name }}:${{ needs.revision.outputs.sha }}
 
   extras:
     needs: revision
@@ -208,7 +208,7 @@ jobs:
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           for service in "${services[@]}"; do
-            image="ghcr.io/poor-frog/tina-$service"
+            image="ghcr.io/thiemquevuong/tina-$service"
             digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$BUILD_SHA")
             if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
               echo "::error::Could not resolve $image:$BUILD_SHA"

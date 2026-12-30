@@ -30,8 +30,6 @@ from llm import (
     completion_from_env,
     looks_like_auth_failure,
     model_error_event,
-    resolve_workspace_ref_with_okf,
-    run_post_meeting_graph,
 )
 from llm.ports import CompletionPort, commit_workspace_paths
 from shared.agent_config import (
@@ -855,10 +853,12 @@ def _validated_meeting_wiki_refs(
         except (TypeError, ValueError):
             mounts = {}
 
+    resolve_ref = _get_resolve_workspace_ref_with_okf()
+
     ranked: list[tuple[tuple[int, int, int], int, str]] = []
     seen: set[str] = set()
     for idx, raw in enumerate(raw_refs):
-        resolved, meta, _contested = resolve_workspace_ref_with_okf(
+        resolved, meta, _contested = resolve_ref(
             str(raw or ""),
             work=workspace,
             mounts=mounts or None,
@@ -915,7 +915,7 @@ def meeting_doc_turn(
             # Preserve user-edited markdown untouched, while still allowing Strands Post-Meeting Graph
             # to distill non-empty meetings into Long-term Memory without losing workspace decisions.
             if use_graph and (cards or notes_payload):
-                runner = graph_runner or run_post_meeting_graph
+                runner = graph_runner or _get_run_post_meeting_graph()
                 try:
                     runner(
                         work=workspace,
@@ -936,7 +936,7 @@ def meeting_doc_turn(
             if not cards and not notes_payload:
                 summary_raw = "No meeting notes or surfaced items were recorded."
             else:
-                runner = graph_runner or run_post_meeting_graph
+                runner = graph_runner or _get_run_post_meeting_graph()
                 effective_chat_root = Path(chat_root).resolve() if chat_root is not None else None
 
                 def _doc_unchanged() -> bool:
@@ -1115,3 +1115,29 @@ def meeting_doc_turn(
     yield {"type": "done", "reply": "Meeting document updated.", "ok": True}
     if sha:
         yield {"type": "commit", "sha": sha}
+
+
+def _get_resolve_workspace_ref_with_okf():
+    patched = globals().get("resolve_workspace_ref_with_okf")
+    if patched is not None:
+        return patched
+    from llm import resolve_workspace_ref_with_okf
+
+    return resolve_workspace_ref_with_okf
+
+
+def _get_run_post_meeting_graph():
+    patched = globals().get("run_post_meeting_graph")
+    if patched is not None:
+        return patched
+    from llm import run_post_meeting_graph
+
+    return run_post_meeting_graph
+
+
+def __getattr__(name: str):
+    if name in ("resolve_workspace_ref_with_okf", "run_post_meeting_graph"):
+        import llm as _llm
+
+        return getattr(_llm, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

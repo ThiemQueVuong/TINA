@@ -77,6 +77,61 @@ it("supports compact date-only mode returning YYYY-MM-DD with 1-click day select
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
   fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Tomorrow" }));
+  expect(change).toHaveBeenCalledWith("2027-01-28");
+
+  fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("button", { name: "Clear" }));
   expect(clear).toHaveBeenCalledTimes(1);
+});
+
+it("supports iconOnly date trigger mode for compact inline fields", () => {
+  const change = vi.fn();
+  render(
+    <DateTimePicker
+      mode="date"
+      compact
+      iconOnly
+      placement="above"
+      allowPast
+      ariaLabel="Pick action item due date from calendar"
+      value=""
+      onChange={change}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Pick action item due date from calendar" });
+  expect(trigger.textContent).toBe("");
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Today" }));
+  expect(change).toHaveBeenCalledWith("2027-01-27");
+});
+
+it("ignores free-text labels and impossible ISO calendar dates in date-only mode", () => {
+  const change = vi.fn();
+  const { rerender } = render(
+    <DateTimePicker
+      mode="date"
+      compact
+      iconOnly
+      ariaLabel="Action due date"
+      value="Sprint 1"
+      onChange={change}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Action due date" });
+  expect(trigger.getAttribute("data-has-value")).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByText(/2027/)).toBeTruthy();
+
+  rerender(
+    <DateTimePicker
+      mode="date"
+      compact
+      iconOnly
+      ariaLabel="Action due date"
+      value="2026-02-31"
+      onChange={change}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Action due date" }).getAttribute("data-has-value")).toBeNull();
 });

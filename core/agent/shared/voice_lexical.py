@@ -85,6 +85,60 @@ def _domain_dictionary(base):
     return result
 
 
+_STANDALONE_NUM_RE = re.compile(r'(?<![A-Za-zÀ-ỹ])\d+(?:[.,]\d+)?(?![A-Za-zÀ-ỹ])')
+_ALL_DIGIT_SEQ_RE = re.compile(r'\d+(?:[.,]\d+)?')
+
+
+def _alias_numbers_preserved(heard: str, canonical: str) -> bool:
+    h_nfkc = unicodedata.normalize('NFKC', heard)
+    c_nfkc = unicodedata.normalize('NFKC', canonical)
+    if _STANDALONE_NUM_RE.findall(h_nfkc) == _STANDALONE_NUM_RE.findall(c_nfkc):
+        return True
+    h_digits = _ALL_DIGIT_SEQ_RE.findall(h_nfkc)
+    c_digits = _ALL_DIGIT_SEQ_RE.findall(c_nfkc)
+    return bool(h_digits) and h_digits == c_digits
+
+
+def merge_learned_aliases(dictionary: dict, learned_rules) -> dict:
+    """Merge promoted ``heard -> canonical`` ASR Flywheel pairs into a retrieval alias view copy.
+
+    Never mutates ``dictionary`` or stored transcript quotes; enforces standalone-number and negation
+    safety checks (while permitting alphanumeric identifiers like ``K8s`` or ``S3`` and spoken digits
+    collapsing into the same digit inside ``K8s`` / ``EC2`` / ``API v2``).
+    """
+    merged = {k: list(v) for k, v in (dictionary or DEFAULT_DOMAIN).items()}
+    if not learned_rules:
+        return merged
+    for rule in learned_rules:
+        if isinstance(rule, dict):
+            heard = str(rule.get('heard') or '').strip()
+            canonical = str(rule.get('canonical') or '').strip()
+        elif isinstance(rule, (tuple, list)) and len(rule) == 2:
+            heard, canonical = str(rule[0] or '').strip(), str(rule[1] or '').strip()
+        else:
+            continue
+        if not (2 <= len(heard) <= 64 and 2 <= len(canonical) <= 64):
+            continue
+        if not terms(heard) or not terms(canonical):
+            continue
+        if heard.casefold() in NEGATION or canonical.casefold() in NEGATION:
+            continue
+        if heard.isdigit() or canonical.isdigit():
+            continue
+        if not _alias_numbers_preserved(heard, canonical):
+            continue
+        if set(re.findall(r'\w+', heard.casefold())) & NEGATION or set(re.findall(r'\w+', canonical.casefold())) & NEGATION:
+            continue
+        canon_key = unicodedata.normalize('NFKC', canonical).casefold()
+        heard_val = unicodedata.normalize('NFKC', heard).casefold()
+        if canon_key == heard_val:
+            continue
+        existing = merged.setdefault(canon_key, [])
+        if heard_val not in [v.casefold() for v in existing] and len(existing) < 12:
+            existing.append(heard_val)
+    return merged
+
+
 def alias_view(text, dictionary):
     # Matching changes a search view only; quote text, names, numbers and revisions are never rewritten.
     value = unicodedata.normalize('NFKC', text).casefold()

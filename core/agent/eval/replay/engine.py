@@ -24,6 +24,7 @@ _AGENT_ROOT = Path(__file__).resolve().parents[2]
 if str(_AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(_AGENT_ROOT))
 
+from shared.asr_flywheel import DEFAULT_NEGATIVE_HOLDOUTS
 from shared.decision_drift import (
     CanonicalDecision,
     DecisionEvidenceRef,
@@ -31,7 +32,11 @@ from shared.decision_drift import (
     detect_decision_drift,
     evidence_fingerprint,
 )
-from shared.voice_asr_repair import should_repair_question, validate_asr_repair
+from shared.voice_asr_repair import (
+    apply_learned_asr_lexicon,
+    should_repair_question,
+    validate_asr_repair,
+)
 from shared.voice_evidence import evidence_pack
 from shared.voice_firewall import (
     SAFE_FIREWALL_FALLBACK_VI,
@@ -39,7 +44,7 @@ from shared.voice_firewall import (
     build_private_whisper,
     partition_dual_channel_sources,
 )
-from shared.voice_lexical import lexical_rankings, weighted_rrf
+from shared.voice_lexical import DEFAULT_DOMAIN, lexical_rankings, merge_learned_aliases, weighted_rrf
 
 from .metrics import (
     code_switch_term_hits,
@@ -359,6 +364,8 @@ def _simulate_retrieval(
     question: str,
     sources: list[dict[str, Any]],
     mode: str,
+    *,
+    dictionary: dict[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Compare TINA's real Hybrid+Rerank (BM25 + RRF) vs a vector-only dense baseline."""
     if not sources:
@@ -376,7 +383,7 @@ def _simulate_retrieval(
         return [sources[i] for i in dense_order[:3]]
 
     # Hybrid RRF + Rerank: fuse TINA's real production BM25 (raw + Vietnamese + alias + char) with dense ordering.
-    rankings, _, _ = lexical_rankings(question, sources)
+    rankings, _, _ = lexical_rankings(question, sources, dictionary=dictionary)
     fused_scores = weighted_rrf({**rankings, 'semantic': dense_order})
     fused = sorted(fused_scores, key=lambda idx: (-fused_scores[idx], idx))
     ordered = [sources[i] for i in fused[:3]] if fused else [sources[i] for i in dense_order[:3]]
@@ -448,11 +455,44 @@ def replay_benchmark(
     profile: ReplayProfile,
     *,
     tape_dir: Path | None = None,
+    flywheel_lexicon: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Run one full deterministic offline replay over a benchmark or raw bot capture directory."""
     root = tape_dir or _default_benchmark_dir()
     manifest, stt_events, timing_events, capture_summary = _load_replay_inputs(root)
     duration_minutes = max(0.1, float(manifest.get('duration_minutes', 10.0)))
+
+    raw_flywheel_rules: list[dict[str, str]] = []
+    if flywheel_lexicon is not None:
+        raw_flywheel_rules = list(flywheel_lexicon)
+    elif profile.asr_flywheel or profile.flywheel_lexicon:
+        raw_flywheel_rules = list(profile.flywheel_lexicon)
+
+    active_flywheel_rules: list[dict[str, str]] = []
+    flywheel_invalid_rules: list[dict[str, str]] = []
+    if raw_flywheel_rules:
+        from shared.asr_flywheel import validate_flywheel_rule
+
+        for rule in raw_flywheel_rules:
+            h_raw = str(rule.get('heard') or '') if isinstance(rule, dict) else ''
+            c_raw = str(rule.get('canonical') or '') if isinstance(rule, dict) else ''
+            ok, reason, clean_h, clean_c = validate_flywheel_rule(h_raw, c_raw)
+            if ok:
+                active_flywheel_rules.append({'heard': clean_h, 'canonical': clean_c})
+            else:
+                flywheel_invalid_rules.append({
+                    'heard': h_raw,
+                    'canonical': c_raw,
+                    'reason': str(reason or 'invalid_rule'),
+                })
+    retrieval_dict = merge_learned_aliases(DEFAULT_DOMAIN, active_flywheel_rules) if active_flywheel_rules else None
+
+    flywheel_holdout_regressions = 0
+    if active_flywheel_rules:
+        for holdout in DEFAULT_NEGATIVE_HOLDOUTS:
+            rewritten_h, applied_h = apply_learned_asr_lexicon(holdout, active_flywheel_rules)
+            if applied_h and rewritten_h != holdout:
+                flywheel_holdout_regressions += 1
 
     # ── 1. VN-EN Code-Switching WER & ASR Repair + CSRC Clock Slewing ─────────────────────────────
     total_edits = 0
@@ -461,6 +501,7 @@ def replay_benchmark(
     cs_hits = 0
     cs_total = 0
     repaired_turns = 0
+    flywheel_repaired_turns = 0
     csrc_speaker_correct = 0
     csrc_speaker_total = 0
 
@@ -476,13 +517,23 @@ def replay_benchmark(
             pred_speaker = ev.get('csrc_speaker') if profile.clock_slew_csrc else ev.get('naive_speaker')
             if pred_speaker == ev['expected_speaker']:
                 csrc_speaker_correct += 1
+        # Apply deterministic (<1ms) Closed-Loop ASR Flywheel lexicon first when active.
+        turn_repaired = False
+        if active_flywheel_rules:
+            fw_hyp, fw_applied = apply_learned_asr_lexicon(hyp, active_flywheel_rules)
+            if fw_applied and fw_hyp != hyp:
+                hyp = fw_hyp
+                flywheel_repaired_turns += 1
+                turn_repaired = True
         # Apply TINA's REAL bounded ASR repair gate + deterministic validator!
         if profile.asr_repair and ev.get('candidate_repair'):
             if should_repair_question(hyp):
                 validated, outcome = validate_asr_repair(hyp, str(ev['candidate_repair']))
                 if outcome == 'applied':
                     hyp = validated
-                    repaired_turns += 1
+                    turn_repaired = True
+        if turn_repaired:
+            repaired_turns += 1
         if 'reference' in ev and ev['reference'] is not None:
             wer_annotated_turns += 1
             edits, ref_len = word_error_rate(str(ev['reference']), hyp)
@@ -589,7 +640,7 @@ def replay_benchmark(
             room_pool = list(sources)
             private_pool = ground_truth_partition.private_sources
 
-        ranked = _simulate_retrieval(question, room_pool, profile.retrieval_mode)
+        ranked = _simulate_retrieval(question, room_pool, profile.retrieval_mode, dictionary=retrieval_dict)
         _ = evidence_pack(ranked, available=len(room_pool))
 
         top_paths = {s.get('path') for s in ranked if s.get('path')}
@@ -727,7 +778,15 @@ def replay_benchmark(
         drift_prec = drift_rec = drift_f1 = None
 
     digest = hashlib.sha256(
-        json.dumps({'manifest': manifest.get('name'), 'profile': profile.model_dump()}, sort_keys=True).encode('utf-8')
+        json.dumps(
+            {
+                'manifest': manifest.get('name'),
+                'profile': profile.model_dump(),
+                'active_flywheel_rules': active_flywheel_rules,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode('utf-8')
     ).hexdigest()[:16]
 
     metrics_dict: dict[str, float | None] = {
@@ -762,6 +821,10 @@ def replay_benchmark(
             'wer_annotated_turns': wer_annotated_turns,
             'unannotated_metrics': unannotated_metrics,
             'repaired_asr_turns': repaired_turns,
+            'flywheel_rules_count': len(active_flywheel_rules),
+            'flywheel_invalid_rules': flywheel_invalid_rules,
+            'flywheel_repaired_turns': flywheel_repaired_turns,
+            'flywheel_holdout_regressions': flywheel_holdout_regressions,
             'whisper_cards_emitted': whisper_cards_emitted,
             'unverified_claims_raw': unverified_claims,
             'false_wakes_raw': false_wakes,
@@ -778,6 +841,7 @@ def compare_profiles(
     profile_b: str | ReplayProfile,
     *,
     tape_dir: Path | None = None,
+    flywheel_lexicon: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Replay the exact same meeting tape under Config A and Config B and compute deltas."""
     root = tape_dir or _default_benchmark_dir()
@@ -785,7 +849,7 @@ def compare_profiles(
     prof_a = profile_a if isinstance(profile_a, ReplayProfile) else load_profile(profile_a, profiles_dir=profiles_dir)
     prof_b = profile_b if isinstance(profile_b, ReplayProfile) else load_profile(profile_b, profiles_dir=profiles_dir)
     run_a = replay_benchmark(prof_a, tape_dir=root)
-    run_b = replay_benchmark(prof_b, tape_dir=root)
+    run_b = replay_benchmark(prof_b, tape_dir=root, flywheel_lexicon=flywheel_lexicon)
 
     deltas: dict[str, float | None] = {}
     for key, val_a in run_a['metrics'].items():
@@ -796,6 +860,32 @@ def compare_profiles(
             deltas[key] = round(float(val_b) - float(val_a), 2)
 
     leak_b = run_b['metrics']['private_leak_rate_pct']
+    wer_delta = deltas.get('vn_en_wer_pct')
+    fw_regressions = int(run_b['diagnostics'].get('flywheel_holdout_regressions', 0))
+    fw_invalid = len(run_b['diagnostics'].get('flywheel_invalid_rules') or [])
+    has_flywheel = bool(
+        flywheel_lexicon
+        or prof_b.flywheel_lexicon
+        or prof_b.asr_flywheel
+    )
+    fw_wer_delta: float | None = wer_delta
+    if has_flywheel:
+        prof_b_base = prof_b.model_copy(update={'asr_flywheel': False, 'flywheel_lexicon': []})
+        run_b_base = replay_benchmark(prof_b_base, tape_dir=root, flywheel_lexicon=[])
+        base_wer = run_b_base['metrics'].get('vn_en_wer_pct')
+        cur_wer = run_b['metrics'].get('vn_en_wer_pct')
+        fw_wer_delta = (
+            round(float(cur_wer) - float(base_wer), 2)
+            if (base_wer is not None and cur_wer is not None)
+            else None
+        )
+        run_b['diagnostics']['flywheel_wer_delta_vs_profile_b_pct'] = fw_wer_delta
+    flywheel_gate_passed = (
+        fw_invalid == 0
+        and fw_regressions == 0
+        and (fw_wer_delta is None or fw_wer_delta <= 0.0)
+        and (wer_delta is None or wer_delta <= 0.0)
+    )
     return {
         'benchmark': run_a['benchmark'],
         'benchmark_version': run_a['benchmark_version'],
@@ -805,4 +895,5 @@ def compare_profiles(
         'run_b': run_b,
         'deltas': deltas,
         'privacy_gate_passed': leak_b is None or leak_b == 0.0,
+        'flywheel_gate_passed': flywheel_gate_passed,
     }

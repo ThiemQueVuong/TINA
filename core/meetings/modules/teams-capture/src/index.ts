@@ -24,6 +24,7 @@ export {
   plausibleNameFromLeaves,
   validTeamsAvatarDataUrl,
   validTeamsAvatarFetchUrl,
+  isLikelyMonogramPixels,
 } from './msteams-speakers.js';
 export type {
   TeamsSpeakers,
@@ -54,7 +55,7 @@ export type {
   TeamsProducerDomTraceTileState,
   TeamsProducerDomTraceNameToken,
 } from './producer-dom-trace.js';
-export { createTeamsChat } from './teams-chat.js';
+export { createTeamsChat, isTeamsSystemNoticeText } from './teams-chat.js';
 export type { TeamsChat, TeamsChatMessage } from './teams-chat.js';
 export { createTeamsCaptions, teamsCaptionSelectors } from './msteams-captions.js';
 export type {

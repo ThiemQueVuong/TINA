@@ -143,4 +143,22 @@ describe("inline semantic tags (<meeting>, <task>, <note>)", () => {
     expect(md).toContain('`<meeting id="99" label="Keep" />`');
     expect(md).toContain('<note path="notes/raw.md" label="KeepRaw" />');
   });
+
+  it("handles line-start inline multi-backtick spans, escaped tags, and strict ws/ts validation", () => {
+    const md = openuiToMarkdown(
+      [
+        '```openui``` is an inline triple-backtick code span.',
+        'Next line has <meeting id="42" ts="01:05" label="Sync" /> and <note path="notes/a.md" ws="team-a" label="Doc A" />.',
+        'Bad ts <meeting id="42" ts="99:00:00" label="Sync" /> and bad ws <note path="notes/a.md" ws="../evil" label="Evil" />.',
+      ].join("\n"),
+    );
+    expect(md).toContain("Next line has Sync (01:05) and Doc A (team-a).");
+    expect(md).toContain("Bad ts Sync and bad ws <note path=\"notes/a.md\" ws=\"../evil\" label=\"Evil\" />.");
+
+    const { container } = render(
+      <ChatMarkdown>{'Escaped \\<meeting id="42" label="NoChip" /> and link [see [[<meeting id="42" label="InLink" />]]](https://example.com)'}</ChatMarkdown>,
+    );
+    expect(container.querySelector('[data-inline-tag="meeting"]')).toBeNull();
+    expect(container.querySelector("a button")).toBeNull();
+  });
 });

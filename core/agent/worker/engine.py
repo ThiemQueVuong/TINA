@@ -1080,7 +1080,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
     from shared.voice_knowledge import (VOICE_SYSTEM, VOICE_TOOLS, VOICE_PLAN_SYSTEM, VOICE_INTENT_SYSTEM, VOICE_SOURCE_SYSTEM, VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM, GENERAL_SYSTEM, VERIFY_SYSTEM,
         ProviderFallbackError, normalize_empty_voice_answer, validate_voice_answer, verify_voice_reply,
         voice_format_category, voice_format_hint, voice_tool_calls)
-    from shared.voice_asr_repair import VOICE_ASR_REPAIR_SYSTEM
+    from shared.voice_asr_repair import VOICE_ASR_REPAIR_SYSTEM, build_asr_repair_system_prompt
     from shared.voice_summary import MAP_SYSTEM, SELECT_SYSTEM
     from shared.voice_task_flow import TASK_FLOW_SYSTEM, TaskPatch
     from shared.voice_decision_flow import DECISION_SYSTEM, EVIDENCE_SYSTEM, DecisionPatch, EvidenceVerdict, checked_evidence
@@ -1155,11 +1155,12 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             if not str(mode).startswith('voice'):
                 result = generate_text(provider, prompt, system, schema, use_harness=use_harness, model=model)
             else:
-                stage = {VERIFY_SYSTEM: 'verify', VOICE_REPAIR_SYSTEM: 'repair',
-                         VOICE_FORMAT_SYSTEM: 'format_repair', VOICE_PLAN_SYSTEM: 'plan',
-                         VOICE_INTENT_SYSTEM: 'intent', VOICE_SOURCE_SYSTEM: 'source_routing',
-                         VOICE_ASR_REPAIR_SYSTEM: 'asr_repair',
-                         RERANK_SYSTEM: 'rerank'}.get(system, 'generation')
+                stage = 'asr_repair' if mode == 'voice_asr_repair' else {
+                    VERIFY_SYSTEM: 'verify', VOICE_REPAIR_SYSTEM: 'repair',
+                    VOICE_FORMAT_SYSTEM: 'format_repair', VOICE_PLAN_SYSTEM: 'plan',
+                    VOICE_INTENT_SYSTEM: 'intent', VOICE_SOURCE_SYSTEM: 'source_routing',
+                    VOICE_ASR_REPAIR_SYSTEM: 'asr_repair',
+                    RERANK_SYSTEM: 'rerank'}.get(system, 'generation')
                 uses_sandbox = (
                     use_harness
                     and source.get('use_sandbox_agent') is True
@@ -1321,8 +1322,12 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                             VOICE_SOURCE_SYSTEM, voice_schema('source_intent'))
         elif mode == 'voice_asr_repair':
             repair_model = (os.environ.get('TINA_VOICE_REPAIR_MODEL') or '').strip() or None
+            repair_system = build_asr_repair_system_prompt(
+                extra_glossary=source.get('extra_glossary') or (),
+                learned_rules=source.get('learned_rules') or (),
+            )
             text = generate(provider, json.dumps({'question': source['question']}, ensure_ascii=False),
-                            VOICE_ASR_REPAIR_SYSTEM, voice_schema('asr_repair'), use_harness=False, model=repair_model)
+                            repair_system, voice_schema('asr_repair'), use_harness=False, model=repair_model)
         elif mode == 'voice_plan':
             schema = voice_schema('plan', tools=source['available_tools'])
             text = generate(provider, payload['text'], VOICE_PLAN_SYSTEM, schema)

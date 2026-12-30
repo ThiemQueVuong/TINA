@@ -17,19 +17,14 @@ from dataclasses import replace
 import json
 import os
 import queue
+import sys
 import threading
 import time
 from typing import Any, AsyncGenerator, AsyncIterable, Callable, Optional, Type, TypeVar
 
-from botocore.config import Config as BotocoreConfig
 import httpx
 from pydantic import BaseModel
-from strands.models import BedrockModel, Model
-from strands.models.model import CacheConfig, ModelInfo, ModelLimits
-from strands.models.anthropic import AnthropicModel
-from strands.models.gemini import GeminiModel
-from strands.models.openai import OpenAIModel
-from strands.models.openai_responses import OpenAIResponsesModel
+from strands.models.model import CacheConfig, Model, ModelInfo, ModelLimits
 from strands.retry import ExponentialBackoff, ModelRetryStrategy, RetryDecision
 from strands.types.content import Message
 from strands.types.exceptions import (
@@ -70,19 +65,44 @@ _DEFAULT_RETRY_BASE_DELAY_SEC = 1.5
 _DEFAULT_RETRY_MAX_DELAY_SEC = 8.0
 _THROTTLE_STATUS_CODES = frozenset({429, 503, 529})
 _TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 500, 502, 504})
-_SDK_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, httpx.TimeoutException)
-try:
-    from anthropic import APITimeoutError as _AnthropicTimeoutError
+_LAZY_MODEL_SPECS: dict[str, tuple[str, str]] = {
+    "BedrockModel": ("strands.models.bedrock", "BedrockModel"),
+    "AnthropicModel": ("strands.models.anthropic", "AnthropicModel"),
+    "GeminiModel": ("strands.models.gemini", "GeminiModel"),
+    "OpenAIModel": ("strands.models.openai", "OpenAIModel"),
+    "OpenAIResponsesModel": ("strands.models.openai_responses", "OpenAIResponsesModel"),
+}
 
-    _SDK_TIMEOUT_ERRORS = (*_SDK_TIMEOUT_ERRORS, _AnthropicTimeoutError)
-except ImportError:
-    pass
-try:
-    from openai import APITimeoutError as _OpenAITimeoutError
 
-    _SDK_TIMEOUT_ERRORS = (*_SDK_TIMEOUT_ERRORS, _OpenAITimeoutError)
-except ImportError:
-    pass
+def __getattr__(name: str) -> Any:
+    """Lazy-load provider-specific Strands SDK model classes on demand (keeps cold start lean
+    while preserving ``from llm.strands_harness.models import X`` and ``patch(...)`` seams)."""
+    spec = _LAZY_MODEL_SPECS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    import importlib
+
+    return getattr(importlib.import_module(mod_name), attr_name)
+
+
+def _resolve_model_cls(name: str) -> Any:
+    """Honor test patches set in module globals before lazily importing the provider SDK class."""
+    patched = globals().get(name)
+    if patched is not None:
+        return patched
+    return __getattr__(name)
+
+
+def _is_sdk_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return True
+    for mod_name in ("anthropic", "openai"):
+        mod = sys.modules.get(mod_name)
+        timeout_cls = getattr(mod, "APITimeoutError", None) if mod is not None else None
+        if isinstance(timeout_cls, type) and isinstance(exc, timeout_cls):
+            return True
+    return False
 _TRANSIENT_ERROR_MARKERS = (
     "deadline_exceeded",
     "deadline expired",
@@ -890,6 +910,89 @@ class _ErrorNormalizingModel(Model):
         self._model_id = resolved_id
         self._gov = gov
         self._track_context_tokens = track_context_tokens
+        self._gemini_owned_client: Any = None
+        self._gemini_client_loop: Any = None
+
+    async def _ensure_gemini_loop_client(self) -> None:
+        """Bind one reusable ``google.genai.Client`` per active event loop on real ``GeminiModel``
+        instances so multi-step tool turns share HTTP/2 + TLS connections instead of opening and
+        leaking a new client on every step. Never overrides a caller-injected ``_custom_client``."""
+        if self._dialect != "gemini":
+            return
+        if getattr(type(self._inner), "__module__", "") != "strands.models.gemini":
+            return
+        if not hasattr(self._inner, "_custom_client"):
+            return
+        client_args = getattr(self._inner, "client_args", None)
+        if not isinstance(client_args, dict):
+            return
+        existing = getattr(self._inner, "_custom_client", None)
+        if existing is not None and existing is not self._gemini_owned_client:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._gemini_owned_client is not None and self._gemini_client_loop is loop:
+            self._inner._custom_client = self._gemini_owned_client  # noqa: SLF001
+            return
+        if self._gemini_owned_client is not None:
+            stale = self._gemini_owned_client
+            stale_loop = self._gemini_client_loop
+            self._gemini_owned_client = None
+            self._gemini_client_loop = None
+            if getattr(self._inner, "_custom_client", None) is stale:
+                self._inner._custom_client = None  # noqa: SLF001
+            try:
+                aio = getattr(stale, "aio", None)
+                aclose_fn = getattr(aio, "aclose", None)
+                if callable(aclose_fn) and (stale_loop is None or stale_loop.is_closed()):
+                    await aclose_fn()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                close_fn = getattr(stale, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception:  # noqa: BLE001
+                pass
+        from google import genai
+
+        client = genai.Client(**client_args)
+        self._gemini_owned_client = client
+        self._gemini_client_loop = loop
+        self._inner._custom_client = client  # noqa: SLF001
+
+    async def aclose(self) -> None:
+        """Close any turn-scoped Gemini client bound to the current (or already-closed) event loop."""
+        client = self._gemini_owned_client
+        if client is None:
+            return
+        client_loop = self._gemini_client_loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        loop_closed = bool(client_loop is not None and client_loop.is_closed())
+        if client_loop is not None and running is not None and running is not client_loop and not loop_closed:
+            return
+        self._gemini_owned_client = None
+        self._gemini_client_loop = None
+        if getattr(self._inner, "_custom_client", None) is client:
+            self._inner._custom_client = None  # noqa: SLF001
+        try:
+            aio = getattr(client, "aio", None)
+            aclose_fn = getattr(aio, "aclose", None)
+            if callable(aclose_fn) and (client_loop is None or running is client_loop or loop_closed):
+                await aclose_fn()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                close_fn()
+        except Exception:  # noqa: BLE001
+            pass
 
     @property
     def context_window_limit(self) -> int:
@@ -915,7 +1018,7 @@ class _ErrorNormalizingModel(Model):
 
     def _normalize_provider_error(self, exc: Exception) -> Exception:
         secrets = self._gov.all_secrets
-        if isinstance(exc, _SDK_TIMEOUT_ERRORS):
+        if _is_sdk_timeout_error(exc):
             if self._gov.cancelled or self._gov.remaining_sec() <= 2.0:
                 return exc
             detail = redact_secrets(str(exc).strip() or type(exc).__name__, secrets)
@@ -940,6 +1043,7 @@ class _ErrorNormalizingModel(Model):
 
     async def structured_output(self, output_model: Type[T], prompt: list[Message], system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]:
         try:
+            await self._ensure_gemini_loop_client()
             async for ev in self._inner.structured_output(output_model, prompt, system_prompt=system_prompt, **kwargs):
                 if isinstance(ev, dict):
                     inner_ev = ev.get("event")
@@ -992,6 +1096,7 @@ class _ErrorNormalizingModel(Model):
             reasoning_redacted = ""
 
         try:
+            await self._ensure_gemini_loop_client()
             async for ev in self._inner.stream(messages, tool_specs=tool_specs, system_prompt=system_prompt, **kwargs):
                 if isinstance(ev, dict):
                     cbs = ev.get("contentBlockStart")
@@ -1182,6 +1287,9 @@ def build_strands_model(
         else _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC
     )
     if cfg.dialect == "bedrock":
+        from botocore.config import Config as BotocoreConfig
+
+        bedrock_model_cls = _resolve_model_cls("BedrockModel")
         is_nova = "nova" in (cfg.model or "").lower()
         bedrock_kwargs: dict[str, Any] = {
             "model_id": cfg.model,
@@ -1204,7 +1312,7 @@ def build_strands_model(
         if cfg.api_key:
             bedrock_kwargs["api_key"] = cfg.api_key
         return _ErrorNormalizingModel(
-            BedrockModel(**bedrock_kwargs),
+            bedrock_model_cls(**bedrock_kwargs),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
             model_id=cfg.model,
@@ -1213,6 +1321,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "anthropic":
+        anthropic_model_cls = _resolve_model_cls("AnthropicModel")
         client_args: dict[str, Any] = {"timeout": eff_http_timeout, "max_retries": 0}
         if cfg.use_bearer_auth and cfg.api_key:
             client_args["auth_token"] = cfg.api_key
@@ -1233,7 +1342,7 @@ def build_strands_model(
                 tools_ttl=True,
             )
         return _ErrorNormalizingModel(
-            AnthropicModel(**anthropic_kwargs),
+            anthropic_model_cls(**anthropic_kwargs),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
             model_id=cfg.model,
@@ -1242,6 +1351,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "gemini":
+        gemini_model_cls = _resolve_model_cls("GeminiModel")
         effective_max_tokens = _effective_gemini_max_tokens(
             cfg.model,
             cfg.max_tokens,
@@ -1251,7 +1361,7 @@ def build_strands_model(
         # callers like Decider enforce tighter client-side cuts via asyncio.wait_for().
         gemini_timeout_ms = max(10_000, int(eff_http_timeout * 1000))
         return _ErrorNormalizingModel(
-            GeminiModel(
+            gemini_model_cls(
                 model_id=cfg.model,
                 client_args={
                     "api_key": cfg.api_key,
@@ -1267,6 +1377,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "openai-responses":
+        openai_responses_model_cls = _resolve_model_cls("OpenAIResponsesModel")
         # Direct OpenAI API (e.g. gpt-5 / o3 / o4) speaks the Responses API with max_output_tokens (never max_tokens).
         oa_resp_client_args: dict[str, Any] = {
             "api_key": cfg.api_key or "not-required",
@@ -1277,7 +1388,7 @@ def build_strands_model(
         if cfg.base_url:
             oa_resp_client_args["base_url"] = cfg.base_url
         return _ErrorNormalizingModel(
-            OpenAIResponsesModel(
+            openai_responses_model_cls(
                 model_id=cfg.model,
                 client_args=oa_resp_client_args,
                 params={"max_output_tokens": cfg.max_tokens},
@@ -1290,6 +1401,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "openai-compat":
+        openai_model_cls = _resolve_model_cls("OpenAIModel")
         oa_client_args: dict[str, Any] = {
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
@@ -1302,7 +1414,7 @@ def build_strands_model(
         if cfg.is_groq:
             oa_params["parallel_tool_calls"] = False
         return _ErrorNormalizingModel(
-            OpenAIModel(
+            openai_model_cls(
                 model_id=cfg.model,
                 client_args=oa_client_args,
                 params=oa_params,

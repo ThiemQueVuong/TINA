@@ -44,21 +44,8 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
     expect(audio?.getAttribute("src")).toBe("/api/transcripts/by-id/42/segments/seg%3A1/audio");
   });
 
-  it("issues zero fetches on mount and drives OTR, Scrub 60s, Handoff, and Dual-Channel Firewall save", async () => {
+  it("issues zero fetches on mount, hides OTR/60s/Bot-Free buttons, and drives Dual-Channel Firewall save", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/off-the-record") && init?.method === "POST") {
-        const body = JSON.parse(init.body as string);
-        if (body.scrub_last_seconds) {
-          return Response.json({
-            active: false,
-            receipts: [{ redaction_id: "r-scrub", marker: "[09:10–09:11 · Redacted off-the-record]" }],
-          });
-        }
-        return Response.json({ active: Boolean(body.active), receipts: [] });
-      }
-      if (url.endsWith("/summon-voice") && init?.method === "POST") {
-        return Response.json({ capture_mode: "live_voice_bot", handoff_watermark_ms: 1780000000000 });
-      }
       if (url.includes("/api/workspace/meeting-knowledge/42")) {
         return Response.json({
           documents: [
@@ -98,22 +85,13 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
       />,
     );
 
-    // Zero network requests on mount
+    // Zero network requests on mount; OTR, Scrub 60s, and Bot-Free/Summon buttons are hidden
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Off-the-Record/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Xóa 60/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Bot-Free|Summon Voice Bot/i })).toBeNull();
 
-    // 1. Toggle Off-the-Record
-    fireEvent.click(screen.getByRole("button", { name: "Off-the-Record" }));
-    expect(await screen.findByRole("button", { name: "Đang Off-the-Record · Bấm để ghi lại" })).toBeTruthy();
-
-    // 2. Retroactive scrub 60s
-    fireEvent.click(screen.getByRole("button", { name: "Xóa 60s vừa nói" }));
-    expect(await screen.findByText(/\[09:10–09:11 · Redacted off-the-record\]/)).toBeTruthy();
-
-    // 3. Summon Voice Bot
-    fireEvent.click(screen.getByRole("button", { name: "Summon Voice Bot" }));
-    expect(await screen.findByRole("button", { name: "Về chế độ Bot-Free" })).toBeTruthy();
-
-    // 4. Lazy-open Dual-Channel Firewall disclosure, flip to External + mark Q4 Deal Memo private, and save
+    // Lazy-open Dual-Channel Firewall disclosure, flip to External + mark Q4 Deal Memo private, and save
     fireEvent.click(screen.getByRole("button", { name: "Tường lửa 2 kênh" }));
     const privateBox = (await screen.findByLabelText("Riêng tư (chỉ Whisper): Q4 Deal Memo")) as HTMLInputElement;
     const modeSelect = screen.getByLabelText("Chế độ phòng họp") as HTMLSelectElement;
@@ -131,17 +109,11 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
     expect(onMutated).toHaveBeenCalled();
   });
 
-  it("renders Off-the-Record and Scrub 60s with zero mount fetches on live Zoom/Discord meetings without voiceSnapshot", async () => {
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/off-the-record") && init?.method === "POST") {
-        const body = JSON.parse(init.body as string);
-        return Response.json({ active: Boolean(body.active), receipts: [] });
-      }
-      return Response.json({});
-    });
+  it("renders nothing with zero mount fetches on live meetings without firewall policy or receipts", () => {
+    const fetchMock = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(
+    const { container } = render(
       <MeetingSovereignControls
         meetingId="77"
         isLive={true}
@@ -151,25 +123,11 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
     );
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Off-the-Record" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Xóa 60s vừa nói" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Summon Voice Bot/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Tường lửa/i })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Off-the-Record" }));
-    expect(await screen.findByRole("button", { name: "Đang Off-the-Record · Bấm để ghi lại" })).toBeTruthy();
+    expect(container.firstChild).toBeNull();
   });
 
-  it("hides live-only controls on ended meetings while preserving read-only receipts and remembers bot_free_extension return mode", async () => {
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/summon-voice")) return Response.json({ capture_mode: "live_voice_bot" });
-      if (url.endsWith("/dismiss-voice")) return Response.json({ capture_mode: "bot_free_extension" });
-      return Response.json({});
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    // 1. Ended meeting with receipts shows ONLY read-only receipt status (no dead scrub/OTR/firewall buttons)
-    const { unmount } = render(
+  it("hides live-only firewall controls on ended meetings while preserving read-only receipts", () => {
+    render(
       <MeetingSovereignControls
         meetingId="88"
         isLive={false}
@@ -183,30 +141,10 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
       />,
     );
     expect(screen.getByText(/\[10:00–10:02 · Redacted off-the-record\]/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Xóa 60s vừa nói" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Xóa 60/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Off-the-Record/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Bot-Free|Summon Voice Bot/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Tường lửa/i })).toBeNull();
-    unmount();
-
-    // 2. Starting in bot_free_extension -> Summon -> Dismiss returns return_mode: "bot_free_extension"
-    render(
-      <MeetingSovereignControls
-        meetingId="89"
-        isLive={true}
-        isVoiceCapablePlatform={true}
-        voiceSnapshot={{
-          available: true,
-          policy: { enabled: true, audience_mode: "internal", revision: 1 },
-          off_the_record: { active: false, receipts: [] },
-          capture_mode: { capture_mode: "bot_free_extension" },
-        }}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Summon Voice Bot" }));
-    const dismissBtn = await screen.findByRole("button", { name: "Về chế độ Bot-Free" });
-    fireEvent.click(dismissBtn);
-    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/dismiss-voice"))).toBe(true));
-    const dismissCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/dismiss-voice"))!;
-    expect(JSON.parse(dismissCall[1]!.body as string)).toEqual({ return_mode: "bot_free_extension" });
   });
 
   it("DecisionDriftPanel translates 404 proxy error to Vietnamese Wiki guidance and blocks non-canonical audio URLs", async () => {
@@ -267,45 +205,16 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
     expect(alert.textContent).toContain("Cập nhật Decision Log trong Git cần bật chế độ Wiki workspace.");
   });
 
-  it("scrubLast60s dispatches tina:transcript-corrected and live controls render even when voiceSnapshot is null", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/off-the-record")) {
-        return Response.json({
-          meeting_id: 205,
-          active: false,
-          scrubbed_segments: ["seg-1"],
-          receipt: { redaction_id: "r-60", marker: "[10:00–10:01 · Redacted off-the-record]" },
-          receipts: [{ redaction_id: "r-60", marker: "[10:00–10:01 · Redacted off-the-record]" }],
-        });
-      }
-      return Response.json({});
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const correctedEvents: Array<Record<string, unknown>> = [];
-    const listener = (ev: Event) => correctedEvents.push((ev as CustomEvent).detail);
-    window.addEventListener("tina:transcript-corrected", listener);
-    try {
-      const onVoiceMutated = vi.fn();
-      // Even when voiceSnapshot is null on a live Google Meet (e.g. initial load or transient 503),
-      // OTR and Scrub controls stay available.
-      render(
-        <MeetingSovereignControls
-          meetingId="205"
-          isLive={true}
-          isVoiceCapablePlatform={true}
-          voiceSnapshot={null}
-          onVoiceMutated={onVoiceMutated}
-        />,
-      );
-      const scrubBtn = screen.getByRole("button", { name: "Xóa 60s vừa nói" });
-      fireEvent.click(scrubBtn);
-      await waitFor(() => expect(onVoiceMutated).toHaveBeenCalledTimes(1));
-      expect(correctedEvents).toEqual([{ meetingId: "205", redacted: true }]);
-    } finally {
-      window.removeEventListener("tina:transcript-corrected", listener);
-    }
+  it("renders nothing when live Google Meet has null voiceSnapshot and no receipts", () => {
+    const { container } = render(
+      <MeetingSovereignControls
+        meetingId="205"
+        isLive={true}
+        isVoiceCapablePlatform={true}
+        voiceSnapshot={null}
+      />,
+    );
+    expect(container.firstChild).toBeNull();
   });
 
   it("DecisionDriftPanel threads shared workspace slug and preserves genuine Decision not found 404 detail", async () => {
@@ -410,75 +319,42 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
     expect(alert.textContent).toBe("Decision not found");
   });
 
-  it("syncs new revision after Summon onto a dirty draft and offers 1-click 409 recovery", async () => {
-    let putCount = 0;
+  it("offers 1-click 409 conflict recovery on Dual-Channel Firewall save", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/summon-voice")) {
-        return Response.json({ capture_mode: "live_voice_bot" });
-      }
       if (url.endsWith("/voice-assistant") && init?.method === "PUT") {
-        putCount++;
-        if (putCount === 1) {
-          return Response.json({ detail: "Policy changed concurrently" }, { status: 409 });
-        }
-        return Response.json({ policy: { ...JSON.parse(init.body as string), revision: 3 } });
+        return Response.json({ detail: "Policy changed concurrently" }, { status: 409 });
       }
       return Response.json({ documents: [] });
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const baseSnap = {
-      available: true,
-      policy: {
-        enabled: true,
-        include_transcript: true,
-        documents: [],
-        private_documents: [],
-        audience_mode: "internal" as const,
-        whisper_enabled: false,
-        revision: 1,
-      },
-      off_the_record: { active: false, receipts: [] },
-      capture_mode: { capture_mode: "bot_free_desktop" as const, voice_assistant_capable: false },
-    };
-
-    const { rerender } = render(
-      <MeetingSovereignControls
-        meetingId="42"
-        isLive={true}
-        isVoiceCapablePlatform={true}
-        voiceSnapshot={baseSnap}
-      />,
-    );
-
-    // Open firewall, make draft dirty, then Summon Voice Bot (which bumps server revision to 2)
-    fireEvent.click(screen.getByRole("button", { name: "Tường lửa 2 kênh" }));
-    fireEvent.change(screen.getByLabelText("Chế độ phòng họp"), { target: { value: "external" } });
-    fireEvent.click(screen.getByRole("button", { name: "Summon Voice Bot" }));
-    await screen.findByRole("button", { name: "Về chế độ Bot-Free" });
-
-    // Parent poll delivers bumped revision: 2 -> component syncs revision into dirty draft
-    rerender(
+    render(
       <MeetingSovereignControls
         meetingId="42"
         isLive={true}
         isVoiceCapablePlatform={true}
         voiceSnapshot={{
-          ...baseSnap,
-          policy: { ...baseSnap.policy, revision: 2 },
-          capture_mode: { capture_mode: "live_voice_bot", voice_assistant_capable: true },
+          available: true,
+          policy: {
+            enabled: true,
+            include_transcript: true,
+            documents: [],
+            private_documents: [],
+            audience_mode: "internal",
+            whisper_enabled: false,
+            revision: 1,
+          },
+          off_the_record: { active: false, receipts: [] },
         }}
       />,
     );
 
-    // First Save returns 409 -> verify sent revision was synced to 2 AND 1-click reload button appears
+    fireEvent.click(screen.getByRole("button", { name: "Tường lửa 2 kênh" }));
+    fireEvent.change(screen.getByLabelText("Chế độ phòng họp"), { target: { value: "external" } });
     fireEvent.click(screen.getByRole("button", { name: "Lưu Tường lửa 2 kênh" }));
     await screen.findByRole("button", { name: "Tải lại cấu hình mới" });
-    const putCall = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT")!;
-    expect(JSON.parse(putCall[1]!.body as string).revision).toBe(2);
 
-    // Clicking "Tải lại cấu hình mới" clears conflict & error cleanly without needing F5
     fireEvent.click(screen.getByRole("button", { name: "Tải lại cấu hình mới" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });

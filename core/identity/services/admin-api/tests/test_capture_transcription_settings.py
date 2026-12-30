@@ -85,7 +85,13 @@ def test_voice_preference_is_account_scoped_and_delivered_in_existing_spawn_cont
     from sqlalchemy.orm import attributes
     monkeypatch.setattr(attributes,'flag_modified',lambda *a:None)
     c,_=client;headers={'X-API-Key':'valid-key'}
-    defaults={'speech_voice':'auto','pronunciations':{}}
+    defaults={
+        'speech_voice':'auto',
+        'pronunciations':{},
+        'audience_mode':'internal',
+        'whisper_enabled':False,
+        'decision_drift_enabled':True,
+    }
     assert c.get('/user/voice',headers=headers).json()=={'prepare_new_bots':None,**defaults}
     assert c.put('/user/voice',headers=headers,json={'prepare_new_bots':False}).json()=={'prepare_new_bots':False,**defaults}
     context=c.get('/internal/users/7/bot-context',headers={'X-Internal-Secret':'internal-test-secret'}).json()
@@ -93,8 +99,22 @@ def test_voice_preference_is_account_scoped_and_delivered_in_existing_spawn_cont
     assert c.get('/user/voice').status_code==401
     assert c.put('/user/voice',headers=headers,json={'prepare_new_bots':'false'}).status_code==422
     assert c.put('/user/voice',headers=headers,json={'prepare_new_bots':False,'user_id':8}).status_code==422
+    assert c.put('/user/voice',headers=headers,json={'audience_mode':'public'}).status_code==422
     assert c.fixture_user.data['transcription_prefs']=={'backend':'funasr'}
-    assert c.put('/user/voice',headers=headers,json={'prepare_new_bots':None}).json()=={'prepare_new_bots':None,**defaults}
+    updated=c.put('/user/voice',headers=headers,json={'audience_mode':'external','whisper_enabled':True,'decision_drift_enabled':False})
+    assert updated.status_code==200 and updated.json()=={
+        'prepare_new_bots':False,
+        'speech_voice':'auto',
+        'pronunciations':{},
+        'audience_mode':'external',
+        'whisper_enabled':True,
+        'decision_drift_enabled':False,
+    }
+    ctx2=c.get('/internal/users/7/bot-context',headers={'X-Internal-Secret':'internal-test-secret'}).json()
+    assert ctx2['voice']['audience_mode']=='external'
+    assert ctx2['voice']['whisper_enabled'] is True
+    assert ctx2['voice']['decision_drift_enabled'] is False
+    assert c.put('/user/voice',headers=headers,json={'prepare_new_bots':None,'audience_mode':'internal','whisper_enabled':False,'decision_drift_enabled':True}).json()=={'prepare_new_bots':None,**defaults}
 
 
 def test_voice_profile_partial_updates_are_account_scoped_and_reject_markup(client,monkeypatch):

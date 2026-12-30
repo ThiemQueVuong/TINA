@@ -160,6 +160,58 @@ check('container selectors fall back to body', teamsMeetingContainerSelectors.in
   check('chat: sender climbed from the group wrapper', got?.sender === 'Tariq B');
   check('chat: text intact', got?.text === 'the actual message text');
 }
+{
+  // Teams system activity notices ("X was invited to the meeting.", control-message-renderer,
+  // joined/left/recording notices) must NOT leak into the transcript as speaker "Unknown".
+  const sysInvited1 = e('div', { 'data-mid': 'sys-1' }, [
+    t('span', 'Unknown user was invited to the meeting.'),
+  ]);
+  const sysInvited2 = e('div', { 'data-mid': 'sys-2' }, [
+    t('span', 'TINA was invited to the meeting.'),
+  ]);
+  const sysControl = e('div', { 'data-mid': 'sys-3' }, [
+    t('div', 'Recording has started.', { 'data-tid': 'control-message-renderer' }),
+  ]);
+  const sysVi = e('div', { 'data-mid': 'sys-4' }, [
+    t('span', 'TINA đã được mời vào cuộc họp.'),
+  ]);
+  setDoc(e('body', {}, [ e('div', { 'data-tid': 'chat-pane-list' }, [ sysInvited1, sysInvited2, sysControl, sysVi ]) ]));
+  const dropped: { sender: string; text: string }[] = [];
+  const chat = createTeamsChat({ onMessage: (m) => dropped.push(m) });
+  chat.destroy();
+  check('chat: filters Teams system notices (invited/recording/vi) instead of emitting Unknown speaker', dropped.length === 0);
+
+  // Real human chat messages with a resolved author are preserved even if they mention inviting someone.
+  const humanMsg = e('div', { 'data-tid': 'chat-pane-message' }, [
+    t('div', 'Le Quang', { 'data-tid': 'message-author-name' }),
+    t('div', 'TINA was invited to the meeting.', { 'data-tid': 'messageBodyContent' }),
+  ]);
+  const kept = firstChatMessage(e('body', {}, [ e('div', { 'data-tid': 'chat-pane-list' }, [ humanMsg ]) ]));
+  check('chat: preserves real participant message even when text resembles a notice',
+    kept?.sender === 'Le Quang' && kept?.text === 'TINA was invited to the meeting.');
+
+  // Mixed tree: a fallback system notice sitting next to a real human message inside the SAME
+  // chat-pane-list MUST NOT climb past chat-pane-list and steal the human sender's display name.
+  const mixedHuman = e('div', { 'data-tid': 'chat-pane-message' }, [
+    t('div', 'Le Quang', { 'data-tid': 'message-author-name' }),
+    t('div', 'hello team', { 'data-tid': 'messageBodyContent' }),
+  ]);
+  const mixedSys = e('div', { 'data-mid': 'sys-mixed-1' }, [
+    t('span', 'TINA was invited to the meeting.'),
+  ]);
+  const mixedEnded = e('div', { 'data-mid': 'sys-mixed-2' }, [
+    t('span', 'Meeting ended: 42m 15s'),
+  ]);
+  const mixedRec = e('div', { 'data-mid': 'sys-mixed-3' }, [
+    t('span', 'Recording and transcription have started.'),
+  ]);
+  setDoc(e('body', {}, [ e('div', { 'data-tid': 'chat-pane-list' }, [ mixedHuman, mixedSys, mixedEnded, mixedRec ]) ]));
+  const mixedGot: { sender: string; text: string }[] = [];
+  const mixedChat = createTeamsChat({ onMessage: (m) => mixedGot.push(m) });
+  mixedChat.destroy();
+  check('chat: mixed tree keeps human message and never misattributes adjacent system notices',
+    mixedGot.length === 1 && mixedGot[0].sender === 'Le Quang' && mixedGot[0].text === 'hello team');
+}
 
 // ── Speaker name resolution: Teams' stable `data-tid` on the [data-stream-type] wrapper ──
 // (the hashed-class name selectors rot every Teams release; this attribute pair is durable).

@@ -278,11 +278,8 @@ it('renders Private Whisper card with withheld sources and leak audit status', a
   expect(whisper.textContent).toContain('Giá vốn nội bộ 115 triệu VND.');
 });
 
-it('syncs live off_the_record and capture_mode from voice-assistant poll without extra mount fetches', async () => {
-  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url.endsWith('/summon-voice') && init?.method === 'POST') {
-      return Response.json({ capture_mode: 'live_voice_bot', handoff_watermark_ms: 1800000050000 });
-    }
+it('syncs read-only off_the_record receipts without extra mount fetches and hides OTR/60s/Bot-Free buttons', async () => {
+  const fetchMock = vi.fn(async (url: string) => {
     if (url.includes('/meetings/43/voice-assistant')) {
       return Response.json({
         available: true,
@@ -309,23 +306,15 @@ it('syncs live off_the_record and capture_mode from voice-assistant poll without
   });
   vi.stubGlobal('fetch', fetchMock);
   const { rerender } = render(<MeetingVoice meetingId="42" />);
-  expect(await screen.findByRole('button', { name: 'Đang Off-the-Record · Bấm để ghi lại' })).toBeTruthy();
-  expect(screen.getByText(/Biên nhận xóa minh bạch:.*\[09:10–09:11 · Redacted off-the-record\]/)).toBeTruthy();
+  expect(await screen.findByText(/Biên nhận xóa minh bạch:.*\[09:10–09:11 · Redacted off-the-record\]/)).toBeTruthy();
   expect(screen.getByText(/Voice assistant · .*Off-the-Record/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Off-the-Record/i })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Xóa 60/i })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Bot-Free|Summon Voice Bot/i })).toBeNull();
   expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/api/meetings/42/voice-assistant']);
 
-  const summon = screen.getByRole('button', { name: 'Summon Voice Bot (Giữ nguyên ngữ cảnh)' });
-  fireEvent.click(summon);
-  expect(await screen.findByRole('button', { name: 'Về chế độ Bot-Free' })).toBeTruthy();
-  expect(fetchMock).toHaveBeenCalledWith(
-    '/api/meetings/42/summon-voice',
-    expect.objectContaining({ method: 'POST' }),
-  );
-
   rerender(<MeetingVoice meetingId="43" />);
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Off-the-Record (Cắt ghi ở RAM)' })).toBeTruthy());
-  expect(screen.queryByRole('button', { name: 'Về chế độ Bot-Free' })).toBeNull();
-  expect(screen.queryByText(/Biên nhận xóa minh bạch/)).toBeNull();
+  await waitFor(() => expect(screen.queryByText(/Biên nhận xóa minh bạch/)).toBeNull());
 });
 
 it('saves Dual-Channel audience_mode, whisper_enabled, and uniquely labeled private_documents', async () => {

@@ -51,6 +51,13 @@ const conflictLabel: Record<DecisionDriftAlert['conflict_kind'], string> = {
   polarity_reversal: 'Đảo ngược quyết định / công nghệ',
 };
 
+const conflictLabelEn: Record<DecisionDriftAlert['conflict_kind'], string> = {
+  schedule_shift: 'Schedule / Deadline shift',
+  budget_or_number_change: 'Budget / Number change',
+  owner_change: 'Owner change',
+  polarity_reversal: 'Decision / Tech reversal',
+};
+
 const platformLabel: Record<string, string> = {
   google_meet: 'Google Meet',
   teams: 'Microsoft Teams',
@@ -136,6 +143,8 @@ export function DecisionDriftPanel({
   meetingId,
   slug,
   segmentCount = 0,
+  allowScanWhenEmpty = false,
+  locale = 'vi',
   initialAlerts,
   onOpenDocument,
   onResolved,
@@ -143,10 +152,13 @@ export function DecisionDriftPanel({
   meetingId: string;
   slug?: string | null;
   segmentCount?: number;
+  allowScanWhenEmpty?: boolean;
+  locale?: 'vi' | 'en';
   initialAlerts?: DecisionDriftAlert[];
   onOpenDocument?: (path: string, slug?: string) => void;
   onResolved?: () => unknown;
 }) {
+  const isEn = locale === 'en';
   const cleanSlug = slug && slug.trim() ? slug.trim() : null;
   const incoming = Array.isArray(initialAlerts) ? initialAlerts : EMPTY_ALERTS;
   const incomingKey = incoming
@@ -231,7 +243,7 @@ export function DecisionDriftPanel({
         body: JSON.stringify({}),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(typeof data.detail === 'string' && data.detail.trim() ? data.detail : 'Không kiểm tra được Decision Drift.');
+      if (!res.ok) throw new Error(typeof data.detail === 'string' && data.detail.trim() ? data.detail : (isEn ? 'Could not check Decision Drift.' : 'Không kiểm tra được Decision Drift.'));
       if (!mounted.current || requestEpochRef.current !== epoch) return;
       setAlerts(Array.isArray(data.alerts) ? data.alerts : []);
       setScanned(true);
@@ -243,7 +255,7 @@ export function DecisionDriftPanel({
         setBusy(false);
       }
     }
-  }, [meetingId, slugQuery]);
+  }, [meetingId, slugQuery, isEn]);
 
   async function resolveAlert(
     alert: DecisionDriftAlert,
@@ -292,9 +304,13 @@ export function DecisionDriftPanel({
         if (res.status === 404) {
           const detail = typeof data.detail === 'string' ? data.detail : '';
           const isPilotDisabled = !detail || /agent endpoints are disabled/i.test(detail);
-          throw new Error(isPilotDisabled ? 'Cập nhật Decision Log trong Git cần bật chế độ Wiki workspace.' : detail);
+          throw new Error(
+            isPilotDisabled
+              ? (isEn ? 'Updating the Git Decision Log requires Wiki workspace mode.' : 'Cập nhật Decision Log trong Git cần bật chế độ Wiki workspace.')
+              : detail,
+          );
         }
-        throw new Error(typeof data.detail === 'string' && data.detail.trim() ? data.detail : 'Không cập nhật được Decision Log.');
+        throw new Error(typeof data.detail === 'string' && data.detail.trim() ? data.detail : (isEn ? 'Could not update Decision Log.' : 'Không cập nhật được Decision Log.'));
       }
       if (!mounted.current || requestEpochRef.current !== epoch) return;
       if (Array.isArray(data.history)) {
@@ -339,9 +355,10 @@ export function DecisionDriftPanel({
 
   const anyResolving = resolvingIds.size > 0;
   const hasHistory = Object.keys(historyByDecision).length > 0;
+  const canScan = segmentCount > 0 || allowScanWhenEmpty;
   if (
     alerts.length === 0 &&
-    segmentCount <= 0 &&
+    !canScan &&
     !error &&
     !hasHistory &&
     supersededLinks.length === 0 &&
@@ -353,13 +370,17 @@ export function DecisionDriftPanel({
   const externalLinkProps = onOpenDocument ? {} : { target: '_blank' as const, rel: 'noopener noreferrer' };
 
   return (
-    <section aria-label="Phát hiện vênh quyết định xuyên nền tảng" style={{ margin: '10px 0', padding: 12, border: '1px solid var(--line2)', borderRadius: 8, background: 'var(--panel2)', display: 'grid', gap: 10 }}>
+    <section aria-label={isEn ? 'Cross-platform Decision Drift' : 'Phát hiện vênh quyết định xuyên nền tảng'} style={{ margin: '10px 0', padding: 12, border: '1px solid var(--line2)', borderRadius: 10, background: 'var(--bg, var(--panel2))', display: 'grid', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <div>
           <strong style={{ fontSize: 13 }}>Decision Drift Detector (Git Knowledge Graph)</strong>
-          <div style={{ fontSize: 12, color: 'var(--t3)' }}>Đối chiếu tự động với quyết định đã chốt xuyên Google Meet · MS Teams · Discord</div>
+          <div style={{ fontSize: 12, color: 'var(--t3)' }}>
+            {isEn
+              ? 'Compares meeting statements against decisions logged across Google Meet · MS Teams · Discord'
+              : 'Đối chiếu tự động với quyết định đã chốt xuyên Google Meet · MS Teams · Discord'}
+          </div>
         </div>
-        {segmentCount > 0 && (
+        {canScan && (
           <button
             type="button"
             style={buttonStyle(busy || anyResolving)}
@@ -367,13 +388,17 @@ export function DecisionDriftPanel({
             aria-busy={busy}
             onClick={() => void scan()}
           >
-            {busy ? 'Đang quét…' : 'Quét lại mâu thuẫn quyết định'}
+            {busy ? (isEn ? 'Scanning…' : 'Đang quét…') : (isEn ? 'Scan for decision conflicts' : 'Quét lại mâu thuẫn quyết định')}
           </button>
         )}
       </div>
       {error && <p role="alert" style={{ margin: 0, color: 'var(--warn)', fontSize: 12 }}>{error}</p>}
       {!busy && scanned && alerts.length === 0 && !error && (
-        <p role="status" style={{ margin: 0, fontSize: 12, color: 'var(--t3)' }}>Chưa phát hiện mâu thuẫn nào với Decision Log trong Git.</p>
+        <p role="status" style={{ margin: 0, fontSize: 12, color: 'var(--t3)' }}>
+          {isEn
+            ? 'No contradictions found against your Git Decision Ledger.'
+            : 'Chưa phát hiện mâu thuẫn nào với Decision Log trong Git.'}
+        </p>
       )}
       {alerts.map(alert => {
         const priorAudioUrl = audioUrlOf(alert.original_audio_url, alert.prior_evidence?.audio_url);
@@ -387,14 +412,14 @@ export function DecisionDriftPanel({
         return (
           <article
             key={alert.alert_id}
-            aria-label={`Cảnh báo vênh quyết định: ${alert.decision_title}`}
-            style={{ padding: 10, border: '1px solid var(--line2)', borderRadius: 6, background: 'var(--panel)', display: 'grid', gap: 8 }}
+            aria-label={isEn ? `Decision drift alert: ${alert.decision_title}` : `Cảnh báo vênh quyết định: ${alert.decision_title}`}
+            style={{ padding: 10, border: '1px solid var(--line2)', borderRadius: 8, background: 'var(--panel)', display: 'grid', gap: 8 }}
           >
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 12, alignItems: 'center' }}>
-              <strong>{conflictLabel[alert.conflict_kind]}</strong>
+              <strong>{(isEn ? conflictLabelEn : conflictLabel)[alert.conflict_kind]}</strong>
               {alert.decision_trust_tier === 'human-reviewed' && (
                 <span
-                  title="Quyết định gốc đã được con người duyệt (OKF v0.3)"
+                  title={isEn ? 'Original decision verified by a human (OKF v0.3)' : 'Quyết định gốc đã được con người duyệt (OKF v0.3)'}
                   style={{ padding: '1px 6px', borderRadius: 999, border: '1px solid var(--accent)', color: 'var(--accent)', fontSize: 11, fontWeight: 600 }}
                 >
                   Human-reviewed
@@ -402,7 +427,7 @@ export function DecisionDriftPanel({
               )}
               {alert.decision_trust_tier === 'machine-confirmed' && (
                 <span
-                  title="Quyết định gốc được xác nhận tự động (OKF v0.3)"
+                  title={isEn ? 'Original decision confirmed automatically (OKF v0.3)' : 'Quyết định gốc được xác nhận tự động (OKF v0.3)'}
                   style={{ padding: '1px 6px', borderRadius: 999, border: '1px solid var(--line2)', color: 'var(--t2)', fontSize: 11, fontWeight: 600 }}
                 >
                   Machine-confirmed
@@ -410,7 +435,7 @@ export function DecisionDriftPanel({
               )}
               {needsReReview && (
                 <span
-                  title="Quyết định đã thay đổi sau lần duyệt gần nhất (OKF v0.3)"
+                  title={isEn ? 'Decision changed after last review (OKF v0.3)' : 'Quyết định đã thay đổi sau lần duyệt gần nhất (OKF v0.3)'}
                   style={{ padding: '1px 6px', borderRadius: 999, border: '1px solid var(--warn)', color: 'var(--warn)', fontSize: 11, fontWeight: 600 }}
                 >
                   Needs re-review
@@ -418,61 +443,61 @@ export function DecisionDriftPanel({
               )}
               {alert.decision_stale && (
                 <span
-                  title="Quyết định gốc đã quá hạn rà soát (OKF stale_after)"
+                  title={isEn ? 'Original decision is past its review date (OKF stale_after)' : 'Quyết định gốc đã quá hạn rà soát (OKF stale_after)'}
                   style={{ padding: '1px 6px', borderRadius: 999, border: '1px solid var(--warn)', color: 'var(--warn)', fontSize: 11, fontWeight: 600 }}
                 >
                   Stale
                 </span>
               )}
-              {alert.cross_platform && <span style={{ color: 'var(--accent)' }}>Xuyên nền tảng</span>}
+              {alert.cross_platform && <span style={{ color: 'var(--accent)' }}>{isEn ? 'Cross-platform' : 'Xuyên nền tảng'}</span>}
               <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--t3)' }}>
                 {docHref && (
                   <a
                     href={docHref}
-                    title={`Mở trang gốc: ${alert.decision_title}`}
+                    title={isEn ? `Open source page: ${alert.decision_title}` : `Mở trang gốc: ${alert.decision_title}`}
                     {...externalLinkProps}
                     onClick={e => openDecisionLink(e, cleanDocPath, cleanSlug)}
                     style={{ color: 'var(--accent)', textDecoration: 'underline' }}
                   >
-                    Mở trang gốc
+                    {isEn ? 'Open source page' : 'Mở trang gốc'}
                   </a>
                 )}
-                <span>Độ tin cậy {Math.round(alert.confidence * 100)}%</span>
+                <span>{isEn ? `Confidence ${Math.round(alert.confidence * 100)}%` : `Độ tin cậy ${Math.round(alert.confidence * 100)}%`}</span>
               </span>
             </div>
             <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>{alert.summary}</p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
               <div style={{ padding: 8, border: '1px solid var(--line2)', borderRadius: 6, fontSize: 12 }}>
                 <div style={{ color: 'var(--t3)', fontWeight: 600 }}>
-                  Quyết định gốc · {platformLabel[alert.prior_evidence.platform] || alert.prior_evidence.platform} (#{alert.prior_evidence.meeting_id})
+                  {isEn ? 'Original decision' : 'Quyết định gốc'} · {platformLabel[alert.prior_evidence.platform] || alert.prior_evidence.platform} (#{alert.prior_evidence.meeting_id})
                 </div>
                 <blockquote style={{ margin: '4px 0', color: 'var(--t1)' }}>{alert.prior_evidence.quote}</blockquote>
                 {priorAudioUrl && (
-                  <audio controls preload="none" aria-label="Nghe 5 giây gốc buổi trước" src={priorAudioUrl} style={{ width: '100%' }} />
+                  <audio controls preload="none" aria-label={isEn ? 'Play original 5s audio clip' : 'Nghe 5 giây gốc buổi trước'} src={priorAudioUrl} style={{ width: '100%' }} />
                 )}
               </div>
               <div style={{ padding: 8, border: '1px solid var(--line2)', borderRadius: 6, fontSize: 12 }}>
                 <div style={{ color: 'var(--t3)', fontWeight: 600 }}>
-                  Phát ngôn mới · {platformLabel[alert.current_evidence.platform] || alert.current_evidence.platform} (#{alert.current_evidence.meeting_id})
+                  {isEn ? 'New statement' : 'Phát ngôn mới'} · {platformLabel[alert.current_evidence.platform] || alert.current_evidence.platform} (#{alert.current_evidence.meeting_id})
                 </div>
                 <blockquote style={{ margin: '4px 0', color: 'var(--t1)' }}>{alert.current_evidence.quote}</blockquote>
                 {currentAudioUrl && (
-                  <audio controls preload="none" aria-label="Nghe 5 giây gốc buổi này" src={currentAudioUrl} style={{ width: '100%' }} />
+                  <audio controls preload="none" aria-label={isEn ? 'Play new 5s audio clip' : 'Nghe 5 giây gốc buổi này'} src={currentAudioUrl} style={{ width: '100%' }} />
                 )}
               </div>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               <button type="button" style={buttonStyle(actionsDisabled)} disabled={actionsDisabled} aria-busy={isAlertResolving} onClick={() => void resolveAlert(alert, 'supersede_decision')}>
-                Tạo bản thay thế (Supersede)
+                {isEn ? 'Create replacement (Supersede)' : 'Tạo bản thay thế (Supersede)'}
               </button>
               <button type="button" style={buttonStyle(actionsDisabled)} disabled={actionsDisabled} aria-busy={isAlertResolving} onClick={() => void resolveAlert(alert, 'update_decision')}>
-                Cập nhật Decision Log (Git Commit)
+                {isEn ? 'Update Decision Log (Git Commit)' : 'Cập nhật Decision Log (Git Commit)'}
               </button>
               <button type="button" style={buttonStyle(actionsDisabled)} disabled={actionsDisabled} aria-busy={isAlertResolving} onClick={() => void resolveAlert(alert, 'mark_contested')}>
-                Đánh dấu tranh chấp
+                {isEn ? 'Mark contested' : 'Đánh dấu tranh chấp'}
               </button>
               <button type="button" style={buttonStyle(actionsDisabled)} disabled={actionsDisabled} aria-busy={isAlertResolving} onClick={() => void resolveAlert(alert, 'keep_original')}>
-                Giữ quyết định cũ
+                {isEn ? 'Keep original' : 'Giữ quyết định cũ'}
               </button>
             </div>
           </article>
@@ -486,18 +511,19 @@ export function DecisionDriftPanel({
         return (
           <div key={item.replacementPath} role="status" style={{ padding: 8, border: '1px solid var(--line2)', borderRadius: 6, background: 'var(--panel)', fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
             <span>
-              Đã tạo quyết định thay thế chuẩn OKF v0.3: <strong>{item.title}</strong>
+              {isEn ? 'Created replacement decision (OKF v0.3): ' : 'Đã tạo quyết định thay thế chuẩn OKF v0.3: '}
+              <strong>{item.title}</strong>
               {showValueSuffix ? ` (${item.newValue})` : ''}
             </span>
             {repHref && (
               <a
                 href={repHref}
-                title={`Mở bản thay thế: ${item.title}`}
+                title={isEn ? `Open replacement: ${item.title}` : `Mở bản thay thế: ${item.title}`}
                 {...externalLinkProps}
                 onClick={e => openDecisionLink(e, cleanRepPath, item.slug)}
                 style={{ color: 'var(--accent)', textDecoration: 'underline', fontWeight: 600 }}
               >
-                Mở bản thay thế
+                {isEn ? 'Open replacement' : 'Mở bản thay thế'}
               </a>
             )}
           </div>
@@ -507,16 +533,19 @@ export function DecisionDriftPanel({
         const conHref = decisionHubHref(item.path, item.slug);
         return (
           <div key={item.decisionId} role="status" style={{ padding: 8, border: '1px solid var(--line2)', borderRadius: 6, background: 'var(--panel)', fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-            <span>Đã đánh dấu tranh chấp (Contested): <strong>{item.title}</strong></span>
+            <span>
+              {isEn ? 'Marked contested: ' : 'Đã đánh dấu tranh chấp (Contested): '}
+              <strong>{item.title}</strong>
+            </span>
             {conHref && (
               <a
                 href={conHref}
-                title={`Mở quyết định đang tranh chấp: ${item.title}`}
+                title={isEn ? `Open contested decision: ${item.title}` : `Mở quyết định đang tranh chấp: ${item.title}`}
                 {...externalLinkProps}
                 onClick={e => openDecisionLink(e, item.path, item.slug)}
                 style={{ color: 'var(--accent)', textDecoration: 'underline', fontWeight: 600 }}
               >
-                Mở trang để duyệt
+                {isEn ? 'Open page to review' : 'Mở trang để duyệt'}
               </a>
             )}
           </div>
@@ -524,7 +553,9 @@ export function DecisionDriftPanel({
       })}
       {Object.entries(historyByDecision).map(([id, commits]) => (
         <details key={id} open style={{ fontSize: 12 }}>
-          <summary style={{ cursor: 'pointer' }}>Lịch sử Git diff · {id} ({commits.length} commit)</summary>
+          <summary style={{ cursor: 'pointer' }}>
+            {isEn ? `Git diff history · ${id} (${commits.length} commit${commits.length === 1 ? '' : 's'})` : `Lịch sử Git diff · ${id} (${commits.length} commit)`}
+          </summary>
           {commits.slice(0, 2).map(c => (
             <pre key={c.sha} style={{ margin: '6px 0', padding: 8, overflowX: 'auto', background: 'var(--panel)', borderRadius: 6, fontSize: 11 }}>
               {`${c.sha} · ${c.subject}\n${c.diff}`}

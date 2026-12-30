@@ -5,6 +5,11 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { useTetEffects, useUiTheme } from "../../app/theme";
 import { TetApricotIcon, TetLanternIcon, TetSealIcon } from "./TetIcons";
+import {
+  TetBacDauSvg,
+  TetNamTaoSvg,
+  TetTaoQuanCarpSvg,
+} from "./TetVietnamScene";
 
 /** Pause CSS decorative animations whenever the browser tab is hidden (Animate UI rule A4). */
 function usePageHidden(): boolean {
@@ -43,37 +48,96 @@ interface PetalSpec {
   opacity: number;
 }
 
-/** Deterministic, sparse 18-petal set (10 hoa mai vàng + 8 hoa đào hồng phai)
- *  so SSR/CSR stay consistent, frame cost stays negligible, and text is never obscured. */
+/** Deterministic 18-petal set (10 hoa mai vàng + 8 hoa đào hồng phai).
+ *  Base opacities shine richly in dark mode and are scaled down softly in light mode via CSS. */
 const TET_PETALS: readonly PetalSpec[] = [
-  { id: 1, kind: "mai", leftPct: 4, size: 11, durationSec: 17, delaySec: -2, driftPx: 26, opacity: 0.62 },
-  { id: 2, kind: "dao", leftPct: 11, size: 9, durationSec: 21, delaySec: -9, driftPx: -22, opacity: 0.55 },
-  { id: 3, kind: "mai", leftPct: 18, size: 12, durationSec: 19, delaySec: -14, driftPx: 30, opacity: 0.52 },
-  { id: 4, kind: "dao", leftPct: 24, size: 10, durationSec: 23, delaySec: -4, driftPx: -18, opacity: 0.48 },
-  { id: 5, kind: "mai", leftPct: 31, size: 9, durationSec: 16, delaySec: -11, driftPx: 20, opacity: 0.54 },
-  { id: 6, kind: "dao", leftPct: 38, size: 11, durationSec: 22, delaySec: -7, driftPx: -28, opacity: 0.46 },
-  { id: 7, kind: "mai", leftPct: 45, size: 10, durationSec: 18, delaySec: -16, driftPx: 24, opacity: 0.5 },
-  { id: 8, kind: "dao", leftPct: 52, size: 9, durationSec: 24, delaySec: -3, driftPx: -20, opacity: 0.44 },
-  { id: 9, kind: "mai", leftPct: 58, size: 12, durationSec: 20, delaySec: -12, driftPx: 28, opacity: 0.52 },
-  { id: 10, kind: "dao", leftPct: 64, size: 10, durationSec: 17, delaySec: -6, driftPx: -24, opacity: 0.5 },
-  { id: 11, kind: "mai", leftPct: 71, size: 11, durationSec: 22, delaySec: -18, driftPx: 22, opacity: 0.56 },
-  { id: 12, kind: "dao", leftPct: 77, size: 9, durationSec: 19, delaySec: -8, driftPx: -26, opacity: 0.48 },
-  { id: 13, kind: "mai", leftPct: 83, size: 12, durationSec: 16, delaySec: -1, driftPx: 18, opacity: 0.58 },
-  { id: 14, kind: "dao", leftPct: 89, size: 10, durationSec: 23, delaySec: -15, driftPx: -22, opacity: 0.52 },
-  { id: 15, kind: "mai", leftPct: 95, size: 11, durationSec: 18, delaySec: -5, driftPx: -16, opacity: 0.6 },
-  { id: 16, kind: "mai", leftPct: 28, size: 8, durationSec: 25, delaySec: -19, driftPx: 16, opacity: 0.42 },
-  { id: 17, kind: "dao", leftPct: 68, size: 8, durationSec: 20, delaySec: -13, driftPx: -14, opacity: 0.44 },
-  { id: 18, kind: "mai", leftPct: 86, size: 9, durationSec: 24, delaySec: -10, driftPx: 14, opacity: 0.46 },
+  { id: 1, kind: "mai", leftPct: 4, size: 10, durationSec: 20, delaySec: -2, driftPx: 24, opacity: 0.66 },
+  { id: 2, kind: "dao", leftPct: 11, size: 9, durationSec: 23, delaySec: -9, driftPx: -20, opacity: 0.6 },
+  { id: 3, kind: "mai", leftPct: 18, size: 11, durationSec: 21, delaySec: -14, driftPx: 26, opacity: 0.56 },
+  { id: 4, kind: "dao", leftPct: 24, size: 9, durationSec: 25, delaySec: -4, driftPx: -18, opacity: 0.52 },
+  { id: 5, kind: "mai", leftPct: 31, size: 8, durationSec: 19, delaySec: -11, driftPx: 20, opacity: 0.5 },
+  { id: 6, kind: "dao", leftPct: 38, size: 10, durationSec: 24, delaySec: -7, driftPx: -22, opacity: 0.46 },
+  { id: 7, kind: "mai", leftPct: 45, size: 9, durationSec: 21, delaySec: -16, driftPx: 22, opacity: 0.46 },
+  { id: 8, kind: "dao", leftPct: 52, size: 8, durationSec: 26, delaySec: -3, driftPx: -18, opacity: 0.44 },
+  { id: 9, kind: "mai", leftPct: 58, size: 10, durationSec: 22, delaySec: -12, driftPx: 24, opacity: 0.46 },
+  { id: 10, kind: "dao", leftPct: 64, size: 9, durationSec: 20, delaySec: -6, driftPx: -20, opacity: 0.5 },
+  { id: 11, kind: "mai", leftPct: 71, size: 10, durationSec: 24, delaySec: -18, driftPx: 20, opacity: 0.54 },
+  { id: 12, kind: "dao", leftPct: 77, size: 9, durationSec: 21, delaySec: -8, driftPx: -22, opacity: 0.54 },
+  { id: 13, kind: "mai", leftPct: 83, size: 11, durationSec: 19, delaySec: -1, driftPx: 18, opacity: 0.6 },
+  { id: 14, kind: "dao", leftPct: 89, size: 9, durationSec: 25, delaySec: -15, driftPx: -20, opacity: 0.6 },
+  { id: 15, kind: "mai", leftPct: 95, size: 10, durationSec: 20, delaySec: -5, driftPx: -16, opacity: 0.66 },
+  { id: 16, kind: "mai", leftPct: 28, size: 8, durationSec: 26, delaySec: -19, driftPx: 16, opacity: 0.46 },
+  { id: 17, kind: "dao", leftPct: 68, size: 8, durationSec: 22, delaySec: -13, driftPx: -16, opacity: 0.48 },
+  { id: 18, kind: "mai", leftPct: 86, size: 9, durationSec: 24, delaySec: -10, driftPx: 14, opacity: 0.56 },
 ];
+
+/** 4 5-petal Hoa Mai & Hoa Đào blossoms drifting along outer edges. */
+const TET_BLOSSOMS: readonly PetalSpec[] = [
+  { id: 1, kind: "mai", leftPct: 5, size: 15, durationSec: 22, delaySec: -3, driftPx: 26, opacity: 0.72 },
+  { id: 2, kind: "dao", leftPct: 12, size: 14, durationSec: 25, delaySec: -13, driftPx: -22, opacity: 0.66 },
+  { id: 3, kind: "mai", leftPct: 89, size: 15, durationSec: 21, delaySec: -8, driftPx: 22, opacity: 0.72 },
+  { id: 4, kind: "dao", leftPct: 95, size: 14, durationSec: 26, delaySec: -17, driftPx: -20, opacity: 0.66 },
+];
+
+/** 2 ambient sky fireworks blooming in upper corners on relaxed CSS cycles. */
+const TET_SKY_FIREWORKS = [
+  { id: 1, leftPct: 15, topPct: 17, durationSec: 12.5, delaySec: -2.2, scale: 0.85, primary: "#F59E0B", secondary: "#EF4444" },
+  { id: 2, leftPct: 87, topPct: 15, durationSec: 14.5, delaySec: -7.8, scale: 0.9, primary: "#FB7185", secondary: "#FDE047" },
+] as const;
+
+const TET_FIREWORK_ANGLES = [0, 36, 72, 108, 144, 180, 216, 252, 288, 324] as const;
+
+/** 2 glowing sky lanterns (đèn Khổng Minh) floating lazily along far outer edges. */
+const TET_SKY_LANTERNS = [
+  { id: 1, leftPct: 4, size: 17, durationSec: 30, delaySec: -6, driftPx: 16, opacity: 0.68 },
+  { id: 2, leftPct: 95, size: 19, durationSec: 34, delaySec: -19, driftPx: -18, opacity: 0.72 },
+] as const;
+
+/** 2 lucky Tết charms (bao lì xì đỏ & đồng xu vàng) drifting near outer edges. */
+const TET_LUCKY_CHARMS = [
+  { id: 1, kind: "envelope" as const, leftPct: 6, size: 14, durationSec: 28, delaySec: -7, driftPx: 16, opacity: 0.64 },
+  { id: 2, kind: "coin" as const, leftPct: 93, size: 13, durationSec: 26, delaySec: -16, driftPx: -16, opacity: 0.66 },
+] as const;
+
+const TET_WISHES_VI = [
+  "Happy Lunar New Year",
+  "Táo Quân Chầu Trời · Vạn Sự Như Ý",
+  "Nam Tào Ghi Phúc · Bắc Đẩu Ban Lộc",
+  "Mai Vàng Đào Thắm · Phát Tài Phát Lộc",
+  "Quất Sai Trĩu Quả · An Khang Thịnh Vượng",
+] as const;
+
+const TET_WISHES_EN = [
+  "Xuân An Khang",
+  "Prosperity & Peace",
+  "Good Fortune 2027",
+  "Joy & Abundance",
+  "Happy Year of the Goat",
+] as const;
+
+const GREETING_SPARK_RAYS = [
+  { sx: "-42px", sy: "-22px", sc: "#F59E0B" },
+  { sx: "-26px", sy: "-34px", sc: "#DC2626" },
+  { sx: "-8px", sy: "-38px", sc: "#FDE047" },
+  { sx: "12px", sy: "-36px", sc: "#FB7185" },
+  { sx: "32px", sy: "-28px", sc: "#F59E0B" },
+  { sx: "46px", sy: "-14px", sc: "#EF4444" },
+  { sx: "44px", sy: "12px", sc: "#FDE047" },
+  { sx: "28px", sy: "26px", sc: "#FB7185" },
+  { sx: "8px", sy: "30px", sc: "#D97706" },
+  { sx: "-16px", sy: "28px", sc: "#DC2626" },
+  { sx: "-34px", sy: "20px", sc: "#FDE047" },
+  { sx: "-44px", sy: "2px", sc: "#FB7185" },
+] as const;
 
 /** Six soft warm golden ambient motes rising lazily in the background. */
 const TET_MOTES = [
-  { id: 1, leftPct: 14, bottomPct: 12, durationSec: 14, delaySec: -3 },
-  { id: 2, leftPct: 33, bottomPct: 8, durationSec: 18, delaySec: -11 },
-  { id: 3, leftPct: 54, bottomPct: 16, durationSec: 16, delaySec: -6 },
-  { id: 4, leftPct: 72, bottomPct: 10, durationSec: 19, delaySec: -14 },
-  { id: 5, leftPct: 88, bottomPct: 18, durationSec: 15, delaySec: -8 },
-  { id: 6, leftPct: 22, bottomPct: 26, durationSec: 20, delaySec: -1 },
+  { id: 1, leftPct: 14, bottomPct: 12, durationSec: 12, delaySec: -3 },
+  { id: 2, leftPct: 33, bottomPct: 8, durationSec: 15, delaySec: -11 },
+  { id: 3, leftPct: 54, bottomPct: 16, durationSec: 13, delaySec: -6 },
+  { id: 4, leftPct: 72, bottomPct: 10, durationSec: 16, delaySec: -14 },
+  { id: 5, leftPct: 88, bottomPct: 18, durationSec: 12, delaySec: -8 },
+  { id: 6, leftPct: 22, bottomPct: 26, durationSec: 17, delaySec: -1 },
 ] as const;
 
 const DONG_SON_RAYS = Array.from({ length: 14 }, (_, i) => (i * 360) / 14);
@@ -230,6 +294,34 @@ export function TetHeroDecor({ variant = "home" }: { variant?: "home" | "landing
         <circle cx="250" cy="144" r="3.2" fill="#D97706" />
       </svg>
 
+      {/* Top-left festive firecracker string (dây pháo đỏ đón Xuân) */}
+      <svg className="tet-hero-firecrackers" viewBox="0 0 64 168" fill="none">
+        <line x1="32" y1="0" x2="32" y2="24" stroke="#B45309" strokeWidth="1.6" />
+        <rect x="20" y="22" width="24" height="22" rx="4" fill="#B91C1C" stroke="#F59E0B" strokeWidth="1.4" />
+        <path d="M32 27v12M27 33h10" stroke="#FDE68A" strokeWidth="1.3" strokeLinecap="round" />
+        <line x1="32" y1="44" x2="32" y2="146" stroke="#D97706" strokeWidth="1.5" strokeDasharray="3 2" />
+        {[52, 66, 80, 94, 108, 122, 136].map((y, idx) => {
+          const left = idx % 2 === 0;
+          return (
+            <g key={y} transform={`translate(${left ? 14 : 33}, ${y}) rotate(${left ? -22 : 22})`}>
+              <rect x="0" y="0" width="16" height="6.5" rx="2" fill={idx % 3 === 0 ? "#DC2626" : "#B91C1C"} />
+              <rect x="1.5" y="0.5" width="2.4" height="5.5" fill="#FBBF24" />
+              <rect x="12.2" y="0.5" width="2.2" height="5.5" fill="#FBBF24" />
+            </g>
+          );
+        })}
+        <circle cx="32" cy="150" r="3" fill="#F59E0B" />
+        <path d="M32 153v13M28 153l-2.5 11M36 153l2.5 11" stroke="#F59E0B" strokeWidth="1.3" strokeLinecap="round" />
+      </svg>
+
+      {/* Ông Nam Tào & Ông Bắc Đẩu trên mây ngũ sắc hai bên góc trên Hero */}
+      <div className="tet-deity tet-deity--nam-tao">
+        <TetNamTaoSvg />
+      </div>
+      <div className="tet-deity tet-deity--bac-dau">
+        <TetBacDauSvg />
+      </div>
+
       {/* Bottom-left auspicious Vietnamese cloud motif (vân mây ngũ sắc cách điệu) */}
       <svg className="tet-hero-cloud" viewBox="0 0 320 120" fill="none">
         <path
@@ -268,6 +360,7 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
   const [effectsEnabled] = useTetEffects();
   const reducedMotion = usePrefersReducedMotion();
   const [burstKey, setBurstKey] = useState(0);
+  const [wishIdx, setWishIdx] = useState(0);
   const timerRef = useRef<number>(0);
 
   useEffect(() => {
@@ -282,17 +375,19 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
     lang === "en"
       ? "Happy Lunar New Year 2027 · Đinh Mùi"
       : "Chúc Mừng Năm Mới 2027 · Đinh Mùi";
-  const secondary = lang === "en" ? "Xuân An Khang" : "Happy Lunar New Year";
+  const wishes = lang === "en" ? TET_WISHES_EN : TET_WISHES_VI;
+  const secondary = wishes[wishIdx % wishes.length]!;
   const interactive = effectsEnabled && !reducedMotion;
 
   const triggerSparkle = () => {
     if (!interactive) return;
     if (timerRef.current) window.clearTimeout(timerRef.current);
     setBurstKey((n) => n + 1);
+    setWishIdx((n) => (n + 1) % wishes.length);
     timerRef.current = window.setTimeout(() => {
       setBurstKey(0);
       timerRef.current = 0;
-    }, 820);
+    }, 900);
   };
 
   const inner = (
@@ -310,12 +405,10 @@ export function TetGreetingBadge({ lang = "vi" }: { lang?: "vi" | "en" }) {
 
       {interactive && burstKey > 0 && (
         <span key={burstKey} className="tet-sparkle-burst" aria-hidden="true">
-          <i style={{ "--sx": "-28px", "--sy": "-18px", "--sc": "#F59E0B" } as CSSProperties} />
-          <i style={{ "--sx": "-10px", "--sy": "-26px", "--sc": "#DC2626" } as CSSProperties} />
-          <i style={{ "--sx": "14px", "--sy": "-24px", "--sc": "#FDE047" } as CSSProperties} />
-          <i style={{ "--sx": "32px", "--sy": "-14px", "--sc": "#FB7185" } as CSSProperties} />
-          <i style={{ "--sx": "22px", "--sy": "16px", "--sc": "#D97706" } as CSSProperties} />
-          <i style={{ "--sx": "-20px", "--sy": "14px", "--sc": "#F59E0B" } as CSSProperties} />
+          <span className="tet-sparkle-ring" />
+          {GREETING_SPARK_RAYS.map((ray, i) => (
+            <i key={i} style={{ "--sx": ray.sx, "--sy": ray.sy, "--sc": ray.sc } as CSSProperties} />
+          ))}
         </span>
       )}
     </>
@@ -403,6 +496,137 @@ export function TetPetalsLayer() {
           </svg>
         </span>
       ))}
+      {TET_BLOSSOMS.map((b) => (
+        <span
+          key={`blossom-${b.id}`}
+          className={`tet-blossom tet-blossom--${b.kind}`}
+          style={
+            {
+              left: `${b.leftPct}%`,
+              width: `${b.size}px`,
+              height: `${b.size}px`,
+              "--tet-dur": `${b.durationSec}s`,
+              "--tet-delay": `${b.delaySec}s`,
+              "--tet-drift": `${b.driftPx}px`,
+              "--tet-op": b.opacity,
+            } as CSSProperties
+          }
+        >
+          <svg viewBox="0 0 24 24" fill="none" width="100%" height="100%">
+            {[0, 72, 144, 216, 288].map((deg) => (
+              <ellipse
+                key={deg}
+                cx="12"
+                cy="6.3"
+                rx="3.3"
+                ry="4.5"
+                transform={`rotate(${deg} 12 12)`}
+                fill={b.kind === "mai" ? `url(#${maiGradId})` : `url(#${daoGradId})`}
+              />
+            ))}
+            <circle cx="12" cy="12" r="2.5" fill={b.kind === "mai" ? "#B91C1C" : "#F59E0B"} />
+            <circle cx="12" cy="12" r="1.1" fill="#FEF08A" />
+          </svg>
+        </span>
+      ))}
+
+      {TET_SKY_FIREWORKS.map((fw) => (
+        <span
+          key={`sky-fw-${fw.id}`}
+          className="tet-sky-firework"
+          style={
+            {
+              left: `${fw.leftPct}%`,
+              top: `${fw.topPct}%`,
+              "--fw-dur": `${fw.durationSec}s`,
+              "--fw-delay": `${fw.delaySec}s`,
+              "--fw-scale": fw.scale,
+              "--fw-c1": fw.primary,
+              "--fw-c2": fw.secondary,
+            } as CSSProperties
+          }
+        >
+          <span className="tet-sky-fw-ring" />
+          <span className="tet-sky-fw-core" />
+          {TET_FIREWORK_ANGLES.map((deg, idx) => (
+            <span
+              key={deg}
+              className={`tet-sky-fw-ray${idx % 2 === 1 ? " is-alt" : ""}`}
+              style={{ "--ray-deg": `${deg}deg` } as CSSProperties}
+            />
+          ))}
+        </span>
+      ))}
+
+      {TET_SKY_LANTERNS.map((lantern) => (
+        <span
+          key={`sky-lantern-${lantern.id}`}
+          className="tet-sky-lantern"
+          style={
+            {
+              left: `${lantern.leftPct}%`,
+              width: `${lantern.size}px`,
+              height: `${Math.round(lantern.size * 1.32)}px`,
+              "--lantern-dur": `${lantern.durationSec}s`,
+              "--lantern-delay": `${lantern.delaySec}s`,
+              "--lantern-drift": `${lantern.driftPx}px`,
+              "--lantern-op": lantern.opacity,
+            } as CSSProperties
+          }
+        >
+          <svg viewBox="0 0 24 32" fill="none" width="100%" height="100%">
+            <path
+              d="M5 6.5C5 3.6 8 2 12 2C16 2 19 3.6 19 6.5L17.4 23.2C17.2 24.7 15 25.6 12 25.6C9 25.6 6.8 24.7 6.6 23.2L5 6.5Z"
+              fill="#DC2626"
+              fillOpacity="0.88"
+              stroke="#FBBF24"
+              strokeWidth="0.9"
+            />
+            <ellipse cx="12" cy="18.5" rx="4.5" ry="5.5" fill="#FDE047" fillOpacity="0.65" />
+            <ellipse cx="12" cy="24.2" rx="4.2" ry="1.4" fill="#92400E" />
+            <circle cx="12" cy="23.4" r="1.8" fill="#FEF08A" />
+          </svg>
+        </span>
+      ))}
+
+      {TET_LUCKY_CHARMS.map((charm) => (
+        <span
+          key={`charm-${charm.id}`}
+          className={`tet-lucky-charm tet-lucky-charm--${charm.kind}`}
+          style={
+            {
+              left: `${charm.leftPct}%`,
+              width: `${charm.size}px`,
+              height: `${charm.kind === "envelope" ? Math.round(charm.size * 1.25) : charm.size}px`,
+              "--tet-dur": `${charm.durationSec}s`,
+              "--tet-delay": `${charm.delaySec}s`,
+              "--tet-drift": `${charm.driftPx}px`,
+              "--tet-op": charm.opacity,
+            } as CSSProperties
+          }
+        >
+          {charm.kind === "envelope" ? (
+            <svg viewBox="0 0 18 22" fill="none" width="100%" height="100%">
+              <rect x="1" y="1" width="16" height="20" rx="2.4" fill="#DC2626" stroke="#FBBF24" strokeWidth="1.1" />
+              <path d="M1.5 5.5L9 10.2L16.5 5.5" stroke="#FDE047" strokeWidth="1" fill="#B91C1C" />
+              <circle cx="9" cy="11.5" r="2.7" fill="#FBBF24" />
+              <rect x="7.8" y="10.3" width="2.4" height="2.4" rx="0.4" fill="#991B1B" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 18 18" fill="none" width="100%" height="100%">
+              <circle cx="9" cy="9" r="7.5" fill="#F59E0B" stroke="#FEF08A" strokeWidth="1.3" />
+              <circle cx="9" cy="9" r="5.3" stroke="#B45309" strokeWidth="0.9" />
+              <rect x="6.7" y="6.7" width="4.6" height="4.6" rx="0.6" fill="#FAF7F2" stroke="#B45309" strokeWidth="0.9" />
+            </svg>
+          )}
+        </span>
+      ))}
+
+      {/* Ông Táo Quân cưỡi Cá Chép Vàng bay lướt nhẹ ngang bầu trời xuân */}
+      <div className="tet-tao-quan-flight">
+        <TetTaoQuanCarpSvg />
+      </div>
+
       {TET_MOTES.map((m) => (
         <span
           key={`mote-${m.id}`}

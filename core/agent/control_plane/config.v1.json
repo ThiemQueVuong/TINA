@@ -543,7 +543,8 @@
       "description": "Lane M: identity admin-api base URL for the users.data.memberships[] index mirror; empty = in-memory index (policy/members.json in the workspace git repo stays authoritative)",
       "targets": [
         "compose",
-        "helm"
+        "helm",
+        "lite"
       ]
     },
     {
@@ -564,7 +565,8 @@
       "description": "X-Internal-Secret for the admin-api membership index and authenticated meeting voice requests (same value the gateway uses)",
       "targets": [
         "compose",
-        "helm"
+        "helm",
+        "lite"
       ]
     },
     {

@@ -27,6 +27,7 @@ export interface MeetingKnowledgeSnapshot {
   answers: CitedAnswerData[];
   segment_count: number;
   facts: FactItem[];
+  drift_enabled: boolean;
   drift_alerts: DecisionDriftAlert[];
   drift_workspace_slug?: string | null;
   linkedAnswerError?: string;
@@ -121,6 +122,7 @@ export async function fetchMeetingKnowledgeSnapshot(
     answers,
     segment_count: typeof raw.segment_count === "number" ? raw.segment_count : 0,
     facts: Array.isArray(raw.facts) ? raw.facts : [],
+    drift_enabled: typeof raw.drift_enabled === "boolean" ? raw.drift_enabled : true,
     drift_alerts: Array.isArray(raw.drift_alerts) ? raw.drift_alerts : [],
     drift_workspace_slug:
       typeof raw.drift_workspace_slug === "string" && raw.drift_workspace_slug.trim()

@@ -13,6 +13,7 @@ FROM python:3.12-slim
 RUN pip install --no-cache-dir uv==0.9.22
 
 ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
@@ -49,6 +50,7 @@ COPY core/agent/contracts ./contracts
 # in the separate worker image.
 COPY core/agent/llm ./llm
 COPY core/agent/worker ./worker
+RUN python -m compileall -q /app/control_plane /app/shared /app/contracts /app/llm /app/worker
 RUN python -c "from llm.model_capabilities import normalized_effort; from control_plane.config_test import test_bedrock; assert not test_bedrock('test', 'test-model', 'us-east-1', post=lambda *args: (403, '{}'))['ok']"
 # The registry of workspace templates (the control plane validates/seeds from one — Phase 6).
 # workspace-seeds/<name>/ — one validated seed per subdir (today: default, finos).

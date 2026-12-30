@@ -16,6 +16,7 @@ permissions: {}
 
 jobs:
   terminal:
+    if: github.repository == 'ThiemQueVuong/TINA'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,9 +46,10 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          tags: ghcr.io/poor-frog/tina-terminal:${{ github.sha }}
+          tags: ghcr.io/thiemquevuong/tina-terminal:${{ github.sha }}
 
   bot:
+    if: github.repository == 'ThiemQueVuong/TINA'
     permissions:
       contents: read
       packages: write
@@ -58,6 +60,7 @@ jobs:
       build-livekit: false
 
   promote:
+    if: github.repository == 'ThiemQueVuong/TINA'
     needs: [terminal, bot]
     runs-on: ubuntu-latest
     permissions:
@@ -85,6 +88,6 @@ jobs:
             exit 0
           fi
           for service in terminal bot; do
-            image="ghcr.io/poor-frog/tina-$service"
+            image="ghcr.io/thiemquevuong/tina-$service"
             docker buildx imagetools create --prefer-index=false --tag "$image:prod" "$image:$BUILD_SHA"
           done

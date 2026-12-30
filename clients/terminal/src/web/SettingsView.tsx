@@ -10,10 +10,12 @@ import { VoiceSettings } from "../surfaces/voiceSettings";
 import { AsrStatusPanel } from "../surfaces/asrStatus";
 import { GitHubTokenCard, TokensPanel } from "../surfaces/tokens";
 import { WordListCard } from "../surfaces/WordListCard";
+import { AsrFlywheelPanel } from "../surfaces/AsrFlywheelPanel";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import { SharedWorkspacesPanel } from "./SharedWorkspacesPanel";
 import { EmailNotificationsCard } from "./EmailNotificationsCard";
+import { MeetingGuardSettingsPanel } from "./MeetingGuardSettingsPanel";
 import { LucianDayNightSwitch } from "./lucian/LucianDayNightSwitch";
 import { highlightSearchMatch } from "./lucian/LucianExpandingSearchBar";
 import { LucianSessionHighlight } from "./lucian/LucianSessionHighlight";
@@ -27,6 +29,7 @@ export type SettingsWorkspace = "personal" | "team";
 export type SettingsSectionId =
   | "calendar"
   | "word-list"
+  | "meeting-guard"
   | "models"
   | "voice"
   | "tokens"
@@ -74,10 +77,19 @@ const SECTIONS: readonly SectionDef[] = [
     id: "word-list",
     workspace: "personal",
     group: "Meetings",
-    label: "Word List & Glossary",
-    description: "Save names, product terms, and homophone fixes so live translation and ASR refinement spell them accurately in every meeting.",
+    label: "Word List & ASR Flywheel",
+    description: "Save names and domain terms, or auto-learn verified speech fixes from your meetings to keep transcripts and live translation accurate.",
     icon: "listChecks",
-    keywords: "word list glossary vocabulary terms homophone translation subtitles asr spelling",
+    keywords: "word list glossary asr flywheel vocabulary terms homophone translation subtitles spelling tự học từ điển",
+  },
+  {
+    id: "meeting-guard",
+    workspace: "personal",
+    group: "Meetings",
+    label: "Firewall & Decision Drift",
+    description: "Configure Dual-Channel Voice Firewall (Public Voice vs Private Whisper) and Cross-Platform Decision Drift detection.",
+    icon: "shield",
+    keywords: "firewall dual channel private whisper external internal decision drift git ledger security privacy tường lửa mâu thuẫn quyết định",
   },
   {
     id: "models",
@@ -399,8 +411,11 @@ export function SettingsView({
         return (
           <div className="tina-web-settings-stack">
             <WordListCard />
+            <AsrFlywheelPanel />
           </div>
         );
+      case "meeting-guard":
+        return <MeetingGuardSettingsPanel />;
       case "models":
         return <WebModelsPanel key="personal-models" scopeMode="personal" />;
       case "voice":

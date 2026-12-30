@@ -27,30 +27,37 @@ export function WordListCard() {
   const [shakeKey, setShakeKey] = useState(0);
   const [removingTerms, setRemovingTerms] = useState<Set<string>>(() => new Set());
   const mounted = useRef(true);
+  const loadSeqRef = useRef(0);
 
   async function loadGlossary() {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     try {
       const res = await fetch("/api/translation-glossary", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as GlossaryPayload;
-      if (!mounted.current) return;
+      if (!mounted.current || loadSeqRef.current !== seq) return;
       const list = Array.isArray(data.terms) ? data.terms.filter((t): t is string => typeof t === "string" && !!t.trim()) : [];
       setTerms(list);
       setBulkText(list.join("\n"));
       if (typeof data.max_terms === "number" && data.max_terms > 0) setMaxTerms(data.max_terms);
     } catch {
-      if (mounted.current) setError("Could not load Word List right now.");
+      if (mounted.current && loadSeqRef.current === seq) setError("Could not load Word List right now.");
     } finally {
-      if (mounted.current) setLoading(false);
+      if (mounted.current && loadSeqRef.current === seq) setLoading(false);
     }
   }
 
   useEffect(() => {
     mounted.current = true;
     void loadGlossary();
-    return () => { mounted.current = false; };
+    const onExternalUpdate = () => { void loadGlossary(); };
+    window.addEventListener("tina:glossary-updated", onExternalUpdate);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("tina:glossary-updated", onExternalUpdate);
+    };
   }, []);
 
   async function persist(nextTerms: string[], message: string): Promise<boolean> {
@@ -165,23 +172,19 @@ export function WordListCard() {
 
   return (
     <section
+      className="tina-web-settings-card"
       aria-labelledby="word-list-heading"
       style={{
         display: "grid",
         gap: 14,
-        padding: 20,
-        border: "1px solid var(--line)",
-        borderRadius: 12,
-        background: "var(--panel)",
-        color: "var(--t1)",
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+      <div className="tina-web-settings-card-head" style={{ marginBottom: 0 }}>
         <div>
-          <h3 id="word-list-heading" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
+          <h3 id="word-list-heading">
             Word List (Live Translation &amp; ASR Glossary)
           </h3>
-          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--t2)", lineHeight: 1.5 }}>
+          <p>
             Add product names, teammates, and domain jargon once. TINA injects them automatically into every live translation to fix ASR homophone slips (you can also write <code>Ti na -&gt; TINA</code>).
           </p>
         </div>

@@ -21,7 +21,7 @@ import queue
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
 import httpx
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -88,7 +88,8 @@ from llm.strands_harness.interventions import (
     restore_agent_interrupt_state,
     save_interrupt_checkpoint,
 )
-from llm.strands_harness.mcp_bridge import StrandsMcpBridge
+if TYPE_CHECKING:
+    from llm.strands_harness.mcp_bridge import StrandsMcpBridge
 from llm.strands_harness.memory import (
     MEMORY_SEARCH_TOOL_NAME,
     PROMOTE_MEMORY_TOOL_NAME,
@@ -339,6 +340,23 @@ def _canonical_to_strands_messages(
 _flatten_messages_for_toolless_pass = flatten_messages_for_toolless_pass
 
 
+def __getattr__(name: str) -> Any:
+    """Lazy-load ``StrandsMcpBridge`` (avoids ~0.7s ``mcp`` SDK import on turns with no external
+    MCP servers while preserving ``monkeypatch.setattr('llm.strands_harness.harness.StrandsMcpBridge', ...)``)."""
+    if name == "StrandsMcpBridge":
+        from llm.strands_harness.mcp_bridge import StrandsMcpBridge
+
+        return StrandsMcpBridge
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _resolve_mcp_bridge_cls() -> Any:
+    patched = globals().get("StrandsMcpBridge")
+    if patched is not None:
+        return patched
+    return __getattr__("StrandsMcpBridge")
+
+
 class StrandsWorkspaceHarness:
     """AWS Strands Agents ``HarnessPort`` implementation (``TINA_RUNNER=strands``)."""
 
@@ -575,17 +593,23 @@ class StrandsWorkspaceHarness:
             timeout_sec = harness_turn_timeout_sec(300.0)
             deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
 
-            if not voice_sandbox and not is_live_lookup and router.trusted_trigger and mcp_servers:
-                mcp_bridge = StrandsMcpBridge(
-                    work=work,
-                    allowed_tools=allowed_set,
-                    gated_servers=gated_set,
-                    mcp_servers=mcp_servers,
-                    mcp_env=mcp_env,
-                    mcp_tools=mcp_tools,
-                    http_transport=self._http_transport,
-                    deadline=deadline,
+            if not voice_sandbox and not is_live_lookup and router.trusted_trigger and isinstance(mcp_servers, dict) and mcp_servers:
+                has_external_mcp = any(
+                    isinstance(srv, str) and srv not in ("tina-workspace", "tina-reach")
+                    for srv in mcp_servers
                 )
+                if has_external_mcp or globals().get("StrandsMcpBridge") is not None:
+                    bridge_cls = _resolve_mcp_bridge_cls()
+                    mcp_bridge = bridge_cls(
+                        work=work,
+                        allowed_tools=allowed_set,
+                        gated_servers=gated_set,
+                        mcp_servers=mcp_servers,
+                        mcp_env=mcp_env,
+                        mcp_tools=mcp_tools,
+                        http_transport=self._http_transport,
+                        deadline=deadline,
+                    )
 
             all_secrets = tuple(dict.fromkeys((
                 *cfg.secrets,
@@ -750,6 +774,12 @@ class StrandsWorkspaceHarness:
                     return True
                 return False
 
+            turn_models: list[Any] = []
+
+            def _track_turn_model(model: Model) -> Model:
+                turn_models.append(model)
+                return model
+
             def _make_primary_model(
                 blocks: list[str],
                 *,
@@ -762,7 +792,7 @@ class StrandsWorkspaceHarness:
                     if min_max_tokens is not None and cfg.max_tokens < min_max_tokens
                     else cfg
                 )
-                return build_strands_model(
+                return _track_turn_model(build_strands_model(
                     eff_cfg,
                     gov=gov,
                     system_blocks=blocks,
@@ -774,7 +804,7 @@ class StrandsWorkspaceHarness:
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
                     model_factory=self._model_factory,
-                )
+                ))
 
             def _make_subagent_model(
                 blocks: list[str],
@@ -789,7 +819,7 @@ class StrandsWorkspaceHarness:
                     if min_max_tokens is not None and sub_cfg.max_tokens < min_max_tokens
                     else sub_cfg
                 )
-                return build_strands_model(
+                return _track_turn_model(build_strands_model(
                     eff_sub_cfg,
                     gov=gov,
                     system_blocks=blocks,
@@ -802,7 +832,7 @@ class StrandsWorkspaceHarness:
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
                     model_factory=self._model_factory,
-                )
+                ))
 
             delegation_tools = (
                 build_delegation_tools(
@@ -880,7 +910,7 @@ class StrandsWorkspaceHarness:
             archive_tier = archive_storage_tier(ctx_manager)
             offloaded_tool_results: dict[str, str] = {}
             aux_memory_model = (
-                build_strands_model(
+                _track_turn_model(build_strands_model(
                     replace(sub_cfg, max_tokens=min(sub_cfg.max_tokens, 512)),
                     gov=gov,
                     system_blocks=[],
@@ -892,7 +922,7 @@ class StrandsWorkspaceHarness:
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
                     model_factory=self._model_factory,
-                )
+                ))
                 if (not voice_sandbox and not is_live_lookup and output_schema is None and resolve_memory_mode() == "full")
                 else None
             )
@@ -1777,29 +1807,41 @@ class StrandsWorkspaceHarness:
             result_holder: dict[str, Any] = {}
 
             def _worker_thread() -> None:
-                async def _run_drive() -> str:
-                    if bg_config is None or bg_mode != "cross_turn":
-                        return await _drive_turn()
-                    # Run cross-turn background tools on Strands' persistent background loop
-                    # (origin_loop=None) so closing this turn's temporary asyncio.run() loop
-                    # never blocks on or cancels in-flight background tasks.
-                    from strands._async import _RUN_ASYNC_BRIDGE, wait_for_tasks  # noqa: PLC2701
+                async def _close_turn_models() -> None:
+                    for model in list(turn_models):
+                        aclose_fn = getattr(model, "aclose", None)
+                        if callable(aclose_fn):
+                            try:
+                                await aclose_fn()
+                            except Exception:  # noqa: BLE001 — best-effort connection-pool teardown
+                                pass
 
-                    bridge_tasks: set[asyncio.Task[Any]] = set()
-                    token = _RUN_ASYNC_BRIDGE.set(bridge_tasks)
+                async def _run_drive() -> str:
                     try:
-                        return await _drive_turn()
-                    finally:
+                        if bg_config is None or bg_mode != "cross_turn":
+                            return await _drive_turn()
+                        # Run cross-turn background tools on Strands' persistent background loop
+                        # (origin_loop=None) so closing this turn's temporary asyncio.run() loop
+                        # never blocks on or cancels in-flight background tasks.
+                        from strands._async import _RUN_ASYNC_BRIDGE, wait_for_tasks  # noqa: PLC2701
+
+                        bridge_tasks: set[asyncio.Task[Any]] = set()
+                        token = _RUN_ASYNC_BRIDGE.set(bridge_tasks)
                         try:
-                            if bridge_tasks:
-                                await asyncio.wait_for(
-                                    wait_for_tasks(bridge_tasks),
-                                    timeout=min(3.0, max(0.5, gov.remaining_sec())),
-                                )
-                        except Exception:  # noqa: BLE001 — bounded cleanup for tracked bridge tasks
-                            pass
+                            return await _drive_turn()
                         finally:
-                            _RUN_ASYNC_BRIDGE.reset(token)
+                            try:
+                                if bridge_tasks:
+                                    await asyncio.wait_for(
+                                        wait_for_tasks(bridge_tasks),
+                                        timeout=min(3.0, max(0.5, gov.remaining_sec())),
+                                    )
+                            except Exception:  # noqa: BLE001 — bounded cleanup for tracked bridge tasks
+                                pass
+                            finally:
+                                _RUN_ASYNC_BRIDGE.reset(token)
+                    finally:
+                        await _close_turn_models()
 
                 try:
                     with attach_span_exporter(self._span_exporter):

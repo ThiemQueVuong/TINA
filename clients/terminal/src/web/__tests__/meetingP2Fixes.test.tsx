@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MeetingExecutiveSummary } from "../MeetingExecutiveSummary";
 import { MeetingSmartSearch } from "../MeetingSmartSearch";
 import { MeetingSidePanel } from "../MeetingSidePanel";
@@ -190,6 +190,10 @@ describe("P2 polish & A11y regression suite", () => {
         onSelectTracker={vi.fn()}
       />,
     );
+
+    // Expand Topic Trackers accordion (collapsed by default) before checking tracker chips.
+    const trackerRegion = screen.getByRole("region", { name: "Topic trackers" });
+    fireEvent.click(within(trackerRegion).getByRole("button", { name: /Topic Trackers/i }));
 
     // Must break on word boundary ("Confirm customer launch"), NOT mid-word ("Confirm customer launch requirements".slice(0,36) -> "Confirm customer launch requirements" vs "Confirm customer launch requirement")
     const trackerBtn = screen.getByRole("button", { name: /Confirm customer launch/i });

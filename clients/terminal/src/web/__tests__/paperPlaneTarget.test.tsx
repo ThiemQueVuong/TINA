@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { applyUiTheme } from "../../app/theme";
 import { LucianCaptureModal } from "../lucian/LucianCaptureModal";
 import { buildPaperPlanePath } from "../lucian/LucianPaperPlaneButton";
 
@@ -28,6 +29,8 @@ function mockElementRect(el: Element, rect: { left: number; top: number; width: 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  document.documentElement.setAttribute("data-ui-theme", "default");
   Object.defineProperty(Element.prototype, "animate", {
     configurable: true,
     writable: true,
@@ -41,6 +44,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  document.documentElement.setAttribute("data-ui-theme", "default");
   vi.unstubAllGlobals();
 });
 
@@ -96,6 +101,46 @@ describe("LucianPaperPlane platform-targeted flight", () => {
     await waitFor(
       () => {
         expect(targetPill.getAttribute("data-arrived")).toBe("true");
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  it("launches a Tết firework rocket and bursts at the target platform pill when Tết theme is active", async () => {
+    applyUiTheme("tet-2027");
+    render(<LucianCaptureModal initialMode="live" onClose={vi.fn()} onCaptured={vi.fn()} />);
+
+    const modal = screen.getByTestId("lucian-capture-modal");
+    Object.defineProperty(modal, "offsetWidth", { configurable: true, value: 500 });
+    Object.defineProperty(modal, "offsetHeight", { configurable: true, value: 360 });
+    mockElementRect(modal, { left: 0, top: 0, width: 500, height: 360 });
+
+    const origin = modal.querySelector(".u005-btn")!;
+    mockElementRect(origin, { left: 311, top: 301, width: 28, height: 28 });
+
+    const targetPill = modal.querySelector('.u295-plat[data-platform="google_meet"]')!;
+    mockElementRect(targetPill, { left: 30, top: 100, width: 70, height: 30 });
+
+    const submit = screen.getByTestId("lucian-paper-plane-button");
+    expect(submit.getAttribute("data-theme-fx")).toBe("tet-firework");
+
+    const input = screen.getByLabelText(/Meeting link or code/i);
+    fireEvent.change(input, { target: { value: "https://meet.google.com/abc-defg-hij" } });
+    fireEvent.click(submit);
+
+    await waitFor(() => {
+      const sky = modal.querySelector(".u005-sky");
+      expect(sky?.getAttribute("data-theme-fx")).toBe("tet-firework");
+      expect(modal.querySelector(".u005-fp--firework")).not.toBeNull();
+    });
+
+    await waitFor(
+      () => {
+        expect(targetPill.getAttribute("data-arrived")).toBe("true");
+        const burst = modal.querySelector(".u005-fw-burst");
+        expect(burst).not.toBeNull();
+        expect(burst?.querySelectorAll(".u005-fw-spark").length).toBe(14);
+        expect(burst?.querySelectorAll(".u005-fw-star").length).toBe(6);
       },
       { timeout: 2000 },
     );

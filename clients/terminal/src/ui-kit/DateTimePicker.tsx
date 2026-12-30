@@ -21,7 +21,7 @@ function timeText(date: Date): string {
 }
 
 function toIsoDate(date: Date): string {
-  const y = date.getFullYear();
+  const y = String(date.getFullYear()).padStart(4, "0");
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
@@ -33,10 +33,23 @@ function parseDateValue(raw: string | null | undefined, dateOnly: boolean): Date
   if (!trimmed) return null;
   if (dateOnly) {
     const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
-    if (iso) {
-      const parsed = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), 12);
-      return Number.isFinite(parsed.getTime()) ? parsed : null;
+    if (!iso) return null;
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const parsed = new Date(0);
+    parsed.setFullYear(y, m - 1, d);
+    parsed.setHours(12, 0, 0, 0);
+    if (
+      !Number.isFinite(parsed.getTime()) ||
+      parsed.getFullYear() !== y ||
+      parsed.getMonth() !== m - 1 ||
+      parsed.getDate() !== d
+    ) {
+      return null;
     }
+    return parsed;
   }
   const parsed = new Date(trimmed);
   return Number.isFinite(parsed.getTime()) ? parsed : null;
@@ -65,9 +78,11 @@ export function DateTimePicker({
   ariaLabel,
   mode = "datetime",
   compact = false,
+  iconOnly = false,
   placement = "inline",
   allowPast,
   placeholder,
+  title,
 }: {
   value?: string | null;
   onChange: (value: string) => void;
@@ -78,9 +93,11 @@ export function DateTimePicker({
   ariaLabel?: string;
   mode?: "datetime" | "date";
   compact?: boolean;
+  iconOnly?: boolean;
   placement?: "inline" | "above";
   allowPast?: boolean;
   placeholder?: string;
+  title?: string;
 }) {
   const dateOnly = mode === "date";
   const allowPastDates = allowPast ?? dateOnly;
@@ -210,23 +227,24 @@ export function DateTimePicker({
         ref={trigger}
         id={id}
         type="button"
-        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
+        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""} ${iconOnly ? styles.triggerIconOnly : ""}`}
         data-has-value={selected ? "true" : undefined}
         disabled={disabled}
         aria-label={ariaLabel}
+        title={title}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-describedby={!dateOnly && !compact ? panelId + "-zone" : undefined}
         onClick={toggle}
       >
-        {compact && (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" aria-hidden="true">
+        {(compact || iconOnly) && (
+          <svg width={iconOnly ? 14 : 13} height={iconOnly ? 14 : 13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" aria-hidden="true">
             <rect x="3" y="5" width="18" height="16" rx="2" />
             <path d="M3 10h18M8 3v4m8-4v4" />
           </svg>
         )}
-        <span>{triggerText}</span>
-        {!compact && (
+        {!iconOnly && <span>{triggerText}</span>}
+        {!compact && !iconOnly && (
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <rect x="3" y="5" width="18" height="16" rx="2" />
             <path d="M3 10h18M8 3v4m8-4v4" />
@@ -326,16 +344,27 @@ export function DateTimePicker({
           </div>
           {dateOnly ? (
             <div className={`${styles.actions} ${styles.actionsCompact}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(toIsoDate(today));
-                  close();
-                }}
-              >
-                Today
-              </button>
-              {onClear && selected && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(toIsoDate(today));
+                    close();
+                  }}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(toIsoDate(dayAt(today, 1)));
+                    close();
+                  }}
+                >
+                  Tomorrow
+                </button>
+              </div>
+              {onClear && (selected || Boolean(value && value.trim())) && (
                 <button type="button" className={styles.clear} onClick={() => {
                   onClear();
                   close();

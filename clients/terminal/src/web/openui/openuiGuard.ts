@@ -2,7 +2,7 @@
  *  Blocks `@openuidev/lang-core` DoS vectors (`@Each`, `+` DAG doubling, `Query` timer leaks,
  *  `$state` mutation directives) before parsing, and validates entity/meeting/view targets
  *  consistently at both render time and click dispatch time. */
-import { isSafeNavEntityPath, sanitizeToolUiPayload, type UiNavigationView } from "../../surfaces/chatMeta";
+import { isSafeNavEntityPath, isValidNavSlug, sanitizeToolUiPayload, type UiNavigationView } from "../../surfaces/chatMeta";
 import { isSafeTaskPath, resolveTaskWorkspaceTarget } from "../taskMutations";
 
 export const MAX_OPENUI_BLOCKS_PER_MSG = 2;
@@ -1739,23 +1739,51 @@ const INLINE_ATTR_MD_RE = /([a-z][a-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 const INLINE_CODE_SPAN_MD_RE = /(`+)(?:(?!\1).)*?\1/g;
 
 function semanticInlineTagToText(full: string, tagName: string, rawAttrs: string): string {
+  if (!rawAttrs || (!/^\s/.test(rawAttrs) && rawAttrs.trim().length > 0)) return full;
   const attrs: Record<string, string> = {};
   INLINE_ATTR_MD_RE.lastIndex = 0;
   for (const m of rawAttrs.matchAll(INLINE_ATTR_MD_RE)) {
-    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? "").trim();
+    const key = m[1].toLowerCase();
+    if (key.startsWith("on") || key === "style" || key === "href" || key === "src") continue;
+    attrs[key] = (m[2] ?? m[3] ?? "").trim();
   }
   const tag = tagName.toLowerCase();
   if (tag === "meeting") {
     const id = attrs.id ?? "";
     if (!/^[1-9]\d*$/.test(id)) return full;
     const label = attrs.label || attrs.title || `Meeting #${id}`;
-    const ts = attrs.ts || attrs.time;
-    return ts && /^(?:\d{1,2}:)?[0-5]?\d:[0-5]\d$/.test(ts) ? `${label} (${ts})` : label;
+    const rawTs = attrs.ts || attrs.time;
+    const tsMatch = rawTs ? /^(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)$/.exec(rawTs) : null;
+    const validTs = Boolean(tsMatch && (!tsMatch[1] || Number(tsMatch[1]) <= 23));
+    return validTs && rawTs ? `${label} (${rawTs})` : label;
   }
   const path = attrs.path ?? "";
   if (!path || !isSafeNavEntityPath(path)) return full;
+  const rawWs = attrs.ws ?? attrs.workspace;
+  const wsTrim = rawWs?.trim() ?? "";
+  const wsLower = wsTrim.toLowerCase();
+  if (
+    rawWs !== undefined &&
+    wsTrim !== "" &&
+    wsTrim !== "*" &&
+    wsLower !== "personal" &&
+    wsLower !== "_global" &&
+    wsLower !== "seed" &&
+    !isValidNavSlug(wsTrim)
+  ) {
+    return full;
+  }
+  const workspace =
+    !wsTrim || wsTrim === "*" || wsLower === "personal"
+      ? undefined
+      : wsLower === "_global"
+        ? "_global"
+        : wsLower === "seed"
+          ? "seed"
+          : wsTrim;
   const fallback = path.split("/").pop()?.replace(/\.md$/i, "").replace(/[-_]+/g, " ") || path;
-  return attrs.label || attrs.title || fallback;
+  const label = attrs.label || attrs.title || fallback;
+  return workspace ? `${label} (${workspace})` : label;
 }
 
 function replaceInlineSemanticTagsInLine(line: string): string {
@@ -1785,12 +1813,12 @@ export function openuiToMarkdown(raw: string): string {
   while (i < srcLines.length) {
     const { rest, hasBlockquote } = stripMdContainerPrefix(srcLines[i]);
     const m = SIMPLE_FENCE_OPEN_RE.exec(rest);
-    if (m) {
+    if (m && !(m[1][0] === "`" && (m[2] ?? "").includes("`"))) {
       const ch = m[1][0];
       const len = m[1].length;
       const info = m[2] ?? "";
       const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-      if (!(ch === "`" && info.includes("`")) && OPENUI_FENCE_LANGS.has(lang)) {
+      if (OPENUI_FENCE_LANGS.has(lang)) {
         i += 1;
         const bodyLines: string[] = [];
         while (i < srcLines.length) {

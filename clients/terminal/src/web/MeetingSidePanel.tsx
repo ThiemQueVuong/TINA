@@ -70,7 +70,6 @@ import { VoiceReplySources } from "../surfaces/VoiceReplySources";
 import { DecisionDriftPanel, type DecisionDriftAlert } from "../surfaces/DecisionDriftPanel";
 import type { MeetingWikiCitation } from "../surfaces/meetingWikiSource";
 import {
-  MeetingSovereignControls,
   MeetingVoiceWhisperCard,
   type VoiceWhisper,
 } from "./MeetingSovereignControls";
@@ -431,7 +430,6 @@ export function MeetingSidePanel({
   processedNotes,
   voiceReplies,
   voiceSnapshot,
-  onVoiceMutated,
   meetingStartMs,
   isLive,
   language,
@@ -553,6 +551,7 @@ export function MeetingSidePanel({
   const [openSourceReplyId, setOpenSourceReplyId] = useState<string | null>(null);
   const [driftAlerts, setDriftAlerts] = useState<DecisionDriftAlert[]>([]);
   const [driftWorkspaceSlug, setDriftWorkspaceSlug] = useState<string | null>(null);
+  const [driftEnabled, setDriftEnabled] = useState(true);
   const [driftPanelEngaged, setDriftPanelEngaged] = useState(false);
   const [knowledgeSegmentCount, setKnowledgeSegmentCount] = useState(0);
   const [showLatest, setShowLatest] = useState(false);
@@ -766,6 +765,7 @@ export function MeetingSidePanel({
     setSavedCitedAnswers([]);
     setDriftAlerts([]);
     setDriftWorkspaceSlug(null);
+    setDriftEnabled(true);
     setDriftPanelEngaged(false);
     setKnowledgeSegmentCount(0);
     setKnowledgeVerified(false);
@@ -1013,9 +1013,11 @@ export function MeetingSidePanel({
         setLinkedDocs(snapshot.documents);
         setSelectedLinkedDocs((cur) => cur.filter((p) => snapshot.documents.some((d) => d.path === p)));
         setSavedCitedAnswers(snapshot.answers);
-        setDriftAlerts(snapshot.drift_alerts);
+        setDriftEnabled(snapshot.drift_enabled !== false);
+        setDriftAlerts(snapshot.drift_enabled !== false ? snapshot.drift_alerts : []);
         setDriftWorkspaceSlug(snapshot.drift_workspace_slug ?? meetingWorkspaceSlug);
-        if (snapshot.drift_alerts.length > 0) setDriftPanelEngaged(true);
+        if (snapshot.drift_enabled !== false && snapshot.drift_alerts.length > 0) setDriftPanelEngaged(true);
+        if (snapshot.drift_enabled === false) setDriftPanelEngaged(false);
         setKnowledgeSegmentCount(snapshot.segment_count);
         setKnowledgeVerified(true);
         setKnowledgeError(snapshot.linkedAnswerError ?? "");
@@ -2168,7 +2170,7 @@ export function MeetingSidePanel({
                   chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
                 }}
               >
-                {isNumericMeetingId(meetingId) && (driftAlerts.length > 0 || driftPanelEngaged) && (
+                {isNumericMeetingId(meetingId) && driftEnabled && (driftAlerts.length > 0 || driftPanelEngaged) && (
                   <DecisionDriftPanel
                     key={`side-drift-${meetingId}`}
                     meetingId={meetingId}
@@ -2895,17 +2897,6 @@ export function MeetingSidePanel({
                   }}
                 />
               </div>
-            )}
-
-            {isNumericMeetingId(meetingId) && (isLive || (Boolean(voiceSnapshot) && typeof voiceSnapshot === "object")) && (
-              <MeetingSovereignControls
-                meetingId={meetingId}
-                voiceSnapshot={voiceSnapshot}
-                isLive={isLive}
-                isVoiceCapablePlatform={isVoiceCapablePlatform}
-                meetingsOnly={meetingsOnly}
-                onVoiceMutated={onVoiceMutated}
-              />
             )}
 
             {((voiceReplies.length > 0 && !smartFilter) ||

@@ -433,6 +433,9 @@ async def resolve_summon_bot_context(
     transcription_service_token = os.getenv("TRANSCRIPTION_SERVICE_TOKEN") or None
     transcription_model = os.getenv("TRANSCRIPTION_MODEL") or None
     bot_context = await _fetch_bot_context(user_id)
+    voice_prefs = bot_context.get("voice") if isinstance(bot_context.get("voice"), dict) else {}
+    default_audience_mode = "external" if voice_prefs.get("audience_mode") == "external" else "internal"
+    default_whisper_enabled = bool(voice_prefs.get("whisper_enabled"))
     configured = _transcription_from_context(bot_context)
     if configured.get("url"):
         transcription_service_url = configured["url"]
@@ -466,6 +469,8 @@ async def resolve_summon_bot_context(
         "capture_signal_enabled": capture_signal_enabled,
         "audio_bridge": audio_bridge,
         "bot_name": default_bot_name,
+        "default_audience_mode": default_audience_mode,
+        "default_whisper_enabled": default_whisper_enabled,
     }
 
 
@@ -690,8 +695,11 @@ async def request_bot(
     transcription_service_token = os.getenv("TRANSCRIPTION_SERVICE_TOKEN") or None
     transcription_model = os.getenv("TRANSCRIPTION_MODEL") or None
     bot_context = await _fetch_bot_context(user_id)
+    voice_prefs = bot_context.get('voice') if isinstance(bot_context.get('voice'), dict) else {}
+    default_audience_mode = 'external' if voice_prefs.get('audience_mode') == 'external' else 'internal'
+    default_whisper_enabled = bool(voice_prefs.get('whisper_enabled'))
     if voice_agent_enabled is None:
-        pref = (bot_context.get('voice') or {}).get('prepare_new_bots')
+        pref = voice_prefs.get('prepare_new_bots')
         context_available = bool(bot_context) or not os.getenv('ADMIN_API_URL', '').strip()
         voice_agent_enabled = context_available and bool(os.getenv('TTS_SERVICE_URL', '').strip()) and pref is not False
     from ..lifecycle.voice import voice_pilot_rooms as _voice_pilot_rooms, voice_pilot_user_allowed
@@ -955,7 +963,11 @@ async def request_bot(
         if (voice_assistant_capable and transcribe_enabled
                 and not (reused_row.get('data') or {}).get('voice_assistant')):
             from ..lifecycle.voice import new_meeting_voice_policy
-            policy_patch['voice_assistant']=new_meeting_voice_policy(transcript_only=bool(voice_pilot_rooms))
+            policy_patch['voice_assistant'] = new_meeting_voice_policy(
+                transcript_only=bool(voice_pilot_rooms),
+                audience_mode=default_audience_mode,
+                whisper_enabled=default_whisper_enabled,
+            )
         reopen_patch: dict[str, Any] = {
             **policy_patch,
             "capture_mode": "live_voice_bot",
@@ -1026,7 +1038,11 @@ async def request_bot(
         meeting_data["voice_assistant_capable"] = voice_assistant_capable
         if meeting_data['voice_assistant_capable'] and transcribe_enabled:
             from ..lifecycle.voice import new_meeting_voice_policy
-            meeting_data['voice_assistant']=new_meeting_voice_policy(transcript_only=bool(voice_pilot_rooms))
+            meeting_data['voice_assistant'] = new_meeting_voice_policy(
+                transcript_only=bool(voice_pilot_rooms),
+                audience_mode=default_audience_mode,
+                whisper_enabled=default_whisper_enabled,
+            )
         if transcription_provider is not None:
             meeting_data["transcription_provider"] = transcription_provider
         meeting_data["service_authority"] = authority_record

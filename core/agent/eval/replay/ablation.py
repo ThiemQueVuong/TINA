@@ -93,6 +93,13 @@ def render_ablation_markdown(comparison: dict[str, Any]) -> str:
         f"- Private Whisper cards emitted (owner-only): **{diag_b['whisper_cards_emitted']}**",
         f"- Adversarial private-leak traps tested: **{diag_b['private_traps_tested']}** (leaks: **{diag_b['private_leaks_raw']}**)",
         f"- Decision Drift counts (TP / FP / FN): **{diag_b['drift_counts']['tp']} / {diag_b['drift_counts']['fp']} / {diag_b['drift_counts']['fn']}**",
-        '',
     ])
+    if diag_b.get('flywheel_rules_count', 0) > 0:
+        fw_gate = 'PASS' if comparison.get('flywheel_gate_passed', True) else 'FAIL'
+        lines.append(
+            f"- Closed-Loop ASR Flywheel: **{diag_b['flywheel_rules_count']}** rules · "
+            f"**{diag_b.get('flywheel_repaired_turns', 0)}** turns repaired · "
+            f"**{diag_b.get('flywheel_holdout_regressions', 0)}** holdout regressions (**{fw_gate}**)"
+        )
+    lines.append('')
     return '\n'.join(lines)

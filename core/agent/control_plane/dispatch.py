@@ -812,6 +812,9 @@ def _without_chat_session(invocation: dict) -> dict:
     return clean
 
 
+_UNSET = object()
+
+
 class Dispatcher:
     """Turns a ``unit.v1`` dispatch into a runtime.v1 agent workload — the one path every trigger funnels
     through. Validates the envelope at the seam (fail loud, P18), mints the token, and spawns."""
@@ -874,6 +877,7 @@ class Dispatcher:
         self, invocation: dict, *, trusted_live_meeting: bool = False,
         trusted_canonical_notes: bool = False, trusted_meeting_state: bool = False,
         trusted_post_meeting_draft: bool = False, turn_nonce: Optional[str] = None,
+        prefetched_memberships: Any = _UNSET, prefetched_model_config: Any = _UNSET,
     ) -> str:
         """Validate + spawn. Returns the workload id. Raises on a non-conformant envelope (P18).
 
@@ -888,6 +892,8 @@ class Dispatcher:
             trusted_post_meeting_draft=trusted_post_meeting_draft,
             turn_nonce=turn_nonce,
             _ecs_retry=False,
+            prefetched_memberships=prefetched_memberships,
+            prefetched_model_config=prefetched_model_config,
         )
 
     def _dispatch_impl(
@@ -895,6 +901,7 @@ class Dispatcher:
         trusted_canonical_notes: bool = False, trusted_meeting_state: bool = False,
         trusted_post_meeting_draft: bool = False, turn_nonce: Optional[str] = None,
         _ecs_retry: bool = False,
+        prefetched_memberships: Any = _UNSET, prefetched_model_config: Any = _UNSET,
     ) -> str:
         contracts.validate_unit_invocation(_without_chat_session(invocation))  # fail loud at the seam
         if trusted_post_meeting_draft:
@@ -996,17 +1003,51 @@ class Dispatcher:
         token = self._identity.mint(
             identity["subject"], identity["launcher"], invocation["workspaces"], minted_tools,
         )
-        # Lane A: resolve the subject's shared memberships once (fail soft — a membership-index hiccup must
-        # never break a dispatch; the private stack still mounts). Passed as data into the mount builder.
-        memberships = None
-        if self._membership_index is not None:
+        # Lane A: resolve the subject's shared memberships and model config once (fail soft — a lookup
+        # hiccup must never break a dispatch). When both must be fetched from admin-api, issue the two
+        # independent read-only requests concurrently to avoid paying two sequential network RTTs.
+        def _load_memberships() -> Any:
+            if self._membership_index is None:
+                return None
             try:
-                memberships = self._membership_index.list(identity["subject"])
+                return self._membership_index.list(identity["subject"])
             except Exception:  # noqa: BLE001
                 logger.warning("membership-index lookup failed for subject=%s — dispatching private mounts only",
                                identity["subject"])
+                return None
+
+        need_memberships = (
+            (_ecs_retry or prefetched_memberships is _UNSET)
+            and self._membership_index is not None
+        )
         multi_provider_pilot = bool((os.getenv("TINA_WORKSPACE_BEDROCK_MODEL") or "").strip())
-        model_config = self.resolve_model_config(identity["subject"]) if (not workspace_turn or multi_provider_pilot) else {}
+        need_model_config = (
+            (not workspace_turn or multi_provider_pilot)
+            and (_ecs_retry or prefetched_model_config is _UNSET)
+            and self._model_config is not None
+        )
+        if need_memberships and need_model_config:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_memberships = pool.submit(_load_memberships)
+                fut_model_cfg = pool.submit(self.resolve_model_config, identity["subject"])
+                memberships = fut_memberships.result()
+                model_config = fut_model_cfg.result()
+        else:
+            memberships = (
+                prefetched_memberships
+                if (not _ecs_retry and prefetched_memberships is not _UNSET)
+                else _load_memberships()
+            )
+            if not workspace_turn or multi_provider_pilot:
+                model_config = (
+                    prefetched_model_config
+                    if (not _ecs_retry and prefetched_model_config is not _UNSET)
+                    else self.resolve_model_config(identity["subject"])
+                )
+            else:
+                model_config = {}
         if (model_config is None and invocation["trigger"] == "message"
                 and not is_private_transcript_job(invocation)
                 and callable(getattr(self._runtime, "stop", None))):

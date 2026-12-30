@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { VoiceReplySources } from './VoiceReplySources';
 import { ChatGPTPlanNotice, type ChatGPTPlanIssue } from './ChatGPTPlanNotice';
-import { applyLiveTranscriptRedaction } from './meetingLive';
 import { platformApiSlug } from './meetingId';
 
 interface Policy {
@@ -51,11 +50,6 @@ interface OffTheRecordState {
   started_at_ms?: number | null;
   expires_at_ms?: number | null;
   receipts: OffTheRecordReceipt[];
-}
-interface CaptureModeState {
-  capture_mode: 'bot_free_desktop' | 'bot_free_extension' | 'live_voice_bot';
-  voice_assistant_capable: boolean;
-  handoff_watermark_ms?: number | null;
 }
 const button = { padding: '6px 10px', background: 'var(--panel2)', color: 'var(--t1)', border: '1px solid var(--line2)', borderRadius: 6, cursor: 'pointer' } as const;
 interface Diagnostic {
@@ -120,13 +114,8 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
   const [variantInput, setVariantInput] = useState('');
   const [error, setError] = useState('');
   const [otr, setOtr] = useState<OffTheRecordState>({ active: false, receipts: [] });
-  const [otrBusy, setOtrBusy] = useState(false);
-  const [captureMode, setCaptureMode] = useState<CaptureModeState | null>(null);
-  const [handoffBusy, setHandoffBusy] = useState(false);
   const [policyConflict, setPolicyConflict] = useState(false);
-  const priorBotFreeRef = useRef<'bot_free_desktop' | 'bot_free_extension'>('bot_free_desktop');
   const dirty = useRef(false);
-  const syncRevision = useRef(false);
   const latestServerPolicy = useRef<Policy | null>(null);
   const identity = useRef(meetingId); identity.current = meetingId;
   const endedRef = useRef(ended); endedRef.current = ended;
@@ -138,10 +127,9 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
     const statusError = 'Không tải được trạng thái Voice assistant.';
     const stale = () => setRuntime(current => ({ ...current, heartbeat_fresh: false, diagnostic: null, audio: null }));
     setSourceReply(new URLSearchParams(window.location.search).get('voiceSource'));
-    dirty.current = false; syncRevision.current = false; latestServerPolicy.current = null; setPolicyConflict(false); setLoaded(false); setPolicy(empty); setRuntime({ state: 'OFF' }); setReplies([]); setError(''); setDocuments([]);
+    dirty.current = false; latestServerPolicy.current = null; setPolicyConflict(false); setLoaded(false); setPolicy(empty); setRuntime({ state: 'OFF' }); setReplies([]); setError(''); setDocuments([]);
     setChatgptPlanIssue(null);
     setOtr({ active: false, receipts: [] });
-    setCaptureMode(null);
     let inFlight = false;
     async function refresh() {
       if (abort.signal.aborted || inFlight) return;
@@ -162,29 +150,14 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
             receipts: Array.isArray(nextOtr.receipts) ? nextOtr.receipts : [],
           });
         }
-        if (value.capture_mode && typeof value.capture_mode === 'object' && typeof value.capture_mode.capture_mode === 'string') {
-          const nextMode = value.capture_mode as Partial<CaptureModeState> & { capture_mode: CaptureModeState['capture_mode'] };
-          if (nextMode.capture_mode === 'bot_free_desktop' || nextMode.capture_mode === 'bot_free_extension') {
-            priorBotFreeRef.current = nextMode.capture_mode;
-          }
-          setCaptureMode({
-            capture_mode: nextMode.capture_mode,
-            voice_assistant_capable: Boolean(nextMode.voice_assistant_capable),
-            handoff_watermark_ms: typeof nextMode.handoff_watermark_ms === 'number' ? nextMode.handoff_watermark_ms : null,
-          });
-        }
         clearTimeout(expiryTimer);
         expiryTimer = setTimeout(stale, 15000);
         setError(current => current === statusError ? '' : current);
         const normalizedServerPolicy = { ...value.policy, wake_variants: value.policy.wake_variants || [] };
         latestServerPolicy.current = normalizedServerPolicy;
         if (!dirty.current) {
-          syncRevision.current = false;
           setPolicy(normalizedServerPolicy);
           setVariantInput(normalizedServerPolicy.wake_variants.join(', '));
-        } else if (syncRevision.current && typeof normalizedServerPolicy.revision === 'number') {
-          syncRevision.current = false;
-          setPolicy(cur => ({ ...cur, revision: normalizedServerPolicy.revision }));
         }
       } catch { if (!abort.signal.aborted) { stale(); setError(statusError); } }
       finally {
@@ -262,95 +235,19 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
         throw new Error(value.detail || 'Không lưu được cấu hình.');
       }
       if (identity.current !== id) return;
-      dirty.current = false; syncRevision.current = false; setPolicyConflict(false);
+      dirty.current = false; setPolicyConflict(false);
       setPolicy({ ...value.policy, wake_variants: value.policy.wake_variants || [] }); setRuntime(value.runtime);
     } catch (e) { if (identity.current === id) setError((e as Error).message); }
     finally { if (identity.current === id) setBusy(false); }
   }
   function reloadLatestPolicy() {
     dirty.current = false;
-    syncRevision.current = false;
     setPolicyConflict(false);
     setError('');
     if (latestServerPolicy.current) {
       setPolicy(latestServerPolicy.current);
       setVariantInput((latestServerPolicy.current.wake_variants || []).join(', '));
     }
-  }
-  async function toggleOffTheRecord(nextActive: boolean) {
-    const id = meetingId;
-    setOtrBusy(true); setError('');
-    try {
-      const r = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/off-the-record`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: nextActive, trigger: 'button' }),
-      });
-      const value = await r.json();
-      if (!r.ok) throw new Error(value.detail || 'Không bật/tắt được Off-the-Record.');
-      if (identity.current !== id) return;
-      setOtr({
-        active: Boolean(value.active),
-        started_at_ms: typeof value.started_at_ms === 'number' ? value.started_at_ms : null,
-        expires_at_ms: typeof value.expires_at_ms === 'number' ? value.expires_at_ms : null,
-        receipts: Array.isArray(value.receipts) ? value.receipts : [],
-      });
-    } catch (e) { if (identity.current === id) setError((e as Error).message); }
-    finally { if (identity.current === id) setOtrBusy(false); }
-  }
-  async function scrubLastMinute() {
-    const id = meetingId;
-    setOtrBusy(true); setError('');
-    try {
-      const r = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/off-the-record`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scrub_last_seconds: 60, trigger: 'button' }),
-      });
-      const value = await r.json();
-      if (!r.ok) throw new Error(value.detail || 'Không xóa được 60 giây gần nhất.');
-      if (identity.current !== id) return;
-      setOtr(cur => ({ ...cur, receipts: Array.isArray(value.receipts) ? value.receipts : cur.receipts }));
-      const scrubbedIds = Array.isArray(value.scrubbed_segments)
-        ? value.scrubbed_segments.filter((s: unknown): s is string => typeof s === 'string' && s.length > 0)
-        : [];
-      const marker = typeof value.receipt?.marker === 'string' ? value.receipt.marker : '';
-      if (scrubbedIds.length > 0 && marker) {
-        applyLiveTranscriptRedaction(id, scrubbedIds, marker);
-      }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('tina:transcript-corrected', { detail: { meetingId: id, redacted: true } }));
-      }
-    } catch (e) { if (identity.current === id) setError((e as Error).message); }
-    finally { if (identity.current === id) setOtrBusy(false); }
-  }
-  async function summonOrDismissVoice() {
-    const id = meetingId;
-    setHandoffBusy(true); setError('');
-    const isLive = captureMode?.capture_mode === 'live_voice_bot';
-    if (!isLive && (captureMode?.capture_mode === 'bot_free_desktop' || captureMode?.capture_mode === 'bot_free_extension')) {
-      priorBotFreeRef.current = captureMode.capture_mode;
-    }
-    try {
-      const endpoint = isLive ? 'dismiss-voice' : 'summon-voice';
-      const payload = isLive
-        ? { return_mode: priorBotFreeRef.current }
-        : { audience_mode: policy.audience_mode || 'internal', whisper_enabled: Boolean(policy.whisper_enabled) };
-      const r = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/${endpoint}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-      });
-      const value = await r.json();
-      if (!r.ok) throw new Error(value.detail || 'Không chuyển được chế độ thu âm.');
-      if (identity.current !== id) return;
-      setCaptureMode({
-        capture_mode: value.capture_mode,
-        voice_assistant_capable: value.capture_mode === 'live_voice_bot',
-        handoff_watermark_ms: typeof value.handoff_watermark_ms === 'number' ? value.handoff_watermark_ms : null,
-      });
-      if (!isLive) {
-        syncRevision.current = true;
-        setPolicyConflict(false);
-      }
-    } catch (e) { if (identity.current === id) setError((e as Error).message); }
-    finally { if (identity.current === id) setHandoffBusy(false); }
   }
   async function stop() {
     if (!nativeId) return;
@@ -470,17 +367,6 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
           }} /> Riêng tư (chỉ Whisper): {title}</label>;
         })}
       </fieldset>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-        <button type="button" style={button} disabled={otrBusy || ended} onClick={() => void toggleOffTheRecord(!otr.active)}>
-          {otr.active ? 'Đang Off-the-Record · Bấm để ghi lại' : 'Off-the-Record (Cắt ghi ở RAM)'}
-        </button>
-        <button type="button" style={button} disabled={otrBusy || ended} onClick={() => void scrubLastMinute()}>
-          Xóa 60 giây vừa nói
-        </button>
-        {captureMode && !ended && <button type="button" style={button} disabled={handoffBusy} onClick={() => void summonOrDismissVoice()}>
-          {captureMode.capture_mode === 'live_voice_bot' ? 'Về chế độ Bot-Free' : 'Summon Voice Bot (Giữ nguyên ngữ cảnh)'}
-        </button>}
-      </div>
       {Array.isArray(otr.receipts) && otr.receipts.length > 0 && <div role="status" style={{ fontSize: 12, color: 'var(--t3)' }}>
         Biên nhận xóa minh bạch: {otr.receipts.slice(-3).map(r => r.marker).join(' · ')}
       </div>}

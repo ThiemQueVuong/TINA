@@ -25,17 +25,27 @@ from llm.ports import (
     run_harness_turn,
     harness_subprocess_env,
 )
-from llm.strands_harness.multiagent.post_meeting_graph import (
-    PostMeetingGraphResult,
-    resolve_workspace_ref_with_okf,
-    run_post_meeting_graph,
-)
 from llm.registry import (
     COMPLETION_PROVIDERS,
     HARNESS_RUNNERS,
     completion_from_env,
     harness_from_env,
 )
+
+_LAZY_POST_MEETING_EXPORTS = frozenset({
+    "PostMeetingGraphResult",
+    "resolve_workspace_ref_with_okf",
+    "run_post_meeting_graph",
+})
+
+
+def __getattr__(name: str):
+    """Defer importing Strands multi-agent post-meeting graph until actually referenced."""
+    if name in _LAZY_POST_MEETING_EXPORTS:
+        from llm.strands_harness.multiagent import post_meeting_graph as _pmg
+
+        return getattr(_pmg, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "render_citations",

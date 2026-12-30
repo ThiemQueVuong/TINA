@@ -7,7 +7,7 @@ Metadata:
 Parameters:
   GitHubOrg:
     Type: String
-    Description: GitHub organization or user owning the repository (e.g. poor-frog).
+    Description: GitHub organization or user owning the repository (e.g. ThiemQueVuong).
   GitHubRepo:
     Type: String
     Description: GitHub repository name (e.g. TINA).

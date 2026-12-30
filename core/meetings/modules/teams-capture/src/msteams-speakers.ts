@@ -780,9 +780,117 @@ function isLikelyTeamsAvatarImg(img: HTMLImageElement, surface: HTMLElement): bo
   return nw >= 24 && nh >= 24;
 }
 
-function rasterizeTeamsAvatarImg(img: HTMLImageElement): string | undefined {
+/**
+ * Detect flat synthetic initials/monogram avatars (e.g. Teams anonymous-guest PNGs showing
+ * centered letters like "VN" on a uniform pastel square) so they do not overwrite a user's
+ * real account profile photo. Real photographic portraits have varied edge/background colors
+ * and far more distinct color buckets.
+ *
+ * Calibrated against real Teams guest "VN" PNGs (borderUniform=1.000, bgRatio=0.913, buckets=40)
+ * vs real photos (borderUniform<=0.92, bgRatio<=0.55, buckets>=400).
+ */
+export function isLikelyMonogramPixels(
+  data: ArrayLike<number>,
+  width: number,
+  height: number,
+): boolean {
+  if (width < 8 || height < 8 || data.length < width * height * 4) return false;
+  const alphaAt = (x: number, y: number): number => data[(y * width + x) * 4 + 3];
+  const isOpaque = (x: number, y: number): boolean => alphaAt(x, y) >= 16;
+
+  // Pick background color from (0,0) for opaque square PNGs, or from the first opaque perimeter
+  // pixel along cardinal axes for circular transparent-corner monograms.
+  let r0 = -1, g0 = -1, b0 = -1;
+  const transparentCorners = !isOpaque(0, 0) && !isOpaque(width - 1, 0) && !isOpaque(0, height - 1) && !isOpaque(width - 1, height - 1);
+  if (!transparentCorners && isOpaque(0, 0)) {
+    r0 = data[0];
+    g0 = data[1];
+    b0 = data[2];
+  } else {
+    const midX = width >> 1;
+    const midY = height >> 1;
+    const probes: Array<[number, number]> = [];
+    for (let y = 0; y < height; y++) probes.push([midX, y]);
+    for (let x = 0; x < width; x++) probes.push([x, midY]);
+    for (const [px, py] of probes) {
+      if (isOpaque(px, py)) {
+        const idx = (py * width + px) * 4;
+        r0 = data[idx];
+        g0 = data[idx + 1];
+        b0 = data[idx + 2];
+        break;
+      }
+    }
+  }
+  if (r0 < 0) return false;
+
+  const nearBg = (r: number, g: number, b: number): boolean =>
+    Math.abs(r - r0) + Math.abs(g - g0) + Math.abs(b - b0) <= 36;
+
+  let borderTotal = 0;
+  let borderMatch = 0;
+  if (!transparentCorners) {
+    for (let x = 0; x < width; x++) {
+      for (const y of [0, 1, height - 2, height - 1]) {
+        if (!isOpaque(x, y)) continue;
+        const i = (y * width + x) * 4;
+        borderTotal++;
+        if (nearBg(data[i], data[i + 1], data[i + 2])) borderMatch++;
+      }
+    }
+    for (let y = 2; y < height - 2; y++) {
+      for (const x of [0, 1, width - 2, width - 1]) {
+        if (!isOpaque(x, y)) continue;
+        const i = (y * width + x) * 4;
+        borderTotal++;
+        if (nearBg(data[i], data[i + 1], data[i + 2])) borderMatch++;
+      }
+    }
+  } else {
+    // Inspect the opaque perimeter ring of a circular/masked avatar.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (!isOpaque(x, y)) continue;
+        const onEdge =
+          x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2 ||
+          !isOpaque(x - 1, y) || !isOpaque(x + 1, y) || !isOpaque(x, y - 1) || !isOpaque(x, y + 1);
+        if (!onEdge) continue;
+        const i = (y * width + x) * 4;
+        borderTotal++;
+        if (nearBg(data[i], data[i + 1], data[i + 2])) borderMatch++;
+      }
+    }
+  }
+  const borderUniform = borderTotal > 0 ? borderMatch / borderTotal : 0;
+  if (borderUniform < 0.96) return false;
+
+  const total = width * height;
+  let opaqueCount = 0;
+  let bgCount = 0;
+  const buckets = new Set<number>();
+  for (let p = 0; p < total; p++) {
+    const i = p * 4;
+    if (data[i + 3] < 16) continue;
+    opaqueCount++;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    if (nearBg(r, g, b)) bgCount++;
+    buckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+  }
+  if (opaqueCount < 16) return false;
+  const bgRatio = bgCount / opaqueCount;
+  return bgRatio >= 0.72 && buckets.size <= 64;
+}
+
+type RasterizedTeamsAvatar =
+  | { kind: 'ok'; value: string }
+  | { kind: 'monogram' }
+  | { kind: 'unavailable' };
+
+function rasterizeTeamsAvatarImg(img: HTMLImageElement): RasterizedTeamsAvatar {
   const rawSrc = img.currentSrc || img.src || img.getAttribute?.('src') || '';
-  if (!rawSrc) return undefined;
+  if (!rawSrc) return { kind: 'unavailable' };
   try {
     const nw = Number(img.naturalWidth || 0);
     const nh = Number(img.naturalHeight || 0);
@@ -796,32 +904,61 @@ function rasterizeTeamsAvatarImg(img: HTMLImageElement): string | undefined {
         const sx = Math.floor((nw - side) / 2);
         const sy = Math.floor((nh - side) / 2);
         ctx.drawImage(img, sx, sy, side, side, 0, 0, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX);
+        if (typeof ctx.getImageData === 'function') {
+          const pixels = ctx.getImageData(0, 0, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX);
+          if (isLikelyMonogramPixels(pixels.data, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX)) {
+            return { kind: 'monogram' };
+          }
+        }
         const webp = validTeamsAvatarDataUrl(canvas.toDataURL('image/webp', 0.82));
-        if (webp && webp.startsWith('data:image/webp;base64,')) return webp;
+        if (webp && webp.startsWith('data:image/webp;base64,')) return { kind: 'ok', value: webp };
         const jpeg = validTeamsAvatarDataUrl(canvas.toDataURL('image/jpeg', 0.82));
-        if (jpeg) return jpeg;
+        if (jpeg) return { kind: 'ok', value: jpeg };
       }
     }
   } catch {
     // Tainted cross-origin image: fall through to validated data/HTTPS URL handling below.
   }
+  const nw = Number(img.naturalWidth || 0);
+  const nh = Number(img.naturalHeight || 0);
   const inline = validTeamsAvatarDataUrl(rawSrc);
-  if (inline) return inline;
-  return validTeamsAvatarFetchUrl(rawSrc);
+  // Never accept an un-decoded inline data: URL before canvas monogram inspection can run.
+  if (inline) {
+    if (nw >= 16 && nh >= 16) return { kind: 'ok', value: inline };
+    return { kind: 'unavailable' };
+  }
+  const fetchUrl = validTeamsAvatarFetchUrl(rawSrc);
+  return fetchUrl ? { kind: 'ok', value: fetchUrl } : { kind: 'unavailable' };
 }
 
 function extractTeamsSurfaceAvatar(surface: HTMLElement): string | undefined {
   const imgs = Array.from(surface.querySelectorAll('img')) as HTMLImageElement[];
   if (imgs.length === 0) return undefined;
   // Prefer images inside explicit avatar containers first.
-  const ordered = [
-    ...imgs.filter((img) => typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR))),
-    ...imgs.filter((img) => !(typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR)))),
-  ];
-  for (const img of ordered) {
+  const avatarContainerImgs = imgs.filter(
+    (img) => typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR)),
+  );
+  const fallbackImgs = imgs.filter(
+    (img) => !(typeof img.closest === 'function' && Boolean(img.closest(TEAMS_AVATAR_CONTAINER_SELECTOR))),
+  );
+  let sawExplicitMonogram = false;
+  for (const img of avatarContainerImgs) {
     if (!isLikelyTeamsAvatarImg(img, surface)) continue;
     const extracted = rasterizeTeamsAvatarImg(img);
-    if (extracted) return extracted;
+    if (extracted.kind === 'monogram') {
+      sawExplicitMonogram = true;
+      continue;
+    }
+    if (extracted.kind === 'ok') return extracted.value;
+  }
+  // If an explicit avatar container held a synthetic monogram, do not fall back to non-avatar
+  // images (e.g. reactions/badges) elsewhere in the participant tile.
+  if (sawExplicitMonogram) return undefined;
+  for (const img of fallbackImgs) {
+    if (!isLikelyTeamsAvatarImg(img, surface)) continue;
+    const extracted = rasterizeTeamsAvatarImg(img);
+    if (extracted.kind === 'monogram') continue;
+    if (extracted.kind === 'ok') return extracted.value;
   }
   return undefined;
 }

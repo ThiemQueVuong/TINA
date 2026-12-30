@@ -233,9 +233,16 @@ class _Sessions:
 
         return time.time()
 
-    def upsert(self, subject: str, session: str, *, title: str | None = None) -> None:
+    def upsert(
+        self,
+        subject: str,
+        session: str,
+        *,
+        title: str | None = None,
+        default_title: str | None = None,
+    ) -> None:
         """Record the session on use: create it (stamping ``created`` + a default ``title``) or touch its
-        ``last_active``. An explicit ``title`` overrides; otherwise the first prompt seeds it once."""
+        ``last_active``. An explicit ``title`` overrides; ``default_title`` seeds only on creation."""
         now = self._now()
         if self._redis is not None:
             mkey = self._meta_key(subject, session)
@@ -243,15 +250,26 @@ class _Sessions:
             fields = {"last_active": str(now)}
             if not existing:
                 fields["created"] = str(now)
-                fields["title"] = title or session
+                fields["title"] = title or default_title or session
             elif title is not None:
                 fields["title"] = title
-            self._redis.hset(mkey, mapping=fields)
-            self._redis.sadd(self._ids_key(subject), session)
+            pipe_fn = getattr(self._redis, "pipeline", None)
+            if callable(pipe_fn):
+                pipe = pipe_fn(transaction=False)
+                pipe.hset(mkey, mapping=fields)
+                pipe.sadd(self._ids_key(subject), session)
+                pipe.execute()
+            else:
+                self._redis.hset(mkey, mapping=fields)
+                self._redis.sadd(self._ids_key(subject), session)
             return
         rec = self._mem.setdefault(subject, {}).get(session)
         if rec is None:
-            self._mem[subject][session] = {"created": now, "last_active": now, "title": title or session}
+            self._mem[subject][session] = {
+                "created": now,
+                "last_active": now,
+                "title": title or default_title or session,
+            }
         else:
             rec["last_active"] = now
             if title is not None:
@@ -261,14 +279,24 @@ class _Sessions:
         """The subject's sessions, most-recently-active first."""
         rows: list[dict] = []
         if self._redis is not None:
-            for session in self._redis.smembers(self._ids_key(subject)) or set():
-                meta = self._redis.hgetall(self._meta_key(subject, session)) or {}
-                rows.append({
-                    "session": session,
-                    "title": meta.get("title") or session,
-                    "created": float(meta.get("created", 0) or 0),
-                    "last_active": float(meta.get("last_active", 0) or 0),
-                })
+            sessions = list(self._redis.smembers(self._ids_key(subject)) or ())
+            if sessions:
+                pipe_fn = getattr(self._redis, "pipeline", None)
+                if callable(pipe_fn):
+                    pipe = pipe_fn(transaction=False)
+                    for session in sessions:
+                        pipe.hgetall(self._meta_key(subject, session))
+                    metas = pipe.execute()
+                else:
+                    metas = [self._redis.hgetall(self._meta_key(subject, s)) for s in sessions]
+                for session, raw_meta in zip(sessions, metas):
+                    meta = raw_meta or {}
+                    rows.append({
+                        "session": session,
+                        "title": meta.get("title") or session,
+                        "created": float(meta.get("created", 0) or 0),
+                        "last_active": float(meta.get("last_active", 0) or 0),
+                    })
         else:
             for session, meta in self._mem.get(subject, {}).items():
                 rows.append({
@@ -280,8 +308,15 @@ class _Sessions:
 
     def drop(self, subject: str, session: str) -> None:
         if self._redis is not None:
-            self._redis.srem(self._ids_key(subject), session)
-            self._redis.delete(self._meta_key(subject, session))
+            pipe_fn = getattr(self._redis, "pipeline", None)
+            if callable(pipe_fn):
+                pipe = pipe_fn(transaction=False)
+                pipe.srem(self._ids_key(subject), session)
+                pipe.delete(self._meta_key(subject, session))
+                pipe.execute()
+            else:
+                self._redis.srem(self._ids_key(subject), session)
+                self._redis.delete(self._meta_key(subject, session))
             return
         self._mem.get(subject, {}).pop(session, None)
 
@@ -3303,15 +3338,32 @@ def create_app(
     _asr_sync_pending: dict[str, list[str]] = {}
     _asr_sync_active: set[str] = set()
     _asr_sync_last_ok: dict[str, float] = {}
+    _asr_sync_last_ok_wall: dict[str, float] = {}
     _ASR_SYNC_REFRESH_TTL_S = 300.0
+    asr_flywheel_store_ref: list[Any] = []
 
-    def _enqueue_asr_glossary_sync(subject: str, terms: list[str], *, lazy: bool = False) -> None:
-        """Serialized, fail-open, no-redirect async sync of user Word List terms to VieGem POST /custom-words."""
+    def _merged_viegem_words_for(subject: str, glossary_terms: list[str] | None = None) -> list[str]:
+        from shared.asr_flywheel import extract_canonical_kenlm_tokens
+        terms: list[str] = list(glossary_terms or [])
+        if asr_flywheel_store_ref:
+            try:
+                promoted_rules, _ = asr_flywheel_store_ref[0].active_lexicon(subject)
+                terms.extend(r["canonical"] for r in promoted_rules if r.get("canonical"))
+            except Exception:  # noqa: BLE001
+                pass
+        return extract_canonical_kenlm_tokens(terms, max_words=256)
+
+    translation_store_ref: list[Any] = []
+
+    def _enqueue_asr_glossary_sync(subject: str, terms: list[str] | None = None, *, lazy: bool = False) -> None:
+        """Serialized, fail-open, no-redirect async sync of canonical Word List + Flywheel tokens to VieGem."""
         now_mono = time.monotonic()
         with _asr_sync_lock:
             if lazy and (now_mono - _asr_sync_last_ok.get(subject, -1e9)) < _ASR_SYNC_REFRESH_TTL_S:
                 return
-            _asr_sync_pending[subject] = list(terms[:256])
+            # Store fallback terms snapshot only when store isn't available yet; `_drain` re-reads
+            # authoritative glossary + promoted flywheel rules under lock to prevent rollback TOCTOU.
+            _asr_sync_pending[subject] = list(terms) if terms is not None else []
             if subject in _asr_sync_active:
                 return
             _asr_sync_active.add(subject)
@@ -3323,11 +3375,18 @@ def create_app(
             try:
                 while True:
                     with _asr_sync_lock:
-                        batch = _asr_sync_pending.pop(subject, None)
-                        if batch is None:
+                        fallback_terms = _asr_sync_pending.pop(subject, None)
+                        if fallback_terms is None:
                             _asr_sync_active.discard(subject)
                             return
                     try:
+                        live_terms = fallback_terms
+                        if translation_store_ref:
+                            try:
+                                live_terms, _ = translation_store_ref[0].get_glossary(subject)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        batch = _merged_viegem_words_for(subject, live_terms)[:256]
                         url, token, _source, _model, configured_backend, disabled = _resolve_user_transcription(subject)
                         # Never leak user glossary terms to third-party `custom` or non-VieGem STT backends.
                         if disabled or not url or configured_backend not in (None, "viegem"):
@@ -3339,13 +3398,37 @@ def create_app(
                         headers = {"Content-Type": "application/json"}
                         if token:
                             headers["Authorization"] = f"Bearer {token}"
-                        req = _ur.Request(target, data=payload_bytes, headers=headers, method="POST")
-                        with opener.open(req, timeout=3.0) as resp:
-                            if 200 <= getattr(resp, "status", 200) < 300:
-                                with _asr_sync_lock:
-                                    _asr_sync_last_ok[subject] = time.monotonic()
-                    except Exception:  # noqa: BLE001 — fail-open; backends without /custom-words return 404/405
-                        pass
+                        last_err: Exception | None = None
+                        for attempt in range(2):
+                            try:
+                                req = _ur.Request(target, data=payload_bytes, headers=headers, method="POST")
+                                with opener.open(req, timeout=12.0) as resp:
+                                    if 200 <= getattr(resp, "status", 200) < 300:
+                                        with _asr_sync_lock:
+                                            _asr_sync_last_ok[subject] = time.monotonic()
+                                            _asr_sync_last_ok_wall[subject] = time.time()
+                                        last_err = None
+                                        break
+                            except _ur.HTTPError as exc:
+                                last_err = exc
+                                if exc.code in (404, 405, 401, 403):
+                                    break
+                                if attempt == 0:
+                                    time.sleep(0.5)
+                            except Exception as exc:  # noqa: BLE001
+                                last_err = exc
+                                if attempt == 0:
+                                    time.sleep(0.5)
+                        if last_err is not None and not (
+                            isinstance(last_err, _ur.HTTPError) and last_err.code in (404, 405)
+                        ):
+                            logger.warning(
+                                "VieGem custom-words sync failed for scope=%s: %s",
+                                scope,
+                                type(last_err).__name__,
+                            )
+                    except Exception as exc:  # noqa: BLE001 — fail-open
+                        logger.warning("VieGem custom-words sync error for scope=%s: %s", scope, type(exc).__name__)
             finally:
                 with _asr_sync_lock:
                     _asr_sync_active.discard(subject)
@@ -3366,12 +3449,53 @@ def create_app(
         on_glossary_loaded=lambda subj, terms: _enqueue_asr_glossary_sync(subj, terms, lazy=True),
         redis_url=redis_url,
     )
+    translation_store_ref.append(translation_store)
+    from control_plane.asr_flywheel import register_asr_flywheel
+
+    def _sync_owner_lexicon_to_viegem(subj: str) -> None:
+        user_terms, _ = translation_store.get_glossary(subj)
+        _enqueue_asr_glossary_sync(subj, user_terms, lazy=False)
+
+    asr_flywheel_store = register_asr_flywheel(
+        app,
+        subject_of,
+        wsr.root,
+        settings.meeting_api_url if settings else '',
+        translation_store=translation_store,
+        on_lexicon_change=_sync_owner_lexicon_to_viegem,
+        last_viegem_sync_lookup=lambda subj: _asr_sync_last_ok_wall.get(subj),
+    )
+    asr_flywheel_store_ref.append(asr_flywheel_store)
+
+    def _asr_lexicon_lookup(subj: str) -> tuple[list[dict[str, str]], list[str], str]:
+        promoted_rules, fw_ver = asr_flywheel_store.active_lexicon(subj)
+        user_terms, updated_at = translation_store.get_glossary(subj)
+        # Only Replay-verified promoted Flywheel rules drive unconditional <1ms deterministic rewrites
+        # and BM25 alias expansion; raw Word List terms still enrich LLM repair glossary & VieGem KenLM.
+        ver_tag = f"{fw_ver}:{int((updated_at or 0) * 1000)}"
+        return list(promoted_rules), list(user_terms), ver_tag
+
     if dispatcher is not None:
-        try:
-            for saved_owner, saved_terms in translation_store.list_glossaries():
-                _enqueue_asr_glossary_sync(saved_owner, saved_terms, lazy=False)
-        except Exception:  # noqa: BLE001 — never block API startup on best-effort ASR warmup sync
-            pass
+        def _warmup_asr_glossary_sync() -> None:
+            try:
+                synced_owners: list[tuple[str, list[str]]] = []
+                seen_owners: set[str] = set()
+                for saved_owner, saved_terms in translation_store.list_glossaries():
+                    seen_owners.add(saved_owner)
+                    synced_owners.append((saved_owner, saved_terms))
+                for saved_owner, _promoted_terms in asr_flywheel_store.list_all_promoted_by_owner():
+                    if saved_owner not in seen_owners:
+                        seen_owners.add(saved_owner)
+                        synced_owners.append((saved_owner, []))
+                # Pace startup warmup syncs to avoid overwhelming VieGem's bounded request queue.
+                for idx, (saved_owner, saved_terms) in enumerate(synced_owners):
+                    _enqueue_asr_glossary_sync(saved_owner, saved_terms, lazy=False)
+                    if idx + 1 < len(synced_owners):
+                        time.sleep(0.15)
+            except Exception:  # noqa: BLE001 — never block API startup on best-effort ASR warmup sync
+                pass
+
+        threading.Thread(target=_warmup_asr_glossary_sync, name="tina-asr-warmup-sync", daemon=True).start()
 
     @app.get("/api/models/openai/workspace-status", include_in_schema=False)
     def openai_workspace_status(request: Request):
@@ -3730,13 +3854,22 @@ def create_app(
         from control_plane.voice_handoff import grounding as handoff_grounding
         base = settings.meeting_api_url if settings else ""
         meeting_source = []
+        _memberships_loaded = False
+        _memberships_cache: list = []
+
+        def _get_memberships():
+            nonlocal _memberships_loaded, _memberships_cache
+            if not _memberships_loaded:
+                try:
+                    _memberships_cache = mindex.list(subject) or []
+                    _memberships_loaded = True
+                except Exception:  # noqa: BLE001 — fail-soft: unavailable index grants no shared access
+                    return []
+            return _memberships_cache
 
         def read_meeting(meeting_id: int):
             # Like the schedule, the workspace grants come from Identity, never from the focus payload.
-            try:
-                membership = mindex.list(subject)
-            except Exception:  # noqa: BLE001 — an unavailable index grants no workspace access
-                membership = []
+            membership = _get_memberships()
             workspace_ids = [m["workspace_id"] for m in membership or []
                              if isinstance(m, dict) and isinstance(m.get("workspace_id"), str)]
             return meeting_get(base, subject, meeting_id, f"/transcripts/by-id/{meeting_id}",
@@ -3744,9 +3877,8 @@ def create_app(
 
         def list_workspace_mounts():
             private_mounts = active_workspaces(wsr.root, subject)
-            try:
-                memberships = mindex.list(subject)
-            except Exception:  # noqa: BLE001 — unavailable membership index must not drop private workspaces
+            memberships = _get_memberships()
+            if not memberships:
                 return private_mounts
             return private_mounts + shared_active_mounts(wsr.root, subject, memberships)
 
@@ -3829,17 +3961,22 @@ def create_app(
                 # Refuse HERE with an actionable frame instead: no worker spawn, no ghost session
                 # entry. A FAILED config lookup (None) fails OPEN — a down identity service must
                 # never block a turn; the worker-side auth taxonomy still catches it cleanly.
+                _prefetched_cfg_loaded = False
+                _prefetched_cfg = None
                 if capability_state("model_inference") == NOT_CONFIGURED:
                     cfg = dispatcher.resolve_model_config(subject)
-                    from control_plane.aws_voice_chatgpt import workspace_connected
-                    if cfg is not None and not _has_custom_model_endpoint(cfg) and not workspace_connected(subject) and not bedrock_workspace:
-                        return StreamingResponse(
-                            _sse([{"type": "error", "message": _model_creds_error_message()},
-                                  {"type": "turn-complete"}]),
-                            media_type="text/event-stream",
-                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
-                                     "X-Unit-Id": unit_id, "X-Chat-Session": session},
-                        )
+                    _prefetched_cfg_loaded = True
+                    _prefetched_cfg = cfg
+                    if cfg is not None and not _has_custom_model_endpoint(cfg) and not bedrock_workspace:
+                        from control_plane.aws_voice_chatgpt import workspace_connected
+                        if not workspace_connected(subject):
+                            return StreamingResponse(
+                                _sse([{"type": "error", "message": _model_creds_error_message()},
+                                      {"type": "turn-complete"}]),
+                                media_type="text/event-stream",
+                                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                                         "X-Unit-Id": unit_id, "X-Chat-Session": session},
+                            )
                 # Snapshot the out-Stream tail BEFORE dispatching and attach the reader from
                 # it — attaching at ``$`` raced the worker (events written between dispatch and attach,
                 # or a whole turn that finished in the gap, were invisible: the 'Reconnecting' hang).
@@ -3850,15 +3987,34 @@ def create_app(
                 # prompt; an existing one just bumps last_active (title preserved). Ephemeral Live Assist
                 # lookups never enter the user's durable Recent Chat Sessions list.
                 if lookup_mode is None:
-                    is_new = not any(r["session"] == session for r in sess.list(subject))
-                    sess.upsert(subject, session,
-                                title=_truncate_title(body.prompt) if is_new else None)
+                    if isinstance(sess, _Sessions):
+                        sess.upsert(subject, session, default_title=_truncate_title(body.prompt))
+                    else:
+                        is_new = not any(r["session"] == session for r in sess.list(subject))
+                        sess.upsert(subject, session,
+                                    title=_truncate_title(body.prompt) if is_new else None)
                 stream_nonce = f"{unit_id}:{time.time_ns()}"
+                dispatch_extra: dict[str, Any] = {}
+                if _memberships_loaded and getattr(dispatcher, "_membership_index", None) is mindex:
+                    dispatch_extra["prefetched_memberships"] = _memberships_cache
+                if _prefetched_cfg_loaded:
+                    dispatch_extra["prefetched_model_config"] = _prefetched_cfg
                 try:
-                    try:
-                        unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce)  # refresh immutable settings before warm delivery
-                    except TypeError:
-                        unit_id = dispatcher.dispatch(inv)
+                    if isinstance(dispatcher, Dispatcher):
+                        unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce, **dispatch_extra)  # refresh immutable settings before warm delivery
+                    else:
+                        import inspect
+
+                        sig = inspect.signature(dispatcher.dispatch)
+                        params = sig.parameters
+                        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                        call_kwargs: dict[str, Any] = {}
+                        if has_varkw or "turn_nonce" in params:
+                            call_kwargs["turn_nonce"] = stream_nonce
+                        for k, v in dispatch_extra.items():
+                            if has_varkw or k in params:
+                                call_kwargs[k] = v
+                        unit_id = dispatcher.dispatch(inv, **call_kwargs)
                 except ModelConfigRefreshError as exc:
                     raise HTTPException(status_code=exc.status, detail=str(exc)) from None
                 if body.turn_id and start is not None:
@@ -4253,7 +4409,8 @@ def create_app(
     register_meeting_knowledge(app, subject_of, _read_target, wsr, settings.meeting_api_url if settings else '',
                                lambda request, text: _transcript_completion(request, text=text, task='knowledge'),
                                list_workspaces=lambda request: ws_active(request)['active'],
-                               prewarm_voice=(lambda: _voice_completion.prewarm_async(redis_url)) if redis_url else None)
+                               prewarm_voice=(lambda: _voice_completion.prewarm_async(redis_url)) if redis_url else None,
+                               asr_lexicon_lookup=_asr_lexicon_lookup)
 
     def _private_write_target(request, slug):
         subject = subject_of(request)

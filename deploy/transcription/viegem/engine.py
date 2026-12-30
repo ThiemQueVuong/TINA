@@ -37,8 +37,15 @@ _VI_SYLLABLE_COLLISIONS = frozenset({
 })
 
 
+_MAPPING_ARROW_RE = re.compile(r'\s*(?:->|=>|→)\s*')
+
+
 def filter_glossary_tokens(raw_terms, *, max_words=256):
     """Extract safe ASCII CTC-compatible technical tokens from user glossary entries.
+
+    For ``heard -> canonical`` mapping entries, ONLY the canonical target side (right of the arrow)
+    is considered so misheard left-hand phrases are never biased into KenLM and single-token
+    targets such as ``K8s`` or ``API`` retain their 3-character eligibility.
 
     Skips punctuated tokens (e.g. 'CI/CD', 'Next.js'), accented Vietnamese words, short 2-letter
     acronyms, 'tina' (controlled solely by TINA_VIEGEM_NAME_BIAS), and common Vietnamese syllables.
@@ -52,7 +59,14 @@ def filter_glossary_tokens(raw_terms, *, max_words=256):
     for entry in raw_terms:
         if not isinstance(entry, str):
             continue
-        pieces = entry.strip().lower().split()
+        cleaned = entry.strip()
+        if not cleaned:
+            continue
+        parts = _MAPPING_ARROW_RE.split(cleaned)
+        target = (parts[-1] if len(parts) >= 2 else cleaned).strip(' ,;:.()[]{}"\'')
+        if not target:
+            continue
+        pieces = target.lower().split()
         min_len = 4 if len(pieces) > 1 else 3
         for piece in pieces:
             if len(tokens) >= limit:

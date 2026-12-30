@@ -3067,5 +3067,23 @@ def test_memory_bridge_p0_p1_p2_review_hardening_regression(
     assert PROMOTE_MEMORY_TOOL_NAME in seen_inject_tools[0]
 
 
+def test_memory_promotion_negation_gate_audit_regressions() -> None:
+    """Negated prompts with intervening verbs or clauses must fail closed (never allow promotion)."""
+    from llm.strands_harness.memory import user_requested_memory_promotion
+
+    for negated in (
+        "Do not save my memory into kg",
+        "Only audit, do not write or promote memory to wiki",
+        "I do not want to promote memory to wiki",
+        "Đừng có thăng hạng memory sang wiki",
+        "Không muốn chuyển memory sang wiki",
+    ):
+        assert user_requested_memory_promotion(negated) is False, f"expected False for {negated!r}"
+
+    # Positive clause after a negated unrelated clause still works
+    assert user_requested_memory_promotion("Don't edit old notes, but promote memory to wiki") is True
+
+
+
 
 

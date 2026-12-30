@@ -391,6 +391,7 @@ async def decide_topology_async(
             return _done("delegation", "rule_based")
 
     # ---- Stage C: Strands `LLMDecisionModel` + `Uncertain` Fail-Safe ----
+    owned_model = decision_model is None
     model_obj = decision_model
     if model_obj is None and decision_model_factory is not None:
         try:
@@ -403,12 +404,21 @@ async def decide_topology_async(
     if model_obj is None:
         return _done("delegation", "rule_based")
 
-    chosen, was_uncertain, err_msg = await _ask_llm_decider(
-        effective_user=effective_user,
-        decision_model=model_obj,
-        timeout_sec=timeout_sec,
-        secrets=secrets,
-    )
+    try:
+        chosen, was_uncertain, err_msg = await _ask_llm_decider(
+            effective_user=effective_user,
+            decision_model=model_obj,
+            timeout_sec=timeout_sec,
+            secrets=secrets,
+        )
+    finally:
+        if owned_model:
+            aclose_fn = getattr(model_obj, "aclose", None)
+            if callable(aclose_fn):
+                try:
+                    await aclose_fn()
+                except Exception:  # noqa: BLE001 — best-effort connection teardown on decider loop
+                    pass
     if chosen is not None:
         return _done(chosen, "llm_decider")
     if was_uncertain:
