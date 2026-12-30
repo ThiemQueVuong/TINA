@@ -86,13 +86,25 @@ def _domain_dictionary(base):
 
 
 _STANDALONE_NUM_RE = re.compile(r'(?<![A-Za-zÀ-ỹ])\d+(?:[.,]\d+)?(?![A-Za-zÀ-ỹ])')
+_ALL_DIGIT_SEQ_RE = re.compile(r'\d+(?:[.,]\d+)?')
+
+
+def _alias_numbers_preserved(heard: str, canonical: str) -> bool:
+    h_nfkc = unicodedata.normalize('NFKC', heard)
+    c_nfkc = unicodedata.normalize('NFKC', canonical)
+    if _STANDALONE_NUM_RE.findall(h_nfkc) == _STANDALONE_NUM_RE.findall(c_nfkc):
+        return True
+    h_digits = _ALL_DIGIT_SEQ_RE.findall(h_nfkc)
+    c_digits = _ALL_DIGIT_SEQ_RE.findall(c_nfkc)
+    return bool(h_digits) and h_digits == c_digits
 
 
 def merge_learned_aliases(dictionary: dict, learned_rules) -> dict:
     """Merge promoted ``heard -> canonical`` ASR Flywheel pairs into a retrieval alias view copy.
 
     Never mutates ``dictionary`` or stored transcript quotes; enforces standalone-number and negation
-    safety checks (while permitting alphanumeric identifiers like ``K8s`` or ``S3``).
+    safety checks (while permitting alphanumeric identifiers like ``K8s`` or ``S3`` and spoken digits
+    collapsing into the same digit inside ``K8s`` / ``EC2`` / ``API v2``).
     """
     merged = {k: list(v) for k, v in (dictionary or DEFAULT_DOMAIN).items()}
     if not learned_rules:
@@ -113,7 +125,7 @@ def merge_learned_aliases(dictionary: dict, learned_rules) -> dict:
             continue
         if heard.isdigit() or canonical.isdigit():
             continue
-        if _STANDALONE_NUM_RE.findall(unicodedata.normalize('NFKC', heard)) != _STANDALONE_NUM_RE.findall(unicodedata.normalize('NFKC', canonical)):
+        if not _alias_numbers_preserved(heard, canonical):
             continue
         if set(re.findall(r'\w+', heard.casefold())) & NEGATION or set(re.findall(r'\w+', canonical.casefold())) & NEGATION:
             continue

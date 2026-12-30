@@ -64,8 +64,13 @@ VOICE_ASR_REPAIR_SYSTEM = (
 
 _NEGATION_TOKENS = frozenset({'không', 'chưa', 'chẳng', 'đừng', 'not', 'never', 'no'})
 _STANDALONE_NUMBER_RE = re.compile(r'(?<![A-Za-zÀ-ỹ])\d+(?:[.,]\d+)?(?![A-Za-zÀ-ỹ])')
+_ALL_DIGIT_SEQ_RE = re.compile(r'\d+(?:[.,]\d+)?')
 _WORD_RE = re.compile(r'[^\W_]+', re.UNICODE)
 _UNSAFE_OUTPUT_RE = re.compile(r'(?:https?://|```|\x00|[\x01-\x08\x0b\x0c\x0e-\x1f\x7f])', re.I)
+_PROTECTED_SPAN_RE = re.compile(
+    r'```[\s\S]*?```|`[^`\n]+`|https?://\S+|[\w.+-]+@[\w-]+(?:\.[\w.-]+)+|(?:^|(?<=\s))(?:/[\w.-]+){2,}',
+    re.I,
+)
 
 _FAST_CLEAN_PUBLIC_RE = re.compile(
     r'^(?:(?:tôi|mình)\s+muốn\s+hỏi\s+|cho\s+(?:tôi|mình)\s+(?:hỏi|biết)\s+)?'
@@ -145,7 +150,8 @@ def parse_glossary_mapping(entry: str) -> tuple[str | None, str]:
         canonical = parts[-1].strip(' ,;:.()[]{}"\'')
         if heard and canonical:
             return heard, canonical
-        return None, canonical or heard
+        # Never leak an incomplete LHS ("garbled -> ") into canonical KenLM/glossary tokens.
+        return None, canonical
     return None, cleaned.strip(' ,;:.()[]{}"\'')
 
 
@@ -184,6 +190,19 @@ def _normalize_learned_rules(
     return sorted(pairs.values(), key=lambda kv: (-len(kv[0]), kv[0].casefold()))
 
 
+def _rule_numbers_preserved(heard: str, canonical: str) -> bool:
+    """Permit standalone-digit preservation OR collapsing spoken digits into an alphanumeric
+    technical identifier with identical digit sequences (e.g. ``kê 8 ét -> K8s``, ``ec 2 -> EC2``),
+    while continuing to forbid pure numeric mutations (``200 -> 300``)."""
+    h_nfkc = unicodedata.normalize('NFKC', heard)
+    c_nfkc = unicodedata.normalize('NFKC', canonical)
+    if _STANDALONE_NUMBER_RE.findall(h_nfkc) == _STANDALONE_NUMBER_RE.findall(c_nfkc):
+        return True
+    h_digits = _ALL_DIGIT_SEQ_RE.findall(h_nfkc)
+    c_digits = _ALL_DIGIT_SEQ_RE.findall(c_nfkc)
+    return bool(h_digits) and h_digits == c_digits
+
+
 @lru_cache(maxsize=128)
 def _compile_learned_rules_matcher(
     normalized_rules: tuple[tuple[str, str], ...],
@@ -196,7 +215,7 @@ def _compile_learned_rules_matcher(
         lookup[key] = (h, c)
         tokens = h_nfkc.split()
         patterns.append(r'\s+'.join(re.escape(tok) for tok in tokens))
-    regex = re.compile(r'(?<![^\W_])(?:' + '|'.join(patterns) + r')(?![^\W_])', re.IGNORECASE | re.UNICODE)
+    regex = re.compile(r'(?<![\w/.@])(?:' + '|'.join(patterns) + r')(?![\w/.@])', re.IGNORECASE | re.UNICODE)
     return regex, lookup
 
 
@@ -207,8 +226,9 @@ def apply_learned_asr_lexicon(
     """Deterministically apply promoted domain ``heard -> canonical`` rules in <1ms.
 
     Uses a cached, single non-cascading Unicode word-boundary regex pass (longest-match first,
-    whitespace-tolerant between multi-word tokens) so one replacement can never trigger another,
-    while enforcing hard safety invariants (unsafe output, standalone digits, negations, length).
+    whitespace-tolerant between multi-word tokens) across non-code/non-URL prose segments so one
+    replacement can never trigger another or corrupt code/paths/emails, while enforcing hard
+    safety invariants (unsafe replacements, digit preservation, negations, length).
     """
     if not isinstance(text, str) or not text.strip():
         return text, []
@@ -227,10 +247,22 @@ def apply_learned_asr_lexicon(
         if pair is None:
             return match.group(0)
         h_orig, c_orig = pair
+        if not _rule_numbers_preserved(h_orig, c_orig) or _UNSAFE_OUTPUT_RE.search(c_orig):
+            return match.group(0)
         applied_map.setdefault(key, {'heard': h_orig, 'canonical': c_orig})
         return c_orig
 
-    candidate = regex.sub(_replace, source)
+    # Keep code blocks, inline code, URLs, emails, and filesystem paths verbatim.
+    out_parts: list[str] = []
+    pos = 0
+    for protected in _PROTECTED_SPAN_RE.finditer(source):
+        if protected.start() > pos:
+            out_parts.append(regex.sub(_replace, source[pos:protected.start()]))
+        out_parts.append(protected.group(0))
+        pos = protected.end()
+    if pos < len(source):
+        out_parts.append(regex.sub(_replace, source[pos:]))
+    candidate = ''.join(out_parts)
     if not applied_map or candidate == source:
         return text, []
 
@@ -240,9 +272,7 @@ def apply_learned_asr_lexicon(
     cand_clean = ' '.join(candidate.split())
     raw_clean = ' '.join(source.split())
     max_len = max(500, int(len(raw_clean) * 1.5) + 64)
-    if not cand_clean or len(cand_clean) > max_len or _UNSAFE_OUTPUT_RE.search(candidate):
-        return text, []
-    if _extract_standalone_numbers(raw_clean) != _extract_standalone_numbers(cand_clean):
+    if not cand_clean or len(cand_clean) > max_len:
         return text, []
     if _extract_negations(raw_clean) != _extract_negations(cand_clean):
         return text, []
