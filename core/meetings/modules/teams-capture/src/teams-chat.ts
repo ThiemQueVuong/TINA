@@ -64,6 +64,56 @@ const TEXT_SELECTORS = [
   'div[dir="auto"]',
 ];
 
+const SYSTEM_MESSAGE_SELECTORS = [
+  '[data-tid="control-message-renderer"]',
+  '[data-tid*="control-message"]',
+  '[data-tid*="system-message"]',
+  '[data-message-type*="ThreadActivity"]',
+  '[data-message-type*="Event/"]',
+  '[class*="control-message"]',
+  '[class*="system-message"]',
+];
+
+const PLACEHOLDER_SENDERS = new Set(['unknown', 'unknown user', 'system']);
+
+// Teams renders meeting activity notices inside the chat list (e.g. "TINA was invited to the meeting.",
+// "Unknown user was invited to the meeting.", "<name> joined/left the meeting.", recording/transcription
+// banners). Without an author header, fallback scraping emits them as speaker "Unknown".
+const SYSTEM_NOTICE_RE = new RegExp(
+  [
+    // English Teams thread/meeting activity notices
+    '^.{1,120}\\s+(?:was|were|has\\s+been|have\\s+been)\\s+(?:invited|added|removed|admitted)\\s+(?:to|from)\\s+the\\s+(?:meeting|chat|call)\\.?$',
+    '^.{1,120}\\s+(?:has\\s+)?(?:joined|left)\\s+the\\s+(?:meeting|chat|call)\\.?$',
+    '^.{1,120}\\s+(?:added|removed|invited)\\s+.{1,120}\\s+(?:to|from)\\s+the\\s+(?:meeting|chat|call)\\.?$',
+    '^.{1,120}\\s+(?:started|stopped)\\s+(?:recording|transcription|transcribing)(?:\\s+and\\s+(?:recording|transcription|transcribing))?\\.?$',
+    '^(?:recording|transcription)\\s+(?:has\\s+)?(?:started|stopped|saved)\\.?$',
+    '^meeting\\s+(?:started|ended)\\.?$',
+    '^.{1,120}\\s+(?:changed|renamed)\\s+the\\s+(?:meeting|chat)\\s+(?:name|title)\\b.*$',
+    '^.{1,120}\\s+is\\s+waiting\\s+in\\s+the\\s+lobby\\.?$',
+    // Vietnamese Teams thread/meeting activity notices
+    '^.{1,120}\\s+đã\\s+(?:được\\s+mời|tham\\s+gia|rời\\s+khỏi|rời)\\s+(?:vào\\s+)?cuộc\\s+họp\\.?$',
+    '^.{1,120}\\s+đã\\s+(?:thêm|xóa|mời)\\s+.{1,120}\\s+(?:vào|khỏi)\\s+cuộc\\s+họp\\.?$',
+    '^.{1,120}\\s+đã\\s+(?:bắt\\s+đầu|dừng)\\s+(?:ghi|bản\\s+ghi|chép\\s+lời|phiên\\s+âm).*$',
+    '^cuộc\\s+họp\\s+đã\\s+(?:bắt\\s+đầu|kết\\s+thúc)\\.?$',
+  ].join('|'),
+  'i',
+);
+
+export function isTeamsSystemNoticeText(text: string): boolean {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > 220) return false;
+  return SYSTEM_NOTICE_RE.test(clean);
+}
+
+function isTeamsSystemMessageNode(node: Element): boolean {
+  for (const sel of SYSTEM_MESSAGE_SELECTORS) {
+    try {
+      if (node.matches?.(sel) || node.closest?.(sel) || node.querySelector?.(sel)) return true;
+    } catch { /* ignore unsupported shim selector */ }
+  }
+  return false;
+}
+
 export function createTeamsChat(opts: TeamsChatOptions): TeamsChat {
   const log = opts.log || (() => {});
   const seenNodes = new WeakSet<Element>();
@@ -93,6 +143,8 @@ export function createTeamsChat(opts: TeamsChatOptions): TeamsChat {
   };
 
   const extract = (node: Element): TeamsChatMessage | null => {
+    if (isTeamsSystemMessageNode(node)) return null;
+
     let text = firstText(node, TEXT_SELECTORS);
     let sender = firstText(node, SENDER_SELECTORS);
 
@@ -119,9 +171,11 @@ export function createTeamsChat(opts: TeamsChatOptions): TeamsChat {
       }
     }
     // Strip a trailing timestamp Teams appends to the sender row ("Name 10:42 AM").
-    sender = sender.replace(/\s*\d{1,2}:\d{2}\s*(AM|PM)?\s*$/i, '').trim() || 'Unknown';
+    const cleanedSender = sender.replace(/\s*\d{1,2}:\d{2}\s*(AM|PM)?\s*$/i, '').trim();
+    const hasRealSender = Boolean(cleanedSender) && !PLACEHOLDER_SENDERS.has(cleanedSender.toLowerCase());
     if (!text) return null;
-    return { sender, text };
+    if (!hasRealSender && isTeamsSystemNoticeText(text)) return null;
+    return { sender: cleanedSender || 'Unknown', text };
   };
 
   // Structural dump of one message node so selectors can be tuned against the

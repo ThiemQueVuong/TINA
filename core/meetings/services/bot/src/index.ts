@@ -404,18 +404,30 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         .then((requested) => console.log(`[bot] capture restart ${requested ? 'requested' : 'not applicable (no mixed rescan)'}`))
         .catch((e) => console.error(`[bot] capture restart failed: ${String(e)}`));
     };
-    // In-meeting chat (jitsi lane) → a transcript.v1 `chat` segment: the sender is the
+    // In-meeting chat (jitsi/teams lane) → a transcript.v1 `chat` segment: the sender is the
     // speaker, the wall clock is the timing (epoch seconds, like the audio lanes), and
     // `completed` is immediate — a chat line has no draft phase.
+    const SYSTEM_CHAT_NOTICE_RE =
+      /^.{1,120}\s+(?:(?:was|were|has\s+been|have\s+been)\s+(?:invited|added|removed|admitted)\s+(?:to|from)|(?:has\s+)?(?:joined|left))\s+the\s+(?:meeting|chat|call)\.?$|^.{1,120}\s+đã\s+(?:được\s+mời|tham\s+gia|rời\s+khỏi|rời)\s+(?:vào\s+)?cuộc\s+họp\.?$/i;
     let chatSeq = 0;
     const publishChat = (sender: string, text: string): void => {
       if (offTheRecord.isActive()) return;
+      const cleanSender = sender.trim();
+      const cleanText = text.replace(/\s+/g, ' ').trim();
+      if (!cleanText) return;
+      if (
+        (!cleanSender || /^(?:unknown|unknown user|system)$/i.test(cleanSender)) &&
+        SYSTEM_CHAT_NOTICE_RE.test(cleanText)
+      ) {
+        console.log(`[bot] chat skipped system notice: ${cleanText.slice(0, 80)}`);
+        return;
+      }
       const nowMs = Date.now();
       void gatedTranscript.publish({
         segment_id: `${inv.connectionId ?? 'session'}:chat:${nowMs}:${chatSeq++}`,
-        speaker: sender,
-        speaker_key: `chat:${sender}`,
-        text,
+        speaker: cleanSender || 'Unknown',
+        speaker_key: `chat:${cleanSender || 'Unknown'}`,
+        text: cleanText,
         start: nowMs / 1000,
         end: nowMs / 1000,
         completed: true,
