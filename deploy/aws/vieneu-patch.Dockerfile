@@ -2,6 +2,8 @@
 # Fast ARM64 code + dependency patch for VieNeu TTS on top of the model-baked staging base image.
 ARG VIENEU_BASE
 FROM ${VIENEU_BASE}
+# Clear any legacy baked OMP_NUM_THREADS=2 from older base images so engine.py aligns with TINA_TTS_THREADS.
+ENV OMP_NUM_THREADS=""
 USER root
 COPY --chown=10001:10001 deploy/tts/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt && \

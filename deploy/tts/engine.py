@@ -78,12 +78,14 @@ def pcm24(samples, rate: int) -> bytes:
 class Engine:
     def __init__(self, directory: Path):
         self.pronunciations = default_pronunciations()
-        threads = int(os.environ.get('TINA_TTS_THREADS', '2'))
+        raw_threads = (os.environ.get('TINA_TTS_THREADS') or '').strip() or '2'
+        threads = int(raw_threads)
         if not 1 <= threads <= 8:
             raise ValueError('TINA_TTS_THREADS must be between 1 and 8')
         # Align OpenMP thread pool with TINA_TTS_THREADS before loading ONNX Runtime unless
-        # the operator explicitly pinned OMP_NUM_THREADS.
-        os.environ.setdefault("OMP_NUM_THREADS", str(threads))
+        # the operator explicitly pinned a non-empty OMP_NUM_THREADS.
+        if not (os.environ.get('OMP_NUM_THREADS') or '').strip():
+            os.environ['OMP_NUM_THREADS'] = str(threads)
         backbone = verify_assets(directory)
         import onnxruntime
         onnxruntime.disable_telemetry_events()

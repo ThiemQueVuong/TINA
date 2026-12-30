@@ -574,6 +574,34 @@ class ThreadAlignmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 engine.Engine(Path("/tmp/models"))
 
+    def test_engine_handles_blank_tina_tts_threads_and_blank_omp_num_threads(self):
+        import os
+        captured_omp = []
+
+        class _FakeOnnx:
+            @staticmethod
+            def disable_telemetry_events():
+                captured_omp.append(os.environ.get("OMP_NUM_THREADS"))
+
+        class _FakeVieneuMod:
+            @staticmethod
+            def Vieneu(**kwargs):
+                captured_omp.append(kwargs.get("threads"))
+                return SimpleNamespace(sample_rate=24000)
+
+        with patch.dict(os.environ, {"TINA_TTS_THREADS": "", "OMP_NUM_THREADS": ""}, clear=False):
+            with patch.object(engine, "verify_assets", return_value=Path("/tmp/fake")), \
+                    patch.dict(sys.modules, {"onnxruntime": _FakeOnnx(), "vieneu": _FakeVieneuMod()}):
+                engine.Engine(Path("/tmp/models"))
+        self.assertEqual(captured_omp, ["2", 2])
+
+        captured_omp.clear()
+        with patch.dict(os.environ, {"TINA_TTS_THREADS": "4", "OMP_NUM_THREADS": "   "}, clear=False):
+            with patch.object(engine, "verify_assets", return_value=Path("/tmp/fake")), \
+                    patch.dict(sys.modules, {"onnxruntime": _FakeOnnx(), "vieneu": _FakeVieneuMod()}):
+                engine.Engine(Path("/tmp/models"))
+        self.assertEqual(captured_omp, ["4", 4])
+
 
 if __name__ == "__main__":
     unittest.main()

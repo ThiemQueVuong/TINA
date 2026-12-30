@@ -51,7 +51,7 @@ def main():
     try:
         baseline=request(TEXTS[0])
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:parallel=list(pool.map(request,TEXTS))
-        print(json.dumps({'model':'v3-turbo-onnx-fp32','voice':'Trúc Ly','threads':int(os.environ.get('TINA_TTS_THREADS','2')),
+        print(json.dumps({'model':'v3-turbo-onnx-fp32','voice':'Trúc Ly','threads':int((os.environ.get('TINA_TTS_THREADS') or '').strip() or '2'),
             'single':baseline,'three_concurrent':parallel,'microphone_playback':False},ensure_ascii=False))
     finally:server.shutdown();server.server_close();serving.join(2)
 
