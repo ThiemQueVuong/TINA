@@ -776,6 +776,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_STEERING",
+      "class": "defaulted",
+      "default": "",
+      "description": "Opt-in deterministic zero-LLM Strands Steering plugin (empty/0/off = disabled; 1/on/true/yes/enabled = enabled with read-before-edit, sync dry-run preview, and repeat-loop guidance).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",
