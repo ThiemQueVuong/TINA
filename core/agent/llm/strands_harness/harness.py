@@ -92,7 +92,10 @@ if TYPE_CHECKING:
     from llm.strands_harness.mcp_bridge import StrandsMcpBridge
 from llm.strands_harness.memory import (
     MEMORY_SEARCH_TOOL_NAME,
+    PROMOTE_MEMORY_TOOL_NAME,
+    MemoryPromotionTracker,
     build_memory_manager,
+    build_promote_memory_tool,
     resolve_memory_mode,
 )
 from llm.strands_harness.models import build_retry_strategy, build_strands_model
@@ -917,6 +920,7 @@ class StrandsWorkspaceHarness:
                 if (not voice_sandbox and not is_live_lookup and output_schema is None and resolve_memory_mode() == "full")
                 else None
             )
+            promotion_tracker = MemoryPromotionTracker()
             memory_manager, memory_mode = build_memory_manager(
                 chat_root=persist_root,
                 aux_model=aux_memory_model,
@@ -926,7 +930,26 @@ class StrandsWorkspaceHarness:
                 secrets_provider=lambda: gov.all_secrets,
                 is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
                 is_cancelled=lambda: bool(gov.cancelled or cancel_signal.is_set()),
+                promotion_tracker=promotion_tracker,
             )
+            promote_memory_tool = build_promote_memory_tool(
+                gov=gov,
+                chat_root=persist_root,
+                memory_mode=memory_mode,
+                voice_sandbox=(
+                    voice_sandbox
+                    or is_live_lookup
+                    or topology in ("research_graph", "swarm")
+                ),
+                structured_output=(output_schema is not None),
+                write_intent_text=write_intent_text,
+                fallback_user_text=persisted_user_text,
+                has_prompt_sentinel=has_prompt_sentinel,
+                is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
+                promotion_tracker=promotion_tracker,
+            )
+            if promote_memory_tool is not None:
+                agent_tools = [*agent_tools, promote_memory_tool]
             mcp_intervention = (
                 TinaMcpApprovalIntervention(gov, cancel_signal=cancel_signal)
                 if (not voice_sandbox and not is_live_lookup)
@@ -947,6 +970,11 @@ class StrandsWorkspaceHarness:
                 secrets_provider=lambda: gov.all_secrets,
                 is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
             )
+            skills_available_tools = [
+                *all_tool_names,
+                *([MEMORY_SEARCH_TOOL_NAME] if memory_mode != "off" else ()),
+                *([PROMOTE_MEMORY_TOOL_NAME] if promote_memory_tool is not None else ()),
+            ]
             skills_plugin, skills_mode = build_skills_plugin(
                 voice_sandbox=(
                     voice_sandbox
@@ -954,7 +982,7 @@ class StrandsWorkspaceHarness:
                     or topology in ("research_graph", "swarm")
                 ),
                 structured_output=(output_schema is not None),
-                available_tools=all_tool_names,
+                available_tools=skills_available_tools,
                 openui_enabled=(openui_mode in ("explicit", "auto")),
             )
             steering_plugin, steering_mode = build_steering_plugin(
@@ -1023,6 +1051,7 @@ class StrandsWorkspaceHarness:
                     "tina.archive_enabled": compression_enabled,
                     "tina.archive_tier": archive_tier,
                     "tina.memory_mode": memory_mode,
+                    "tina.memory_bridge": "on" if promote_memory_tool is not None else "off",
                     "tina.background_tasks": bg_mode,
                     "tina.todos_mode": todos_mode,
                     "tina.skills_mode": skills_mode,
@@ -1754,6 +1783,7 @@ class StrandsWorkspaceHarness:
                     and not gov.cancelled
                     and not cancel_signal.is_set()
                     and not (effective_initial_taint or gov.external_taint)
+                    and not promotion_tracker.has_archived()
                     and gov.remaining_sec() > 1.0
                 ):
                     try:
@@ -1934,6 +1964,7 @@ class StrandsWorkspaceHarness:
                 _ephemeral_replay_tools = frozenset({
                     RETRIEVAL_TOOL_NAME,
                     MEMORY_SEARCH_TOOL_NAME,
+                    PROMOTE_MEMORY_TOOL_NAME,
                     BACKGROUND_MANAGE_TOOL_NAME,
                     TODO_WRITE_TOOL_NAME,
                     SKILLS_TOOL_NAME,

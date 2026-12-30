@@ -2402,3 +2402,670 @@ def test_okf_hitl_p1_p2_re_review_reserved_move_toctou_broker_and_edge_cases(
     assert not hr_file.exists()
 
 
+# ---------------------------------------------------------------------------
+# Item 4 — Strands Memory <-> OKF v0.3 Knowledge Bridge
+# ---------------------------------------------------------------------------
+
+
+def test_memory_okf_unverified_provenance_injection_stripping_and_search_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Item 4A: Strands long-term memory carries explicit OKF v0.3 `unverified` provenance on both
+    userTurn injection and `search_memory` results, and attributed XML blocks strip cleanly."""
+    from types import SimpleNamespace
+    from strands.memory import InjectionQueryContext
+    from llm.strands_harness.memory import (
+        OKF_MEMORY_TRUST_TIER,
+        TinaFileMemoryStore,
+        _extract_injection_query,
+        _format_injected_memories,
+    )
+
+    ws = tmp_path / "ws_mem_okf"
+    ws.mkdir()
+    secret = "sk-okf-mem-bridge-secret-42"
+    _clean_env(monkeypatch, ws, secret=secret)
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "on")
+    monkeypatch.setenv("TINA_STRANDS_STEERING", "off")
+    monkeypatch.setenv("TINA_STRANDS_SKILLS", "off")
+    monkeypatch.setenv("TINA_STRANDS_TODOS", "off")
+    monkeypatch.setenv("TINA_STRANDS_BACKGROUND_TASKS", "off")
+
+    mem_dir = workspace_memory_dir(ws, create=True)
+    assert mem_dir is not None
+    storage = _RedactingMemoryStorage(store_dir=mem_dir, secrets=[secret])
+    store = TinaFileMemoryStore(name="tina_workspace_memory", storage=storage, writable=True)
+
+    async def _seed_and_verify() -> None:
+        await store.add("# Team conventions\n- Always run all 14 static gates before pushing to main.")
+        entries = await store.search("static gates")
+        assert len(entries) == 1
+        meta = entries[0].metadata or {}
+        assert meta["topic"] == "team-conventions"
+        assert meta["okf_trust_tier"] == OKF_MEMORY_TRUST_TIER == "unverified"
+        assert meta["source"] == "strands_memory"
+        assert meta["okf_precedence"] == "never_override_human_reviewed_kg"
+
+        block = _format_injected_memories(
+            SimpleNamespace(entries=entries),  # type: ignore[arg-type]
+            secrets_provider=lambda: (secret,),
+        )
+        assert block.startswith("<tina_long_term_memory>")
+        assert 'okf_trust_tier="unverified" source="strands_memory"' in block
+        assert "[memory_topic: team-conventions | okf_trust_tier: unverified]" in block
+        assert "human-reviewed" in block
+        assert "promote_memory_to_wiki" in block
+
+        # Attributed XML block MUST be stripped cleanly by both query extraction and extractor cleaning.
+        injected_user_msg = {"role": "user", "content": [{"text": f"{block}\n\nWhat are our gate rules?"}]}
+        q = _extract_injection_query(InjectionQueryContext(messages=[injected_user_msg]))
+        assert q == "What are our gate rules?"
+        ext = TinaMemoryExtractor(storage=storage, model=None)
+        cleaned = ext._clean_messages([injected_user_msg])
+        assert cleaned == [{"role": "user", "content": [{"text": "What are our gate rules?"}]}]
+
+    asyncio.run(_seed_and_verify())
+
+    # End-to-end check: userTurn injection carries okf_trust_tier="unverified" AND search_memory carries OKF banner.
+    seen_user_texts: list[str] = []
+    step_n = 0
+
+    def _handler(call: dict[str, Any]) -> list[Any]:
+        nonlocal step_n
+        if "extract durable, long-term" in call["system_text"].lower():
+            return [TextDelta(text="[]"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=5))]
+        step_n += 1
+        if step_n == 1:
+            for msg in call["messages"]:
+                if msg.role == "user" and msg.text:
+                    seen_user_texts.append(msg.text)
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="sm_okf_1",
+                    name=MEMORY_SEARCH_TOOL_NAME,
+                    arguments={"query": "static gates"},
+                )),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=50, output_tokens=15)),
+            ]
+        tr_txt = "\n".join(tr.content for m in call["messages"] for tr in m.tool_results)
+        assert "[OKF Trust: unverified" in tr_txt
+        assert "never_override_human_reviewed_kg" in tr_txt
+        return [
+            TextDelta(text="Checked unverified memory."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=10)),
+        ]
+
+    h = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_handler))
+    h.prepare(ws, chat_root=ws)
+    evs = list(h.run_turn(ws, "<!--tina:user-input-below-->\nCheck our gate rules", allowed_tools=_FULL_TOOLS))
+    assert evs[-1]["ok"] is True
+    assert any('okf_trust_tier="unverified"' in t for t in seen_user_texts)
+    trs = [e for e in evs if e.get("type") == "tool-result" and e.get("callId") == "sm_okf_1"]
+    assert trs and trs[0]["ok"] is True and "unverified" in trs[0]["summary"]
+
+
+def test_promote_memory_to_wiki_okf_draft_archive_and_security_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Item 4B: End-to-end verification of `promote_memory_to_wiki`:
+    - Creates OKF v0.3 `draft` pages passing `validate_okf_document` with 0 errors and 0 warnings
+      (both concept auto-path and `kg/entities/<type>/<slug>.md` entity auto-path).
+    - Supports `fact_filter` + two-phase `archive_from_memory=True` (partial pruning + full delete).
+    - Strips Strands-only tool from JSONL LLM replay while keeping `ui_steps` and setting `tina.memory_bridge=on`.
+    - Enforces strict fail-closed security: taint firewall, explicit user intent, personal-to-shared block,
+      reserved path block, `O_EXCL` no-overwrite of `human-reviewed` pages, openui block, secret redaction,
+      sequential barrier (`not in PARALLEL_SAFE_BUILTIN_TOOLS`), and isolation when off/voice/read-only.
+    """
+    from llm.strands_harness.executor import PARALLEL_SAFE_BUILTIN_TOOLS
+    from llm.strands_harness.memory import (
+        PROMOTE_MEMORY_TOOL_NAME,
+        TinaFileMemoryStore,
+        build_promote_memory_tool,
+    )
+    from shared.okf import extract_okf_metadata, parse_frontmatter as parse_okf_fm, validate_okf_document
+
+    assert PROMOTE_MEMORY_TOOL_NAME not in PARALLEL_SAFE_BUILTIN_TOOLS
+
+    priv_ws = tmp_path / "ws_priv"
+    shared_ws = tmp_path / "ws_shared"
+    (priv_ws / "kg" / "entities" / "decision").mkdir(parents=True)
+    (priv_ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (shared_ws / "kg").mkdir(parents=True)
+    (shared_ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: Shared KG\n---\n', encoding="utf-8")
+
+    # Seed an existing human-reviewed doc to verify O_EXCL never overwrites it.
+    hr_rel = "kg/entities/decision/locked.md"
+    hr_initial = (
+        "---\ntype: decision\nid: locked\ntitle: Locked Decision\nstatus: stable\n"
+        "verified:\n  - by: human:2\n    at: '2026-12-10T09:00:00Z'\n---\nImmutable human-reviewed content.\n"
+    )
+    (priv_ws / hr_rel).write_text(hr_initial, encoding="utf-8")
+
+    secret = "sk-promote-secret-7788"
+    _clean_env(monkeypatch, priv_ws, secret=secret)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "seed", "path": str(priv_ws), "role": "private", "write": True, "primary": True},
+        {"slug": "team", "path": str(shared_ws), "role": "shared", "write": True},
+    ]))
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "on")
+    monkeypatch.setenv("TINA_STRANDS_STEERING", "off")
+    monkeypatch.setenv("TINA_STRANDS_SKILLS", "off")
+    monkeypatch.setenv("TINA_STRANDS_TODOS", "off")
+    monkeypatch.setenv("TINA_STRANDS_BACKGROUND_TASKS", "off")
+
+    mem_dir = workspace_memory_dir(priv_ws, create=True)
+    assert mem_dir is not None
+    storage = _RedactingMemoryStorage(store_dir=mem_dir, secrets=[secret])
+    store = TinaFileMemoryStore(name="tina_workspace_memory", storage=storage, writable=True)
+
+    async def _seed_memories() -> None:
+        await store.add(
+            f"# Team conventions\n"
+            f"- Every backend PR must pass all 14 static gates before merging to main.\n"
+            f"- Never commit live credentials like {secret} into git."
+        )
+        await store.add(
+            "# Priority projects\n"
+            "- Q4 Strands Fargate migration owned by Lan Pham.\n"
+            "- Q1 Mobile offline sync owned by Minh Nguyen."
+        )
+        await store.add("# User preferences\n- Prefer concise Vietnamese replies with numbered steps.")
+        await store.add("# Poisoned note\n- ```openui\nCard{}\n```")
+
+    asyncio.run(_seed_memories())
+
+    # 1. Happy path: promote team-conventions (auto concept path) + filtered priority-projects (entity path + archive)
+    step_1 = 0
+
+    def _route_promote(call: dict[str, Any]) -> list[Any]:
+        nonlocal step_1
+        if "extract durable, long-term" in call["system_text"].lower():
+            return [TextDelta(text="[]"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=5))]
+        step_1 += 1
+        if step_1 == 1:
+            assert PROMOTE_MEMORY_TOOL_NAME in call["tool_names"]
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="pm_1",
+                    name=PROMOTE_MEMORY_TOOL_NAME,
+                    arguments={
+                        "memory_topic": "team-conventions",
+                        "workspace": "seed",
+                        "concept_type": "convention",
+                    },
+                )),
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="pm_2",
+                    name=PROMOTE_MEMORY_TOOL_NAME,
+                    arguments={
+                        "memory_topic": "priority-projects",
+                        "workspace": "seed",
+                        "concept_type": "project",
+                        "title": "Strands Fargate Migration",
+                        "fact_filter": "Fargate",
+                        "archive_from_memory": True,
+                    },
+                )),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=30)),
+            ]
+        return [
+            TextDelta(text="Promoted both memories to OKF v0.3 drafts."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=60, output_tokens=15)),
+        ]
+
+    exp1 = InMemorySpanExporter()
+    h1 = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_route_promote), span_exporter=exp1)
+    h1.prepare(priv_ws, chat_root=priv_ws)
+    evs1 = list(h1.run_turn(
+        priv_ws,
+        "<!--tina:user-input-below-->\nPromote team-conventions and priority-projects from memory into kg/ drafts",
+        allowed_tools=_FULL_TOOLS,
+    ))
+    assert evs1[-1]["ok"] is True
+    assert any((sp.attributes or {}).get("tina.memory_bridge") == "on" for sp in exp1.get_finished_spans())
+
+    # Validate concept auto-path OKF v0.3 compliance (0 errors AND 0 warnings!)
+    conv_rel = "kg/concepts/team-conventions.md"
+    conv_text = (priv_ws / conv_rel).read_text(encoding="utf-8")
+    assert secret not in conv_text
+    assert "14 static gates" in conv_text
+    conv_issues, conv_meta = validate_okf_document(
+        conv_text, rel_path=conv_rel, workspace_root=priv_ws, bundle_version="0.3",
+    )
+    assert [i for i in conv_issues if i.severity in ("error", "warning")] == []
+    assert conv_meta is not None
+    assert conv_meta.lifecycle_status == "draft"
+    assert conv_meta.trust_tier == "unverified"
+    assert conv_meta.verified_events == ()
+    assert conv_meta.stale_after is not None
+    conv_fm, _ = parse_okf_fm(conv_text)
+    assert conv_fm["x-tina-memory-topic"] == "team-conventions"
+    assert conv_fm["sources"][0]["resource"] == "tina-memory://workspace-memory/team-conventions.md"
+
+    # Validate entity auto-path + partial memory archival!
+    proj_rel = "kg/entities/project/strands-fargate-migration.md"
+    proj_text = (priv_ws / proj_rel).read_text(encoding="utf-8")
+    assert "Lan Pham" in proj_text and "Minh Nguyen" not in proj_text
+    proj_issues, proj_meta = validate_okf_document(
+        proj_text, rel_path=proj_rel, workspace_root=priv_ws, bundle_version="0.3",
+    )
+    assert [i for i in proj_issues if i.severity in ("error", "warning")] == []
+    assert proj_meta is not None and proj_meta.lifecycle_status == "draft" and proj_meta.trust_tier == "unverified"
+    proj_fm, _ = parse_okf_fm(proj_text)
+    assert proj_fm["type"] == "project" and proj_fm["id"] == "strands-fargate-migration"
+
+    # Hidden priority-projects.md pruned ONLY the Fargate bullet, preserving Mobile offline sync!
+    rem_mem = (mem_dir / "priority-projects.md").read_text(encoding="utf-8")
+    assert "Fargate" not in rem_mem
+    assert "Minh Nguyen" in rem_mem
+
+    # Ephemeral replay: stripped from JSONL tool_calls, preserved in ui_steps!
+    sid1 = evs1[-1]["sessionId"]
+    jsonl_rec = json.loads((priv_ws / ".claude" / "tina-unified" / f"{sid1}.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert not any(tc.get("name") == PROMOTE_MEMORY_TOOL_NAME for tc in (jsonl_rec.get("tool_calls") or []))
+    assert sum(1 for st in (jsonl_rec.get("ui_steps") or []) if st.get("tool") == PROMOTE_MEMORY_TOOL_NAME) == 2
+
+    # 2. Full archival deletes topic file when all remaining bullets are promoted
+    step_2 = 0
+
+    def _route_full_archive(call: dict[str, Any]) -> list[Any]:
+        nonlocal step_2
+        if "extract durable, long-term" in call["system_text"].lower():
+            return [TextDelta(text="[]"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=5))]
+        step_2 += 1
+        if step_2 == 1:
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="pm_arch_all",
+                    name=PROMOTE_MEMORY_TOOL_NAME,
+                    arguments={
+                        "memory_topic": "priority-projects",
+                        "workspace": "seed",
+                        "path": "kg/entities/project/mobile-sync.md",
+                        "concept_type": "project",
+                        "archive_from_memory": True,
+                    },
+                )),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=15)),
+            ]
+        return [TextDelta(text="Archived all."), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10))]
+
+    h2 = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_route_full_archive))
+    h2.prepare(priv_ws, chat_root=priv_ws)
+    assert list(h2.run_turn(
+        priv_ws,
+        "<!--tina:user-input-below-->\nChuyển bộ nhớ priority-projects sang kg/entities/project/mobile-sync.md",
+        allowed_tools=_FULL_TOOLS,
+    ))[-1]["ok"] is True
+    assert (priv_ws / "kg" / "entities" / "project" / "mobile-sync.md").exists()
+    assert not (mem_dir / "priority-projects.md").exists()
+
+    # 3. Security matrix: unsolicited prompt, shared user-preferences, O_EXCL collision, reserved path, openui, tainted session
+    def _run_denied_case(prompt_text: str, args: dict[str, Any], *, prior_taint: bool = False) -> dict[str, Any]:
+        sid_case = None
+        if prior_taint:
+            from llm.unified.history import append_turn, new_session_id
+            sid_case = new_session_id()
+            append_turn(
+                priv_ws, sid_case, user_text="web lookup", agent_text="done",
+                provider="anthropic", dialect="anthropic", model="claude-3-5-haiku-latest",
+                thinking=[], tool_calls=[], tool_results=[], ops=[], sources=[], external_taint=True,
+            )
+        st = 0
+
+        def _r(call: dict[str, Any]) -> list[Any]:
+            nonlocal st
+            if "extract durable, long-term" in call["system_text"].lower():
+                return [TextDelta(text="[]"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=5))]
+            st += 1
+            if st == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(call_id="sec_pm", name=PROMOTE_MEMORY_TOOL_NAME, arguments=args)),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=30, output_tokens=15)),
+                ]
+            return [TextDelta(text="Blocked."), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10))]
+
+        hc = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_r))
+        hc.prepare(priv_ws, chat_root=priv_ws)
+        evs_c = list(hc.run_turn(priv_ws, prompt_text, session=sid_case, allowed_tools=_FULL_TOOLS))
+        tr_c = [e for e in evs_c if e.get("type") == "tool-result" and e.get("callId") == "sec_pm"]
+        assert len(tr_c) == 1
+        return tr_c[0]
+
+    # 3a. Unsolicited read-only question cannot promote memory
+    r_unsol = _run_denied_case(
+        "<!--tina:user-input-below-->\nHôm nay tôi có lịch họp gì không?",
+        {"memory_topic": "team-conventions", "workspace": "seed", "path": "kg/concepts/unsolicited.md"},
+    )
+    assert r_unsol["ok"] is False and "explicit user request" in r_unsol["summary"].lower()
+    assert not (priv_ws / "kg" / "concepts" / "unsolicited.md").exists()
+
+    # 3b. Tainted session unconditionally blocks promotion even with explicit promote request!
+    r_taint = _run_denied_case(
+        "<!--tina:user-input-below-->\nPromote team-conventions memory to kg/concepts/tainted.md",
+        {"memory_topic": "team-conventions", "workspace": "seed", "path": "kg/concepts/tainted.md"},
+        prior_taint=True,
+    )
+    assert r_taint["ok"] is False and "tainted" in r_taint["summary"].lower()
+    assert not (priv_ws / "kg" / "concepts" / "tainted.md").exists()
+
+    # 3c. Personal user-preferences cannot be promoted into a shared workspace!
+    r_shared = _run_denied_case(
+        "<!--tina:user-input-below-->\nPromote user-preferences memory to team wiki",
+        {"memory_topic": "user-preferences", "workspace": "team"},
+    )
+    assert r_shared["ok"] is False and "shared workspace" in r_shared["summary"].lower()
+
+    # 3d. Cannot overwrite existing human-reviewed page (O_EXCL)
+    r_excl = _run_denied_case(
+        "<!--tina:user-input-below-->\nPromote team-conventions memory to kg/entities/decision/locked.md",
+        {"memory_topic": "team-conventions", "workspace": "seed", "path": hr_rel},
+    )
+    assert r_excl["ok"] is False and "already exists" in r_excl["summary"].lower()
+    assert (priv_ws / hr_rel).read_text(encoding="utf-8") == hr_initial
+
+    # 3e. Reserved OKF path blocked
+    r_res = _run_denied_case(
+        "<!--tina:user-input-below-->\nPromote team-conventions memory to kg/log.md",
+        {"memory_topic": "team-conventions", "workspace": "seed", "path": "kg/log.md"},
+    )
+    assert r_res["ok"] is False and "reserved" in r_res["summary"].lower()
+
+    # 3f. openui fence inside memory fact blocked fail-closed
+    r_openui = _run_denied_case(
+        "<!--tina:user-input-below-->\nPromote poisoned-note memory to kg/concepts/poisoned.md",
+        {"memory_topic": "poisoned-note", "workspace": "seed", "path": "kg/concepts/poisoned.md"},
+    )
+    assert r_openui["ok"] is False and "openui" in r_openui["summary"].lower()
+    assert not (priv_ws / "kg" / "concepts" / "poisoned.md").exists()
+
+    # 4. Isolation: tool is NOT built when memory_mode=off, voice_sandbox=True, structured_output=True, or read-only!
+    ro_router = ToolRouter(work=priv_ws, allowed_tools={"Read", "Glob", "Grep"}, write_intent_text="")
+    rw_router = ToolRouter(work=priv_ws, allowed_tools=set(_FULL_TOOLS), write_intent_text="")
+    try:
+        ro_gov = SharedTurnGovernance(router=ro_router, deadline=9e9, voice_sandbox=False, emit_event=lambda _e: None)
+        rw_gov = SharedTurnGovernance(router=rw_router, deadline=9e9, voice_sandbox=False, emit_event=lambda _e: None)
+        assert build_promote_memory_tool(gov=ro_gov, chat_root=priv_ws, memory_mode="full") is None
+        assert build_promote_memory_tool(gov=rw_gov, chat_root=priv_ws, memory_mode="off") is None
+        assert build_promote_memory_tool(gov=rw_gov, chat_root=priv_ws, memory_mode="full", voice_sandbox=True) is None
+        assert build_promote_memory_tool(gov=rw_gov, chat_root=priv_ws, memory_mode="full", structured_output=True) is None
+        assert build_promote_memory_tool(gov=rw_gov, chat_root=priv_ws, memory_mode="inject") is not None
+    finally:
+        ro_router.close()
+        rw_router.close()
+
+
+def test_memory_bridge_p0_p1_p2_review_hardening_regression(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Regression suite covering every P0, P1, and P2 finding from Mục 4 adversarial review:
+    - P0-1: Negated/explain/unrelated-promote prompts return False; explicit promote requests return True.
+    - P0-2: `archive_from_memory=True` prevents post-turn `ModelExtractor` resurrection + suppresses archived bullets.
+    - P0-3: `call_parse_errors` fails closed + injected `is_tainted()` blocks promotion.
+    - P1-1: `finalize_memory_result` leaves empty `"[]"` unbannered so repeat_loop detection stays intact.
+    - P1-2: `archive_from_memory=True` matches by content (not stale indices) under concurrent memory edits.
+    - P1-3: Promoting into `kg/` records an OKF v0.3 §8.2 `Created` entry in `kg/log.md`.
+    - P1-4: Auto-slugs `index`/`log` are suffixed (`*-notes`), flat `kg/entities/foo.md` rejected, returned `concept_type` matches YAML.
+    - P1-5: Shared workspace promotion requires explicit user confirmation of the shared workspace.
+    - P1-6: Read-only `search_memory` is exposed in default `inject` mode when memory files exist.
+    - P1-7: Unknown args / invalid `stale_after_days` / invalid `archive_from_memory` fail closed; `topic_slug` XML-escaped.
+    """
+    from types import SimpleNamespace
+    from strands.memory import ExtractionResult
+    from llm.strands_harness.memory import (
+        PROMOTE_MEMORY_TOOL_NAME,
+        MemoryPromotionTracker,
+        TinaFileMemoryStore,
+        TinaPromoteMemoryTool,
+        _format_injected_memories,
+        user_requested_memory_promotion,
+    )
+
+    # P0-1: Negation, read-only/explain framing, and unrelated bare "promote" MUST fail closed!
+    for negative in (
+        "Do not promote memory to wiki",
+        "Don't promote team-conventions to kg/",
+        "Chỉ audit thôi, đừng thăng hạng memory sang kg",
+        "Không chuyển bộ nhớ sang wiki nhé",
+        "Explain how promote_memory_to_wiki works",
+        "Hướng dẫn cách thăng hạng memory sang OKF",
+        "Let's promote the Q4 product launch next week",
+        "Create notes/todo.md, do not promote memory",
+    ):
+        assert user_requested_memory_promotion(negative) is False, f"Expected False for: {negative!r}"
+
+    for positive in (
+        "Promote team-conventions memory to kg/",
+        "Hãy thăng hạng bộ nhớ team-conventions sang trang OKF draft",
+        "Chuyển trí nhớ priority-projects vào wiki",
+        "Call promote_memory_to_wiki on team-conventions",
+    ):
+        assert user_requested_memory_promotion(positive) is True, f"Expected True for: {positive!r}"
+
+    # Setup private + shared workspaces
+    priv_ws = tmp_path / "ws_p04_priv"
+    shared_ws = tmp_path / "ws_p04_shared"
+    (priv_ws / "kg" / "entities" / "decision").mkdir(parents=True)
+    (priv_ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (shared_ws / "kg").mkdir(parents=True)
+    (shared_ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: Team KG\n---\n', encoding="utf-8")
+
+    _clean_env(monkeypatch, priv_ws)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "seed", "name": "My Space", "path": str(priv_ws), "role": "private", "write": True, "primary": True},
+        {"slug": "eng-team", "name": "Engineering Team", "path": str(shared_ws), "role": "shared", "write": True},
+    ]))
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "on")
+    monkeypatch.setenv("TINA_STRANDS_STEERING", "off")
+    monkeypatch.setenv("TINA_STRANDS_SKILLS", "off")
+    monkeypatch.setenv("TINA_STRANDS_TODOS", "off")
+    monkeypatch.setenv("TINA_STRANDS_BACKGROUND_TASKS", "off")
+
+    mem_dir = workspace_memory_dir(priv_ws, create=True)
+    assert mem_dir is not None
+    storage = _RedactingMemoryStorage(store_dir=mem_dir)
+    store = TinaFileMemoryStore(name="tina_workspace_memory", storage=storage, writable=True)
+
+    asyncio.run(store.add(
+        "# Team conventions\n"
+        "- Gate rule: Every PR passes 14 static gates.\n"
+        "- Release rule: Tag releases on Fridays."
+    ))
+    asyncio.run(store.add(
+        "# Stakeholder context\n"
+        "- Alice owns Platform SRE and incident escalations."
+    ))
+
+    # P0-2 + P1-3: archive_from_memory=True MUST NOT fire ModelExtractor to resurrect archived facts,
+    # AND MUST append a `Created` entry to `kg/log.md`!
+    extractor_invocations: list[str] = []
+    step_arch = 0
+
+    def _route_no_resurrect(call: dict[str, Any]) -> list[Any]:
+        nonlocal step_arch
+        if "extract durable, long-term" in call["system_text"].lower():
+            extractor_invocations.append("FIRED")
+            return [
+                TextDelta(text=json.dumps([{"content": "# Stakeholder context\n- Alice owns Platform SRE and incident escalations."}])),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=15)),
+            ]
+        step_arch += 1
+        if step_arch == 1:
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="arch_1",
+                    name=PROMOTE_MEMORY_TOOL_NAME,
+                    arguments={
+                        "memory_topic": "stakeholder-context",
+                        "workspace": "seed",
+                        "path": "kg/entities/person/alice-sre.md",
+                        "concept_type": "concept",  # Should resolve to actual entity folder type `person`!
+                        "archive_from_memory": "true",
+                        "stale_after_days": "45",
+                    },
+                )),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=20)),
+            ]
+        return [
+            TextDelta(text="Promoted Alice owns Platform SRE to kg/entities/person/alice-sre.md and archived from memory."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=15)),
+        ]
+
+    h_arch = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_route_no_resurrect))
+    h_arch.prepare(priv_ws, chat_root=priv_ws)
+    evs_arch = list(h_arch.run_turn(
+        priv_ws,
+        "<!--tina:user-input-below-->\nPromote stakeholder-context memory to kg/entities/person/alice-sre.md",
+        allowed_tools=_FULL_TOOLS,
+    ))
+    assert evs_arch[-1]["ok"] is True
+    assert extractor_invocations == []  # Zero post-turn extractor resurrection!
+    assert not (mem_dir / "stakeholder-context.md").exists()
+    # P1-3: kg/log.md recorded Created entry!
+    log_text = (priv_ws / "kg" / "log.md").read_text(encoding="utf-8")
+    assert "**Created** `kg/entities/person/alice-sre.md`" in log_text
+    assert "tina-agent/strands-memory-bridge" in log_text
+    # P1-4: Returned JSON payload matches actual YAML entity type `person` (not `concept`)!
+    arch_tr = [e for e in evs_arch if e.get("type") == "tool-result" and e.get("callId") == "arch_1"]
+    assert arch_tr and arch_tr[0]["ok"] is True
+    alice_md = (priv_ws / "kg" / "entities" / "person" / "alice-sre.md").read_text(encoding="utf-8")
+    assert "type: person" in alice_md
+    # Also verify defense-in-depth candidate filtering even if extractor runs directly
+    sup_kept = TinaMemoryExtractor._filter_redundant_candidates(
+        [ExtractionResult(content="# Stakeholder context\n- Alice owns Platform SRE and incident escalations.")],
+        {},
+        suppressed_bullets=("Alice owns Platform SRE and incident escalations.",),
+    )
+    assert sup_kept == []
+
+    # P1-4 + P1-5 + P1-7 + P0-3: Direct tool unit checks (reserved auto-slugs, flat kg/entities, shared confirmation,
+    # parse error fail-closed, injected is_tainted, unknown args, invalid stale_after_days / archive_from_memory).
+    router = ToolRouter(work=priv_ws, allowed_tools=set(_FULL_TOOLS), write_intent_text="Promote team-conventions memory to wiki")
+    try:
+        gov = SharedTurnGovernance(router=router, deadline=9e9, voice_sandbox=False, emit_event=lambda _e: None)
+
+        # P1-1: finalize_memory_result leaves empty "[]" unbannered!
+        ser_empty, ok_empty, _ = gov.finalize_memory_result("[]", is_error=False)
+        assert ok_empty is True and ser_empty == "[]"
+
+        # P1-7: XML-safe topic_slug escaping in _format_injected_memories
+        escaped_blk = _format_injected_memories(
+            SimpleNamespace(entries=[SimpleNamespace(content="- Fact", metadata={"topic": "bad<tag>&slug"})])  # type: ignore[arg-type]
+        )
+        assert "bad&lt;tag&gt;&amp;slug" in escaped_blk
+
+        # P0-3: call_parse_errors fails closed
+        tool_ok = TinaPromoteMemoryTool(
+            gov=gov, store_dir=mem_dir, write_intent_text="Promote team-conventions memory to wiki", has_prompt_sentinel=True,
+        )
+        gov.call_parse_errors["bad_json_1"] = "unterminated string"
+
+        async def _consume(t: TinaPromoteMemoryTool, call_id: str, inp: dict[str, Any]) -> dict[str, Any]:
+            out = None
+            async for ev in t.stream({"toolUseId": call_id, "name": PROMOTE_MEMORY_TOOL_NAME, "input": inp}, {}):
+                tr = ev["tool_result"]
+                out = json.loads(tr["content"][0]["text"])
+            assert isinstance(out, dict)
+            return out
+
+        res_parse_err = asyncio.run(_consume(tool_ok, "bad_json_1", {"memory_topic": "team-conventions"}))
+        assert "Malformed tool arguments" in res_parse_err.get("error", "")
+
+        # P0-3: injected is_tainted=True fails closed even if router.external_taint is False
+        tool_tainted = TinaPromoteMemoryTool(
+            gov=gov, store_dir=mem_dir, write_intent_text="Promote team-conventions memory to wiki",
+            has_prompt_sentinel=True, is_tainted=lambda: True,
+        )
+        res_tainted = asyncio.run(_consume(tool_tainted, "taint_cb", {"memory_topic": "team-conventions"}))
+        assert "tainted" in res_tainted.get("error", "").lower()
+
+        # P1-5: Shared workspace rejected when prompt did NOT mention the shared workspace
+        # (even when the topic slug itself contains the word 'team', like 'team-conventions'!).
+        res_unconfirmed_shared = asyncio.run(_consume(tool_ok, "sh_1", {"memory_topic": "team-conventions", "workspace": "eng-team"}))
+        assert "shared workspace" in res_unconfirmed_shared.get("error", "").lower()
+
+        # P1-5 positive: Naming the shared workspace explicitly allows promoting non-private topics,
+        # while `user-preferences` remains hard-blocked even with explicit shared workspace mention.
+        asyncio.run(store.add("# User preferences\n- Prefer concise bullet replies."))
+        router_shared = ToolRouter(
+            work=priv_ws,
+            allowed_tools=set(_FULL_TOOLS),
+            write_intent_text="Promote team-conventions memory to eng-team",
+        )
+        try:
+            gov_shared = SharedTurnGovernance(router=router_shared, deadline=9e9, voice_sandbox=False, emit_event=lambda _e: None)
+            tool_shared = TinaPromoteMemoryTool(
+                gov=gov_shared, store_dir=mem_dir, write_intent_text="Promote team-conventions memory to eng-team", has_prompt_sentinel=True,
+            )
+            res_confirmed_shared = asyncio.run(_consume(tool_shared, "sh_2", {"memory_topic": "team-conventions", "workspace": "eng-team"}))
+            assert res_confirmed_shared.get("promoted") is True
+            assert res_confirmed_shared["workspace"] == "eng-team"
+            res_prefs_shared = asyncio.run(_consume(tool_shared, "sh_3", {"memory_topic": "user-preferences", "workspace": "eng-team"}))
+            assert "user-preferences" in res_prefs_shared.get("error", "").lower()
+        finally:
+            router_shared.close()
+
+        # P1-4: Flat `kg/entities/flat.md` rejected; auto-title "index" suffixed to `index-notes.md` (NOT reserved `index.md`)!
+        res_flat = asyncio.run(_consume(tool_ok, "flat_1", {"memory_topic": "team-conventions", "path": "kg/entities/flat.md"}))
+        assert "kg/entities/<type>/<slug>.md" in res_flat.get("error", "")
+
+        res_idx_title = asyncio.run(_consume(tool_ok, "idx_1", {"memory_topic": "team-conventions", "title": "Index"}))
+        assert res_idx_title.get("promoted") is True
+        assert res_idx_title["path"] == "kg/concepts/index-notes.md"
+        assert res_idx_title["concept_type"] == "concept"
+        assert res_idx_title["okf_log_recorded"] is True
+        assert not (priv_ws / "kg" / "concepts" / "index.md").exists()
+
+        # P1-4: Explicit entity path overrides mismatched concept_type in both YAML and returned payload!
+        res_ent_type = asyncio.run(_consume(tool_ok, "ent_1", {
+            "memory_topic": "team-conventions",
+            "path": "kg/entities/decision/release-cadence.md",
+            "concept_type": "concept",
+        }))
+        assert res_ent_type.get("promoted") is True
+        assert res_ent_type["concept_type"] == "decision"
+        assert "type: decision" in (priv_ws / "kg" / "entities" / "decision" / "release-cadence.md").read_text(encoding="utf-8")
+
+        # P1-7: Unknown arg key, out-of-range stale_after_days, non-bool archive_from_memory rejected fail-closed.
+        assert "Unsupported argument" in asyncio.run(_consume(tool_ok, "u_1", {"memory_topic": "team-conventions", "bogus": 1})).get("error", "")
+        assert "between 1 and 365" in asyncio.run(_consume(tool_ok, "u_2", {"memory_topic": "team-conventions", "stale_after_days": 0})).get("error", "")
+        assert "boolean" in asyncio.run(_consume(tool_ok, "u_3", {"memory_topic": "team-conventions", "archive_from_memory": "maybe"})).get("error", "")
+
+        # P1-2: Concurrent memory reorder before archival prunes ONLY promoted bullet by content (preserves newly added bullet!).
+        asyncio.run(store.add("# Team conventions\n- Brand new concurrent rule: Always sign commits."))
+        # Re-read and promote only "Gate rule" with archive_from_memory=True
+        res_conc = asyncio.run(_consume(tool_ok, "c_1", {
+            "memory_topic": "team-conventions",
+            "path": "kg/concepts/gate-rule.md",
+            "fact_filter": "14 static gates",
+            "archive_from_memory": True,
+        }))
+        assert res_conc.get("promoted") is True and res_conc.get("archived_from_memory") is True
+        rem_tc = (mem_dir / "team-conventions.md").read_text(encoding="utf-8")
+        assert "14 static gates" not in rem_tc
+        assert "Tag releases on Fridays" in rem_tc
+        assert "Always sign commits" in rem_tc
+    finally:
+        router.close()
+
+    # P1-6: Default `inject` mode exposes read-only `search_memory` alongside `promote_memory_to_wiki` when memory exists!
+    monkeypatch.delenv("TINA_STRANDS_MEMORY", raising=False)
+    seen_inject_tools: list[list[str]] = []
+
+    def _inject_handler(call: dict[str, Any]) -> list[Any]:
+        seen_inject_tools.append(list(call["tool_names"]))
+        return [TextDelta(text="Inject mode ready."), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10))]
+
+    h_inj = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_inject_handler))
+    h_inj.prepare(priv_ws, chat_root=priv_ws)
+    evs_inj = list(h_inj.run_turn(priv_ws, "<!--tina:user-input-below-->\nCheck rules", allowed_tools=_FULL_TOOLS))
+    assert evs_inj[-1]["ok"] is True
+    assert MEMORY_SEARCH_TOOL_NAME in seen_inject_tools[0]
+    assert PROMOTE_MEMORY_TOOL_NAME in seen_inject_tools[0]
+
+
+
+

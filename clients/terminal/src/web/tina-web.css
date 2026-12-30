@@ -3068,16 +3068,12 @@
   z-index: 3;
   max-height: 36px;
   overflow: hidden;
-  padding: 10px 10px 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--tw-text-4);
-  background: color-mix(in srgb, var(--tw-chrome) 88%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  transition: max-height 240ms var(--ux-ease), padding 240ms var(--ux-ease), opacity 180ms ease;
+  padding: 10px 10px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+  background: var(--tw-chrome);
+  transition: max-height 220ms var(--ux-ease), padding 220ms var(--ux-ease), opacity 160ms ease;
 }
 
 .tina-web-ask-session-group.is-empty .tina-web-ask-session-group-label {
@@ -6563,36 +6559,69 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
 
 .tina-web-ask-sessions-head .tina-web-channels-title {
   margin: 0;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--tw-text-4);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+}
+
+.tina-web-ask-sessions-head .u003-compact {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.tina-web-ask-sessions-head:hover .u003-compact,
+.tina-web-ask-sessions-head:focus-within .u003-compact,
+.tina-web-ask-sessions-head .u003-compact:has(.is-holding, .is-hinting) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tina-web-ask-sessions-head .u003-compact {
+    opacity: 0.85;
+  }
 }
 
 .tina-web-ask-session-list {
+  --list-fade-top: 0px;
+  --list-fade-bottom: 24px;
   position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tw-line-strong) transparent;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 2px 0 60px;
+  padding: 2px 0 36px;
   mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    #000 8px,
-    #000 calc(100% - 28px),
+    #000 var(--list-fade-top),
+    #000 calc(100% - var(--list-fade-bottom)),
     transparent 100%
   );
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    #000 8px,
-    #000 calc(100% - 28px),
+    #000 var(--list-fade-top),
+    #000 calc(100% - var(--list-fade-bottom)),
     transparent 100%
   );
+}
+
+.tina-web-ask-session-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.tina-web-ask-session-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tina-web-ask-session-list::-webkit-scrollbar-thumb {
+  background: var(--tw-line-strong);
+  border-radius: 999px;
 }
 
 .tina-web-session-item {
@@ -6601,9 +6630,9 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 36px;
-  border-radius: 9px;
-  transition: background-color 140ms ease, box-shadow 180ms ease;
+  min-height: 34px;
+  border-radius: 8px;
+  transition: background-color 140ms ease, box-shadow 160ms ease;
 }
 
 .tina-web-session-item:hover:not(.active) {
@@ -6612,7 +6641,7 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
 
 .tina-web-session-item.is-ctx {
   background: rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-accent) 45%, transparent);
+  box-shadow: inset 0 0 0 1px var(--tw-line-strong);
 }
 
 .tina-web-session-row {
@@ -6621,9 +6650,9 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   gap: 8px;
   flex: 1;
   min-width: 0;
-  min-height: 36px;
-  padding: 7px 10px 7px 10px;
-  border-radius: 9px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--tw-text-2);
@@ -6639,39 +6668,14 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   border-radius: 5px;
   display: inline-grid;
   place-items: center;
-  background: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.065));
+  background: light-dark(rgba(15, 23, 42, 0.05), rgba(255, 255, 255, 0.055));
   color: var(--tw-text-3);
   transition: background-color 140ms ease, color 140ms ease;
 }
 
-.tina-web-session-kind-icon[data-kind="recap"],
-.tina-web-session-kind-icon[data-kind="prep"] {
-  background: light-dark(rgba(23, 107, 91, 0.1), rgba(45, 212, 191, 0.13));
-  color: light-dark(#0f766e, #7ddbc3);
-}
-
-.tina-web-session-kind-icon[data-kind="coach"],
-.tina-web-session-kind-icon[data-kind="clip"] {
-  background: light-dark(rgba(217, 119, 6, 0.1), rgba(245, 158, 11, 0.14));
-  color: light-dark(#b45309, #fcd34d);
-}
-
-.tina-web-session-kind-icon[data-kind="research"],
-.tina-web-session-kind-icon[data-kind="council"] {
-  background: light-dark(rgba(37, 99, 235, 0.1), rgba(96, 165, 250, 0.14));
-  color: light-dark(#1d4ed8, #93c5fd);
-}
-
-.tina-web-session-kind-icon[data-kind="ui"],
-.tina-web-session-kind-icon[data-kind="widget"],
-.tina-web-session-kind-icon[data-kind="routine"] {
-  background: light-dark(rgba(124, 58, 237, 0.1), rgba(167, 139, 250, 0.14));
-  color: light-dark(#6d28d9, #c4b5fd);
-}
-
 .tina-web-session-row.active .tina-web-session-kind-icon {
-  background: color-mix(in srgb, var(--tw-teal) 24%, transparent);
-  color: light-dark(#0f4c41, var(--tw-mint-bright));
+  background: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.09));
+  color: var(--tw-text);
 }
 
 .tina-web-session-row:focus-visible {
@@ -6684,14 +6688,14 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
 }
 
 .tina-web-session-row.active {
-  color: var(--tw-mint-bright);
+  color: var(--tw-text);
 }
 
 .tina-web-session-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 450;
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6699,10 +6703,10 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
 }
 
 .tina-web-session-row.active .tina-web-session-title {
-  font-weight: 560;
+  font-weight: 550;
 }
 
-/* Keep timestamp available to screen readers and title tooltip while giving titles full row width. */
+/* Keep timestamp accessible always; show compact right-aligned stamp on active or duplicate-title rows. */
 .tina-web-session-stamp {
   position: absolute;
   width: 1px;
@@ -6713,6 +6717,34 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+.tina-web-session-item.is-show-stamp:not(:hover):not(:focus-within):not(.is-ctx) .tina-web-session-stamp {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  clip: auto;
+  flex: none;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--tw-text-4);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (hover: none) {
+  .tina-web-session-item.is-show-stamp .tina-web-session-stamp {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    clip: auto;
+    flex: none;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--tw-text-4);
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .tina-web-session-more-btn {
@@ -7243,7 +7275,7 @@ html[data-theme="light"] .tina-web .tina-web-session-item.is-ctx {
 }
 
 html[data-theme="light"] .tina-web .tina-web-session-row.active {
-  color: #0f4c41;
+  color: var(--tw-text);
 }
 
 .tina-web-approval-stack {

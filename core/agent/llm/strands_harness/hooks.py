@@ -29,6 +29,7 @@ from llm.strands_harness.governance import (
 
 _COORDINATION_TOOLS = frozenset({"handoff_to_agent"})
 _MEMORY_SEARCH_TOOL_NAME = "search_memory"
+_PROMOTE_MEMORY_TOOL_NAME = "promote_memory_to_wiki"
 _REVIEWER_EDIT_TAG = " [parameters edited by reviewer]"
 _VI_REACH_REMINDER = (
     "Lưu ý ngôn ngữ: Nếu đã đủ thông tin từ kết quả web ở trên, hãy trả lời hoàn toàn bằng "
@@ -277,7 +278,12 @@ class TinaGovernanceHookProvider(HookProvider):
             from llm.routine_tools import ROUTINE_WRITE_TOOLS
             from llm.workspace_tools import WRITE_TOOLS_SET, resolve_mount
 
-            if name in WRITE_TOOLS_SET or name in MEETING_WRITE_TOOLS or name in ROUTINE_WRITE_TOOLS:
+            if (
+                name in WRITE_TOOLS_SET
+                or name in MEETING_WRITE_TOOLS
+                or name in ROUTINE_WRITE_TOOLS
+                or name == _PROMOTE_MEMORY_TOOL_NAME
+            ):
                 if not self._allow_writes:
                     event.cancel_tool = "Sub-agent is read-only and cannot modify workspace or tasks."
                     return
@@ -305,10 +311,11 @@ class TinaGovernanceHookProvider(HookProvider):
             "patch_wiki",
             "create_task",
             "update_task",
+            _PROMOTE_MEMORY_TOOL_NAME,
         ):
             written_body = "\n".join(
                 str(args.get(field) or "")
-                for field in ("text", "new_text", "notes", "content", "new_str")
+                for field in ("text", "new_text", "notes", "content", "new_str", "title", "fact_filter")
                 if args.get(field)
             )
             if contains_openui_fence(written_body):

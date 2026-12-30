@@ -258,6 +258,27 @@ function formatSessionStamp(stamp?: string | number | null): string {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+function formatCompactSessionStamp(stamp?: string | number | null): string {
+  const ms = parseSessionMs(stamp);
+  if (!ms) return "";
+  const diffMin = Math.floor((Date.now() - ms) / 60_000);
+  if (diffMin < 1) return "now";
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs < 24) return `${diffHrs}h`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** Strip raw Markdown backticks and shorten multi-segment relative file paths for sidebar readability. */
+export function cleanSessionDisplayTitle(raw: string): string {
+  const withoutBackticks = raw.replace(/`([^`]*)`/g, "$1").replace(/`/g, "");
+  const shortenedPaths = withoutBackticks.replace(
+    /(https?:\/\/\S+)|(?<![:/.\w-])(?:[\w.-]+\/)+([\w.-]+\.(?:md|mdx|txt|json|ya?ml|ts|tsx|js|jsx|py|csv|pdf))\b/gi,
+    (match, url: string | undefined, basename: string | undefined) => (url ? match : basename || match),
+  );
+  return shortenedPaths.replace(/\s{2,}/g, " ").trim();
+}
+
 type SessionTimeBucket = "Today" | "Yesterday" | "Previous 7 days" | "Older";
 
 function sessionTimeBucket(stamp?: string | number | null): SessionTimeBucket {
@@ -300,7 +321,8 @@ function sessionPresentation(rawTitle?: string | null): { kind: SessionTitleKind
       cleaned = question;
     }
   }
-  return parseSessionTitle(cleaned);
+  const parsed = parseSessionTitle(cleaned);
+  return { kind: parsed.kind, title: cleanSessionDisplayTitle(parsed.title) || "Untitled conversation" };
 }
 
 function conversationTitle(title?: string | null): string {
@@ -2424,8 +2446,34 @@ export function AskTinaView({
     );
   }, []);
 
+  const syncSessionListFades = useCallback(() => {
+    const el = sessionListRef.current;
+    if (!el) return;
+    const topPx = el.scrollTop > 2 ? Math.min(18, el.scrollTop) : 0;
+    const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
+    const botPx = remaining > 2 ? Math.min(28, remaining) : 0;
+    el.style.setProperty("--list-fade-top", `${topPx}px`);
+    el.style.setProperty("--list-fade-bottom", `${botPx}px`);
+  }, []);
+
+  useEffect(() => {
+    syncSessionListFades();
+  }, [syncSessionListFades, sessions.length, filteredSessions.length, sidebarCollapsed]);
+
+  const sessionTitleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    const source = sessionQuery.trim() ? filteredSessions : sessions;
+    for (const row of source) {
+      if (isSessionHidden(row.session)) continue;
+      const t = sessionPresentation(row.title).title.toLowerCase();
+      counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    return counts;
+  }, [sessionQuery, filteredSessions, sessions, isSessionHidden]);
+
   const renderSessionRow = (s: SessionSummary) => {
     const stamp = formatSessionStamp(s.last_active || s.created);
+    const compactStamp = formatCompactSessionStamp(s.last_active || s.created);
     const { kind: sessionKind, title: label } = sessionPresentation(s.title);
     const kindMeta = sessionKind ? SESSION_KIND_META[sessionKind] : null;
     const isDeleting = Boolean(deletingSessions[s.session]);
@@ -2433,6 +2481,8 @@ export function AskTinaView({
     const isBack = restoredSessionId === s.session;
     const isActiveRow = activeSession === s.session && !isGone;
     const isMenuOpen = contextMenu?.sessionId === s.session;
+    const isDuplicateTitle = (sessionTitleCounts.get(label.toLowerCase()) ?? 0) > 1;
+    const showCompactStamp = Boolean(compactStamp) && (isActiveRow || isDuplicateTitle);
 
     const openRowContextMenu = (
       x: number,
@@ -2459,7 +2509,7 @@ export function AskTinaView({
         <div>
           <div
             data-session-row-id={s.session}
-            className={`u470-in tina-web-session-item ${isActiveRow ? "active" : ""} ${isMenuOpen ? "is-ctx" : ""}`}
+            className={`u470-in tina-web-session-item ${isActiveRow ? "active" : ""} ${isMenuOpen ? "is-ctx" : ""} ${showCompactStamp ? "is-show-stamp" : ""}`}
             onContextMenu={(e) => {
               if (isGone || isDeleting || clearingAll) return;
               e.preventDefault();
@@ -2575,7 +2625,11 @@ export function AskTinaView({
               <span className="tina-web-session-title">
                 {highlightSearchMatch(label, sessionQuery)}
               </span>
-              {stamp && <small className="tina-web-session-stamp">{stamp}</small>}
+              {stamp && (
+                <small className="tina-web-session-stamp" aria-label={stamp}>
+                  {showCompactStamp ? compactStamp : stamp}
+                </small>
+              )}
             </button>
 
             <button
@@ -2687,6 +2741,7 @@ export function AskTinaView({
           ref={sessionListRef}
           className="tina-web-ask-session-list"
           onScroll={() => {
+            syncSessionListFades();
             if (contextMenu) setContextMenu(null);
           }}
           onKeyDown={(e) => {
@@ -2699,6 +2754,7 @@ export function AskTinaView({
             containerRef={sessionListRef}
             activeId={activeSessionInList}
             layoutKey={highlightLayoutKey}
+            variant="quiet"
           />
 
           {sessionQuery.trim()

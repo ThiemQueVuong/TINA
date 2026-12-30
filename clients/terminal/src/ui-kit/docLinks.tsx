@@ -340,7 +340,7 @@ function formatDocChipTooltip(rawPath: string): string {
   return rawPath;
 }
 
-function DocLinkIcon({ kind }: { kind: DocLinkKind }) {
+export function DocLinkIcon({ kind }: { kind: DocLinkKind }) {
   switch (kind) {
     case "meeting":
       return (
@@ -380,7 +380,7 @@ function DocLinkIcon({ kind }: { kind: DocLinkKind }) {
   }
 }
 
-function DocLinkArrow() {
+export function DocLinkArrow() {
   return (
     <svg className={styles.arrow} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M7 17 17 7M9.5 7H17v7.5" />
