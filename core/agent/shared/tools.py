@@ -12,6 +12,7 @@ code.
 """
 from __future__ import annotations
 
+import copy
 import json
 import threading
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ from typing import Iterable, Optional
 import contracts
 
 _REGISTRY_CACHE_LOCK = threading.Lock()
-_REGISTRY_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], "ToolRegistry"]] = {}
+_REGISTRY_CACHE: dict[tuple[type, Path], tuple[tuple[tuple[str, int, int, int, int], ...], "ToolRegistry"]] = {}
 _REGISTRY_CACHE_MAX = 32
 
 
@@ -56,20 +57,23 @@ class ToolRegistry:
             return cls({})
         resolved = p.resolve()
         files = sorted(resolved.glob("*.json"))
-        sig_items: list[tuple[str, int, int]] = []
+        readable_files: list[Path] = []
+        sig_items: list[tuple[str, int, int, int, int]] = []
         for f in files:
             try:
                 st = f.stat()
             except OSError:
                 continue
-            sig_items.append((f.name, st.st_mtime_ns, st.st_size))
+            readable_files.append(f)
+            sig_items.append((f.name, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
         sig = tuple(sig_items)
+        cache_key = (cls, resolved)
         with _REGISTRY_CACHE_LOCK:
-            cached = _REGISTRY_CACHE.get(resolved)
+            cached = _REGISTRY_CACHE.get(cache_key)
             if cached is not None and cached[0] == sig:
                 return cached[1]
         specs: dict = {}
-        for f in files:
+        for f in readable_files:
             spec = json.loads(f.read_text())
             tool = spec["tool"]
             contracts.validate_tool(tool)        # fail loud on a non-conformant descriptor (P8)
@@ -78,7 +82,7 @@ class ToolRegistry:
         with _REGISTRY_CACHE_LOCK:
             if len(_REGISTRY_CACHE) >= _REGISTRY_CACHE_MAX:
                 _REGISTRY_CACHE.clear()
-            _REGISTRY_CACHE[resolved] = (sig, reg)
+            _REGISTRY_CACHE[cache_key] = (sig, reg)
         return reg
 
     def names(self) -> list[str]:
@@ -99,7 +103,7 @@ class ToolRegistry:
                 if not isinstance(mcp_tool_name, str) or not mcp_tool_name.strip():
                     continue                              # fail-closed: never expose all sibling tools
                 grant.mcp_servers[server] = {
-                    k: v for k, v in mcp.items()
+                    k: copy.deepcopy(v) for k, v in mcp.items()
                     if k in (
                         "command", "args", "env", "env_vars", "url", "type",
                         "bearer_token_env_var", "env_http_headers",

@@ -853,12 +853,12 @@ def _validated_meeting_wiki_refs(
         except (TypeError, ValueError):
             mounts = {}
 
-    from llm import resolve_workspace_ref_with_okf
+    resolve_ref = _get_resolve_workspace_ref_with_okf()
 
     ranked: list[tuple[tuple[int, int, int], int, str]] = []
     seen: set[str] = set()
     for idx, raw in enumerate(raw_refs):
-        resolved, meta, _contested = resolve_workspace_ref_with_okf(
+        resolved, meta, _contested = resolve_ref(
             str(raw or ""),
             work=workspace,
             mounts=mounts or None,
@@ -1115,6 +1115,15 @@ def meeting_doc_turn(
     yield {"type": "done", "reply": "Meeting document updated.", "ok": True}
     if sha:
         yield {"type": "commit", "sha": sha}
+
+
+def _get_resolve_workspace_ref_with_okf():
+    patched = globals().get("resolve_workspace_ref_with_okf")
+    if patched is not None:
+        return patched
+    from llm import resolve_workspace_ref_with_okf
+
+    return resolve_workspace_ref_with_okf
 
 
 def _get_run_post_meeting_graph():
