@@ -203,6 +203,7 @@ def build_source_entry(
     title: str | None = None,
     author: str | None = None,
     last_modified: str | None = None,
+    description: str | None = None,
 ) -> dict[str, Any]:
     """Build a compact OKF v0.3 `sources[]` entry with required `resource`."""
     entry: dict[str, Any] = {}
@@ -215,6 +216,8 @@ def build_source_entry(
         entry["author"] = author.strip()
     if isinstance(last_modified, str) and parse_rfc3339(last_modified) is not None:
         entry["last_modified"] = last_modified.strip()
+    if isinstance(description, str) and description.strip():
+        entry["description"] = description.strip()
     return entry
 
 
@@ -724,6 +727,19 @@ def stamp_human_verification(
     verified_actor = human_actor(actor)
     fm["verified"] = append_verification(fm.get("verified"), actor=verified_actor, at=verify_iso)
 
+    # Human verification on a contested (non-deprecated) document resolves the dispute back to
+    # active OKF v0.3 `stable` (and `x-tina-decision-status: decided` for decision entities).
+    raw_status_lower = str(fm.get("status") or "").strip().lower()
+    raw_dec_status_lower = str(fm.get("x-tina-decision-status") or "").strip().lower()
+    if raw_status_lower != "deprecated" and (
+        raw_status_lower == "contested" or raw_dec_status_lower == "contested"
+    ):
+        fm["status"] = "stable"
+        if str(fm.get("type") or "").strip().lower() == "decision":
+            fm["x-tina-decision-status"] = "decided"
+        else:
+            fm.pop("x-tina-decision-status", None)
+
     if clear_stale_after and "stale_after" in fm:
         raw_stale = fm.get("stale_after")
         stale_dt = parse_rfc3339(raw_stale)
@@ -790,6 +806,12 @@ def deprecate_document_content(
         fm["title"] = _extract_body_h1(body) or _humanize_stem(clean_src or "document.md")
 
     fm["status"] = "deprecated"
+    raw_dec_status_lower = str(fm.get("x-tina-decision-status") or "").strip().lower()
+    if str(fm.get("type") or "").strip().lower() == "decision":
+        if "x-tina-decision-status" in fm or raw_dec_status_lower in ("contested", "decided", "proposed"):
+            fm["x-tina-decision-status"] = "superseded"
+    elif raw_dec_status_lower == "contested":
+        fm.pop("x-tina-decision-status", None)
 
     if superseded_by_rel_path is not None and superseded_by_rel_path.strip():
         clean_dst = posixpath.normpath(superseded_by_rel_path.replace("\\", "/").lstrip("/"))
@@ -918,6 +940,8 @@ _TINA_LEGACY_STATUSES = frozenset({
     "done",
     "on-hold",
     "upcoming",
+    "decided",
+    "proposed",
 })
 _LOG_TRUNCATION_FOOTER = "_Older entries archived in Git history._\n"
 
@@ -1210,7 +1234,17 @@ def validate_okf_document(
         )
 
     # §5.4 status & superseded_by
-    if meta.lifecycle_status == "unknown" and meta.raw_status:
+    raw_dec_status = str(fm.get("x-tina-decision-status") or "").strip().lower()
+    if meta.lifecycle_status != "deprecated" and (
+        (meta.raw_status or "").lower() == "contested" or raw_dec_status == "contested"
+    ):
+        _add(
+            "warning",
+            "contested_decision",
+            "Decision is marked contested after conflicting meeting statements; review and resolve or supersede.",
+            fix_action="verify_page",
+        )
+    elif meta.lifecycle_status == "unknown" and meta.raw_status:
         if meta.raw_status.lower() in _TINA_LEGACY_STATUSES:
             _add(
                 "info",

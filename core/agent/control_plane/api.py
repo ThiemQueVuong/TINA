@@ -1911,7 +1911,7 @@ def create_app(
                                           "git-remote-status", "init", "active", "attached",
                                           "shared", "purpose", "new", "upload", "activate", "deactivate",
                                           "rename", "swap", "publish", "push", "pull", "members", "invites",
-                                          "meeting-knowledge", "meetings", "tasks", "okf")
+                                          "meeting-knowledge", "meetings", "tasks", "decisions", "okf")
                         and not cand.startswith(".") and not cand.startswith("_") and not cand.isdecimal()):
                     extra_shared.add(cand)
 

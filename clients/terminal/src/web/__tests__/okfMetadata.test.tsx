@@ -1529,4 +1529,247 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       expect(screen.queryByText(/Imported 1 overwritten/i)).toBeNull();
     });
   });
+
+  it("supports Phase 4C: renders Contested decision badge and banner with View sources CTA in KnowledgeView", async () => {
+    const docs: Record<string, { content: string; sha256: string }> = {
+      "README.md": { content: "# Space Home", sha256: "1".repeat(64) },
+      "kg/entities/decision/dec-contested.md": {
+        content: [
+          "---",
+          "id: dec-contested",
+          "type: decision",
+          "title: Release API v2",
+          "status: contested",
+          "sources:",
+          "  - id: mtg-205",
+          "    resource: https://example.com/meeting/205",
+          "    title: Teams Sync",
+          "---",
+          "",
+          "Conflicting release schedule notes.",
+        ].join("\n"),
+        sha256: "5".repeat(64),
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/attached")) {
+        return json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } });
+      }
+      if (url.includes("/api/workspace/active")) {
+        return json({
+          subject: "7",
+          active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+        });
+      }
+      if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+      if (url.includes("/api/workspace/tree")) return json({ files: Object.keys(docs) });
+      if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+      if (url.includes("/api/workspace/search")) return json({ hits: [] });
+      if (url.includes("/api/meetings")) return json({ meetings: [] });
+      if (url.includes("/api/workspace/okf/status")) {
+        return json({
+          bundle_version: "0.3",
+          needs_bundle_upgrade: false,
+          writable: true,
+          counts: { total_concepts: 1, human_reviewed: 0, machine_confirmed: 0, needs_review: 1, unverified: 1, stale: 0, deprecated: 0, draft: 0 },
+          items: [],
+          truncated: false,
+        });
+      }
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const p = parsedUrl.searchParams.get("path") || "README.md";
+        const entry = docs[p] ?? { content: "# Missing", sha256: "0".repeat(64) };
+        return json({ content: entry.content, sha256: entry.sha256, writable: true });
+      }
+      return json({});
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Dec Contested/i }));
+    await screen.findByRole("heading", { name: "Release API v2" });
+    expect(screen.getByText("Contested")).toBeTruthy();
+    expect(screen.getByText("Contested decision")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View sources" }));
+    const docSources = await screen.findByRole("region", { name: "Document sources" });
+    expect(within(docSources).getByRole("link", { name: /Teams Sync/i })).toBeTruthy();
+  });
+
+  it("supports Phase 4C review regressions: audio/meeting sources, Verify clearing Contested, single View sources CTA, and ?ws=&doc= deep-link boot", async () => {
+    // 1. parseOkfMetadata unit assertions for real decision sources & isContested
+    const metaContested = parseOkfMetadata(
+      [
+        "type: decision",
+        "status: stable",
+        "x-tina-decision-status: contested",
+        "sources:",
+        "  - id: mtg-101-abcd1234",
+        "    resource: /api/transcripts/by-id/101/segments/seg-1/audio",
+        "    title: Kickoff",
+        "  - id: mtg-205",
+        "    resource: /meetings/205",
+        "    title: Teams Sync",
+        "  - id: bad-1",
+        "    resource: /api/transcripts/by-id/101/segments/../evil/audio",
+      ].join("\n"),
+      "kg/entities/decision/dec-api.md",
+    );
+    expect(metaContested.isContested).toBe(true);
+    expect(metaContested.sources[0].audioUrl).toBe("/api/transcripts/by-id/101/segments/seg-1/audio");
+    expect(metaContested.sources[0].meetingId).toBe("101");
+    expect(metaContested.sources[1].audioUrl).toBeNull();
+    expect(metaContested.sources[1].meetingId).toBe("205");
+    expect(metaContested.sources[2].audioUrl).toBeNull();
+    expect(metaContested.sources[2].meetingId).toBeNull();
+
+    const metaDeprecated = parseOkfMetadata(
+      ["type: decision", "status: deprecated", "x-tina-decision-status: contested"].join("\n"),
+      "kg/entities/decision/dec-api.md",
+    );
+    expect(metaDeprecated.isContested).toBe(false);
+
+    // 2. Real contested decision in KnowledgeView via ?ws=team-eng&doc=kg/entities/decision/dec-team.md deep-link boot
+    const prevUrl = window.location.href;
+    window.history.replaceState(null, "", "/?nav=knowledge&ws=team-eng&doc=kg%2Fentities%2Fdecision%2Fdec-team.md");
+
+    let verified = false;
+    const personalTreeCalls: string[] = [];
+    const teamDocPath = "kg/entities/decision/dec-team.md";
+    const contestedContent = [
+      "---",
+      "id: dec-team",
+      "type: decision",
+      "title: Release API v2",
+      "meeting_id: 101",
+      "status: contested",
+      "x-tina-decision-status: contested",
+      "generated:",
+      "  by: human:7",
+      "  at: '2026-06-01T09:00:00Z'",
+      "verified:",
+      "  - by: human:7",
+      "    at: '2026-06-01T09:00:00Z'",
+      "sources:",
+      "  - id: mtg-101-abcd1234",
+      "    resource: /api/transcripts/by-id/101/segments/seg-1/audio",
+      "    title: Kickoff",
+      "    description: Chốt release API v2 vào thứ Sáu.",
+      "---",
+      "",
+      "Decision body.",
+    ].join("\n");
+    const verifiedContent = contestedContent
+      .replace("status: contested", "status: stable")
+      .replace("x-tina-decision-status: contested", "x-tina-decision-status: decided");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+      if (url.includes("/api/workspace/attached")) {
+        return json({ active: "seed", slots: { seed: { repo: null, ref: null, name: "Personal" } } });
+      }
+      if (url.includes("/api/workspace/active")) {
+        return json({
+          subject: "7",
+          active: [
+            { slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" },
+            { slug: "team-eng", repo: null, ref: null, role: "contributor", path: "/w/team-eng", write: true, primary: false, name: "Team Eng" },
+          ],
+        });
+      }
+      if (url.includes("/api/workspace/shared")) {
+        return json({
+          memberships: [{ workspace_id: "team-eng", name: "Team Eng", role: "contributor" }],
+        });
+      }
+      if (url.includes("/api/workspace/tree")) {
+        const u = new URL(url, "http://localhost");
+        const slug = u.searchParams.get("slug");
+        if (!slug) {
+          personalTreeCalls.push(url);
+          return json({ files: ["README.md"] });
+        }
+        if (slug === "team-eng") {
+          return json({ files: ["README.md", teamDocPath] });
+        }
+        return json({ files: [] });
+      }
+      if (url.includes("/api/workspace/purpose")) return json({ purpose: "Team Eng" });
+      if (url.includes("/api/workspace/search")) return json({ hits: [] });
+      if (url.includes("/api/meetings")) return json({ meetings: [] });
+      if (url.includes("/api/workspace/okf/status")) {
+        return json({
+          bundle_version: "0.3",
+          needs_bundle_upgrade: false,
+          writable: true,
+          counts: { total_concepts: 1, human_reviewed: 1, machine_confirmed: 0, needs_review: verified ? 0 : 1, unverified: 0, stale: 0, contested: verified ? 0 : 1, deprecated: 0, draft: 0 },
+          items: [],
+          truncated: false,
+        });
+      }
+      if (url.includes("/api/workspace/okf/verify") && init?.method === "POST") {
+        verified = true;
+        return json({
+          path: teamDocPath,
+          content: verifiedContent,
+          sha256: "6".repeat(64),
+          writable: true,
+          okf: { trust_tier: "human-reviewed", lifecycle_status: "stable", stale: false },
+          log_updated: true,
+          commit: "abc1234",
+          commit_error: null,
+        });
+      }
+      if (url.includes("/api/workspace/document") || url.includes("/api/workspace/file")) {
+        const u = new URL(url, "http://localhost");
+        const p = u.searchParams.get("path") || "README.md";
+        if (p === teamDocPath) {
+          return json({ content: verified ? verifiedContent : contestedContent, sha256: verified ? "6".repeat(64) : "5".repeat(64), writable: true });
+        }
+        return json({ content: "# Home", sha256: "1".repeat(64), writable: true });
+      }
+      return json({});
+    });
+
+    const onOpenMeeting = vi.fn();
+    try {
+      render(<KnowledgeView onAskTina={vi.fn()} onOpenMeeting={onOpenMeeting} />);
+
+      // Deep link resolves strictly in team-eng without premature personal tree fetches
+      await screen.findByRole("heading", { name: "Release API v2" });
+      expect(personalTreeCalls).toHaveLength(0);
+
+      // Single "View sources" button (no duplicate from meetingProvenance) + Deprecate & supersede CTA
+      const viewSourceBtns = screen.getAllByRole("button", { name: "View sources" });
+      expect(viewSourceBtns).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Deprecate & supersede" })).toBeTruthy();
+
+      // Sources rail renders real audio player AND clickable meeting button
+      fireEvent.click(viewSourceBtns[0]);
+      const docSources = await screen.findByRole("region", { name: "Document sources" });
+      const audioEl = docSources.querySelector("audio");
+      expect(audioEl?.getAttribute("src")).toBe("/api/transcripts/by-id/101/segments/seg-1/audio");
+      fireEvent.click(within(docSources).getByRole("button", { name: /Kickoff/i }));
+      expect(onOpenMeeting).toHaveBeenCalledWith("101");
+
+      // P0-1: Verify button stays visible on a Contested decision even when trustTier is human-reviewed,
+      // and clicking Verify clears Contested pill & banner!
+      const verifyBtn = screen.getByRole("button", { name: "Verify" });
+      fireEvent.click(verifyBtn);
+      await waitFor(() => {
+        expect(screen.queryByText("Contested decision")).toBeNull();
+        expect(screen.queryByText("Contested")).toBeNull();
+      });
+    } finally {
+      window.history.replaceState(null, "", prevUrl);
+    }
+  });
 });

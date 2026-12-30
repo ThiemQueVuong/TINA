@@ -28,6 +28,7 @@ export interface MeetingKnowledgeSnapshot {
   segment_count: number;
   facts: FactItem[];
   drift_alerts: DecisionDriftAlert[];
+  drift_workspace_slug?: string | null;
   linkedAnswerError?: string;
 }
 
@@ -86,10 +87,12 @@ export async function fetchMeetingFactsOnly(
 
 export async function fetchMeetingKnowledgeSnapshot(
   meetingId: string,
-  opts?: { linkedAnswerId?: string | null; signal?: AbortSignal },
+  opts?: { linkedAnswerId?: string | null; slug?: string | null; signal?: AbortSignal },
 ): Promise<MeetingKnowledgeSnapshot> {
   const base = meetingKnowledgeBase(meetingId);
-  const r = await fetch(base, { cache: "no-store", signal: opts?.signal });
+  const cleanSlug = typeof opts?.slug === "string" && opts.slug.trim() ? opts.slug.trim() : null;
+  const snapshotUrl = cleanSlug ? `${base}?slug=${encodeURIComponent(cleanSlug)}` : base;
+  const r = await fetch(snapshotUrl, { cache: "no-store", signal: opts?.signal });
   if (!r.ok) {
     throw new Error(await readDetail(r, "Could not load meeting sources. Please try reloading."));
   }
@@ -119,6 +122,10 @@ export async function fetchMeetingKnowledgeSnapshot(
     segment_count: typeof raw.segment_count === "number" ? raw.segment_count : 0,
     facts: Array.isArray(raw.facts) ? raw.facts : [],
     drift_alerts: Array.isArray(raw.drift_alerts) ? raw.drift_alerts : [],
+    drift_workspace_slug:
+      typeof raw.drift_workspace_slug === "string" && raw.drift_workspace_slug.trim()
+        ? raw.drift_workspace_slug.trim()
+        : null,
     ...(linkedAnswerError ? { linkedAnswerError } : {}),
   };
 }

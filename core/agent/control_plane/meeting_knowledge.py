@@ -1785,10 +1785,12 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                                 if answer.get('clarification') or answer.get('follow_up') else []}
 
     @app.get('/api/workspace/meeting-knowledge/{meeting_id}')
-    def knowledge(request: Request, meeting_id: int, facts_only: bool = False):
+    def knowledge(request: Request, meeting_id: int, facts_only: bool = False, slug: str | None = None):
         if facts_only:
             base, _, _ = load(request, meeting_id, with_canonical=False, transcript_only=True)
             return {'facts': facts(request, meeting_id, base)}
+        clean_slug = (slug or '').strip() or None
+        explicit_drift_base = read_target(request, clean_slug) if clean_slug else None
         row = meeting_get(meeting_api_url, subject_of(request), meeting_id, f'/meetings/{meeting_id}')
         try:
             base, canonical, documents = load(request, meeting_id, meeting_row=row)
@@ -1811,12 +1813,23 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 elif answer.get('transcript_segments'):
                     answers.append(view(request, base, meeting_id, answer,
                                         sources_for(cited_transcript(request, meeting_id, answer), {})))
+        drift_base = explicit_drift_base or base
+        effective_drift_slug = clean_slug
+        if clean_slug is None:
+            bound_ws = str((row.get('data') or {}).get('workspace_id') or row.get('workspace_id') or '').strip() or None
+            if bound_ws:
+                try:
+                    drift_base = read_target(request, bound_ws)
+                    effective_drift_slug = bound_ws
+                except HTTPException:
+                    drift_base = base
+                    effective_drift_slug = None
         drift_alerts = []
         if whole_transcript:
             try:
                 from control_plane.decision_memory import list_workspace_decisions
                 from shared.decision_drift import detect_decision_drift
-                decisions = list_workspace_decisions(base)
+                decisions = list_workspace_decisions(drift_base)
                 if decisions:
                     raw_platform = row.get('platform')
                     platform = raw_platform if raw_platform in ('google_meet', 'teams', 'discord', 'zoom', 'local') else 'unknown'
@@ -1836,7 +1849,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         return {'documents': [{'path': path, 'title': Path(path).stem} for path in documents],
                 'answers': answers, 'segment_count': len(canonical.get('segments', [])),
                 'facts': facts(request, meeting_id, base) if whole_transcript else [],
-                'drift_alerts': drift_alerts}
+                'drift_alerts': drift_alerts,
+                'drift_workspace_slug': effective_drift_slug}
 
     @app.post('/api/workspace/meeting-knowledge/{meeting_id}/facts/review')
     def review_fact(request: Request, meeting_id: int, body: FactReview):

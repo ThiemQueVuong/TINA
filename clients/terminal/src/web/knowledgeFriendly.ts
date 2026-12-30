@@ -434,6 +434,10 @@ export interface OkfSourceEntry {
   externalHref: string | null;
   /** Safe resolved in-bundle Markdown path, or null. */
   bundlePath: string | null;
+  /** Canonical TINA transcript segment audio clip URL (`/api/transcripts/by-id/<id>/segments/<seg>/audio`), or null. */
+  audioUrl: string | null;
+  /** Numeric TINA meeting ID extracted from `/meetings/<id>` or canonical transcript audio URL, or null. */
+  meetingId: string | null;
 }
 
 export interface OkfDocMetadata {
@@ -450,6 +454,7 @@ export interface OkfDocMetadata {
   trustTier: OkfTrustTier;
   lifecycleStatus: OkfLifecycleStatus;
   rawStatus: string | null;
+  isContested: boolean;
   staleAfter: string | null;
   isStale: boolean;
   staleMalformed: boolean;
@@ -467,6 +472,8 @@ const OKF_RFC3339_DT_RE =
 const OKF_URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const OKF_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const OKF_ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+const OKF_CANONICAL_AUDIO_RE = /^\/api\/transcripts\/by-id\/([1-9]\d*)\/segments\/[^?#\s/]+\/audio$/;
+const OKF_CANONICAL_MEETING_RE = /^\/meetings\/([1-9]\d*)(?:[/?#].*)?$/;
 
 function isReservedOkfFile(docPath: string): boolean {
   const clean = docPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
@@ -643,6 +650,7 @@ export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs:
     trustTier: "unverified",
     lifecycleStatus: "stable",
     rawStatus: null,
+    isContested: false,
     staleAfter: null,
     isStale: false,
     staleMalformed: false,
@@ -726,6 +734,11 @@ export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs:
       rawStatus = cleaned;
     }
   }
+  const rawDecisionStatus = yamlAsString(data["x-tina-decision-status"])?.trim().toLowerCase() || "";
+  const isContested = Boolean(
+    lifecycleStatus !== "deprecated" &&
+      (rawStatus?.toLowerCase() === "contested" || rawDecisionStatus === "contested"),
+  );
 
   // 4. stale_after (§5.5 — unparseable MUST NOT be treated as fresh)
   const rawStale = data.stale_after;
@@ -776,13 +789,20 @@ export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs:
       yamlAsString(s.at)?.trim() ||
       null;
     const description = yamlAsString(s.description)?.trim() || yamlAsString(s.note)?.trim() || null;
-    const externalHref = safeExternalHttpUrl(resource);
-    const bundlePath = externalHref
-      ? null
-      : resolveOkfBundlePath(resource, docPath, { markdownOnly: true });
+    const audioMatch = !resource.includes("..") ? OKF_CANONICAL_AUDIO_RE.exec(resource) : null;
+    const meetingMatch = !resource.includes("..") ? OKF_CANONICAL_MEETING_RE.exec(resource) : null;
+    const audioUrl = audioMatch ? resource : null;
+    const meetingId = audioMatch ? audioMatch[1] : meetingMatch ? meetingMatch[1] : null;
+    const externalHref = audioUrl || meetingId ? null : safeExternalHttpUrl(resource);
+    const bundlePath =
+      audioUrl || meetingId || externalHref
+        ? null
+        : resolveOkfBundlePath(resource, docPath, { markdownOnly: true });
     let label = title || resource;
     if (!title) {
-      if (bundlePath) {
+      if (meetingId) {
+        label = audioUrl ? `Meeting #${meetingId} audio clip` : `Meeting #${meetingId}`;
+      } else if (bundlePath) {
         label = friendlyPageTitle(bundlePath);
       } else if (externalHref) {
         try {
@@ -804,6 +824,8 @@ export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs:
       description,
       externalHref,
       bundlePath,
+      audioUrl,
+      meetingId,
     });
   }
 
@@ -816,6 +838,7 @@ export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs:
       verifiedEvents.length > 0 ||
       staleAfter !== null ||
       staleMalformed ||
+      isContested ||
       (lifecycleStatus === "deprecated" && rawSupersededBy !== null) ||
       sources.length > 0 ||
       (rawStatus !== null && OKF_KNOWN_STATUSES.has(rawStatus)),
@@ -835,6 +858,7 @@ export function parseOkfMetadata(rawFrontmatter: string, docPath: string, nowMs:
     trustTier,
     lifecycleStatus,
     rawStatus,
+    isContested,
     staleAfter,
     isStale,
     staleMalformed,

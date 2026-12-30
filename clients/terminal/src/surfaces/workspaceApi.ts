@@ -589,6 +589,8 @@ export interface WorkspaceOkfStatusItem {
   lifecycle_status: "draft" | "stable" | "deprecated" | "unknown";
   stale: boolean;
   stale_malformed: boolean;
+  contested?: boolean;
+  raw_status?: string;
   verified_before_last_change: boolean;
   needs_review: boolean;
   superseded_by: string | null;
@@ -605,6 +607,7 @@ export interface WorkspaceOkfStatus {
     needs_review: number;
     unverified: number;
     stale: number;
+    contested?: number;
     deprecated: number;
     draft: number;
   };
@@ -627,6 +630,7 @@ export async function readWorkspaceOkfStatus(opts?: { slug?: string }): Promise<
       needs_review: Number(raw.counts?.needs_review ?? 0),
       unverified: Number(raw.counts?.unverified ?? 0),
       stale: Number(raw.counts?.stale ?? 0),
+      contested: Number(raw.counts?.contested ?? 0),
       deprecated: Number(raw.counts?.deprecated ?? 0),
       draft: Number(raw.counts?.draft ?? 0),
     },

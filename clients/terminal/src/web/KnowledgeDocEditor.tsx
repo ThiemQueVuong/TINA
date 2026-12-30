@@ -45,6 +45,7 @@ const STATUS_OPTIONS = [
   "draft",
   "stable",
   "deprecated",
+  "contested",
   "active",
   "in-progress",
   "open",
@@ -399,6 +400,20 @@ export function KnowledgeDocEditor({
                       let nextDraft = patchFrontmatterField(draft, "status", nextStatus);
                       if (nextStatus !== "deprecated" && parsed.okf.rawSupersededBy) {
                         nextDraft = patchFrontmatterField(nextDraft, "superseded_by", "");
+                      }
+                      const existingDecStatus = (parsed.fieldMap["x-tina-decision-status"] ?? "").trim().toLowerCase();
+                      if (existingDecStatus) {
+                        if (nextStatus === "deprecated") {
+                          nextDraft = patchFrontmatterField(nextDraft, "x-tina-decision-status", "superseded");
+                        } else if (nextStatus === "contested") {
+                          nextDraft = patchFrontmatterField(nextDraft, "x-tina-decision-status", "contested");
+                        } else if (nextStatus === "stable") {
+                          nextDraft = patchFrontmatterField(nextDraft, "x-tina-decision-status", "decided");
+                        } else if (nextStatus === "draft") {
+                          nextDraft = patchFrontmatterField(nextDraft, "x-tina-decision-status", "proposed");
+                        } else if (existingDecStatus === "superseded" || existingDecStatus === "contested") {
+                          nextDraft = patchFrontmatterField(nextDraft, "x-tina-decision-status", "");
+                        }
                       }
                       onDraftChange(nextDraft);
                     }}

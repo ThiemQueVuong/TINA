@@ -482,4 +482,229 @@ describe("MeetingSovereignControls & MeetingVoiceWhisperCard (Production Web UI)
     fireEvent.click(screen.getByRole("button", { name: "Tải lại cấu hình mới" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("Phase 4C: DecisionDriftPanel renders OKF Human-reviewed/Stale badges, deep link, and supersede_decision flow", async () => {
+    const resolvePayloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/resolve-drift")) {
+          resolvePayloads.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+          return Response.json({
+            resolved: true,
+            action: "supersede_decision",
+            replacement_path: "kg/entities/decision/dec-release-api-v2-m205.md",
+            replacement_decision: {
+              id: "dec-release-api-v2-m205",
+              title: "Release API v2",
+            },
+            log_updated: true,
+            history: [],
+          });
+        }
+        return Response.json({});
+      }),
+    );
+
+    render(
+      <DecisionDriftPanel
+        meetingId="205"
+        slug="team-eng"
+        segmentCount={5}
+        initialAlerts={[
+          {
+            alert_id: "a-4c",
+            fingerprint: "fp-4c",
+            decision_id: "dec-release-api-v2",
+            decision_title: "Release API v2",
+            decision_path: "kg/entities/decision/dec-release-api-v2.md",
+            decision_trust_tier: "human-reviewed",
+            decision_stale: true,
+            conflict_kind: "schedule_shift",
+            confidence: 0.92,
+            summary: "Đổi lịch release",
+            prior_value: "thứ Sáu",
+            current_value: "thứ Ba",
+            cross_platform: true,
+            prior_evidence: {
+              meeting_id: 101,
+              platform: "google_meet",
+              speaker: "Nam",
+              start_ms: 0,
+              end_ms: 5000,
+              quote: "Chốt thứ Sáu",
+              fingerprint: "a".repeat(64),
+            },
+            current_evidence: {
+              meeting_id: 205,
+              platform: "teams",
+              speaker: "An",
+              start_ms: 0,
+              end_ms: 5000,
+              quote: "Dời thứ Ba",
+              fingerprint: "b".repeat(64),
+            },
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Human-reviewed")).toBeTruthy();
+    expect(screen.getByText("Stale")).toBeTruthy();
+    const origLink = screen.getByRole("link", { name: "Mở trang gốc" });
+    expect(origLink.getAttribute("href")).toBe(
+      "/?nav=knowledge&doc=kg%2Fentities%2Fdecision%2Fdec-release-api-v2.md&ws=team-eng",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Tạo bản thay thế (Supersede)" }));
+    const repLink = await screen.findByRole("link", { name: "Mở bản thay thế" });
+    expect(resolvePayloads).toHaveLength(1);
+    expect(resolvePayloads[0]).toMatchObject({
+      action: "supersede_decision",
+      new_value: "thứ Ba",
+      alert_fingerprint: "fp-4c",
+    });
+    expect(repLink.getAttribute("href")).toBe(
+      "/?nav=knowledge&doc=kg%2Fentities%2Fdecision%2Fdec-release-api-v2-m205.md&ws=team-eng",
+    );
+    expect(origLink.getAttribute("target")).toBe("_blank");
+    expect(resolvePayloads[0].new_title).toBe("Release API v2 → thứ Ba");
+  });
+
+  it("Phase 4C review regressions: Needs re-review badge, unsafe path rejection, concurrent lock, in-app nav, and contested link", async () => {
+    const resolveGate: { release: (() => void) | null } = { release: null };
+    const resolvePayloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/detect-drift")) {
+          return new Response("Bad Gateway", { status: 502, headers: { "Content-Type": "text/plain" } });
+        }
+        if (url.includes("/resolve-drift")) {
+          const payload = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+          resolvePayloads.push(payload);
+          if (payload.action === "mark_contested") {
+            await new Promise<void>((resolve) => {
+              resolveGate.release = resolve;
+            });
+            return Response.json({
+              resolved: true,
+              action: "mark_contested",
+              decision: { id: "dec-1", path: "kg/entities/decision/dec-1.md" },
+              history: [],
+            });
+          }
+        }
+        return Response.json({});
+      }),
+    );
+
+    const onOpenDocument = vi.fn();
+    render(
+      <DecisionDriftPanel
+        meetingId="205"
+        slug="team-eng"
+        segmentCount={4}
+        onOpenDocument={onOpenDocument}
+        initialAlerts={[
+          {
+            alert_id: "a-1",
+            fingerprint: "fp-1",
+            decision_id: "dec-1",
+            decision_title: "Release API v2 vào thứ Sáu",
+            decision_path: "kg/entities/decision/dec-1.md",
+            decision_trust_tier: "unverified",
+            decision_verified_before_last_change: true,
+            conflict_kind: "schedule_shift",
+            confidence: 0.9,
+            summary: "Đổi lịch release 1",
+            prior_value: "thứ Sáu",
+            current_value: "thứ Ba",
+            cross_platform: true,
+            prior_evidence: {
+              meeting_id: 101,
+              platform: "google_meet",
+              speaker: "Nam",
+              start_ms: 0,
+              end_ms: 5000,
+              quote: "Chốt thứ Sáu",
+              fingerprint: "a".repeat(64),
+            },
+            current_evidence: {
+              meeting_id: 205,
+              platform: "teams",
+              speaker: "An",
+              start_ms: 0,
+              end_ms: 5000,
+              quote: "Dời thứ Ba",
+              fingerprint: "b".repeat(64),
+            },
+          },
+          {
+            alert_id: "a-2",
+            fingerprint: "fp-2",
+            decision_id: "dec-2",
+            decision_title: "Ngân sách 500 triệu",
+            decision_path: "kg/entities/decision/index.md",
+            decision_trust_tier: "unverified",
+            conflict_kind: "budget_or_number_change",
+            confidence: 0.85,
+            summary: "Đổi ngân sách",
+            prior_value: "500 triệu",
+            current_value: "800 triệu",
+            cross_platform: false,
+            prior_evidence: {
+              meeting_id: 101,
+              platform: "google_meet",
+              speaker: "Nam",
+              start_ms: 0,
+              end_ms: 5000,
+              quote: "500 triệu",
+              fingerprint: "c".repeat(64),
+            },
+            current_evidence: {
+              meeting_id: 205,
+              platform: "google_meet",
+              speaker: "An",
+              start_ms: 0,
+              end_ms: 5000,
+              quote: "800 triệu",
+              fingerprint: "d".repeat(64),
+            },
+          },
+        ]}
+      />,
+    );
+
+    // 1. Needs re-review badge renders when unverified & verified_before_last_change
+    expect(screen.getByText("Needs re-review")).toBeTruthy();
+
+    // 2. Reserved decision path `index.md` is rejected -> only 1 "Mở trang gốc" link renders, and uses in-app handler
+    const origLinks = screen.getAllByRole("link", { name: "Mở trang gốc" });
+    expect(origLinks).toHaveLength(1);
+    expect(origLinks[0].getAttribute("target")).toBeNull();
+    fireEvent.click(origLinks[0]);
+    expect(onOpenDocument).toHaveBeenCalledWith("kg/entities/decision/dec-1.md", "team-eng");
+
+    // 3. Concurrent lock: starting mark_contested on alert 1 disables alert 2 buttons and Scan button
+    const contestButtons = screen.getAllByRole("button", { name: "Đánh dấu tranh chấp" });
+    fireEvent.click(contestButtons[0]);
+    const scanBtn = screen.getByRole("button", { name: "Quét lại mâu thuẫn quyết định" }) as HTMLButtonElement;
+    expect(scanBtn.disabled).toBe(true);
+    expect((contestButtons[1] as HTMLButtonElement).disabled).toBe(true);
+
+    // Finish first resolve -> contested confirmation banner with link renders
+    resolveGate.release?.();
+    const reviewLink = await screen.findByRole("link", { name: "Mở trang để duyệt" });
+    expect(reviewLink.getAttribute("href")).toBe(
+      "/?nav=knowledge&doc=kg%2Fentities%2Fdecision%2Fdec-1.md&ws=team-eng",
+    );
+
+    // 4. Non-JSON 502 error from scan() surfaces clean Vietnamese fallback without SyntaxError crash
+    fireEvent.click(scanBtn);
+    const errEl = await screen.findByRole("alert");
+    expect(errEl.textContent).toBe("Không kiểm tra được Decision Drift.");
+  });
 });

@@ -219,7 +219,7 @@ it('automatically renders drift_alerts from GET meeting-knowledge without auto-P
   const body = JSON.parse(resolveCall[1]!.body as string);
   expect(body).toEqual({
     action: 'update_decision',
-    new_title: 'Release API v2 vào thứ Sáu',
+    new_title: 'Release API v2 vào thứ Ba',
     new_value: 'thứ Ba',
     current_evidence: driftAlert.current_evidence,
     alert_fingerprint: 'e'.repeat(64),

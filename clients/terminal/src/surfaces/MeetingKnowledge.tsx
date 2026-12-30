@@ -12,7 +12,14 @@ interface Answer {
   sources: Source[]; stale: boolean; saved_path: string | null;
   coverage: { selected: number; available: number; bounded: boolean };
 }
-interface Knowledge { documents: Array<{ path: string; title: string }>; answers: Answer[]; segment_count: number; facts?: FactItem[]; drift_alerts?: DecisionDriftAlert[] }
+interface Knowledge {
+  documents: Array<{ path: string; title: string }>;
+  answers: Answer[];
+  segment_count: number;
+  facts?: FactItem[];
+  drift_alerts?: DecisionDriftAlert[];
+  drift_workspace_slug?: string | null;
+}
 const EMPTY_DRIFT_ALERTS: DecisionDriftAlert[] = [];
 const button = { background: 'var(--panel2)', color: 'var(--t1)', border: '1px solid var(--line2)', borderRadius: 6, padding: '5px 9px', cursor: 'pointer', fontSize: 12 } as const;
 export function MeetingWikiSourceStatus({ path, slug, content }: { path: string; slug?: string; content?: string }) {
@@ -167,8 +174,10 @@ export function MeetingKnowledge({ meetingId }: { meetingId: string }) {
     <DecisionDriftPanel
       key={`drift-${meetingId}`}
       meetingId={meetingId}
+      slug={data?.drift_workspace_slug ?? null}
       segmentCount={data?.segment_count ?? 0}
       initialAlerts={Array.isArray(data?.drift_alerts) ? data.drift_alerts : EMPTY_DRIFT_ALERTS}
+      onOpenDocument={(docPath, docSlug) => openDoc({ path: docPath, slug: docSlug || undefined })}
       onResolved={load}
     />
     {!!data?.answers.length && <details open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>

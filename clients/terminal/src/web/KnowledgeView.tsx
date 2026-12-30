@@ -469,6 +469,10 @@ export function KnowledgeView({
   const pendingDeepLinkRef = useRef<KnowledgeDeepLink | null>(
     bootLink.ws || bootLink.doc || bootLink.tab ? bootLink : null,
   );
+  const [pendingDeepLinkWs, setPendingDeepLinkWs] = useState<string | null>(() =>
+    bootLink.ws ? bootLink.ws : null,
+  );
+  const awaitingDeepLinkWs = Boolean(pendingDeepLinkWs);
 
   // ── Developer view preference (OFF by default) ───────────────────────
   const [devView, setDevView] = useState<boolean>(readInitialDevView);
@@ -899,6 +903,12 @@ export function KnowledgeView({
         setSelectedPath("");
       }
       setSelectedWsId(resolvedWs);
+      pendingDeepLinkRef.current = { ...initialTarget, ws: undefined };
+      setPendingDeepLinkWs(null);
+    } else if (initialTarget.ws) {
+      setPendingDeepLinkWs(initialTarget.ws);
+    } else {
+      setPendingDeepLinkWs(null);
     }
     if (initialTarget.doc) setSelectedPath(initialTarget.doc);
     onConsumeInitialTarget?.();
@@ -929,20 +939,27 @@ export function KnowledgeView({
 
   // Honor URL `?ws=` once workspace list is hydrated
   useEffect(() => {
-    if (wsLoading || !pendingDeepLinkRef.current?.ws) return;
-    const targetId = resolveWorkspaceIdBySlug(workspaces, pendingDeepLinkRef.current.ws);
+    if (wsLoading || !pendingDeepLinkWs) return;
+    const targetId = resolveWorkspaceIdBySlug(workspaces, pendingDeepLinkWs);
     if (targetId) {
       setSelectedWsId(targetId);
-      pendingDeepLinkRef.current = { ...pendingDeepLinkRef.current, ws: undefined };
+      if (pendingDeepLinkRef.current) {
+        pendingDeepLinkRef.current = { ...pendingDeepLinkRef.current, ws: undefined };
+      }
+    } else {
+      pendingDeepLinkRef.current = null;
+      setSelectedPath(null);
+      setNotice(`Space "${pendingDeepLinkWs}" is not available; showing your current space.`);
     }
-  }, [wsLoading, workspaces]);
+    setPendingDeepLinkWs(null);
+  }, [wsLoading, pendingDeepLinkWs, workspaces]);
 
   // Sync URL query params on navigation
   useEffect(() => {
-    if (wsLoading || !activeWs) return;
+    if (wsLoading || awaitingDeepLinkWs || !activeWs) return;
     syncKnowledgeUrl(activeWs.slug, selectedPath, activeTab);
     onActiveWorkspaceChange?.(activeWs.slug ?? "");
-  }, [wsLoading, activeWs, selectedPath, activeTab, onActiveWorkspaceChange]);
+  }, [wsLoading, awaitingDeepLinkWs, activeWs, selectedPath, activeTab, onActiveWorkspaceChange]);
 
   // Record Back / Forward reading history whenever a page opens
   const knowledgeUiState = useMemo(
@@ -1038,6 +1055,10 @@ export function KnowledgeView({
         pendingDeepLinkRef.current = { ...pendingDeepLinkRef.current, doc: undefined };
         setSelectedPath(pendingDoc);
       } else {
+        if (pendingDoc) {
+          pendingDeepLinkRef.current = { ...pendingDeepLinkRef.current, doc: undefined };
+          setNotice(`Page "${friendlyPageTitle(pendingDoc)}" was not found in ${ws.name}.`);
+        }
         setSelectedPath((prev) => {
           if (keepSelection && prev && treeFiles.includes(prev)) return prev;
           return null; // Land on the friendly Library Overview!
@@ -1057,7 +1078,7 @@ export function KnowledgeView({
   }, []);
 
   useEffect(() => {
-    if (!activeWs) return;
+    if (!activeWs || awaitingDeepLinkWs) return;
     gitRequestRef.current += 1;
     diffWorkspaceRef.current = activeWs.id;
     setEditing(false);
@@ -1077,7 +1098,7 @@ export function KnowledgeView({
     setOkfValidation(null);
     setOkfValidationError(null);
     void loadTreeAndMeta(activeWs, Boolean(pendingDeepLinkRef.current?.doc));
-  }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug, awaitingDeepLinkWs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Load selected document ───────────────────────────────────────────
   const loadDocument = useCallback(async (path: string | null, slug?: string, wsId?: string) => {
@@ -1132,8 +1153,9 @@ export function KnowledgeView({
   }, []);
 
   useEffect(() => {
+    if (awaitingDeepLinkWs) return;
     void loadDocument(selectedPath, activeWs?.slug, activeWs?.id);
-  }, [selectedPath, activeWs?.slug, activeWs?.id, loadDocument]);
+  }, [selectedPath, activeWs?.slug, activeWs?.id, awaitingDeepLinkWs, loadDocument]);
 
   // ── Parsed document, TOC outline, meeting provenance & backlinks ─────
   const parsedDoc = useMemo(
@@ -3442,15 +3464,19 @@ export function KnowledgeView({
               parsedDoc &&
               isOkfConceptPath(selectedPath) &&
               parsedDoc.okf.lifecycleStatus !== "deprecated" &&
-              (parsedDoc.okf.trustTier !== "human-reviewed" || parsedDoc.okf.isStale) && (
+              (parsedDoc.okf.trustTier !== "human-reviewed" ||
+                parsedDoc.okf.isStale ||
+                parsedDoc.okf.isContested) && (
                 <button
                   type="button"
                   className={styles.btn}
                   disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
                   data-u437-tip={
-                    parsedDoc.okf.isStale
-                      ? "Re-verify and clear expired review date (OKF v0.3)"
-                      : "Mark as human-reviewed (OKF v0.3)"
+                    parsedDoc.okf.isContested
+                      ? "Verify and resolve contested decision back to stable (OKF v0.3)"
+                      : parsedDoc.okf.isStale
+                        ? "Re-verify and clear expired review date (OKF v0.3)"
+                        : "Mark as human-reviewed (OKF v0.3)"
                   }
                   onClick={() => void handleVerifyDoc()}
                 >
@@ -3915,6 +3941,14 @@ export function KnowledgeView({
                             {parsedDoc.okf.lifecycleStatus === "deprecated" && (
                               <span className={styles.okfPillWarn}>Deprecated</span>
                             )}
+                            {parsedDoc.okf.isContested && (
+                              <span
+                                className={styles.okfPillWarn}
+                                title="Conflicting statements detected across meetings — resolve or supersede"
+                              >
+                                Contested
+                              </span>
+                            )}
                             {parsedDoc.okf.lifecycleStatus === "draft" && (
                               <span className={styles.okfPillMuted}>Draft</span>
                             )}
@@ -3950,7 +3984,9 @@ export function KnowledgeView({
                             {humanMeta
                               .filter((m) => !(
                                 m.label === "Status" &&
-                                (parsedDoc.okf.lifecycleStatus === "deprecated" || parsedDoc.okf.lifecycleStatus === "draft")
+                                (parsedDoc.okf.lifecycleStatus === "deprecated" ||
+                                  parsedDoc.okf.lifecycleStatus === "draft" ||
+                                  parsedDoc.okf.isContested)
                               ))
                               .map((m) => (
                                 <span key={m.label} className={styles.humanMetaPill}>
@@ -4008,6 +4044,50 @@ export function KnowledgeView({
                           );
                         })()}
 
+                        {parsedDoc.okf.isContested && (
+                          <div className={styles.okfNoticeBanner} role="status">
+                            <div>
+                              <strong>Contested decision</strong>
+                              <span>
+                                Conflicting statements were detected across meetings — review provenance sources, then Verify or Deprecate &amp; supersede.
+                              </span>
+                            </div>
+                            <div className={styles.libraryActions}>
+                              {parsedDoc.okf.sources.length > 0 && (
+                                <button
+                                  type="button"
+                                  className={styles.knowledgeLink}
+                                  onClick={() => {
+                                    setContextView("sources");
+                                    setCopilotOpen(false);
+                                    requestAnimationFrame(() => {
+                                      contextRef.current?.focus({ preventScroll: true });
+                                      contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                                    });
+                                  }}
+                                >
+                                  View sources
+                                </button>
+                              )}
+                              {doc?.writable &&
+                                Boolean(doc.sha256) &&
+                                !editing &&
+                                !isFilePreview &&
+                                selectedPath &&
+                                isOkfConceptPath(selectedPath) && (
+                                  <button
+                                    type="button"
+                                    className={styles.knowledgeLink}
+                                    disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
+                                    onClick={openSupersedeDialog}
+                                  >
+                                    Deprecate &amp; supersede
+                                  </button>
+                                )}
+                            </div>
+                          </div>
+                        )}
+
                         {selectedSource?.meeting && (
                           <div className={styles.meetingProvenance}>
                             <div>
@@ -4015,14 +4095,16 @@ export function KnowledgeView({
                               <strong>{meetingTitles.get(selectedSource.meeting) || "Linked meeting"}</strong>
                             </div>
                             <div className={styles.libraryActions}>
-                              <button type="button" className={styles.knowledgeLink} onClick={() => {
-                                setContextView("sources");
-                                setCopilotOpen(false);
-                                requestAnimationFrame(() => {
-                                  contextRef.current?.focus({ preventScroll: true });
-                                  contextRef.current?.scrollIntoView?.({ block: "nearest" });
-                                });
-                              }}>View sources</button>
+                              {!(parsedDoc.okf.isContested && parsedDoc.okf.sources.length > 0) && (
+                                <button type="button" className={styles.knowledgeLink} onClick={() => {
+                                  setContextView("sources");
+                                  setCopilotOpen(false);
+                                  requestAnimationFrame(() => {
+                                    contextRef.current?.focus({ preventScroll: true });
+                                    contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                                  });
+                                }}>View sources</button>
+                              )}
                               {selectedSource.answer ? (
                                 <a className={styles.knowledgeLink}
                                   href={"/meetings/" + selectedSource.meeting + "?answer=" + selectedSource.answer}>
@@ -4124,6 +4206,8 @@ export function KnowledgeView({
                                 ].filter(Boolean);
                                 const showRawUri =
                                   !src.externalHref &&
+                                  !src.audioUrl &&
+                                  !src.meetingId &&
                                   (!src.bundlePath || !bundleExists) &&
                                   (Boolean(src.bundlePath) || src.resource !== src.label);
                                 return (
@@ -4151,6 +4235,27 @@ export function KnowledgeView({
                                           <WebIcon name="link" size={11} />
                                           <span>{src.title || libraryPageTitle(src.bundlePath)}</span>
                                         </button>
+                                      ) : src.meetingId ? (
+                                        onOpenMeeting ? (
+                                          <button
+                                            type="button"
+                                            className={styles.okfSourceLink}
+                                            title={`Open Meeting #${src.meetingId}`}
+                                            onClick={() => onOpenMeeting(src.meetingId!)}
+                                          >
+                                            <WebIcon name="link" size={11} />
+                                            <span>{src.label}</span>
+                                          </button>
+                                        ) : (
+                                          <a
+                                            href={`/meetings/${src.meetingId}`}
+                                            className={styles.okfSourceLink}
+                                            title={`Open Meeting #${src.meetingId}`}
+                                          >
+                                            <WebIcon name="link" size={11} />
+                                            <span>{src.label}</span>
+                                          </a>
+                                        )
                                       ) : (
                                         <span className={styles.okfSourcePlain}>
                                           {src.label}
@@ -4165,6 +4270,15 @@ export function KnowledgeView({
                                       </div>
                                     )}
                                     {src.description && <p className={styles.okfSourceDesc}>{src.description}</p>}
+                                    {src.audioUrl && (
+                                      <audio
+                                        controls
+                                        preload="none"
+                                        aria-label={`Play source audio: ${src.label}`}
+                                        src={src.audioUrl}
+                                        style={{ width: "100%", marginTop: 4 }}
+                                      />
+                                    )}
                                     {showRawUri && (
                                       <span className={styles.okfSourceUri}>
                                         {src.resource}

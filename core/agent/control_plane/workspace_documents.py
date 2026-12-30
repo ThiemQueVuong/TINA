@@ -754,6 +754,7 @@ def register(app, subject_of, read_target, private_write_target, reader):
             'needs_review': 0,
             'unverified': 0,
             'stale': 0,
+            'contested': 0,
             'deprecated': 0,
             'draft': 0,
         }
@@ -841,10 +842,16 @@ def register(app, subject_of, read_target, private_write_target, reader):
                     verified_before_last_change = (
                         meta.stale_verifications_count > 0 and not meta.current_verifications
                     )
+                    raw_dec_status = str(fm.get('x-tina-decision-status') or '').strip().lower()
+                    is_contested = bool(
+                        meta.lifecycle_status != 'deprecated'
+                        and ((meta.raw_status or '').lower() == 'contested' or raw_dec_status == 'contested')
+                    )
                     needs_review = bool(
                         meta.lifecycle_status != 'deprecated'
                         and (
-                            verified_before_last_change
+                            is_contested
+                            or verified_before_last_change
                             or (
                                 meta.trust_tier == 'unverified'
                                 and (meta.generated_by is not None or is_entity_path)
@@ -862,6 +869,8 @@ def register(app, subject_of, read_target, private_write_target, reader):
                         counts['needs_review'] += 1
                     if meta.is_stale:
                         counts['stale'] += 1
+                    if is_contested:
+                        counts['contested'] += 1
                     if meta.lifecycle_status == 'deprecated':
                         counts['deprecated'] += 1
                     if meta.lifecycle_status == 'draft':
@@ -873,10 +882,13 @@ def register(app, subject_of, read_target, private_write_target, reader):
                         'lifecycle_status': meta.lifecycle_status,
                         'stale': meta.is_stale,
                         'stale_malformed': meta.stale_malformed,
+                        'contested': is_contested,
                         'verified_before_last_change': verified_before_last_change,
                         'needs_review': needs_review,
                         'superseded_by': meta.superseded_by,
                     }
+                    if meta.lifecycle_status == 'unknown' and meta.raw_status:
+                        item['raw_status'] = meta.raw_status
                     items.append(item)
                 if truncated:
                     break

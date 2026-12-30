@@ -552,6 +552,7 @@ export function MeetingSidePanel({
   const [tinaOnly, setTinaOnly] = useState(false);
   const [openSourceReplyId, setOpenSourceReplyId] = useState<string | null>(null);
   const [driftAlerts, setDriftAlerts] = useState<DecisionDriftAlert[]>([]);
+  const [driftWorkspaceSlug, setDriftWorkspaceSlug] = useState<string | null>(null);
   const [driftPanelEngaged, setDriftPanelEngaged] = useState(false);
   const [knowledgeSegmentCount, setKnowledgeSegmentCount] = useState(0);
   const [showLatest, setShowLatest] = useState(false);
@@ -764,6 +765,7 @@ export function MeetingSidePanel({
     setSelectedLinkedDocs([]);
     setSavedCitedAnswers([]);
     setDriftAlerts([]);
+    setDriftWorkspaceSlug(null);
     setDriftPanelEngaged(false);
     setKnowledgeSegmentCount(0);
     setKnowledgeVerified(false);
@@ -992,6 +994,11 @@ export function MeetingSidePanel({
     );
   }, []);
 
+  const meetingWorkspaceSlug =
+    typeof meeting?.workspace_id === "string" && meeting.workspace_id.trim()
+      ? meeting.workspace_id.trim()
+      : null;
+
   const loadKnowledgeSnapshot = useCallback(
     async (linkedId?: string | null, opts?: { reportError?: boolean }) => {
       if (meetingsOnly || !isNumericMeetingId(meetingId)) return null;
@@ -999,6 +1006,7 @@ export function MeetingSidePanel({
       try {
         const snapshot = await fetchMeetingKnowledgeSnapshot(meetingId, {
           linkedAnswerId: linkedId ?? undefined,
+          slug: meetingWorkspaceSlug,
         });
         if (meetingIdRef.current !== meetingId || ticket !== knowledgeSerialRef.current) return null;
         knowledgeLoadedRef.current = true;
@@ -1006,6 +1014,7 @@ export function MeetingSidePanel({
         setSelectedLinkedDocs((cur) => cur.filter((p) => snapshot.documents.some((d) => d.path === p)));
         setSavedCitedAnswers(snapshot.answers);
         setDriftAlerts(snapshot.drift_alerts);
+        setDriftWorkspaceSlug(snapshot.drift_workspace_slug ?? meetingWorkspaceSlug);
         if (snapshot.drift_alerts.length > 0) setDriftPanelEngaged(true);
         setKnowledgeSegmentCount(snapshot.segment_count);
         setKnowledgeVerified(true);
@@ -1033,17 +1042,18 @@ export function MeetingSidePanel({
         return null;
       }
     },
-    [meetingId, meetingsOnly],
+    [meetingId, meetingWorkspaceSlug, meetingsOnly],
   );
 
   useEffect(() => {
     if (meetingsOnly || sideTab !== "ask" || !isNumericMeetingId(meetingId)) return;
-    if (loadedSnapshotMeetingRef.current === meetingId) return;
-    loadedSnapshotMeetingRef.current = meetingId;
+    const snapshotKey = `${meetingId}:${meetingWorkspaceSlug ?? ""}`;
+    if (loadedSnapshotMeetingRef.current === snapshotKey) return;
+    loadedSnapshotMeetingRef.current = snapshotKey;
     const linked = typeof window !== "undefined" ? wikiAnswerIdFromSearch(window.location.search) : null;
     if (linked) setPinnedAnswerId(linked);
     void loadKnowledgeSnapshot(linked, { reportError: Boolean(linked) });
-  }, [loadKnowledgeSnapshot, meetingId, meetingsOnly, sideTab]);
+  }, [loadKnowledgeSnapshot, meetingId, meetingWorkspaceSlug, meetingsOnly, sideTab]);
 
   const dismissPinnedAnswer = useCallback(() => {
     setPinnedAnswerId(null);
@@ -2162,7 +2172,7 @@ export function MeetingSidePanel({
                   <DecisionDriftPanel
                     key={`side-drift-${meetingId}`}
                     meetingId={meetingId}
-                    slug={meeting?.workspace_id ?? null}
+                    slug={driftWorkspaceSlug ?? meetingWorkspaceSlug}
                     segmentCount={knowledgeSegmentCount}
                     initialAlerts={driftAlerts}
                     onResolved={() => void loadKnowledgeSnapshot()}
