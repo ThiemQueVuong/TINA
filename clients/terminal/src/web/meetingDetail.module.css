@@ -3866,20 +3866,12 @@
   border-color: var(--mt-accent-line);
 }
 
-.transcriptRow[data-jumped="true"] {
-  box-shadow: inset 2.5px 0 0 var(--mt-accent);
-}
-
 .transcriptRow[data-playback-state="unspoken"] .transcriptText {
   color: var(--mt-ink-3);
 }
 
 .transcriptRow[data-playback-state="spoken"] .transcriptText {
   color: var(--mt-ink-2);
-}
-
-.transcriptRow[data-playback-state="current"] {
-  box-shadow: inset 2.5px 0 0 var(--mt-accent);
 }
 
 .transcriptRowDraft {
