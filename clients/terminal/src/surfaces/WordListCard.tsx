@@ -27,23 +27,25 @@ export function WordListCard() {
   const [shakeKey, setShakeKey] = useState(0);
   const [removingTerms, setRemovingTerms] = useState<Set<string>>(() => new Set());
   const mounted = useRef(true);
+  const loadSeqRef = useRef(0);
 
   async function loadGlossary() {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     try {
       const res = await fetch("/api/translation-glossary", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as GlossaryPayload;
-      if (!mounted.current) return;
+      if (!mounted.current || loadSeqRef.current !== seq) return;
       const list = Array.isArray(data.terms) ? data.terms.filter((t): t is string => typeof t === "string" && !!t.trim()) : [];
       setTerms(list);
       setBulkText(list.join("\n"));
       if (typeof data.max_terms === "number" && data.max_terms > 0) setMaxTerms(data.max_terms);
     } catch {
-      if (mounted.current) setError("Could not load Word List right now.");
+      if (mounted.current && loadSeqRef.current === seq) setError("Could not load Word List right now.");
     } finally {
-      if (mounted.current) setLoading(false);
+      if (mounted.current && loadSeqRef.current === seq) setLoading(false);
     }
   }
 

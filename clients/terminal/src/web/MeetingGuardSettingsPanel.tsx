@@ -155,6 +155,8 @@ export function MeetingGuardSettingsPanel() {
   const mountedRef = useRef(true);
   const liveMeetingIdRef = useRef(liveMeetingId);
   liveMeetingIdRef.current = liveMeetingId;
+  const liveLoadSeqRef = useRef(0);
+  const liveAbortRef = useRef<AbortController | null>(null);
 
   const activeVoiceMeetings = useMemo(
     () =>
@@ -272,26 +274,38 @@ export function MeetingGuardSettingsPanel() {
     return () => {
       mountedRef.current = false;
       abort.abort();
+      liveAbortRef.current?.abort();
     };
   }, [refreshDecisions]);
 
   const loadLiveMeetingPolicy = useCallback(async (id: string) => {
+    liveAbortRef.current?.abort();
+    const seq = ++liveLoadSeqRef.current;
+    // Always clear previous meeting state before fetching so a failed load can never
+    // leave Meeting A's policy displayed or submittable under Meeting B.
+    setLivePolicy(null);
+    setLiveServerPolicy(null);
+    setLiveDocs([]);
+    setLiveDirty(false);
+    setLiveConflict(false);
+    setLiveError("");
     if (!id) {
-      setLivePolicy(null);
-      setLiveServerPolicy(null);
-      setLiveDocs([]);
-      setLiveDirty(false);
-      setLiveConflict(false);
-      setLiveError("");
+      setLoadingLive(false);
       return;
     }
+    const controller = new AbortController();
+    liveAbortRef.current = controller;
     setLoadingLive(true);
-    setLiveError("");
-    setLiveConflict(false);
     try {
       const [voiceRes, knowRes] = await Promise.all([
-        fetch(`/api/meetings/${encodeURIComponent(id)}/voice-assistant`, { cache: "no-store" }),
-        fetch(`/api/workspace/meeting-knowledge/${encodeURIComponent(id)}`, { cache: "no-store" }).catch(() => null),
+        fetch(`/api/meetings/${encodeURIComponent(id)}/voice-assistant`, {
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        fetch(`/api/workspace/meeting-knowledge/${encodeURIComponent(id)}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        }).catch(() => null),
       ]);
       if (!voiceRes.ok) throw new Error("Could not load firewall policy for the active meeting.");
       const voiceBody = (await voiceRes.json()) as { policy?: LiveVoicePolicy };
@@ -299,18 +313,19 @@ export function MeetingGuardSettingsPanel() {
         knowRes && knowRes.ok
           ? ((await knowRes.json().catch(() => ({}))) as { documents?: Array<{ path: string; title: string }> })
           : {};
-      if (!mountedRef.current || liveMeetingIdRef.current !== id) return;
+      if (!mountedRef.current || liveLoadSeqRef.current !== seq || liveMeetingIdRef.current !== id) return;
       const nextPolicy = voiceBody.policy ?? null;
       setLivePolicy(nextPolicy);
       setLiveServerPolicy(nextPolicy);
       setLiveDocs(Array.isArray(knowBody.documents) ? knowBody.documents : []);
       setLiveDirty(false);
     } catch (err) {
-      if (mountedRef.current && liveMeetingIdRef.current === id) {
+      if (controller.signal.aborted) return;
+      if (mountedRef.current && liveLoadSeqRef.current === seq && liveMeetingIdRef.current === id) {
         setLiveError((err as Error).message || "Could not load meeting policy.");
       }
     } finally {
-      if (mountedRef.current && liveMeetingIdRef.current === id) {
+      if (mountedRef.current && liveLoadSeqRef.current === seq && liveMeetingIdRef.current === id) {
         setLoadingLive(false);
       }
     }
@@ -341,7 +356,10 @@ export function MeetingGuardSettingsPanel() {
       const saved = (await res.json()) as Partial<GuardPrefs>;
       if (!mountedRef.current) return;
       setPrefs({
-        audience_mode: saved.audience_mode === "external" ? "external" : optimistic.audience_mode,
+        audience_mode:
+          saved.audience_mode === "external" || saved.audience_mode === "internal"
+            ? saved.audience_mode
+            : optimistic.audience_mode,
         whisper_enabled:
           typeof saved.whisper_enabled === "boolean" ? saved.whisper_enabled : optimistic.whisper_enabled,
         decision_drift_enabled:
@@ -428,7 +446,7 @@ export function MeetingGuardSettingsPanel() {
           ...(value ? { value } : {}),
           platform: normalizePlatform(sourceMeeting?.platform || "unknown"),
           meeting_id: sourceId,
-          meeting_title: sourceMeeting?.title || `Meeting #${sourceId}`,
+          meeting_title: (sourceMeeting?.title || `Meeting #${sourceId}`).slice(0, 300),
           quote,
         }),
       });
@@ -592,6 +610,19 @@ export function MeetingGuardSettingsPanel() {
             </p>
           )}
 
+          {liveMeetingId && !loadingLive && !livePolicy && liveError && (
+            <div role="alert" style={{ fontSize: 12, color: "var(--warn, #d97706)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span>{liveError}</span>
+              <button
+                type="button"
+                className="tina-web-btn-ghost"
+                onClick={() => void loadLiveMeetingPolicy(liveMeetingId)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {liveMeetingId && !loadingLive && livePolicy && (
             <div
               style={{
@@ -653,11 +684,15 @@ export function MeetingGuardSettingsPanel() {
                               ? livePrivateDocs
                               : [...livePrivateDocs, path]
                             : livePrivateDocs.filter((p) => p !== path);
+                          const wasServerPublic = Array.isArray(liveServerPolicy?.documents) && liveServerPolicy.documents.includes(path);
+                          const nextPublic = e.target.checked
+                            ? livePublicDocs.filter((p) => p !== path)
+                            : wasServerPublic && !livePublicDocs.includes(path)
+                              ? [...livePublicDocs, path]
+                              : livePublicDocs;
                           patchLivePolicy({
                             private_documents: nextPrivate,
-                            ...(e.target.checked
-                              ? { documents: livePublicDocs.filter((p) => p !== path) }
-                              : {}),
+                            documents: nextPublic,
                           });
                         }}
                       >

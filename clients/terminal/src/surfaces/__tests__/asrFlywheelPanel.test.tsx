@@ -207,4 +207,52 @@ describe("AsrFlywheelPanel", () => {
       }),
     );
   });
+
+  it("chunks bulk approve-all-safe requests into batches of at most 32 rule_ids", async () => {
+    const batches: string[][] = [];
+    const manyCandidates = Array.from({ length: 35 }, (_, idx) => ({
+      id: `asr-${idx + 1}`,
+      heard: `heard ${idx + 1}`,
+      canonical: `Canon${idx + 1}`,
+      status: "candidate",
+      occurrences: 2,
+      meeting_ids: [31],
+      samples: [],
+      kenlm_tokens: [`canon${idx + 1}`],
+      last_eval: { passed: true, metrics: { wer_delta_pct: -0.5, regressions: 0 } },
+    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("/api/meetings")) return Response.json({ meetings: [] });
+        if (url === "/api/asr-flywheel/status") {
+          return Response.json({
+            version: 1,
+            candidates: manyCandidates,
+            promoted: [],
+            summary: { promoted_count: 0, candidate_count: manyCandidates.length, kenlm_token_count: 0 },
+          });
+        }
+        if (url === "/api/asr-flywheel/promote" && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as { rule_ids: string[] };
+          batches.push(parsed.rule_ids);
+          return Response.json({
+            version: 2,
+            promoted: [],
+            evaluation: { metrics: { wer_delta_pct: -0.5, regressions: 0 } },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    render(<AsrFlywheelPanel />);
+    const approveBtn = await screen.findByRole("button", { name: /Approve all safe \(35\)/i });
+    fireEvent.click(approveBtn);
+
+    await waitFor(() => expect(batches.length).toBe(2));
+    expect(batches[0].length).toBe(32);
+    expect(batches[1].length).toBe(3);
+  });
 });

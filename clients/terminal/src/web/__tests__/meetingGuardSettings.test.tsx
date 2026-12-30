@@ -197,4 +197,32 @@ describe("MeetingGuardSettingsPanel & SettingsView integration", () => {
       requests.some((r) => r.url === "/api/workspace/meeting-knowledge/29/detect-drift" && r.method === "POST"),
     ).toBe(true);
   });
+
+  it("shows initial live policy load errors with Retry instead of hiding them behind livePolicy", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/user/voice") {
+          return Response.json({ audience_mode: "internal", whisper_enabled: false, decision_drift_enabled: true });
+        }
+        if (url.startsWith("/api/meetings?limit=")) {
+          return Response.json({
+            meetings: [{ id: 44, platform: "google_meet", status: "active", data: { title: "External Demo" } }],
+          });
+        }
+        if (url === "/api/workspace/decisions") {
+          return Response.json({ decisions: [] });
+        }
+        if (url === "/api/meetings/44/voice-assistant") {
+          return new Response("boom", { status: 503 });
+        }
+        return Response.json({});
+      }),
+    );
+
+    render(<MeetingGuardSettingsPanel />);
+    await screen.findByText(/Could not load firewall policy for the active meeting/i);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
 });

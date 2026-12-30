@@ -255,7 +255,7 @@ export function DecisionDriftPanel({
         setBusy(false);
       }
     }
-  }, [meetingId, slugQuery]);
+  }, [meetingId, slugQuery, isEn]);
 
   async function resolveAlert(
     alert: DecisionDriftAlert,

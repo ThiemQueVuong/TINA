@@ -359,30 +359,41 @@ export function AsrFlywheelPanel() {
     setBusyId(isBulk ? "__all__" : rules[0].id);
     setError("");
     setStatus("");
+    const MAX_PROMOTE_BATCH = 32;
+    let activatedCount = 0;
+    let lastMetrics: FlywheelEvalMetrics | undefined;
     try {
-      const res = await fetch("/api/asr-flywheel/promote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rule_ids: rules.map((r) => r.id) }),
-        cache: "no-store",
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(extractErrorMessage(body, `Could not activate rule (HTTP ${res.status})`));
+      for (let i = 0; i < rules.length; i += MAX_PROMOTE_BATCH) {
+        const batch = rules.slice(i, i + MAX_PROMOTE_BATCH);
+        const res = await fetch("/api/asr-flywheel/promote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rule_ids: batch.map((r) => r.id) }),
+          cache: "no-store",
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(extractErrorMessage(body, `Could not activate rule (HTTP ${res.status})`));
+        }
+        activatedCount += batch.length;
+        lastMetrics = (body as { evaluation?: { metrics?: FlywheelEvalMetrics } }).evaluation?.metrics;
       }
       if (!mounted.current) return;
-      const metrics = (body as { evaluation?: { metrics?: FlywheelEvalMetrics } }).evaluation?.metrics;
       setStatus(
         isBulk
-          ? `Approved & activated ${rules.length} safe rules (${formatWerDelta(metrics)}).`
-          : `Verified & activated "${rules[0].heard} → ${rules[0].canonical}" (${formatWerDelta(metrics)}).`,
+          ? `Approved & activated ${activatedCount} safe rules (${formatWerDelta(lastMetrics)}).`
+          : `Verified & activated "${rules[0].heard} → ${rules[0].canonical}" (${formatWerDelta(lastMetrics)}).`,
       );
       emitWebToast(
-        isBulk ? `Activated ${rules.length} ASR rules` : `Activated "${rules[0].heard} → ${rules[0].canonical}"`,
+        isBulk ? `Activated ${activatedCount} ASR rules` : `Activated "${rules[0].heard} → ${rules[0].canonical}"`,
       );
       notifyGlossarySync();
       await loadStatus();
     } catch (err) {
+      if (activatedCount > 0) {
+        notifyGlossarySync();
+        await loadStatus();
+      }
       if (mounted.current) {
         setError(err instanceof Error ? err.message : "Safety check blocked this rule.");
       }
@@ -400,7 +411,10 @@ export function AsrFlywheelPanel() {
         method: "POST",
         cache: "no-store",
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(extractErrorMessage(body, `Could not dismiss suggestion (HTTP ${res.status})`));
+      }
       if (!mounted.current) return;
       setStatus(`Dismissed suggestion "${rule.heard} → ${rule.canonical}".`);
       await loadStatus();
@@ -420,7 +434,10 @@ export function AsrFlywheelPanel() {
         method: "POST",
         cache: "no-store",
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(extractErrorMessage(body, `Could not revert rule (HTTP ${res.status})`));
+      }
       if (!mounted.current) return;
       setStatus(`Reverted "${rule.heard} → ${rule.canonical}" and synced back to Word List & VieGem.`);
       emitWebToast(`Reverted "${rule.heard} → ${rule.canonical}"`);
