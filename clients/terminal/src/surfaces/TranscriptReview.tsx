@@ -4,6 +4,7 @@ import { useMeetingDialogEscape } from "./useMeetingDialogEscape";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { transcriptDiff } from "./transcript-diff";
 import { planBatchReplace } from "./transcript-batch-replace";
+import type { FlywheelRule } from "./AsrFlywheelPanel";
 import { TranscriptQualityEvidence, type TranscriptQuality } from "./transcript-quality";
 
 interface Segment {
@@ -55,6 +56,9 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
   const [saveToWordList, setSaveToWordList] = useState(true);
   const [batchStatus, setBatchStatus] = useState("");
   const [undoStack, setUndoStack] = useState<BatchUndoEntry[]>([]);
+  const [flywheelBusy, setFlywheelBusy] = useState(false);
+  const [flywheelStatus, setFlywheelStatus] = useState("");
+  const [flywheelCandidates, setFlywheelCandidates] = useState<FlywheelRule[]>([]);
   const [normalizeAudio, setNormalizeAudio] = useState(false);
   const [changedOnly, setChangedOnly] = useState(false);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
@@ -138,7 +142,7 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
     }, 1000);
     return () => { closed = true; clearInterval(timer); };
   }, [opened, job?.status, alignmentJob?.status, meetingId]);
-  useEffect(() => { setDoc(null); setJob(null); setAlignment(null); setEdit(null); setChangedOnly(false); setFlaggedOnly(false); setNormalizeAudio(false); setBatchFind(""); setBatchReplace(""); setBatchStatus(""); setUndoStack([]); setLoading(false); setMutating(false); setError(""); }, [meetingId]);
+  useEffect(() => { setDoc(null); setJob(null); setAlignment(null); setEdit(null); setChangedOnly(false); setFlaggedOnly(false); setNormalizeAudio(false); setBatchFind(""); setBatchReplace(""); setBatchStatus(""); setUndoStack([]); setFlywheelBusy(false); setFlywheelStatus(""); setFlywheelCandidates([]); setLoading(false); setMutating(false); setError(""); }, [meetingId]);
   useEffect(() => {
     if (!opened) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -189,6 +193,83 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
       if (identity.current === activeMeeting) setError(e instanceof Error ? e.message : "Could not load Word List");
     } finally {
       if (identity.current === activeMeeting) setMutating(false);
+    }
+  }
+  async function harvestToFlywheel() {
+    const activeMeeting = meetingId;
+    const numericId = Number(activeMeeting);
+    if (!Number.isInteger(numericId) || numericId <= 0 || flywheelBusy) return;
+    setFlywheelBusy(true);
+    setFlywheelStatus("");
+    try {
+      const res = await fetch("/api/asr-flywheel/harvest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meeting_id: numericId }),
+        cache: "no-store",
+      });
+      const body = await res.json().catch(() => ({})) as {
+        candidates?: FlywheelRule[];
+        inspected_edits?: number;
+        skipped_otr_segments?: number;
+        detail?: string;
+      };
+      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${res.status}`);
+      if (identity.current !== activeMeeting) return;
+      const list = Array.isArray(body.candidates) ? body.candidates : [];
+      setFlywheelCandidates(list);
+      window.dispatchEvent(new CustomEvent("tina:asr-flywheel-updated"));
+      const otrNote = body.skipped_otr_segments ? ` (đã bỏ qua ${body.skipped_otr_segments} đoạn OTR)` : "";
+      setFlywheelStatus(
+        list.length > 0
+          ? `Tìm thấy ${list.length} cặp thuật ngữ từ ${body.inspected_edits ?? 0} câu đã sửa${otrNote}.`
+          : `Chưa tìm thấy cặp thuật ngữ ASR an toàn nào từ ${body.inspected_edits ?? 0} câu đã sửa${otrNote}.`,
+      );
+    } catch (e) {
+      if (identity.current === activeMeeting) {
+        setFlywheelStatus(e instanceof Error ? e.message : "Không quét được ASR Flywheel.");
+      }
+    } finally {
+      if (identity.current === activeMeeting) setFlywheelBusy(false);
+    }
+  }
+  async function promoteFlywheelRule(rule: FlywheelRule) {
+    const activeMeeting = meetingId;
+    if (flywheelBusy) return;
+    setFlywheelBusy(true);
+    setFlywheelStatus("");
+    try {
+      const res = await fetch("/api/asr-flywheel/promote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rule_ids: [rule.id] }),
+        cache: "no-store",
+      });
+      const body = await res.json().catch(() => ({})) as {
+        detail?: string | { message?: string; block_reasons?: string[] };
+        evaluation?: { metrics?: { wer_before_pct?: number | null; wer_after_pct?: number | null; regressions?: number } };
+      };
+      if (!res.ok) {
+        const msg = typeof body.detail === "string"
+          ? body.detail
+          : (body.detail && typeof body.detail === "object" && body.detail.message) || `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      if (identity.current !== activeMeeting) return;
+      setFlywheelCandidates(prev => prev.map(item => (item.id === rule.id ? { ...item, status: "promoted" } : item)));
+      window.dispatchEvent(new CustomEvent("tina:glossary-updated"));
+      window.dispatchEvent(new CustomEvent("tina:asr-flywheel-updated"));
+      const m = body.evaluation?.metrics;
+      const werNote = typeof m?.wer_before_pct === "number" && typeof m?.wer_after_pct === "number"
+        ? ` · WER ${m.wer_before_pct.toFixed(1)}% → ${m.wer_after_pct.toFixed(1)}% (${m.regressions ?? 0} lỗi ngược)`
+        : "";
+      setFlywheelStatus(`Đã kiểm chứng & nạp "${rule.heard} → ${rule.canonical}" vào ASR Flywheel${werNote}.`);
+    } catch (e) {
+      if (identity.current === activeMeeting) {
+        setFlywheelStatus(e instanceof Error ? e.message : "Replay Gate đã chặn quy tắc này.");
+      }
+    } finally {
+      if (identity.current === activeMeeting) setFlywheelBusy(false);
     }
   }
   async function saveTermToWordList(findTerm: string, replaceTerm: string): Promise<boolean> {
@@ -414,6 +495,56 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
         </div>
         {!editable && <small>Batch transcript replacement unlocks after the meeting stops. You can still add terms to your Word List now for live translation.</small>}
         {batchStatus && <p role="status">{batchStatus}</p>}
+      </div>
+    </details>
+    <details><summary>Closed-Loop ASR Flywheel (Learn domain terms from edits)</summary>
+      <div style={{ display: "grid", gap: 8 }}>
+        <p style={{ margin: 0, fontSize: 12, color: "var(--t2)" }}>
+          Trích xuất cặp từ nghe sai từ các câu đã sửa (tự động loại trừ đoạn Off-the-Record), chạy Replay Gate kiểm chứng giảm WER trước khi nạp vào Voice ASR &amp; VieGem KenLM.
+        </p>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            disabled={busy || flywheelBusy || !editable}
+            onClick={() => void harvestToFlywheel()}
+          >
+            {flywheelBusy ? "Đang quét…" : "Quét bản sửa vào ASR Flywheel"}
+          </button>
+        </div>
+        {flywheelCandidates.length > 0 && (
+          <div style={{ display: "grid", gap: 6 }}>
+            {flywheelCandidates.map(rule => {
+              const passed = rule.last_eval?.passed !== false;
+              const isPromoted = rule.status === "promoted";
+              const metrics = rule.last_eval?.metrics;
+              return (
+                <div key={rule.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--panel)", fontSize: 12 }}>
+                  <div>
+                    <code>{rule.heard}</code> → <strong>{rule.canonical}</strong>
+                    {typeof metrics?.wer_before_pct === "number" && typeof metrics?.wer_after_pct === "number" && (
+                      <span style={{ marginLeft: 8, color: "var(--t2)" }}>
+                        WER {metrics.wer_before_pct.toFixed(1)}% → {metrics.wer_after_pct.toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                  {isPromoted ? (
+                    <span style={{ color: "var(--green)", fontWeight: 600 }}>Đã nạp</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.primary}
+                      disabled={busy || flywheelBusy || !passed}
+                      onClick={() => void promoteFlywheelRule(rule)}
+                    >
+                      {passed ? "Kiểm chứng & Nạp" : "Bị chặn bởi Gate"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {flywheelStatus && <p role="status">{flywheelStatus}</p>}
       </div>
     </details>
       <div className={styles.actions}>

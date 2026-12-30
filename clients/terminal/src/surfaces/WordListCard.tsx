@@ -50,7 +50,12 @@ export function WordListCard() {
   useEffect(() => {
     mounted.current = true;
     void loadGlossary();
-    return () => { mounted.current = false; };
+    const onExternalUpdate = () => { void loadGlossary(); };
+    window.addEventListener("tina:glossary-updated", onExternalUpdate);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("tina:glossary-updated", onExternalUpdate);
+    };
   }, []);
 
   async function persist(nextTerms: string[], message: string): Promise<boolean> {
@@ -165,23 +170,19 @@ export function WordListCard() {
 
   return (
     <section
+      className="tina-web-settings-card"
       aria-labelledby="word-list-heading"
       style={{
         display: "grid",
         gap: 14,
-        padding: 20,
-        border: "1px solid var(--line)",
-        borderRadius: 12,
-        background: "var(--panel)",
-        color: "var(--t1)",
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+      <div className="tina-web-settings-card-head" style={{ marginBottom: 0 }}>
         <div>
-          <h3 id="word-list-heading" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
+          <h3 id="word-list-heading">
             Word List (Live Translation &amp; ASR Glossary)
           </h3>
-          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--t2)", lineHeight: 1.5 }}>
+          <p>
             Add product names, teammates, and domain jargon once. TINA injects them automatically into every live translation to fix ASR homophone slips (you can also write <code>Ti na -&gt; TINA</code>).
           </p>
         </div>
