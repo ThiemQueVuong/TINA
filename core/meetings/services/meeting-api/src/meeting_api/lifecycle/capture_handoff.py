@@ -379,6 +379,8 @@ def build_capture_handoff_router(
                 authority_record: dict[str, Any] | None = None
                 leased_userdata_path: str | None = None
                 leased_fresh = False
+                default_audience_mode = 'internal'
+                default_whisper_enabled = False
                 if runtime is not None:
                     transcribe_enabled = data.get('transcribe_enabled', True) is not False
                     ctx = await resolve_summon_bot_context(
@@ -386,6 +388,8 @@ def build_capture_handoff_router(
                         platform,
                         transcribe_enabled=transcribe_enabled,
                     )
+                    default_audience_mode = 'external' if ctx.get('default_audience_mode') == 'external' else 'internal'
+                    default_whisper_enabled = bool(ctx.get('default_whisper_enabled'))
 
                     max_concurrent = _resolve_max_concurrent(x_user_limits)
                     active_concurrency = 0
@@ -525,7 +529,10 @@ def build_capture_handoff_router(
                     voice_policy = dict(existing_voice)
                     voice_policy.setdefault('include_transcript', True)
                 else:
-                    voice_policy = new_meeting_voice_policy()
+                    voice_policy = new_meeting_voice_policy(
+                        audience_mode=default_audience_mode,
+                        whisper_enabled=default_whisper_enabled,
+                    )
                 voice_policy['enabled'] = True
                 if body.audience_mode is not None:
                     voice_policy['audience_mode'] = body.audience_mode

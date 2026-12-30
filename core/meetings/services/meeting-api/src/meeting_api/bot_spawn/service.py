@@ -433,6 +433,9 @@ async def resolve_summon_bot_context(
     transcription_service_token = os.getenv("TRANSCRIPTION_SERVICE_TOKEN") or None
     transcription_model = os.getenv("TRANSCRIPTION_MODEL") or None
     bot_context = await _fetch_bot_context(user_id)
+    voice_prefs = bot_context.get("voice") if isinstance(bot_context.get("voice"), dict) else {}
+    default_audience_mode = "external" if voice_prefs.get("audience_mode") == "external" else "internal"
+    default_whisper_enabled = bool(voice_prefs.get("whisper_enabled"))
     configured = _transcription_from_context(bot_context)
     if configured.get("url"):
         transcription_service_url = configured["url"]
@@ -466,6 +469,8 @@ async def resolve_summon_bot_context(
         "capture_signal_enabled": capture_signal_enabled,
         "audio_bridge": audio_bridge,
         "bot_name": default_bot_name,
+        "default_audience_mode": default_audience_mode,
+        "default_whisper_enabled": default_whisper_enabled,
     }
 
 
