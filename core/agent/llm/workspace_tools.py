@@ -94,7 +94,7 @@ _EXPLICIT_ENGLISH_REQ_RE = re.compile(
 )
 
 _CLAUSE_SPLIT_RE = re.compile(
-    r"[.!?\n;]+|\b(?:rồi|sau\s+đó|và\s+sau\s+đó|then|and\s+then)\b",
+    r"(?:\.(?=\s|$)|[!?\n;])+|\b(?:rồi|sau\s+đó|và\s+sau\s+đó|then|and\s+then)\b",
     re.IGNORECASE,
 )
 _EXPLAIN_FRAMING_RE = re.compile(
@@ -122,9 +122,10 @@ _NOUN_READ_PREFIX_RE = re.compile(
 )
 _WIKI_DOC_TARGET_SRC = (
     r"(?:(?:wiki|knowledge|workspace|notes?|(?<!web\s)pages?|docs?|documents?|files?|briefs?|entit(?:y|ies)|"
-    r"entr(?:y|ies)|readme(?:\.md)?|"
+    r"entr(?:y|ies)|[`'\"(]?readme(?:\.md)?|"
     r"ghi\s+chú|trang(?!\s+web\b)|tài\s+liệu|tệp|hồ\s+sơ|mục|dòng)(?!\w)|"
-    r"(?:kg|wiki|notes|docs|sources|concepts)/)"
+    r"[`'\"(]?/?(?:kg|wiki|notes|docs|sources|concepts)/|"
+    r"[`'\"(]?[A-Za-z0-9_./-]+\.md(?=[`'\".,;:!?\s)\]]|$))"
 )
 _TASK_TARGET_SRC = (
     r"(?:tasks?|to-?dos?|action\s+items?|"
@@ -134,7 +135,7 @@ _WIKI_TARGET_SRC = r"(?:" + _WIKI_DOC_TARGET_SRC + r"|" + _TASK_TARGET_SRC + r")
 _COMPOSE_VERBS = frozenset({"create", "write", "draft", "tạo", "viết", "soạn"})
 _SOURCE_PREP_RE = re.compile(r"(?<!\w)(?:of|about|from|của|về|từ)(?!\w)", re.IGNORECASE)
 _DEST_PREP_RE = re.compile(r"(?<!\w)(?:to|into|in|at|vào|lên|trong)(?!\w)", re.IGNORECASE)
-_GAP_WORDS = r"(?:\s+[^\s,!?;.\n]+){0,5}\s+"
+_GAP_WORDS = r"(?:\s+[^\s,!?;.\n]+(?:\.[^\s,!?;.\n]+)*){0,5}\s+"
 _NEGATION_PREFIX_RE = re.compile(
     r"(?<!\w)(?:not|don['’]t|do\s+not|never|without|avoid|no\s+need\s+to|"
     r"không(?:\s+(?:được|nên|cần|tự\s+động))?|đừng|chớ|tránh)"

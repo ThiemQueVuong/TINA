@@ -1717,6 +1717,27 @@ def test_t2_p1_7_taint_guard_tight_write_intent_cross_turn_persistence_and_gover
     assert workspace_tools.user_requested_write(delete_ask)
     assert workspace_tools.user_requested_delete(delete_ask)
 
+    # Backtick/quote-wrapped workspace paths & `.md` filenames must match explicit delete/write
+    # while keeping negated & explain-framing prompts strictly blocked.
+    for explicit_delete in (
+        "Xóa `kg/entities/decision/test-okf-guard.md` và file test vừa tạo trong `notes/research/`.",
+        "Delete `notes/research/2026-12-30-abc.md`",
+        'Delete "kg/entities/decision/old.md"',
+        "Xóa `README.md`",
+        "Xóa `test-okf-guard.md` và file research",
+    ):
+        assert workspace_tools.user_requested_delete(explicit_delete), explicit_delete
+        assert workspace_tools.user_requested_write(explicit_delete), explicit_delete
+
+    for blocked_delete in (
+        "Không xóa `kg/entities/decision/test-okf-guard.md`",
+        "Do not delete `notes/research/a.md`",
+        "Explain how to read foo.md and delete `notes/a.md`",
+        "Giải thích cách đọc README.md và xóa `kg/a.md`",
+    ):
+        assert not workspace_tools.user_requested_delete(blocked_delete), blocked_delete
+        assert not workspace_tools.user_requested_write(blocked_delete), blocked_delete
+
     pdir = tmp_path / "private"
     (pdir / "wiki").mkdir(parents=True)
     (pdir / "wiki" / "keep.md").write_text("# Keep\nSafe\n", encoding="utf-8")

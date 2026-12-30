@@ -1446,3 +1446,80 @@ def test_steering_okf_p0_p1_p2_security_bypasses_sanitization_and_e2e_hooks(
     assert "generated: {by, at}" in llm_tool_results[0]
 
 
+def test_seed_steering_from_history_pairs_split_assistant_and_tool_messages() -> None:
+    """Live `load_session()` stores `tool_calls` on `assistant` and `tool_results` on the next `tool` message.
+
+    A cancelled/errored or orphaned `create_wiki`/`read_wiki` MUST NOT seed `read_wiki_keys`.
+    """
+    split_history = [
+        # Turn 1: steering-cancelled create_wiki (is_error=True on separate role="tool" message)
+        CanonicalMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCallPart(
+                    call_id="c_cancelled",
+                    name="create_wiki",
+                    arguments={"workspace": "seed", "path": "kg/entities/decision/test-okf-guard.md"},
+                ),
+            ),
+        ),
+        CanonicalMessage(
+            role="tool",
+            tool_results=(
+                ToolResultPart(
+                    call_id="c_cancelled",
+                    name="create_wiki",
+                    content='{"error": "Tool call cancelled."}',
+                    is_error=True,
+                ),
+            ),
+        ),
+        # Turn 2: orphaned call with no paired tool_result -> must fail closed
+        CanonicalMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCallPart(
+                    call_id="c_orphan",
+                    name="read_wiki",
+                    arguments={"workspace": "seed", "path": "notes/orphan.md"},
+                ),
+            ),
+        ),
+        # Turn 3: successful read_wiki and dry_run sync paired on separate role="tool" messages
+        CanonicalMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCallPart(
+                    call_id="c_read_ok",
+                    name="read_wiki",
+                    arguments={"workspace": "seed", "path": "kg/index.md"},
+                ),
+                ToolCallPart(
+                    call_id="c_sync_err",
+                    name="sync_meeting_tasks",
+                    arguments={"meeting_id": 88, "dry_run": True},
+                ),
+                ToolCallPart(
+                    call_id="c_sync_ok",
+                    name="sync_meeting_tasks",
+                    arguments={"meeting_id": 99, "dry_run": True},
+                ),
+            ),
+        ),
+        CanonicalMessage(
+            role="tool",
+            tool_results=(
+                ToolResultPart(call_id="c_read_ok", name="read_wiki", content="ok", is_error=False),
+                ToolResultPart(call_id="c_sync_err", name="sync_meeting_tasks", content="err", is_error=True),
+                ToolResultPart(call_id="c_sync_ok", name="sync_meeting_tasks", content="{}", is_error=False),
+            ),
+        ),
+    ]
+    reads, previews = seed_steering_from_history(split_history)
+    assert reads == [("seed", "kg/index.md")]
+    assert ("seed", "kg/entities/decision/test-okf-guard.md") not in reads
+    assert ("seed", "notes/orphan.md") not in reads
+    assert previews == [99]
+
+
+

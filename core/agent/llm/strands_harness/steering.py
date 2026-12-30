@@ -1010,19 +1010,22 @@ def seed_steering_from_history(
     """Extract already-read wiki pages and dry-run previewed meetings from prior session turns."""
     read_keys: set[tuple[str, str]] = set()
     previewed_meetings: set[int] = set()
+    # Collect tool results across ALL messages first: live `load_session()` stores `tool_calls`
+    # on `role="assistant"` messages and paired `tool_results` on the subsequent `role="tool"` message.
+    err_by_id: dict[str, bool] = {}
+    for msg in prior_messages:
+        for tr in getattr(msg, "tool_results", None) or ():
+            tr_cid = getattr(tr, "call_id", "")
+            if tr_cid:
+                err_by_id[tr_cid] = err_by_id.get(tr_cid, False) or bool(getattr(tr, "is_error", False))
     for msg in prior_messages:
         calls = getattr(msg, "tool_calls", None) or ()
         if not calls:
             continue
-        results = getattr(msg, "tool_results", None) or ()
-        err_by_id = {
-            getattr(tr, "call_id", ""): bool(getattr(tr, "is_error", False))
-            for tr in results
-            if getattr(tr, "call_id", "")
-        }
         for tc in calls:
             cid = getattr(tc, "call_id", "")
-            if cid and err_by_id.get(cid, False):
+            # Fail closed when a tool call errored, was cancelled by steering, or has no paired result.
+            if cid and err_by_id.get(cid, True):
                 continue
             name = str(getattr(tc, "name", "") or "").strip()
             args = getattr(tc, "arguments", None)
