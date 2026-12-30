@@ -437,7 +437,8 @@ function inline(
     INLINE_SEMANTIC_TAG_RE.lastIndex = 0;
     protectedText = protectedText.replace(
       INLINE_SEMANTIC_TAG_RE,
-      (full, tagName: string, rawAttrs: string) => {
+      (full, tagName: string, rawAttrs: string, offset: number, src: string) => {
+        if (isBackslashEscaped(src, offset)) return full;
         const idx = spans.length;
         const rendered = renderInlineTag(tagName.toLowerCase(), rawAttrs, `t${idx}`);
         if (!rendered) return full;
@@ -521,7 +522,7 @@ function emphasis(
       // ![alt](src) — render safe https:// or root-relative images only; unsafe schemes degrade to alt text
       const im = tok.match(/^!\[((?:\\.|[^\]\\])*)\]\(((?:(?:\([^()\s]*\)|\\.|[^)\\])+))\)$/);
       if (!im) {
-        hydrateChunk(tok, `${key}-im${i}`, ctx, out);
+        hydrateChunk(tok, `${key}-im${i}`, ctx, out, inLink);
       } else {
         const alt = unprotectRawString(im[1], ctx).trim();
         const rawSrc = unprotectRawString(im[2], ctx).trim().split(/\s+/)[0] ?? "";
@@ -547,7 +548,7 @@ function emphasis(
     } else if (m[2]) {
       // Inside a link label, keep [[wikilink]] text inert to avoid nested interactive elements.
       if (inLink) {
-        hydrateChunk(tok, `${key}-w${i}`, ctx, out);
+        hydrateChunk(tok, `${key}-w${i}`, ctx, out, inLink);
       } else {
         // [[wikilink]] — the same typed entity chip MdxDoc renders (shared resolver; a
         // title with no entity doc renders muted + tooltip instead of a dead click)
@@ -555,13 +556,13 @@ function emphasis(
       }
     } else if (m[3]) {
       if (inLink) {
-        hydrateChunk(tok, `${key}-l${i}`, ctx, out);
+        hydrateChunk(tok, `${key}-l${i}`, ctx, out, inLink);
       } else {
         // [text](url) — workspace-internal (schemeless) hrefs navigate in place, resolving
         // relative paths against the linking doc; external links open a browser tab
         const lm = tok.match(/^\[((?:\\.|[^\]\\])*)\]\(((?:(?:\([^()\s]*\)|\\.|[^)\\])+))\)$/);
         if (!lm) {
-          hydrateChunk(tok, `${key}-l${i}`, ctx, out);
+          hydrateChunk(tok, `${key}-l${i}`, ctx, out, inLink);
         } else {
           const rawHref = unprotectRawString(lm[2], ctx).trim();
           const rawTitleToken = lm[1];
@@ -602,7 +603,7 @@ function emphasis(
       }
     } else if (m[4]) {
       if (inLink) {
-        hydrateChunk(tok, `${key}-al${i}`, ctx, out);
+        hydrateChunk(tok, `${key}-al${i}`, ctx, out, inLink);
       } else {
         // <https://...> / <mailto:...> CommonMark autolink
         const href = unprotectRawString(tok.slice(1, -1), ctx);
@@ -649,7 +650,7 @@ function emphasis(
       if (matched) {
         out.push(<InlineCitationBadge key={`${key}-c${i}`} index={idxNum} source={matched} />);
       } else {
-        hydrateChunk(tok, `${key}-cr${i}`, ctx, out);
+        hydrateChunk(tok, `${key}-cr${i}`, ctx, out, inLink);
       }
     } else if (m[11]) {
       // Inside a link label, keep bare URLs as plain text so we never emit nested <a> inside <a>.
@@ -830,12 +831,41 @@ function escapeCsvCell(value: string): string {
   return clean;
 }
 
-function formatTableAsCsv(header: string[], rows: string[][]): string {
-  return [header, ...rows].map((row) => row.map(escapeCsvCell).join(",")).join("\n");
+function normalizeTableCellForCopy(cell: string, renderInlineTag?: InlineTagRenderer): string {
+  if (!renderInlineTag || !cell.includes("<")) return cell;
+  const spans: ProtectedSpan[] = [];
+  let marker = "\uE000";
+  while (cell.includes(marker)) marker += "\uE000";
+  const openCode = `${marker}C`;
+  const close = "\uE001";
+  let text = protectInlineCodeSpans(cell, openCode, close, spans);
+  INLINE_SEMANTIC_TAG_RE.lastIndex = 0;
+  text = text.replace(
+    INLINE_SEMANTIC_TAG_RE,
+    (full, tagName: string, rawAttrs: string, offset: number, src: string) => {
+      if (isBackslashEscaped(src, offset)) return full;
+      const rendered = renderInlineTag(tagName.toLowerCase(), rawAttrs, `tc${offset}`);
+      return rendered ? rendered.text : full;
+    },
+  );
+  if (spans.length === 0) return text;
+  const placeholderRe = new RegExp(`${marker}C(\\d+)${close}`, "g");
+  return text.replace(placeholderRe, (_m, idxStr: string) => spans[Number(idxStr)]?.raw ?? "");
 }
 
-function formatTableAsMarkdown(header: string[], align: TableAlign[], rows: string[][]): string {
-  const esc = (cell: string) => cell.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+function formatTableAsCsv(header: string[], rows: string[][], renderInlineTag?: InlineTagRenderer): string {
+  const norm = (cell: string) => escapeCsvCell(normalizeTableCellForCopy(cell, renderInlineTag));
+  return [header, ...rows].map((row) => row.map(norm).join(",")).join("\n");
+}
+
+function formatTableAsMarkdown(
+  header: string[],
+  align: TableAlign[],
+  rows: string[][],
+  renderInlineTag?: InlineTagRenderer,
+): string {
+  const esc = (cell: string) =>
+    normalizeTableCellForCopy(cell, renderInlineTag).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
   const headLine = `| ${header.map(esc).join(" | ")} |`;
   const sepLine = `| ${align
     .map((a) => (a === "center" ? ":---:" : a === "right" ? "---:" : "---"))
@@ -873,7 +903,10 @@ function MarkdownTable({
   const copyTable = (mode: "md" | "csv") => {
     const cb = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
     if (!cb?.writeText) return;
-    const payload = mode === "csv" ? formatTableAsCsv(header, rows) : formatTableAsMarkdown(header, align, rows);
+    const payload =
+      mode === "csv"
+        ? formatTableAsCsv(header, rows, renderInlineTag)
+        : formatTableAsMarkdown(header, align, rows, renderInlineTag);
     void cb.writeText(payload).then(() => {
       setCopiedMode(mode);
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
