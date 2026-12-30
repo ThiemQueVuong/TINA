@@ -68,7 +68,16 @@ describe("Tết Nguyên Đán Đinh Mùi 2027 UI Theme, Con Lân Mascot & Sideba
     expect(screen.getByText(/Chúc Mừng Năm Mới 2027 · Đinh Mùi/i)).toBeTruthy();
     expect(screen.getByText(/Happy Lunar New Year/i)).toBeTruthy();
     expect(container.querySelectorAll(".tet-petal").length).toBe(18);
+    expect(container.querySelectorAll(".tet-blossom").length).toBe(4);
+    expect(container.querySelectorAll(".tet-sky-firework").length).toBe(2);
+    expect(container.querySelectorAll(".tet-sky-lantern").length).toBe(2);
+    expect(container.querySelectorAll(".tet-lucky-charm").length).toBe(2);
     expect(container.querySelectorAll(".tet-golden-mote").length).toBe(6);
+    expect(container.querySelector(".tet-hero-firecrackers")).not.toBeNull();
+    expect(container.querySelector(".tet-deity--nam-tao")).not.toBeNull();
+    expect(container.querySelector(".tet-deity--bac-dau")).not.toBeNull();
+    expect(container.querySelector(".tet-tao-quan-flight")).not.toBeNull();
+    expect(container.querySelector(".tet-corner-grove")).toBeNull();
     expect(screen.getByTestId("tina-pet-avatar").getAttribute("data-mascot")).toBe("tet-lion");
 
     // Returning to Default restores dark mode and Teeny mascot
