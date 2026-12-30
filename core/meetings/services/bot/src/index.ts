@@ -407,8 +407,27 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // In-meeting chat (jitsi/teams lane) → a transcript.v1 `chat` segment: the sender is the
     // speaker, the wall clock is the timing (epoch seconds, like the audio lanes), and
     // `completed` is immediate — a chat line has no draft phase.
-    const SYSTEM_CHAT_NOTICE_RE =
-      /^.{1,120}\s+(?:(?:was|were|has\s+been|have\s+been)\s+(?:invited|added|removed|admitted)\s+(?:to|from)|(?:has\s+)?(?:joined|left))\s+the\s+(?:meeting|chat|call)\.?$|^.{1,120}\s+đã\s+(?:được\s+mời|tham\s+gia|rời\s+khỏi|rời)\s+(?:vào\s+)?cuộc\s+họp\.?$/i;
+    const SYSTEM_CHAT_NOTICE_RE = new RegExp(
+      [
+        '^.{1,120}\\s+(?:was|were|has\\s+been|have\\s+been)\\s+(?:invited|added|removed|admitted)\\s+(?:to|from)\\s+the\\s+(?:meeting|chat|call)\\.?$',
+        '^.{1,120}\\s+(?:has\\s+)?(?:joined|left)\\s+the\\s+(?:meeting|chat|call)\\.?$',
+        '^.{1,120}\\s+(?:added|removed|invited)\\s+.{1,120}\\s+(?:to|from)\\s+the\\s+(?:meeting|chat|call)\\.?$',
+        '^.{1,120}\\s+(?:started|stopped)\\s+(?:recording|transcription|transcribing)(?:\\s+and\\s+(?:recording|transcription|transcribing))?\\.?$',
+        '^(?:recording|transcription|transcript)(?:\\s+and\\s+(?:recording|transcription|transcript))?\\s+(?:has|have|is)?\\s*(?:started|stopped|saved|ready)\\b.*$',
+        '^meeting\\s+(?:started|ended)(?:\\s*[:\\-–]\\s*.{1,40})?\\.?$',
+        '^.{1,120}\\s+(?:changed|renamed)\\s+the\\s+(?:meeting|chat)\\s+(?:name|title)\\b.*$',
+        '^.{1,120}\\s+(?:is|are)\\s+waiting\\s+in\\s+the\\s+lobby\\.?$',
+        '^.{1,120}\\s+đã\\s+(?:được\\s+(?:mời|thêm)|bị\\s+xóa|tham\\s+gia|rời\\s+khỏi|rời)\\s+(?:vào\\s+|khỏi\\s+)?(?:cuộc\\s+họp|cuộc\\s+trò\\s+chuyện|cuộc\\s+gọi)\\.?$',
+        '^.{1,120}\\s+đã\\s+(?:thêm|xóa|mời)\\s+.{1,120}\\s+(?:vào|khỏi)\\s+(?:cuộc\\s+họp|cuộc\\s+trò\\s+chuyện|cuộc\\s+gọi)\\.?$',
+        '^.{1,120}\\s+đã\\s+(?:bắt\\s+đầu|dừng)\\s+(?:ghi|bản\\s+ghi|chép\\s+lời|phiên\\s+âm).*$',
+        '^(?:bản\\s+ghi|quá\\s+trình\\s+ghi(?:\\s+và\\s+chép\\s+lời)?|bản\\s+chép\\s+lời)\\s+đã\\s+(?:bắt\\s+đầu|dừng|sẵn\\s+sàng).*$',
+        '^đã\\s+(?:bắt\\s+đầu|dừng)\\s+(?:ghi|chép\\s+lời).*$',
+        '^.{1,120}\\s+đang\\s+chờ\\s+trong\\s+phòng\\s+đợi\\.?$',
+        '^.{1,120}\\s+đã\\s+đổi\\s+tên\\s+(?:cuộc\\s+họp|cuộc\\s+trò\\s+chuyện)\\b.*$',
+        '^cuộc\\s+họp\\s+đã\\s+(?:bắt\\s+đầu|kết\\s+thúc)(?:\\s*[:\\-–]\\s*.{1,40})?\\.?$',
+      ].join('|'),
+      'i',
+    );
     let chatSeq = 0;
     const publishChat = (sender: string, text: string): void => {
       if (offTheRecord.isActive()) return;
@@ -416,6 +435,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       const cleanText = text.replace(/\s+/g, ' ').trim();
       if (!cleanText) return;
       if (
+        cleanText.length <= 220 &&
         (!cleanSender || /^(?:unknown|unknown user|system)$/i.test(cleanSender)) &&
         SYSTEM_CHAT_NOTICE_RE.test(cleanText)
       ) {

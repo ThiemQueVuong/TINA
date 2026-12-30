@@ -68,6 +68,10 @@ const SYSTEM_MESSAGE_SELECTORS = [
   '[data-tid="control-message-renderer"]',
   '[data-tid*="control-message"]',
   '[data-tid*="system-message"]',
+  '[data-tid="thread-event-message"]',
+  '[data-tid*="event-message"]',
+  '[data-tid="call-event-message"]',
+  '[data-tid*="meeting-event"]',
   '[data-message-type*="ThreadActivity"]',
   '[data-message-type*="Event/"]',
   '[class*="control-message"]',
@@ -86,15 +90,19 @@ const SYSTEM_NOTICE_RE = new RegExp(
     '^.{1,120}\\s+(?:has\\s+)?(?:joined|left)\\s+the\\s+(?:meeting|chat|call)\\.?$',
     '^.{1,120}\\s+(?:added|removed|invited)\\s+.{1,120}\\s+(?:to|from)\\s+the\\s+(?:meeting|chat|call)\\.?$',
     '^.{1,120}\\s+(?:started|stopped)\\s+(?:recording|transcription|transcribing)(?:\\s+and\\s+(?:recording|transcription|transcribing))?\\.?$',
-    '^(?:recording|transcription)\\s+(?:has\\s+)?(?:started|stopped|saved)\\.?$',
-    '^meeting\\s+(?:started|ended)\\.?$',
+    '^(?:recording|transcription|transcript)(?:\\s+and\\s+(?:recording|transcription|transcript))?\\s+(?:has|have|is)?\\s*(?:started|stopped|saved|ready)\\b.*$',
+    '^meeting\\s+(?:started|ended)(?:\\s*[:\\-–]\\s*.{1,40})?\\.?$',
     '^.{1,120}\\s+(?:changed|renamed)\\s+the\\s+(?:meeting|chat)\\s+(?:name|title)\\b.*$',
-    '^.{1,120}\\s+is\\s+waiting\\s+in\\s+the\\s+lobby\\.?$',
+    '^.{1,120}\\s+(?:is|are)\\s+waiting\\s+in\\s+the\\s+lobby\\.?$',
     // Vietnamese Teams thread/meeting activity notices
-    '^.{1,120}\\s+đã\\s+(?:được\\s+mời|tham\\s+gia|rời\\s+khỏi|rời)\\s+(?:vào\\s+)?cuộc\\s+họp\\.?$',
-    '^.{1,120}\\s+đã\\s+(?:thêm|xóa|mời)\\s+.{1,120}\\s+(?:vào|khỏi)\\s+cuộc\\s+họp\\.?$',
+    '^.{1,120}\\s+đã\\s+(?:được\\s+(?:mời|thêm)|bị\\s+xóa|tham\\s+gia|rời\\s+khỏi|rời)\\s+(?:vào\\s+|khỏi\\s+)?(?:cuộc\\s+họp|cuộc\\s+trò\\s+chuyện|cuộc\\s+gọi)\\.?$',
+    '^.{1,120}\\s+đã\\s+(?:thêm|xóa|mời)\\s+.{1,120}\\s+(?:vào|khỏi)\\s+(?:cuộc\\s+họp|cuộc\\s+trò\\s+chuyện|cuộc\\s+gọi)\\.?$',
     '^.{1,120}\\s+đã\\s+(?:bắt\\s+đầu|dừng)\\s+(?:ghi|bản\\s+ghi|chép\\s+lời|phiên\\s+âm).*$',
-    '^cuộc\\s+họp\\s+đã\\s+(?:bắt\\s+đầu|kết\\s+thúc)\\.?$',
+    '^(?:bản\\s+ghi|quá\\s+trình\\s+ghi(?:\\s+và\\s+chép\\s+lời)?|bản\\s+chép\\s+lời)\\s+đã\\s+(?:bắt\\s+đầu|dừng|sẵn\\s+sàng).*$',
+    '^đã\\s+(?:bắt\\s+đầu|dừng)\\s+(?:ghi|chép\\s+lời).*$',
+    '^.{1,120}\\s+đang\\s+chờ\\s+trong\\s+phòng\\s+đợi\\.?$',
+    '^.{1,120}\\s+đã\\s+đổi\\s+tên\\s+(?:cuộc\\s+họp|cuộc\\s+trò\\s+chuyện)\\b.*$',
+    '^cuộc\\s+họp\\s+đã\\s+(?:bắt\\s+đầu|kết\\s+thúc)(?:\\s*[:\\-–]\\s*.{1,40})?\\.?$',
   ].join('|'),
   'i',
 );
@@ -131,10 +139,16 @@ export function createTeamsChat(opts: TeamsChatOptions): TeamsChat {
     return '';
   };
 
+  const isWithinContainer = (el: Element | null): boolean => {
+    if (!el) return false;
+    if (!container) return true;
+    return el !== container && (typeof container.contains !== 'function' || container.contains(el));
+  };
+
   const senderFromAria = (node: Element): string => {
     // Teams labels message rows like "Barbara W, 10:42 AM, Hi there".
     let cur: Element | null = node;
-    for (let i = 0; i < 4 && cur; i++, cur = cur.parentElement) {
+    for (let i = 0; i < 4 && cur && isWithinContainer(cur); i++, cur = cur.parentElement) {
       const al = cur.getAttribute?.('aria-label') || '';
       const m = al.match(/^(.+?)\s*,\s*\d{1,2}:\d{2}/);
       if (m && m[1].trim()) return m[1].trim();
@@ -147,17 +161,23 @@ export function createTeamsChat(opts: TeamsChatOptions): TeamsChat {
 
     let text = firstText(node, TEXT_SELECTORS);
     let sender = firstText(node, SENDER_SELECTORS);
+    let senderFromExplicitSelector = Boolean(sender);
 
     // Sender is grouped: Teams shows one header for a run of messages from the
-    // same person. Climb ancestors (the group wrapper carries the header), then
-    // fall back to the row's aria-label.
+    // same person. Climb ancestors strictly INSIDE the chat container (never up to
+    // chat-pane-list where another participant's author header would leak onto a
+    // system notice), then fall back to the row's aria-label.
     if (!sender) {
       let cur: Element | null = node.parentElement;
-      for (let i = 0; i < 4 && cur && !sender; i++, cur = cur.parentElement) sender = firstText(cur, SENDER_SELECTORS);
+      for (let i = 0; i < 4 && cur && !sender && isWithinContainer(cur); i++, cur = cur.parentElement) {
+        sender = firstText(cur, SENDER_SELECTORS);
+        if (sender) senderFromExplicitSelector = true;
+      }
     }
     if (!sender) sender = senderFromAria(node);
 
     // Body fallback: largest leaf text in the node.
+    let usedLeafSenderFallback = false;
     if (!text) {
       const frags = Array.from(node.querySelectorAll('*'))
         .map((e) => (e.childElementCount === 0 ? (e.textContent || '').trim() : ''))
@@ -167,15 +187,26 @@ export function createTeamsChat(opts: TeamsChatOptions): TeamsChat {
       text = longest;
       if (!sender) {
         const shortName = frags.find((f) => f !== longest && f.length <= 40 && !/^\d{1,2}:\d{2}/.test(f));
-        if (shortName) sender = shortName;
+        if (shortName) {
+          sender = shortName;
+          usedLeafSenderFallback = true;
+        }
       }
     }
+    if (!text) return null;
     // Strip a trailing timestamp Teams appends to the sender row ("Name 10:42 AM").
     const cleanedSender = sender.replace(/\s*\d{1,2}:\d{2}\s*(AM|PM)?\s*$/i, '').trim();
-    const hasRealSender = Boolean(cleanedSender) && !PLACEHOLDER_SENDERS.has(cleanedSender.toLowerCase());
-    if (!text) return null;
-    if (!hasRealSender && isTeamsSystemNoticeText(text)) return null;
-    return { sender: cleanedSender || 'Unknown', text };
+    const senderEchoesNotice =
+      Boolean(cleanedSender) &&
+      (cleanedSender.toLowerCase() === text.toLowerCase() || isTeamsSystemNoticeText(cleanedSender));
+    const isSystemNotice = isTeamsSystemNoticeText(text);
+    const hasRealSender =
+      Boolean(cleanedSender) &&
+      !PLACEHOLDER_SENDERS.has(cleanedSender.toLowerCase()) &&
+      !senderEchoesNotice &&
+      !(isSystemNotice && (usedLeafSenderFallback || !senderFromExplicitSelector));
+    if (!hasRealSender && isSystemNotice) return null;
+    return { sender: (senderEchoesNotice ? '' : cleanedSender) || 'Unknown', text };
   };
 
   // Structural dump of one message node so selectors can be tuned against the
