@@ -1086,7 +1086,11 @@ export async function startCaptureBridge(
       try {
         const res = await page.context().request.get(safeUrl, { timeout: 4000 });
         if (!res.ok()) {
-          resolvedTeamsUrlCache.set(safeUrl, null);
+          const status = res.status();
+          // Cache null only on definitive non-retryable HTTP statuses; allow retries on 429/5xx.
+          if (status === 401 || status === 403 || status === 404 || status === 410) {
+            resolvedTeamsUrlCache.set(safeUrl, null);
+          }
           return undefined;
         }
         const ct = (res.headers()['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
@@ -1149,36 +1153,69 @@ export async function startCaptureBridge(
                 ctx.drawImage(img, Math.floor((nw - side) / 2), Math.floor((nh - side) / 2), side, side, 0, 0, 64, 64);
                 if (typeof ctx.getImageData === 'function') {
                   const px = ctx.getImageData(0, 0, 64, 64).data;
-                  const r0 = px[0], g0 = px[1], b0 = px[2];
-                  const nearBg = (r: number, gr: number, b: number) =>
-                    Math.abs(r - r0) + Math.abs(gr - g0) + Math.abs(b - b0) <= 36;
-                  let borderTotal = 0, borderMatch = 0;
-                  for (let x = 0; x < 64; x++) {
-                    for (const y of [0, 1, 62, 63]) {
-                      const i = (y * 64 + x) * 4;
-                      borderTotal++;
-                      if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                  const isOpaque = (x: number, y: number) => px[(y * 64 + x) * 4 + 3] >= 16;
+                  const transparentCorners = !isOpaque(0, 0) && !isOpaque(63, 0) && !isOpaque(0, 63) && !isOpaque(63, 63);
+                  let r0 = -1, g0 = -1, b0 = -1;
+                  if (!transparentCorners && isOpaque(0, 0)) {
+                    r0 = px[0]; g0 = px[1]; b0 = px[2];
+                  } else {
+                    for (let y = 0; y < 64 && r0 < 0; y++) {
+                      if (isOpaque(32, y)) { const idx = (y * 64 + 32) * 4; r0 = px[idx]; g0 = px[idx + 1]; b0 = px[idx + 2]; }
+                    }
+                    for (let x = 0; x < 64 && r0 < 0; x++) {
+                      if (isOpaque(x, 32)) { const idx = (32 * 64 + x) * 4; r0 = px[idx]; g0 = px[idx + 1]; b0 = px[idx + 2]; }
                     }
                   }
-                  for (let y = 2; y < 62; y++) {
-                    for (const x of [0, 1, 62, 63]) {
-                      const i = (y * 64 + x) * 4;
-                      borderTotal++;
-                      if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                  if (r0 >= 0) {
+                    const nearBg = (r: number, gr: number, b: number) =>
+                      Math.abs(r - r0) + Math.abs(gr - g0) + Math.abs(b - b0) <= 36;
+                    let borderTotal = 0, borderMatch = 0;
+                    if (!transparentCorners) {
+                      for (let x = 0; x < 64; x++) {
+                        for (const y of [0, 1, 62, 63]) {
+                          if (!isOpaque(x, y)) continue;
+                          const i = (y * 64 + x) * 4;
+                          borderTotal++;
+                          if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                        }
+                      }
+                      for (let y = 2; y < 62; y++) {
+                        for (const x of [0, 1, 62, 63]) {
+                          if (!isOpaque(x, y)) continue;
+                          const i = (y * 64 + x) * 4;
+                          borderTotal++;
+                          if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                        }
+                      }
+                    } else {
+                      for (let y = 0; y < 64; y++) {
+                        for (let x = 0; x < 64; x++) {
+                          if (!isOpaque(x, y)) continue;
+                          const onEdge = x <= 1 || y <= 1 || x >= 62 || y >= 62 ||
+                            !isOpaque(x - 1, y) || !isOpaque(x + 1, y) || !isOpaque(x, y - 1) || !isOpaque(x, y + 1);
+                          if (!onEdge) continue;
+                          const i = (y * 64 + x) * 4;
+                          borderTotal++;
+                          if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                        }
+                      }
                     }
-                  }
-                  if (borderTotal > 0 && borderMatch / borderTotal >= 0.96) {
-                    let bgCount = 0;
-                    const buckets = new Set<number>();
-                    for (let p = 0; p < 64 * 64; p++) {
-                      const i = p * 4;
-                      const r = px[i], gr = px[i + 1], b = px[i + 2];
-                      if (nearBg(r, gr, b)) bgCount++;
-                      buckets.add(((r >> 4) << 8) | ((gr >> 4) << 4) | (b >> 4));
-                    }
-                    if (bgCount / (64 * 64) >= 0.72 && buckets.size <= 64) {
-                      finish({ kind: 'monogram' });
-                      return;
+                    if (borderTotal > 0 && borderMatch / borderTotal >= 0.96) {
+                      let opaqueCount = 0;
+                      let bgCount = 0;
+                      const buckets = new Set<number>();
+                      for (let p = 0; p < 64 * 64; p++) {
+                        const i = p * 4;
+                        if (px[i + 3] < 16) continue;
+                        opaqueCount++;
+                        const r = px[i], gr = px[i + 1], b = px[i + 2];
+                        if (nearBg(r, gr, b)) bgCount++;
+                        buckets.add(((r >> 4) << 8) | ((gr >> 4) << 4) | (b >> 4));
+                      }
+                      if (opaqueCount >= 16 && bgCount / opaqueCount >= 0.72 && buckets.size <= 64) {
+                        finish({ kind: 'monogram' });
+                        return;
+                      }
                     }
                   }
                 }
@@ -1193,11 +1230,12 @@ export async function startCaptureBridge(
             img.src = srcDataUrl;
           } catch { clearTimeout(timer); finish({ kind: 'error' }); }
         }), rawDataUrl).catch(() => ({ kind: 'error' as const }));
-        const dataUrl = processed.kind === 'ok'
-          ? validAvatarDataUrl(processed.value)
-          : processed.kind === 'monogram'
-            ? undefined
-            : validAvatarDataUrl(rawDataUrl);
+        // Never fail open to rawDataUrl (which could cache an uninspected monogram PNG), and never
+        // permanently poison the cache with null on transient canvas/timeout errors.
+        if (processed.kind === 'error') {
+          return undefined;
+        }
+        const dataUrl = processed.kind === 'ok' ? validAvatarDataUrl(processed.value) : undefined;
         if (resolvedTeamsUrlCache.size > 100) {
           const oldest = resolvedTeamsUrlCache.keys().next().value;
           if (oldest !== undefined) resolvedTeamsUrlCache.delete(oldest);

@@ -225,7 +225,9 @@ export async function voiceAsrReady(inv: Invocation, fetchImpl = globalThis.fetc
     try {
       const response = await fetchImpl(base + '/health', { headers, signal: AbortSignal.timeout(4000) });
       await response.body?.cancel();
-      return response.ok;
+      if (response.ok) return true;
+      if (attempt === 0 && (response.status === 429 || response.status >= 500)) continue;
+      return false;
     } catch {
       if (attempt === 1) return false;
     }
@@ -770,8 +772,16 @@ export class MeetingVoice {
       probing = true;
       const asrReady = config.enabled && config.ready ? await this.asrReady() : false;
       probing = false;
+      if (this.closed) return;
       this.activePollFailures = 0;
-      if (config.enabled && config.ready && !asrReady && this.worker && !this.externalSpeaking) {
+      if (
+        config.enabled &&
+        config.ready &&
+        !asrReady &&
+        this.worker &&
+        !this.externalSpeaking &&
+        config.revision === this.revision
+      ) {
         if (++this.asrMisses < 3) {
           this.log(`asr_probe_transient_miss:${this.asrMisses}`);
           this.publishState(this.state, this.requestId);
@@ -781,7 +791,6 @@ export class MeetingVoice {
         this.asrMisses = 0;
       }
       const ready = config.enabled && config.ready && asrReady;
-      if (this.closed) return;
       if (!ready) {
         if (!this.externalSpeaking && (this.worker || this.state !== 'OFF') && !await this.cancel(true)) return;
         if (config.enabled) this.diagnose(config.ready ? 'asr_unavailable' : config.unavailable_reason || 'services_unavailable');

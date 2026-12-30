@@ -253,6 +253,27 @@ check('refuses ambiguous duplicate names with conflicting images',
   }
   check('isLikelyMonogramPixels accepts multi-color real photos',
     isLikelyMonogramPixels(photoPixels, 64, 64) === false);
+
+  // Circular transparent-corner monogram PNG (pastel disc + centered initials, transparent corners)
+  const circleMono = new Uint8ClampedArray(64 * 64 * 4);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const i = (y * 64 + x) * 4;
+      const dx = x - 31.5;
+      const dy = y - 31.5;
+      if (dx * dx + dy * dy > 29 * 29) {
+        circleMono[i + 3] = 0;
+        continue;
+      }
+      const inGlyph = x >= 22 && x <= 42 && y >= 24 && y <= 40 && (x + y) % 3 === 0;
+      circleMono[i] = inGlyph ? 45 : 221;
+      circleMono[i + 1] = inGlyph ? 56 : 227;
+      circleMono[i + 2] = inGlyph ? 42 : 219;
+      circleMono[i + 3] = 255;
+    }
+  }
+  check('isLikelyMonogramPixels rejects circular transparent-corner monograms',
+    isLikelyMonogramPixels(circleMono, 64, 64) === true);
 }
 
 if (failed) {
