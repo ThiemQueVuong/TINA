@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import glob
+import math
 import os
 import re
 from pathlib import Path
@@ -233,6 +234,14 @@ def _safe_history_usage(raw_usage: object) -> Optional[dict]:
         val = raw_usage.get(k)
         if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             out[k] = val
+    cost_usd = raw_usage.get("estimated_cost_usd")
+    if (
+        isinstance(cost_usd, (int, float))
+        and not isinstance(cost_usd, bool)
+        and math.isfinite(cost_usd)
+        and 0.0 < float(cost_usd) <= 1000.0
+    ):
+        out["estimated_cost_usd"] = round(float(cost_usd), 6)
     return out or None
 
 

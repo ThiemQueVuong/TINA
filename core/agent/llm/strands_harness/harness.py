@@ -105,6 +105,7 @@ from llm.strands_harness.multiagent import (
     select_topology,
     select_topology_with_decision,
 )
+from llm.strands_harness.cost_estimator import build_cost_estimator_plugin
 from llm.strands_harness.skills import SKILLS_TOOL_NAME, build_skills_plugin
 from llm.strands_harness.steering import build_steering_plugin
 from llm.strands_harness.telemetry import (
@@ -839,6 +840,10 @@ class StrandsWorkspaceHarness:
                 external_tools=frozenset(gov.external_tools.keys()),
                 is_cancelled=lambda: bool(gov.cancelled or cancel_signal.is_set()),
             )
+            cost_plugin, cost_mode = build_cost_estimator_plugin(
+                voice_sandbox=voice_sandbox,
+                is_live_lookup=is_live_lookup,
+            )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -890,6 +895,7 @@ class StrandsWorkspaceHarness:
                     "tina.todos_mode": todos_mode,
                     "tina.skills_mode": skills_mode,
                     "tina.steering_mode": steering_mode,
+                    "tina.cost_estimator": cost_mode,
                     "tina.hitl_mode": "strands_interventions" if mcp_intervention is not None else "off",
                     "session.id": sid or "ephemeral",
                 },
@@ -900,7 +906,9 @@ class StrandsWorkspaceHarness:
                 agent_kwargs["memory_manager"] = memory_manager
             if bg_config is not None:
                 agent_kwargs["background_tasks"] = bg_config
-            active_plugins = [p for p in (todos_plugin, skills_plugin, steering_plugin) if p is not None]
+            active_plugins = [
+                p for p in (todos_plugin, skills_plugin, steering_plugin, cost_plugin) if p is not None
+            ]
             if active_plugins:
                 agent_kwargs["plugins"] = active_plugins
             agent = Agent(**agent_kwargs)
@@ -1056,11 +1064,13 @@ class StrandsWorkspaceHarness:
                         ],
                         tool_executor=SequentialToolExecutor(),
                         retry_strategy=build_retry_strategy(gov),
+                        **({"plugins": [cost_plugin]} if cost_plugin is not None else {}),
                         trace_attributes={
                             "tina.runner": "strands",
                             "tina.dialect": cfg.dialect,
                             "tina.provider": cfg.provider_label,
                             "tina.voice_sandbox": voice_sandbox,
+                            "tina.cost_estimator": cost_mode,
                             "tina.archive_enabled": False,
                             "session.id": sid or "ephemeral",
                         },
@@ -1676,9 +1686,18 @@ class StrandsWorkspaceHarness:
                             yield {"type": "message-delta", "text": rendered[idx:]}
                     final_reply = rendered
 
-            usage_out = {k: v for k, v in snap_usage_totals.items() if v}
+            used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in snap_turn_calls)
+            usage_out: dict[str, Any] = {k: v for k, v in snap_usage_totals.items() if v}
             if snap_context_tokens > 0:
                 usage_out["context_tokens"] = snap_context_tokens
+            if (
+                cost_plugin is not None
+                and topology not in ("research_graph", "swarm", "post_meeting_graph")
+                and not used_delegation
+            ):
+                cost_summary = cost_plugin.summary()
+                if cost_summary.get("estimated_cost_usd") is not None:
+                    usage_out["estimated_cost_usd"] = cost_summary["estimated_cost_usd"]
 
             if not voice_sandbox and chat_root is not None and sid is not None:
                 _ephemeral_replay_tools = frozenset({
@@ -1688,7 +1707,6 @@ class StrandsWorkspaceHarness:
                     TODO_WRITE_TOOL_NAME,
                     SKILLS_TOOL_NAME,
                 })
-                used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in snap_turn_calls)
                 used_archive_retrieval = any(tc.name in _ephemeral_replay_tools for tc in snap_turn_calls)
                 clean_multiagent_history = topology in ("research_graph", "swarm") or used_delegation
                 if clean_multiagent_history:

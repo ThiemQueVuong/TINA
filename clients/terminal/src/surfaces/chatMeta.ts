@@ -390,6 +390,7 @@ export type ChatUsage = {
   cache_write_tokens?: number;
   thinking_tokens?: number;
   context_tokens?: number;
+  estimated_cost_usd?: number;
 };
 
 export type ChatTurnMeta = {
@@ -573,6 +574,13 @@ export function sanitizeChatUsage(raw: unknown): ChatUsage | undefined {
     const val = rec[key];
     if (typeof val === "number" && Number.isFinite(val) && val > 0) {
       out[key] = Math.round(val);
+    }
+  }
+  const cost = rec.estimated_cost_usd;
+  if (typeof cost === "number" && Number.isFinite(cost) && cost > 0 && cost <= 1000) {
+    const rounded = Math.round(cost * 1_000_000) / 1_000_000;
+    if (rounded > 0) {
+      out.estimated_cost_usd = rounded;
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;

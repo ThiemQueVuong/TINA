@@ -239,6 +239,20 @@ export function ContextUsageMeter({
             <span className={styles.rowVal}>{usage.output_tokens.toLocaleString()}</span>
           </div>
         )}
+        {typeof usage.estimated_cost_usd === "number" &&
+          Number.isFinite(usage.estimated_cost_usd) &&
+          usage.estimated_cost_usd > 0 && (
+            <div className={styles.row}>
+              <span className={styles.rowLabel}>Est. cost</span>
+              <span className={styles.rowVal}>
+                {usage.estimated_cost_usd < 0.0001
+                  ? "<$0.0001"
+                  : usage.estimated_cost_usd < 1
+                    ? `~$${usage.estimated_cost_usd.toFixed(4)}`
+                    : `~$${usage.estimated_cost_usd.toFixed(2)}`}
+              </span>
+            </div>
+          )}
         {typeof sessionTotalTokens === "number" && sessionTotalTokens > metrics.usedTokens && (
           <div className={styles.row}>
             <span className={styles.rowLabel}>Session total</span>

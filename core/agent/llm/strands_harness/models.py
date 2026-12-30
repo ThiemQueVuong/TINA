@@ -407,6 +407,19 @@ def _map_stop_reason(raw: str) -> str:
     return "end_turn"
 
 
+def _bridge_total_tokens(
+    dialect: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+) -> int:
+    """Match Strands' ``Usage.totalTokens`` contract so cached input tokens are never double-subtracted."""
+    if dialect in ("gemini", "openai-responses", "openai-compat"):
+        return input_tokens + output_tokens
+    return input_tokens + output_tokens + cached_tokens + cache_write_tokens
+
+
 class TransportBridgeModel(Model):
     """Strands ``Model`` adapter over TINA's ``StreamingToolTransport``.
 
@@ -559,7 +572,13 @@ class TransportBridgeModel(Model):
                         "usage": {
                             "inputTokens": step_usage.input_tokens,
                             "outputTokens": step_usage.output_tokens,
-                            "totalTokens": step_usage.input_tokens + step_usage.output_tokens,
+                            "totalTokens": _bridge_total_tokens(
+                                self._cfg.dialect,
+                                step_usage.input_tokens,
+                                step_usage.output_tokens,
+                                step_usage.cached_tokens,
+                                step_usage.cache_write_tokens,
+                            ),
                             "cacheReadInputTokens": step_usage.cached_tokens,
                             "cacheWriteInputTokens": step_usage.cache_write_tokens,
                         },
@@ -815,7 +834,13 @@ class TransportBridgeModel(Model):
                     usage_dict = {
                         "inputTokens": u.input_tokens,
                         "outputTokens": u.output_tokens,
-                        "totalTokens": u.input_tokens + u.output_tokens,
+                        "totalTokens": _bridge_total_tokens(
+                            self._cfg.dialect,
+                            u.input_tokens,
+                            u.output_tokens,
+                            u.cached_tokens,
+                            u.cache_write_tokens,
+                        ),
                     }
                     if u.cached_tokens:
                         usage_dict["cacheReadInputTokens"] = u.cached_tokens

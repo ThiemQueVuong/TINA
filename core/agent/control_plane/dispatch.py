@@ -173,6 +173,7 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "TINA_STRANDS_TODOS",                  # Opt-in hardened Strands Todos checklist plugin (on|off)
     "TINA_STRANDS_SKILLS",                 # Opt-in static Strands AgentSkills playbooks (on|off)
     "TINA_STRANDS_STEERING",               # Opt-in deterministic zero-LLM Strands Steering plugin (on|off)
+    "TINA_STRANDS_COST_ESTIMATOR",         # Opt-in offline Strands GenAIPricesEstimator plugin (on|off)
 )
 
 

@@ -785,6 +785,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_COST_ESTIMATOR",
+      "class": "defaulted",
+      "default": "",
+      "description": "Opt-in offline Strands GenAIPricesEstimator plugin (empty/0/off = disabled; 1/on/true/yes/enabled = enabled to estimate per-turn USD cost via bundled genai-prices with zero network calls).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",

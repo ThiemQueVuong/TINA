@@ -304,6 +304,7 @@ class DockerBackend:
             "TINA_STRANDS_TODOS",
             "TINA_STRANDS_SKILLS",
             "TINA_STRANDS_STEERING",
+            "TINA_STRANDS_COST_ESTIMATOR",
             # claude-code harness credentials (that adapter's concern only)
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",

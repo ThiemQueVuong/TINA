@@ -72,6 +72,7 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
         "StrandsTodos": ("WithStrandsTodos", "TINA_STRANDS_TODOS"),
         "StrandsSkills": ("WithStrandsSkills", "TINA_STRANDS_SKILLS"),
         "StrandsSteering": ("WithStrandsSteering", "TINA_STRANDS_STEERING"),
+        "StrandsCostEstimator": ("WithStrandsCostEstimator", "TINA_STRANDS_COST_ESTIMATOR"),
         "OtelExporterOtlpEndpoint": ("WithOtelEndpoint", "OTEL_EXPORTER_OTLP_ENDPOINT"),
         "OtelExporterOtlpTracesEndpoint": ("WithOtelTracesEndpoint", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"),
         "OtelServiceName": ("WithOtelServiceName", "OTEL_SERVICE_NAME"),
@@ -150,7 +151,7 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
     assert pat_arn.match("arn:aws:secretsmanager:us-east-1:123456789012:secret:tina/otel-headers-AbCdEf")
     assert not pat_arn.match("Authorization=Bearer raw-secret")
 
-    for param_name in ("StrandsTodos", "StrandsSkills", "StrandsSteering"):
+    for param_name in ("StrandsTodos", "StrandsSkills", "StrandsSteering", "StrandsCostEstimator"):
         allowed = set(params[param_name]["AllowedValues"])
         assert {"", "0", "1", "off", "on"}.issubset(allowed)
 
@@ -173,6 +174,7 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
         "TINA_STRANDS_TODOS",
         "TINA_STRANDS_SKILLS",
         "TINA_STRANDS_STEERING",
+        "TINA_STRANDS_COST_ESTIMATOR",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
         "OTEL_EXPORTER_OTLP_HEADERS",
@@ -189,7 +191,7 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
     assert "import boto3, strands, llm.strands_harness" in buildspec
 
     pilot_df = (_REPO_ROOT / "deploy" / "aws" / "workspace-pilot.Dockerfile").read_text(encoding="utf-8")
-    assert pilot_df.count('strands-agents[openai,anthropic,gemini,otel]>=1.0,<2') >= 2
+    assert pilot_df.count('strands-agents[openai,anthropic,gemini,otel,cost-estimator]>=1.0,<2') >= 2
 
 
 def test_redact_steps_sanitizes_markdown_without_touching_structured_json() -> None:
