@@ -77,6 +77,31 @@ it("supports compact date-only mode returning YYYY-MM-DD with 1-click day select
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
   fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Tomorrow" }));
+  expect(change).toHaveBeenCalledWith("2027-01-28");
+
+  fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("button", { name: "Clear" }));
   expect(clear).toHaveBeenCalledTimes(1);
+});
+
+it("supports iconOnly date trigger mode for compact inline fields", () => {
+  const change = vi.fn();
+  render(
+    <DateTimePicker
+      mode="date"
+      compact
+      iconOnly
+      placement="above"
+      allowPast
+      ariaLabel="Pick action item due date from calendar"
+      value=""
+      onChange={change}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Pick action item due date from calendar" });
+  expect(trigger.textContent).toBe("");
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Today" }));
+  expect(change).toHaveBeenCalledWith("2027-01-27");
 });

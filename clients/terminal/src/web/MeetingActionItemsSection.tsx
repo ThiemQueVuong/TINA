@@ -3,7 +3,8 @@
  *  both the Notes and Action Items tabs of `MeetingDetailView`. Keeping a single mounted
  *  instance across Notes <-> Action Items preserves in-progress drafts in `MeetingReviewCards`. */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { Calendar, ListPlus, Plus, Sparkles } from "lucide-react";
+import { Calendar, ListPlus, Plus, Sparkles, X } from "lucide-react";
+import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { WebIcon } from "./Icons";
 import { MeetingFactReviewsCard, MeetingVoiceDraftsCard } from "./MeetingReviewCards";
 import { PinTaskCard, type PinTaskItem, type PinTaskMenuItem, type PinTaskOption, type PinTaskPerson } from "./PinTaskCard";
@@ -15,6 +16,66 @@ const MEETING_ACTION_STATUS_OPTIONS: readonly PinTaskOption[] = [
   { value: "in_progress", label: "In Progress", tone: "amber" },
   { value: "done", label: "Done", tone: "green" },
 ];
+
+function ActionItemDueField({
+  value,
+  onChange,
+  disabled,
+  ariaLabel,
+  placeholder,
+  onEscape,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  disabled?: boolean;
+  ariaLabel: string;
+  placeholder: string;
+  onEscape?: () => void;
+}) {
+  return (
+    <div className={styles.taskDueField}>
+      <input
+        type="text"
+        className={styles.taskDueFieldInput}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && onEscape) {
+            e.preventDefault();
+            onEscape();
+          }
+        }}
+      />
+      {value.trim().length > 0 && !disabled && (
+        <button
+          type="button"
+          className={styles.taskDueClearBtn}
+          aria-label={`Clear ${ariaLabel.toLowerCase()}`}
+          title="Xóa hạn chót"
+          onClick={() => onChange("")}
+        >
+          <X size={12} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      <DateTimePicker
+        mode="date"
+        compact
+        iconOnly
+        placement="above"
+        allowPast
+        value={value}
+        onChange={onChange}
+        onClear={() => onChange("")}
+        disabled={disabled}
+        ariaLabel={`Pick ${ariaLabel.toLowerCase()} from calendar`}
+        title="Chọn ngày trên lịch"
+      />
+    </div>
+  );
+}
 
 export interface MeetingActionItemRow {
   id: string;
@@ -308,20 +369,13 @@ export function MeetingActionItemsSection({
                   }
                 }}
               />
-              <input
-                type="text"
-                className={styles.taskMetaInput}
-                aria-label="Edit due date"
-                placeholder="Due (e.g. Friday)"
+              <ActionItemDueField
+                ariaLabel="Edit due date"
+                placeholder="Due (e.g. YYYY-MM-DD)"
                 value={editDueDraft}
                 disabled={busy}
-                onChange={(e) => setEditDueDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    cancelEdit();
-                  }
-                }}
+                onChange={setEditDueDraft}
+                onEscape={cancelEdit}
               />
             </div>
           )}
@@ -510,14 +564,12 @@ export function MeetingActionItemsSection({
                       />
                     )}
                     {onNewTaskDueChange && (
-                      <input
-                        type="text"
-                        className={styles.taskMetaInput}
-                        aria-label="Action item due date"
+                      <ActionItemDueField
+                        ariaLabel="Action item due date"
                         placeholder="Due date (optional)"
                         value={newTaskDue}
                         disabled={addingTask}
-                        onChange={(e) => onNewTaskDueChange(e.target.value)}
+                        onChange={onNewTaskDueChange}
                       />
                     )}
                   </div>

@@ -260,6 +260,29 @@
   color: var(--date-muted);
 }
 
+.root .triggerIconOnly {
+  width: 26px;
+  min-width: 26px;
+  min-height: 24px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+}
+
+.root .triggerIconOnly:hover:not(:disabled),
+.root .triggerIconOnly[aria-expanded="true"] {
+  border-color: var(--date-line);
+  background: color-mix(in srgb, var(--date-accent) 12%, transparent);
+}
+
+.root .triggerIconOnly:hover:not(:disabled) svg,
+.root .triggerIconOnly[aria-expanded="true"] svg,
+.root .triggerIconOnly[data-has-value="true"] svg {
+  color: var(--date-accent);
+}
+
 .layoutDateOnly {
   display: block;
 }

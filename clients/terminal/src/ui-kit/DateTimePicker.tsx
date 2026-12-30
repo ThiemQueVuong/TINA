@@ -65,9 +65,11 @@ export function DateTimePicker({
   ariaLabel,
   mode = "datetime",
   compact = false,
+  iconOnly = false,
   placement = "inline",
   allowPast,
   placeholder,
+  title,
 }: {
   value?: string | null;
   onChange: (value: string) => void;
@@ -78,9 +80,11 @@ export function DateTimePicker({
   ariaLabel?: string;
   mode?: "datetime" | "date";
   compact?: boolean;
+  iconOnly?: boolean;
   placement?: "inline" | "above";
   allowPast?: boolean;
   placeholder?: string;
+  title?: string;
 }) {
   const dateOnly = mode === "date";
   const allowPastDates = allowPast ?? dateOnly;
@@ -210,23 +214,24 @@ export function DateTimePicker({
         ref={trigger}
         id={id}
         type="button"
-        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
+        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""} ${iconOnly ? styles.triggerIconOnly : ""}`}
         data-has-value={selected ? "true" : undefined}
         disabled={disabled}
         aria-label={ariaLabel}
+        title={title}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-describedby={!dateOnly && !compact ? panelId + "-zone" : undefined}
         onClick={toggle}
       >
-        {compact && (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" aria-hidden="true">
+        {(compact || iconOnly) && (
+          <svg width={iconOnly ? 14 : 13} height={iconOnly ? 14 : 13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" aria-hidden="true">
             <rect x="3" y="5" width="18" height="16" rx="2" />
             <path d="M3 10h18M8 3v4m8-4v4" />
           </svg>
         )}
-        <span>{triggerText}</span>
-        {!compact && (
+        {!iconOnly && <span>{triggerText}</span>}
+        {!compact && !iconOnly && (
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <rect x="3" y="5" width="18" height="16" rx="2" />
             <path d="M3 10h18M8 3v4m8-4v4" />
@@ -326,16 +331,27 @@ export function DateTimePicker({
           </div>
           {dateOnly ? (
             <div className={`${styles.actions} ${styles.actionsCompact}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(toIsoDate(today));
-                  close();
-                }}
-              >
-                Today
-              </button>
-              {onClear && selected && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(toIsoDate(today));
+                    close();
+                  }}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(toIsoDate(dayAt(today, 1)));
+                    close();
+                  }}
+                >
+                  Tomorrow
+                </button>
+              </div>
+              {onClear && (selected || Boolean(value && value.trim())) && (
                 <button type="button" className={styles.clear} onClick={() => {
                   onClear();
                   close();
