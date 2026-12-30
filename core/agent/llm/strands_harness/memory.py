@@ -129,8 +129,7 @@ _PROMOTE_CLAUSE_SPLIT_RE = re.compile(
 )
 _PROMOTE_NEGATION_PREFIX_RE = re.compile(
     r"(?<!\w)(?:not|don['’]?t|do\s+not|never|without|avoid|no\s+need\s+to|"
-    r"khong(?:\s+(?:duoc|nen|can|tu\s+dong|phai))?|dung|cho|tranh)"
-    r"(?:\s+(?:ever|really|auto|automatically|please|hay))?\s*$",
+    r"khong(?:\s+(?:duoc|nen|can|tu\s+dong|phai|muon))?|dung|cho|tranh)(?!\w)",
     re.IGNORECASE,
 )
 _PROMOTE_READ_ONLY_OR_EXPLAIN_RE = re.compile(
@@ -1740,11 +1739,11 @@ class TinaPromoteMemoryTool(AgentTool):
             external_taint=False,
         )
 
+        created_path = str(created.get("created") or rel_path)
         with router._state_lock:  # noqa: SLF001
             router.writes_used += 1
             router.ops.append({"label": "write", "tool": PROMOTE_MEMORY_TOOL_NAME})
-
-        created_path = str(created.get("created") or rel_path)
+            router.mutation_summaries.append(f"promoted memory '{topic_slug}' to {created_path}")
         log_recorded = await asyncio.to_thread(
             _record_promoted_okf_log,
             mount,
