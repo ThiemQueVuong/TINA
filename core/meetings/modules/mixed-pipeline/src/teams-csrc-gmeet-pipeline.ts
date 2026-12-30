@@ -19,6 +19,74 @@ import {
 import type { TransportEvent } from './turn-source.js';
 import { TrackNamer } from './track-namer.js';
 
+export interface TeamsLiveAsrWord {
+  word: string;
+  start: number;
+  end: number;
+  start_ms: number;
+  end_ms: number;
+}
+
+export type TeamsLiveAsrEvent =
+  | {
+      type: 'partial';
+      stream: string;
+      language?: string;
+      text: string;
+      committed_text?: string;
+      open_text?: string;
+      words?: TeamsLiveAsrWord[];
+      committed_count?: number;
+      origin_ms: number;
+      end_ms: number;
+    }
+  | {
+      type: 'commit';
+      stream: string;
+      language?: string;
+      delta_text?: string;
+      delta_words?: TeamsLiveAsrWord[];
+      text: string;
+      words?: TeamsLiveAsrWord[];
+      origin_ms: number;
+      end_ms: number;
+    }
+  | {
+      type: 'eou';
+      stream: string;
+      language?: string;
+      at: number;
+      at_ms: number;
+      p: number;
+    }
+  | {
+      type: 'final';
+      stream: string;
+      language?: string;
+      text: string;
+      words?: TeamsLiveAsrWord[];
+      origin_ms: number;
+      end_ms: number;
+      replaced?: boolean;
+      unknown_stream?: boolean;
+    }
+  | {
+      type: 'error';
+      stream?: string;
+      code?: string;
+      detail?: string;
+      status?: number;
+    };
+
+export interface TeamsLiveAsrStream {
+  startTurn?(turn: string, originMs: number, language?: string): void;
+  feed(turn: string, pcm: Float32Array, captureMs: number): void;
+  closeTurn(turn: string): Promise<void> | void;
+  onEvent(handler: (event: TeamsLiveAsrEvent) => void): () => void;
+  discard(): void;
+  close(): void;
+}
+
 export interface TeamsCsrcTranscriptSegment {
   csrc: number;
   /** Human name earned by the existing Teams track namer, or its stable Speaker A/B fallback. */
@@ -30,6 +98,7 @@ export interface TeamsCsrcTranscriptSegment {
   endMs: number;
   completed: boolean;
   language?: string;
+  words?: Array<{ word: string; start: number; end: number }>;
 }
 
 export interface TeamsVoiceHypothesis {
@@ -57,7 +126,10 @@ export interface TeamsAsrDiagnostic {
 }
 
 export interface TeamsCsrcGmeetPipelineOptions {
-  transcribe: (
+  /** True incremental streaming ASR backend (e.g. TinyASR). When supplied, CSRC virtual-channel
+   *  frames stream directly per turn and bypass GmeetCompatibleBuffer HTTP windowing entirely. */
+  liveStream?: TeamsLiveAsrStream;
+  transcribe?: (
     pcm: Float32Array,
     prompt?: string,
     context?: {
@@ -189,6 +261,7 @@ export class TeamsCsrcGmeetPipeline {
   private readonly channelizer: TeamsCsrcChannelizer;
   private readonly trackNamer: TrackNamer;
   private readonly tracks = new Map<number, TrackState>();
+  private readonly csrcTurns = new Map<number, number>();
   private readonly sourceToCsrc = new Map<string, number>();
   private readonly inflight = new Set<Promise<void>>();
   private readonly closing = new Set<Promise<void>>();
@@ -213,6 +286,20 @@ export class TeamsCsrcGmeetPipeline {
   private readonly routedSpans: TeamsRoutedSpan[] = [];
   private readonly latestRoutedSpan = new Map<number, TeamsRoutedSpan>();
   private readonly contests = new Map<string, TeamsWordContest>();
+  private readonly liveTurns = new Map<string, {
+    csrc: number;
+    onsetMs: number;
+    segmentId: string;
+    lastText: string;
+    lastEndMs: number;
+    lastLang?: string;
+    lastWords?: Array<{ word: string; start: number; end: number }>;
+    eouEmitted: boolean;
+    finalEmitted: boolean;
+  }>();
+  private readonly liveFinalWaiters = new Map<string, Array<() => void>>();
+  private readonly liveIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private unsubscribeLive?: () => void;
   private turnCount = 0;
   private rejectedOwnership = 0;
   private timeoutPromotions = 0;
@@ -315,6 +402,7 @@ export class TeamsCsrcGmeetPipeline {
             ...(highPriority ? { priority: 'high' } : {}),
             ...(this.options.onStreamAudio ? { stream: { id: sourceKey, start_ms: audioStartMs } } : {}),
           };
+          if (!this.options.transcribe) return;
           const result = await this.options.transcribe(audio, prompt, {
             csrc,
             sourceKey,
@@ -474,11 +562,150 @@ export class TeamsCsrcGmeetPipeline {
         }
       }
     };
+
+    if (this.options.liveStream) {
+      this.unsubscribeLive = this.options.liveStream.onEvent((ev) => this.handleLiveEvent(ev));
+    }
+  }
+
+  private toTimestampedWords(words?: TeamsLiveAsrWord[]): Array<{ word: string; start: number; end: number }> | undefined {
+    if (!Array.isArray(words) || words.length === 0) return undefined;
+    const out: Array<{ word: string; start: number; end: number }> = [];
+    for (const w of words) {
+      if (!w || typeof w.word !== 'string' || !w.word.trim()) continue;
+      if (!Number.isFinite(w.start_ms) || !Number.isFinite(w.end_ms)) continue;
+      out.push({ word: w.word, start: w.start_ms / 1000, end: Math.max(w.start_ms, w.end_ms) / 1000 });
+    }
+    return out.length ? out : undefined;
+  }
+
+  private resolveLiveWaiters(sourceKey: string): void {
+    const waiters = this.liveFinalWaiters.get(sourceKey);
+    if (!waiters) return;
+    this.liveFinalWaiters.delete(sourceKey);
+    for (const done of waiters) done();
+  }
+
+  private handleLiveEvent(ev: TeamsLiveAsrEvent): void {
+    if (ev.type === 'error') {
+      if (ev.code === 'turn_limit') {
+        if (ev.stream) this.resolveLiveWaiters(ev.stream);
+        return;
+      }
+      this.options.onError?.({
+        source: 'stt',
+        kind: ev.code || 'streaming_error',
+        detail: ev.detail || ev.code || 'TinyASR streaming error',
+        ...(ev.status !== undefined ? { status: ev.status } : {}),
+        ...(ev.stream ? { stream: ev.stream } : {}),
+      });
+      if (ev.stream) this.resolveLiveWaiters(ev.stream);
+      return;
+    }
+    const turn = this.liveTurns.get(ev.stream);
+    if (!turn) {
+      if (ev.type === 'final') this.resolveLiveWaiters(ev.stream);
+      return;
+    }
+    const nowMs = Date.now();
+    const lang = ev.language && ev.language !== 'unknown' ? ev.language : turn.lastLang;
+    const emitHypothesis = (value: TeamsVoiceHypothesis): void => {
+      try { this.options.onHypothesis?.(value); } catch { /* voice observer cannot interrupt transcript */ }
+    };
+    if (ev.type === 'partial' || ev.type === 'commit') {
+      const text = (ev.text || '').trim();
+      if (!text || teamsWindowHallucinationRule(text) !== null) return;
+      const words = this.toTimestampedWords(ev.words);
+      const endMs = Math.max(turn.onsetMs + 1, ev.end_ms || this.sourceLastAudioMs.get(ev.stream) || turn.onsetMs);
+      turn.lastText = text;
+      turn.lastEndMs = endMs;
+      turn.lastLang = lang;
+      if (words) turn.lastWords = words;
+      this.pendingDrafts.set(ev.stream, { sourceKey: ev.stream, segmentId: turn.segmentId, text, startMs: turn.onsetMs, language: lang });
+      this.publish(ev.stream, turn.segmentId, text, turn.onsetMs, endMs, false, lang, turn.lastWords);
+      const hyp: TeamsVoiceHypothesis = {
+        channel: 0,
+        speakerKey: ev.stream,
+        participant: `csrc:${turn.csrc}`,
+        startMs: turn.onsetMs,
+        endMs,
+        text,
+        final: false,
+        asrCompletedAtMs: nowMs,
+        speechStartMs: turn.onsetMs,
+      };
+      this.lastHypotheses.set(ev.stream, hyp);
+      emitHypothesis(hyp);
+      return;
+    }
+    if (ev.type === 'eou') {
+      if (ev.p > 0.5 && turn.lastText.trim()) {
+        turn.eouEmitted = true;
+        const endMs = Math.max(turn.onsetMs + 1, ev.at_ms || turn.lastEndMs);
+        const hyp: TeamsVoiceHypothesis = {
+          channel: 0,
+          speakerKey: ev.stream,
+          participant: `csrc:${turn.csrc}`,
+          startMs: turn.onsetMs,
+          endMs,
+          text: turn.lastText,
+          final: true,
+          asrCompletedAtMs: nowMs,
+          speechStartMs: turn.onsetMs,
+        };
+        this.lastHypotheses.set(ev.stream, hyp);
+        emitHypothesis(hyp);
+      }
+      return;
+    }
+    if (ev.type === 'final') {
+      turn.finalEmitted = true;
+      this.clearLiveIdleTimer(ev.stream);
+      if (this.tracks.get(turn.csrc)?.key === ev.stream) {
+        this.tracks.delete(turn.csrc);
+      }
+      const rawText = (ev.text || '').trim();
+      const text = (!rawText && ev.unknown_stream) ? turn.lastText.trim() : rawText;
+      const words = this.toTimestampedWords(ev.words) ?? turn.lastWords;
+      const endMs = Math.max(turn.onsetMs + 1, ev.end_ms || turn.lastEndMs || this.sourceLastAudioMs.get(ev.stream) || turn.onsetMs);
+      this.pendingDrafts.delete(ev.stream);
+      this.promotedDraftIds.delete(turn.segmentId);
+      if (text && teamsWindowHallucinationRule(text) === null) {
+        this.publish(ev.stream, turn.segmentId, text, turn.onsetMs, endMs, true, lang, words);
+        if (!turn.eouEmitted || text !== turn.lastText) {
+          emitHypothesis({
+            channel: 0,
+            speakerKey: ev.stream,
+            participant: `csrc:${turn.csrc}`,
+            startMs: turn.onsetMs,
+            endMs,
+            text,
+            final: true,
+            asrCompletedAtMs: nowMs,
+            speechStartMs: turn.onsetMs,
+          });
+        }
+      } else if (turn.lastText.trim()) {
+        this.publish(ev.stream, turn.segmentId, '', turn.onsetMs, turn.onsetMs, false, lang);
+      }
+      this.liveTurns.delete(ev.stream);
+      this.resolveLiveWaiters(ev.stream);
+    }
   }
 
   feedMixedAudio(pcm: Float32Array, tsMs: number): void {
     this.channelizer.feedAudio(pcm, tsMs);
     this.trackNamer.tick(tsMs + pcm.length / 16_000 * 1000);
+    if (this.options.liveStream) {
+      const idleCloseMs = Math.max(this.onsetGapMs, 1500);
+      for (const [csrc, state] of [...this.tracks.entries()]) {
+        if (tsMs - state.lastAudioMs > idleCloseMs) {
+          this.tracks.delete(csrc);
+          this.closeTurn(state.key);
+        }
+      }
+      return;
+    }
     this.promoteTimedOutDrafts(tsMs);
   }
 
@@ -559,6 +786,26 @@ export class TeamsCsrcGmeetPipeline {
       best = candidates[0];
     }
     const targetKey = best.key;
+    if (this.options.liveStream) {
+      const liveTurn = this.liveTurns.get(targetKey);
+      if (liveTurn && liveTurn.lastText.trim()) {
+        liveTurn.eouEmitted = true;
+        const hyp: TeamsVoiceHypothesis = {
+          channel: 0,
+          speakerKey: targetKey,
+          participant: `csrc:${liveTurn.csrc}`,
+          startMs: liveTurn.onsetMs,
+          endMs: Math.max(liveTurn.lastEndMs, endMs),
+          text: liveTurn.lastText,
+          final: true,
+          asrCompletedAtMs: Date.now(),
+          speechStartMs: liveTurn.onsetMs,
+        };
+        this.lastHypotheses.set(targetKey, hyp);
+        try { this.options.onHypothesis?.(hyp); } catch { /* voice observer cannot interrupt transcript */ }
+      }
+      return;
+    }
     if (endMs < this.manager.getBufferStartMs(targetKey) - 200) return;
     const last = this.lastHypotheses.get(targetKey);
     if (last && last.startMs <= endMs && (last.endMs >= endMs - 2 || this.canBridgeStoppedCsrc(targetKey, last, endMs, false))) {
@@ -622,12 +869,40 @@ export class TeamsCsrcGmeetPipeline {
     return {
       ...this.channelizer.health(),
       turns: this.turnCount,
-      openSources: this.manager.getActiveSpeakers().length,
+      openSources: this.options.liveStream ? this.liveTurns.size : this.manager.getActiveSpeakers().length,
       inFlight: this.inflight.size,
       rejectedOwnership: this.rejectedOwnership,
       timeoutPromotions: this.timeoutPromotions,
       contestedPairs: this.contests.size,
     };
+  }
+
+  private clearLiveIdleTimer(sourceKey: string): void {
+    const timer = this.liveIdleTimers.get(sourceKey);
+    if (timer) {
+      clearTimeout(timer);
+      this.liveIdleTimers.delete(sourceKey);
+    }
+  }
+
+  private clearAllLiveIdleTimers(): void {
+    for (const timer of this.liveIdleTimers.values()) clearTimeout(timer);
+    this.liveIdleTimers.clear();
+  }
+
+  private scheduleLiveIdleClose(csrc: number, sourceKey: string): void {
+    this.clearLiveIdleTimer(sourceKey);
+    const idleCloseMs = Math.max(this.onsetGapMs, 1500);
+    const timer = setTimeout(() => {
+      this.liveIdleTimers.delete(sourceKey);
+      const cur = this.tracks.get(csrc);
+      if (cur?.key === sourceKey) {
+        this.tracks.delete(csrc);
+        this.closeTurn(sourceKey);
+      }
+    }, idleCloseMs);
+    timer.unref?.();
+    this.liveIdleTimers.set(sourceKey, timer);
   }
 
   /** Drop buffered PCM and pending drafts without flushing to ASR (used on Off-the-Record entry). */
@@ -638,10 +913,30 @@ export class TeamsCsrcGmeetPipeline {
     this.tracks.clear();
     this.sourceLastAudioMs.clear();
     this.sourceOnsetMs.clear();
+    if (this.options.liveStream) {
+      this.clearAllLiveIdleTimers();
+      for (const [key, turn] of this.liveTurns.entries()) {
+        if (turn.lastText.trim()) {
+          this.publish(key, turn.segmentId, '', turn.onsetMs, turn.onsetMs, false, turn.lastLang);
+        }
+      }
+      for (const key of [...this.liveFinalWaiters.keys()]) this.resolveLiveWaiters(key);
+      this.liveTurns.clear();
+      this.options.liveStream.discard();
+    }
     this.manager.removeAll();
   }
 
   async flush(): Promise<void> {
+    if (this.options.liveStream) {
+      this.clearAllLiveIdleTimers();
+      for (const [csrc, state] of [...this.tracks.entries()]) {
+        this.tracks.delete(csrc);
+        this.closeTurn(state.key);
+      }
+      await this.settleAll();
+      return;
+    }
     this.promoteTimedOutDrafts(Number.POSITIVE_INFINITY, true);
     for (const state of this.tracks.values()) await this.flushSource(state.key);
     await this.settleAll();
@@ -649,6 +944,10 @@ export class TeamsCsrcGmeetPipeline {
 
   async dispose(): Promise<void> {
     await this.flush();
+    this.clearAllLiveIdleTimers();
+    this.unsubscribeLive?.();
+    this.unsubscribeLive = undefined;
+    this.liveTurns.clear();
     this.trackNamer.finish();
     this.manager.removeAll();
   }
@@ -657,25 +956,80 @@ export class TeamsCsrcGmeetPipeline {
     let state = this.tracks.get(csrc);
     if (!state || tsMs - state.lastAudioMs > this.onsetGapMs) {
       if (state) this.closeTurn(state.key);
-      const turn = (state?.turn ?? 0) + 1;
+      const turn = (this.csrcTurns.get(csrc) ?? 0) + 1;
+      this.csrcTurns.set(csrc, turn);
       const key = `csrc-${csrc}:${turn}`;
       state = { key, turn, onsetMs: tsMs, lastAudioMs: tsMs };
       this.tracks.set(csrc, state);
       this.sourceToCsrc.set(key, csrc);
       this.sourceOnsetMs.set(key, tsMs);
       this.turnCount++;
-      this.manager.addSpeaker(key, `CSRC ${csrc}`);
+      if (this.options.liveStream) {
+        this.liveTurns.set(key, {
+          csrc,
+          onsetMs: tsMs,
+          segmentId: `${key}:${Math.round(tsMs)}`,
+          lastText: '',
+          lastEndMs: tsMs,
+          eouEmitted: false,
+          finalEmitted: false,
+        });
+        this.options.liveStream.startTurn?.(key, tsMs);
+      } else {
+        this.manager.addSpeaker(key, `CSRC ${csrc}`);
+      }
     }
     state.lastAudioMs = tsMs;
     this.sourceLastAudioMs.set(state.key, tsMs + pcm.length / 16_000 * 1000);
+    if (this.options.liveStream) {
+      this.scheduleLiveIdleClose(csrc, state.key);
+      this.options.liveStream.feed(state.key, pcm, tsMs);
+      return;
+    }
     this.options.onStreamAudio?.(state.key, pcm, tsMs);
     this.manager.feedAudio(state.key, pcm, tsMs);
   }
 
+  private waitForLiveFinal(sourceKey: string, timeoutMs = 4000): Promise<void> {
+    if (!this.liveTurns.has(sourceKey)) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const list = this.liveFinalWaiters.get(sourceKey);
+        if (list) {
+          const next = list.filter((fn) => fn !== done);
+          if (next.length) this.liveFinalWaiters.set(sourceKey, next);
+          else this.liveFinalWaiters.delete(sourceKey);
+        }
+        const stale = this.liveTurns.get(sourceKey);
+        if (stale && !stale.finalEmitted && stale.lastText.trim() && teamsWindowHallucinationRule(stale.lastText.trim()) === null) {
+          stale.finalEmitted = true;
+          this.publish(sourceKey, stale.segmentId, stale.lastText, stale.onsetMs, stale.lastEndMs, true, stale.lastLang, stale.lastWords);
+        }
+        this.liveTurns.delete(sourceKey);
+        resolve();
+      }, timeoutMs);
+      timer.unref?.();
+      const existing = this.liveFinalWaiters.get(sourceKey);
+      if (existing) existing.push(done);
+      else this.liveFinalWaiters.set(sourceKey, [done]);
+    });
+  }
+
   private closeTurn(sourceKey: string): void {
+    this.clearLiveIdleTimer(sourceKey);
     const job = (async () => {
       try {
-        await this.flushSource(sourceKey);
+        if (this.options.liveStream) {
+          const waiter = this.waitForLiveFinal(sourceKey);
+          await this.options.liveStream.closeTurn(sourceKey);
+          await waiter;
+        } else {
+          await this.flushSource(sourceKey);
+        }
       } catch (error) {
         this.options.onError?.(error);
       } finally {
@@ -727,6 +1081,7 @@ export class TeamsCsrcGmeetPipeline {
     endMs: number,
     completed: boolean,
     language?: string,
+    words?: Array<{ word: string; start: number; end: number }>,
   ): boolean {
     const csrc = this.sourceToCsrc.get(sourceKey);
     if (csrc === undefined) return false;
@@ -747,7 +1102,7 @@ export class TeamsCsrcGmeetPipeline {
     )) {
       this.rejectedOwnership++;
       this.options.onRejectedOwnership?.(
-        { csrc, speaker: this.trackNamer.labelFor(String(csrc)), sourceKey, segmentId, text, startMs, endMs: boundedEndMs, completed, language },
+        { csrc, speaker: this.trackNamer.labelFor(String(csrc)), sourceKey, segmentId, text, startMs, endMs: boundedEndMs, completed, language, ...(words ? { words } : {}) },
         (this.ownership.get(csrc) ?? []).map((interval) => ({ ...interval })),
       );
       // Clear an ordinary draft under the same public key if the confirmed replacement is refused.
@@ -757,7 +1112,7 @@ export class TeamsCsrcGmeetPipeline {
       }
       return false;
     }
-    this.emit({ csrc, speaker: this.trackNamer.labelFor(String(csrc)), sourceKey, segmentId, text, startMs, endMs: boundedEndMs, completed, language });
+    this.emit({ csrc, speaker: this.trackNamer.labelFor(String(csrc)), sourceKey, segmentId, text, startMs, endMs: boundedEndMs, completed, language, ...(words ? { words } : {}) });
     return true;
   }
 

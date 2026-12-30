@@ -22,9 +22,10 @@ import urllib.request
 import urllib.error
 
 BACKENDS = ("viegem",)
-ALL_BACKENDS = ("viegem", "nvidia", "apple")
-SERVICE_NAMES = {"viegem": "viegem", "nvidia": "viegem-cuda"}
+ALL_BACKENDS = ("viegem", "tinyasr", "nvidia", "apple")
+SERVICE_NAMES = {"viegem": "viegem", "tinyasr": "tinyasr", "nvidia": "viegem-cuda"}
 MODEL = "5CD-AI/VieGem-ASR"
+TINYASR_MODEL = "TelegramMessenger/TinyASR"
 _AWS_IPV6_IMDS = ipaddress.ip_network("fd00:ec2::254/128")
 _METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata", "instance-data"})
 _MAX_JSON_BYTES = 1024 * 1024
@@ -268,7 +269,7 @@ class Workers:
         service = self._service_name(backend)
         if service and service in self.selected.services:
             return self.selected.endpoint(service, 8000)
-        if backend in ("nvidia", "apple", "viegem"):
+        if backend in ("nvidia", "apple", "viegem", "tinyasr"):
             env_url = self.identity_env.get(f"TINA_{backend.upper()}_URL", "")
             if env_url:
                 return _host_url(env_url)
@@ -297,6 +298,10 @@ class Workers:
             if self._is_native_mps(backend):
                 return self.identity_env.get("TINA_APPLE_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
             return self.identity_env.get("TINA_APPLE_TOKEN") or str(self._remote_settings().get("apple_token") or "")
+        if backend == "tinyasr":
+            if self._has_local_service("tinyasr"):
+                return self.identity_env.get("TINA_TINYASR_TOKEN", "")
+            return self.identity_env.get("TINA_TINYASR_TOKEN") or str(self._remote_settings().get("tinyasr_token") or "")
         if self._has_local_service("viegem"):
             return self.identity_env.get("TINA_VIEGEM_TOKEN", "")
         return self.identity_env.get("TINA_VIEGEM_TOKEN") or str(self._remote_settings().get("viegem_token") or "")
@@ -306,6 +311,8 @@ class Workers:
             return "cuda"
         if backend == "apple":
             return "mps"
+        if backend == "tinyasr":
+            return "cpu"
         if self.selected.viegem_device == "mps":
             return "cpu"
         return self.selected.viegem_device
@@ -319,18 +326,19 @@ class Workers:
         try:
             if local or native_mps:
                 url = self.endpoint(backend)
-            elif backend in ("nvidia", "apple", "viegem"):
+            elif backend in ("nvidia", "apple", "viegem", "tinyasr"):
                 url = self.endpoint(backend)
         except ControlError:
             return {"running": False, "ready": False, "device": self._default_device(backend)}
         if not url:
             return {"running": False, "ready": False, "device": self._default_device(backend)}
         unexpected_worker = False
+        expected_model = TINYASR_MODEL if backend == "tinyasr" else MODEL
         try:
             info = request_json(url + "/status", timeout=1)
             model = info.get("model") if isinstance(info, dict) else None
             if isinstance(model, dict) and model.get("asr_model"):
-                if (local or native_mps or backend == "apple") and model["asr_model"] != MODEL:
+                if (local or native_mps or backend in ("apple", "tinyasr")) and model["asr_model"] != expected_model:
                     unexpected_worker = True
                 else:
                     recent = info.get("recent") if isinstance(info.get("recent"), list) else []
@@ -342,18 +350,23 @@ class Workers:
                         ),
                         default=0,
                     )
+                    streaming = info.get("streaming") if isinstance(info.get("streaming"), dict) else {}
+                    ws_connections = streaming.get("connections") if isinstance(streaming.get("connections"), int) else 0
+                    ws_last_ms = streaming.get("last_activity_ms") if isinstance(streaming.get("last_activity_ms"), (int, float)) else 0
+                    completed = max(completed, ws_last_ms)
+                    idle_seconds = 0 if ws_connections > 0 else max(0, time.time() - completed / 1000)
                     return {
                         "running": True,
                         "ready": not bool(info.get("draining", False)),
                         "device": model.get("device") or self._default_device(backend),
                         "draining": bool(info.get("draining", False)),
-                        "idle_seconds": max(0, time.time() - completed / 1000),
+                        "idle_seconds": idle_seconds,
                     }
         except ControlError:
             pass
         if unexpected_worker:
             raise ControlError(503, "Unexpected worker on ASR port")
-        if not (local or native_mps) and backend in ("nvidia", "apple", "viegem"):
+        if not (local or native_mps) and backend in ("nvidia", "apple", "viegem", "tinyasr"):
             try:
                 health = request_json(url + "/health", timeout=1)
                 if isinstance(health, dict) and health.get("status") == "ok":
@@ -395,7 +408,9 @@ class Workers:
         deadline = time.monotonic() + (125 if (local or native_mps) else 15)
         entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
         module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
-        probe_model = MODEL if (local or native_mps or backend in ("apple", "viegem")) else "whisper-1"
+        probe_model = TINYASR_MODEL if backend == "tinyasr" else (
+            MODEL if (local or native_mps or backend in ("apple", "viegem")) else "whisper-1"
+        )
         kind, body = module.audio_probe_body(probe_model)
         probe_url = self.endpoint(backend) + "/v1/audio/transcriptions"
         probe_token = self.credential(backend)

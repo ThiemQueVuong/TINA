@@ -30,6 +30,7 @@ import { createHttpLifecycleSink } from './adapters/lifecycle-http.js';
 import { MeetingVoice, voiceApi, voiceAsrReady, nativeCombinedVoiceWorker, nativeTurnWorker, type OffTheRecordSyncPayload } from './meeting-voice.js';
 import { NoiseSuppressor, livekitNoiseFactory } from './noise-suppression.js';
 import { LiveKitStt } from './livekit-stt.js';
+import { TinyAsrStreamClient, probeStreamingCapabilities } from './tinyasr-stream.js';
 import { livekitVadFactory } from './vad-shadow.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { createSpeechHandler, createSpeechReporter } from './speech-status.js';
@@ -326,8 +327,26 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         : undefined;
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
-    const rawSttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
-      ?new LiveKitStt(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined;
+    // Probe backend capabilities: true-streaming backends (e.g. TinyASR) stream PCM directly over WS
+    // and bypass audio-window re-transcription; VieGem and other windowed backends stay unchanged.
+    const streamingCap = inv.platform === 'google_meet' || inv.platform === 'zoom' || inv.platform === 'teams'
+      ? await probeStreamingCapabilities(inv, env)
+      : { streaming: false };
+    const rawLiveAsrStream = streamingCap.streaming && streamingCap.wsUrl && streamingCap.mode
+      ? new TinyAsrStreamClient({
+          url: streamingCap.wsUrl,
+          token: streamingCap.token || '',
+          mode: streamingCap.mode,
+          language: inv.language ?? 'auto',
+        })
+      : undefined;
+    const liveAsrStream = rawLiveAsrStream ? offTheRecord.wrapLiveAsrStream(rawLiveAsrStream) : undefined;
+    if (liveAsrStream) {
+      console.log(`[bot] asr-streaming: enabled (${streamingCap.mode} tinyasr-ws-v1)`);
+    }
+    const rawSttStream = !liveAsrStream && env.TINA_AUDIO_BRIDGE_URL && env.TINA_AUDIO_BRIDGE_TOKEN
+      ? new LiveKitStt(env.TINA_AUDIO_BRIDGE_URL, env.TINA_AUDIO_BRIDGE_TOKEN)
+      : undefined;
     const sttStream=rawSttStream?offTheRecord.wrapStreamingAudio(rawSttStream):undefined;
     const rawTranscribe=createTranscribe(inv,{windowRequest:sttStream?.requestWindow});
     const tappedTranscribe=signalRecorder
@@ -363,6 +382,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       // When recording, tee every STT round-trip to <session>.stt.jsonl (gated by offTheRecord).
       transcribe,
       stream:sttStream,
+      liveStream: liveAsrStream,
       config: speakerStreamConfig,
       // Every STT fault is counted and carried out on the terminal lifecycle event (see
       // sttFaults). Logging it here as well keeps the raw line for anyone tailing the container.
@@ -390,6 +410,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     onOtrEnterAudioCleanup = () => {
       remoteNoise?.discardPending();
       voice?.discardPending();
+      rawLiveAsrStream?.discard();
       rawSttStream?.discard();
       rawBotPipeline.discardBuffers?.();
     };

@@ -22,9 +22,79 @@
 import {AudioTimelinePool,type TimedAudio,type AudioTimelineEvent} from '@tina/transcribe-buffer';
 import { SpeakerStreamManager, type SpeakerStreamManagerConfig, type SpeakerStreamDiagnostic } from './speaker-streams.js';
 import { continuityPrompt, type TranscriptionResult, type TranscriptionTiming } from '@tina/transcribe-whisper';
-import type { TranscriptSegment, TranscriptSink } from './contracts/transcript-v1.js';
+import { isHallucination } from './hallucination-filter.js';
+import type { TimestampedWord, TranscriptSegment, TranscriptSink } from './contracts/transcript-v1.js';
 
 let nextTimelineSession=0;
+
+export interface LiveAsrWord {
+  word: string;
+  start: number;
+  end: number;
+  start_ms: number;
+  end_ms: number;
+}
+
+export type LiveAsrEvent =
+  | {
+      type: 'partial';
+      stream: string;
+      language?: string;
+      text: string;
+      committed_text?: string;
+      open_text?: string;
+      words?: LiveAsrWord[];
+      committed_count?: number;
+      origin_ms: number;
+      end_ms: number;
+    }
+  | {
+      type: 'commit';
+      stream: string;
+      language?: string;
+      delta_text?: string;
+      delta_words?: LiveAsrWord[];
+      text: string;
+      words?: LiveAsrWord[];
+      origin_ms: number;
+      end_ms: number;
+    }
+  | {
+      type: 'eou';
+      stream: string;
+      language?: string;
+      at: number;
+      at_ms: number;
+      p: number;
+    }
+  | {
+      type: 'final';
+      stream: string;
+      language?: string;
+      text: string;
+      words?: LiveAsrWord[];
+      origin_ms: number;
+      end_ms: number;
+      replaced?: boolean;
+      unknown_stream?: boolean;
+    }
+  | {
+      type: 'error';
+      stream?: string;
+      code?: string;
+      detail?: string;
+      status?: number;
+    };
+
+export interface LiveAsrStream {
+  startTurn?(turn: string, originMs: number, language?: string): void;
+  feed(turn: string, pcm: Float32Array, captureMs: number): void;
+  closeTurn(turn: string): Promise<void> | void;
+  onEvent(handler: (event: LiveAsrEvent) => void): () => void;
+  discard(): void;
+  close(): void;
+}
+
 export interface VoiceHypothesis {
   channel: number; speakerKey: string; participant?: string | null;
   startMs: number; endMs: number; text: string; final: boolean;
@@ -34,6 +104,9 @@ export interface VoiceHypothesis {
 }
 
 export interface GmeetPipelineOptions {
+  /** True incremental streaming ASR backend (e.g. TinyASR). When supplied, audio frames stream
+   *  directly per speaker turn and bypass SpeakerStreamManager HTTP audio windowing entirely. */
+  liveStream?: LiveAsrStream;
   /** Continuous STT input; window policy and canonical confirmation remain in this lane. */
   onStreamAudio?:(turn:string,pcm:Float32Array,captureMs:number)=>void;
   onStreamClosed?:(turn:string)=>void;
@@ -84,6 +157,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   const UNKNOWN = opts.unknownLabel ?? 'Speaker';
   const ONSET_GAP = opts.onsetGapMs ?? 1000;
   const PREEMPT_ON_ENDPOINT = opts.preemptOnEndpoint ?? true;
+  const liveStream = opts.liveStream;
   const timeline=opts.timeline ?? new AudioTimelinePool(32,(opts.config?.sampleRate ?? 16000)*30,opts.config?.sampleRate ?? 16000);
   const session=opts.sessionId ?? `gmeet-${++nextTimelineSession}`;
   const mgr = new SpeakerStreamManager({maxRetainedDuration:30,...opts.config,callbackStampedFrames:opts.config?.callbackStampedFrames ?? true});
@@ -93,9 +167,36 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   const inflight = new Map<Promise<void>, string>();
   const activeInflight = new Map<string, { requestSeq: number | undefined; abort: AbortController; cancel: () => void; promise: Promise<void> }>();
   const closing=new Set<string>();
+  const liveClosing = new Set<Promise<void>>();
   const sourceChannels = new Map<string, number>();
   const endpoints = new Map<string, number>();
   const lastHypotheses = new Map<string, VoiceHypothesis>();
+  const liveTurns = new Map<string, {
+    channel: number;
+    name: string;
+    onsetMs: number;
+    segmentId: string;
+    lastText: string;
+    lastEndMs: number;
+    lastLang?: string;
+    lastWords: TimestampedWord[];
+    eouEmitted: boolean;
+    finalEmitted: boolean;
+  }>();
+  const liveFinalWaiters = new Map<string, Array<() => void>>();
+  const liveIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const LIVE_IDLE_CLOSE_MS = Math.max(ONSET_GAP, 1500);
+  const clearLiveIdleTimer = (key: string) => {
+    const timer = liveIdleTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      liveIdleTimers.delete(key);
+    }
+  };
+  const clearAllLiveIdleTimers = () => {
+    for (const timer of liveIdleTimers.values()) clearTimeout(timer);
+    liveIdleTimers.clear();
+  };
   let disposed = false;
   let asrRequest = 0;
   const asrDiagnostic = (event: AsrDiagnostic) => {
@@ -111,15 +212,42 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
     try { opts.onHypothesis?.(value); } catch { /* voice observers cannot interrupt transcript confirmation */ }
   };
 
+  const toTimestampedWords = (words?: LiveAsrWord[]): TimestampedWord[] => {
+    if (!Array.isArray(words) || words.length === 0) return [];
+    const out: TimestampedWord[] = [];
+    for (const w of words) {
+      if (!w || typeof w.word !== 'string' || !w.word.trim()) continue;
+      if (!Number.isFinite(w.start_ms) || !Number.isFinite(w.end_ms)) continue;
+      out.push({ word: w.word, start: w.start_ms / 1000, end: Math.max(w.start_ms, w.end_ms) / 1000 });
+    }
+    return out;
+  };
+
+  const resolveLiveWaiters = (key: string) => {
+    const waiters = liveFinalWaiters.get(key);
+    if (!waiters) return;
+    liveFinalWaiters.delete(key);
+    for (const done of waiters) done();
+  };
+
   // Emit the SEALED transcript.v1 shape (snake_case, segment_id + completed, source
   // in the contract's enum) — the pipeline IS the transcript.v1 producer, so its
   // output conforms to meetings/contracts/transcript.v1 (pinned by the replay golden).
-  const segOf = (speakerName: string, key: string, text: string, startMs: number, endMs: number, completed: boolean, lang?: string): TranscriptSegment => {
+  const segOf = (
+    speakerName: string,
+    key: string,
+    text: string,
+    startMs: number,
+    endMs: number,
+    completed: boolean,
+    lang?: string,
+    words: TimestampedWord[] = [],
+  ): TranscriptSegment => {
     const named = speakerName !== UNKNOWN;
     return {
       segment_id: `${key}:${Math.round(startMs)}`,
       speaker: speakerName, speaker_key: key, ...(typeof participants.get(key) === "string" ? {participant_id: participants.get(key) as string} : {}), text,
-      start: startMs / 1000, end: endMs / 1000, completed, words: [],
+      start: startMs / 1000, end: endMs / 1000, completed, words,
       language: lang ?? null,
       source: named ? 'glow-bound' : 'provisional-cluster-id',
       confidence: named ? 1 : 0,
@@ -131,6 +259,122 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   // 'unknown' is the client's no-detection sentinel, not an ISO code — NULL stays honest.
   const langOf = (l: string | undefined): string | undefined =>
     l && l !== 'unknown' ? l : undefined;
+
+  const unsubscribeLive = liveStream?.onEvent((ev) => {
+    if (ev.type === 'error') {
+      if (ev.code === 'turn_limit') {
+        if (ev.stream) resolveLiveWaiters(ev.stream);
+        return;
+      }
+      opts.onError?.({
+        source: 'stt',
+        kind: ev.code || 'streaming_error',
+        detail: ev.detail || ev.code || 'TinyASR streaming error',
+        ...(ev.status !== undefined ? { status: ev.status } : {}),
+        ...(ev.stream ? { stream: ev.stream } : {}),
+      });
+      if (ev.stream) resolveLiveWaiters(ev.stream);
+      return;
+    }
+    const turn = liveTurns.get(ev.stream);
+    if (!turn) {
+      if (ev.type === 'final') resolveLiveWaiters(ev.stream);
+      return;
+    }
+    const nowMs = Date.now();
+    const lang = langOf(ev.language) ?? turn.lastLang;
+    if (ev.type === 'partial' || ev.type === 'commit') {
+      const text = (ev.text || '').trim();
+      if (!text || isHallucination(text)) return;
+      const words = toTimestampedWords(ev.words);
+      const endMs = Math.max(turn.onsetMs + 1, ev.end_ms || (words.length ? words[words.length - 1].end * 1000 : turn.onsetMs));
+      turn.lastText = text;
+      turn.lastEndMs = endMs;
+      turn.lastLang = lang;
+      if (words.length) turn.lastWords = words;
+      opts.sink.draft?.({
+        ...segOf(turn.name, ev.stream, text, turn.onsetMs, endMs, false, lang, turn.lastWords),
+        segment_id: turn.segmentId,
+        confidence: 0,
+      });
+      const hyp: VoiceHypothesis = {
+        channel: turn.channel,
+        speakerKey: ev.stream,
+        participant: participants.get(ev.stream),
+        startMs: turn.onsetMs,
+        endMs,
+        text,
+        final: false,
+        asrCompletedAtMs: nowMs,
+        speechStartMs: turn.onsetMs,
+      };
+      lastHypotheses.set(ev.stream, hyp);
+      observe(hyp);
+      return;
+    }
+    if (ev.type === 'eou') {
+      if (ev.p > 0.5 && turn.lastText.trim()) {
+        turn.eouEmitted = true;
+        const endMs = Math.max(turn.onsetMs + 1, ev.at_ms || turn.lastEndMs);
+        const hyp: VoiceHypothesis = {
+          channel: turn.channel,
+          speakerKey: ev.stream,
+          participant: participants.get(ev.stream),
+          startMs: turn.onsetMs,
+          endMs,
+          text: turn.lastText,
+          final: true,
+          asrCompletedAtMs: nowMs,
+          speechStartMs: turn.onsetMs,
+        };
+        lastHypotheses.set(ev.stream, hyp);
+        observe(hyp);
+      }
+      return;
+    }
+    if (ev.type === 'final') {
+      turn.finalEmitted = true;
+      clearLiveIdleTimer(ev.stream);
+      if (chan.get(turn.channel)?.key === ev.stream) {
+        chan.delete(turn.channel);
+      }
+      const rawText = (ev.text || '').trim();
+      const text = (!rawText && ev.unknown_stream) ? turn.lastText.trim() : rawText;
+      const words = toTimestampedWords(ev.words);
+      const endMs = Math.max(turn.onsetMs + 1, ev.end_ms || turn.lastEndMs || turn.onsetMs);
+      if (text && !isHallucination(text)) {
+        opts.sink.segment({
+          ...segOf(turn.name, ev.stream, text, turn.onsetMs, endMs, true, lang, words.length ? words : turn.lastWords),
+          segment_id: turn.segmentId,
+        });
+        if (!turn.eouEmitted || text !== turn.lastText) {
+          observe({
+            channel: turn.channel,
+            speakerKey: ev.stream,
+            participant: participants.get(ev.stream),
+            startMs: turn.onsetMs,
+            endMs,
+            text,
+            final: true,
+            asrCompletedAtMs: nowMs,
+            speechStartMs: turn.onsetMs,
+          });
+        }
+      } else if (turn.lastText.trim()) {
+        opts.sink.draft?.({
+          ...segOf(turn.name, ev.stream, '', turn.onsetMs, turn.onsetMs, false, lang),
+          segment_id: turn.segmentId,
+          confidence: 0,
+        });
+      }
+      liveTurns.delete(ev.stream);
+      participants.delete(ev.stream);
+      sourceChannels.delete(ev.stream);
+      endpoints.delete(ev.stream);
+      lastHypotheses.delete(ev.stream);
+      resolveLiveWaiters(ev.stream);
+    }
+  });
 
   mgr.onSegmentReady = (speakerId, _name, audio) => {
     const channel = sourceChannels.get(speakerId), request = ++asrRequest, started = Date.now();
@@ -230,11 +474,80 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
     let pending: Promise<void>[];
     while ((pending = [...inflight].filter(([, id]) => key === undefined || id === key).map(([p]) => p)).length) await Promise.all(pending);
   };
+  const waitForLiveFinal = (key: string, timeoutMs = 4000): Promise<void> => {
+    if (!liveTurns.has(key)) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const list = liveFinalWaiters.get(key);
+        if (list) {
+          const next = list.filter((fn) => fn !== done);
+          if (next.length) liveFinalWaiters.set(key, next);
+          else liveFinalWaiters.delete(key);
+        }
+        const stale = liveTurns.get(key);
+        if (stale && !stale.finalEmitted && stale.lastText.trim() && !isHallucination(stale.lastText.trim())) {
+          stale.finalEmitted = true;
+          opts.sink.segment({
+            ...segOf(stale.name, key, stale.lastText, stale.onsetMs, stale.lastEndMs, true, stale.lastLang, stale.lastWords),
+            segment_id: stale.segmentId,
+          });
+        }
+        liveTurns.delete(key);
+        participants.delete(key);
+        sourceChannels.delete(key);
+        endpoints.delete(key);
+        lastHypotheses.delete(key);
+        resolve();
+      }, timeoutMs);
+      timer.unref?.();
+      const existing = liveFinalWaiters.get(key);
+      if (existing) existing.push(done);
+      else liveFinalWaiters.set(key, [done]);
+    });
+  };
+
+  const scheduleLiveIdleClose = (channel: number, key: string) => {
+    clearLiveIdleTimer(key);
+    const timer = setTimeout(() => {
+      liveIdleTimers.delete(key);
+      if (disposed || closing.has(key)) return;
+      const cur = chan.get(channel);
+      if (cur?.key === key) {
+        chan.delete(channel);
+        closeTurn(key);
+      }
+    }, LIVE_IDLE_CLOSE_MS);
+    timer.unref?.();
+    liveIdleTimers.set(key, timer);
+  };
+
   // Close a finished turn: final-submit + emit (name is fixed on the key, so the late
   // transcribe can't be mislabeled), then free the stream after it has long settled.
   const closeTurn = (key: string) => {
+    clearLiveIdleTimer(key);
     if(closing.has(key))return;
     closing.add(key);
+    if (liveStream) {
+      const task = (async () => {
+        try {
+          const waiter = waitForLiveFinal(key);
+          await liveStream.closeTurn(key);
+          await waiter;
+        } catch (e) {
+          opts.onError?.(e);
+        } finally {
+          opts.onStreamClosed?.(key);
+          closing.delete(key);
+        }
+      })();
+      liveClosing.add(task);
+      void task.finally(() => liveClosing.delete(task));
+      return;
+    }
     void (async () => {
       await mgr.flushSpeaker(key, true);
       // Bounded windows may need several ASR calls; cleanup must wait for this turn's tail.
@@ -251,6 +564,28 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
     requestEndpoint(channel, endMs) {
       const st = chan.get(channel);
       if (st && endMs === null) { endpoints.delete(st.key); return; }
+      if (liveStream) {
+        if (disposed || !st || endMs === null || closing.has(st.key) || !Number.isFinite(endMs) || endMs > Date.now() + 1000
+            || endMs < st.onsetMs || endMs > st.lastSpeechMs + Math.max(ONSET_GAP, 1500)
+            || (st.endpointMs !== undefined && endMs <= st.endpointMs)) return;
+        st.endpointMs = endMs;
+        const liveTurn = liveTurns.get(st.key);
+        if (liveTurn && liveTurn.lastText.trim()) {
+          liveTurn.eouEmitted = true;
+          observe({
+            channel,
+            speakerKey: st.key,
+            participant: participants.get(st.key),
+            startMs: liveTurn.onsetMs,
+            endMs: Math.max(liveTurn.lastEndMs, endMs),
+            text: liveTurn.lastText,
+            final: true,
+            asrCompletedAtMs: Date.now(),
+            speechStartMs: liveTurn.onsetMs,
+          });
+        }
+        return;
+      }
       if (disposed || !st || endMs === null || closing.has(st.key) || !Number.isFinite(endMs) || endMs > Date.now() + 1000
           || endMs < st.onsetMs || endMs < mgr.getBufferStartMs(st.key)
           || endMs > st.lastSpeechMs + Math.max(ONSET_GAP, 1500)
@@ -287,7 +622,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       for(const event of accepted.events) {try{opts.onTimelineEvent?.(event);}catch(error){opts.onError?.({source:"archive",kind:"timeline-write-failed",detail:String(error)});}if(event.kind==='source-limit')opts.onError?.({source:'buffer',kind:'source-limit',detail:'Audio source limit reached'});}
       if(!accepted.frame)return;
       try{opts.onAudioFrame?.(accepted.frame);}catch(error){opts.onError?.({source:"archive",kind:"write-failed",detail:String(error)});}
-      if(!opts.transcribe)return;
+      if(!opts.transcribe && !liveStream)return;
       const frame=accepted.frame;
       const captureMs = frame.sourceCaptureMs;
       const existing=chan.get(channel);
@@ -303,9 +638,9 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
           closeTurn(existing.key);
           return;
         }
-        if(silenceMs>300)return;
+        if(silenceMs>300 && !liveStream)return;
       }
-      const onset=!existing || captureMs-existing.lastSpeechMs>ONSET_GAP;
+      const onset=voiced && (!existing || captureMs-existing.lastSpeechMs>ONSET_GAP);
       let readStart=Math.max(0,frame.startSample-(onset?Math.round(timeline.sampleRate*.2):0),frame.endSample-timeline.capacity);
       let read=timeline.read(session,String(channel),readStart,frame.endSample);
       if(!read.samples && readStart!==frame.startSample){
@@ -322,7 +657,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       // The glow-change case is the one overlap breaks: a channel rotates to a new
       // speaker mid-stream with NO silence gap, so the gap alone would hold the stale
       // name (the Галина→Зоя mislabel). A different single glow IS the rotation signal.
-      const gapOnset=!!st && captureMs-st.lastSpeechMs>ONSET_GAP;
+      const gapOnset=voiced && !!st && captureMs-st.lastSpeechMs>ONSET_GAP;
       const identityRotation = voiced && !!st && participantId !== undefined && participants.has(st.key) && participants.get(st.key) !== participantId;
       const glowRotation = voiced && !!st && !!glowName && st.name !== UNKNOWN && glowName !== st.name;
       if (!st || gapOnset || glowRotation || identityRotation) {
@@ -332,7 +667,22 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         const turn = (channelTurns.get(channel) ?? 0) + 1;
         channelTurns.set(channel, turn);
         const key = `ch-${channel}:${turn}`;
-        if(!mgr.addSpeaker(key,glowName || UNKNOWN))return;
+        if (liveStream) {
+          liveTurns.set(key, {
+            channel,
+            name: glowName || UNKNOWN,
+            onsetMs: tsMs,
+            segmentId: `${key}:${Math.round(tsMs)}`,
+            lastText: '',
+            lastEndMs: tsMs,
+            lastWords: [],
+            eouEmitted: false,
+            finalEmitted: false,
+          });
+          liveStream.startTurn?.(key, tsMs);
+        } else if (!mgr.addSpeaker(key, glowName || UNKNOWN)) {
+          return;
+        }
         sourceChannels.set(key, channel);
         st = { key, name: glowName || UNKNOWN, onsetMs: captureMs, lastMs:tsMs,lastSpeechMs:captureMs,turn };
         chan.set(channel, st);
@@ -341,11 +691,21 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         // Onset was during overlap (no single glow) → opened UNKNOWN; a confident single
         // glow has now appeared early in the turn → adopt it (upgrade unknown→name only).
         st.name = glowName;
-        mgr.updateSpeakerName(st.key, glowName);
+        if (liveStream) {
+          const lt = liveTurns.get(st.key);
+          if (lt) lt.name = glowName;
+        } else {
+          mgr.updateSpeakerName(st.key, glowName);
+        }
       }
       if (voiced && (participantId === null || (participantId && participantId.length <= 512))) participants.set(st.key, participantId);
       st.lastMs = tsMs;
       if(voiced)st.lastSpeechMs=captureMs+frame.samples.length/timeline.sampleRate*1000;
+      if (liveStream) {
+        if (voiced) scheduleLiveIdleClose(channel, st.key);
+        liveStream.feed(st.key, pcm, tsMs);
+        return;
+      }
       opts.onStreamAudio?.(st.key,pcm,tsMs);
       mgr.feedAudio(st.key, pcm, tsMs);
     },
@@ -358,14 +718,54 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       endpoints.clear();
       lastHypotheses.clear();
       chan.clear();
+      if (liveStream) {
+        clearAllLiveIdleTimers();
+        for (const [key, turn] of liveTurns.entries()) {
+          if (turn.lastText.trim()) {
+            opts.sink.draft?.({
+              ...segOf(turn.name, key, '', turn.onsetMs, turn.onsetMs, false, turn.lastLang),
+              segment_id: turn.segmentId,
+              confidence: 0,
+            });
+          }
+          participants.delete(key);
+          sourceChannels.delete(key);
+        }
+        for (const key of [...liveFinalWaiters.keys()]) resolveLiveWaiters(key);
+        liveTurns.clear();
+        liveStream.discard();
+      }
       mgr.clearBuffers();
     },
-    flush: async () => { for (const st of chan.values()) await mgr.flushSpeaker(st.key, true); await settle(); },
-    dispose: async () => {
-      disposed = true; endpoints.clear();
+    flush: async () => {
+      if (liveStream) {
+        clearAllLiveIdleTimers();
+        for (const [ch, st] of [...chan.entries()]) {
+          chan.delete(ch);
+          closeTurn(st.key);
+        }
+        while (liveClosing.size) await Promise.all([...liveClosing]);
+        return;
+      }
       for (const st of chan.values()) await mgr.flushSpeaker(st.key, true);
       await settle();
-      mgr.removeAll();
+    },
+    dispose: async () => {
+      disposed = true; endpoints.clear();
+      if (liveStream) {
+        clearAllLiveIdleTimers();
+        for (const [ch, st] of [...chan.entries()]) {
+          chan.delete(ch);
+          closeTurn(st.key);
+        }
+        while (liveClosing.size) await Promise.all([...liveClosing]);
+        unsubscribeLive?.();
+        liveTurns.clear();
+      } else {
+        for (const st of chan.values()) await mgr.flushSpeaker(st.key, true);
+        await settle();
+        mgr.removeAll();
+      }
       lastHypotheses.clear();
       activeInflight.clear();
       timeline.release(session);

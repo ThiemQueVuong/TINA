@@ -166,6 +166,7 @@ const API_KEY_MODES = new Set([
 
 const TRANSCRIPTION_PRESETS: Record<string, { url: string; label: string }> = {
   viegem: { url: "http://host.docker.internal:18005", label: "VieGem + LM" },
+  tinyasr: { url: "http://host.docker.internal:18008", label: "TinyASR · Streaming CPU" },
 };
 
 function ProviderLogo({
@@ -1362,15 +1363,17 @@ function resolveManagedBackend(
   prefs: TranscriptionPrefs | null,
   runtime: AsrRuntime | null,
 ): ManagedAsrBackend | null {
-  if (runtime?.account.backend && ["viegem", "nvidia", "apple"].includes(runtime.account.backend)) {
+  if (runtime?.account.backend && ["viegem", "tinyasr", "nvidia", "apple"].includes(runtime.account.backend)) {
     return runtime.account.backend;
   }
+  if (prefs?.backend === "tinyasr") return "tinyasr";
   if (prefs?.backend === "nvidia") return "nvidia";
   if (prefs?.backend === "apple") return "apple";
   if (prefs?.backend === "viegem") return "viegem";
   if (prefs?.backend && prefs.backend !== "default") {
     return null;
   }
+  if (prefs?.effective?.backend === "tinyasr") return "tinyasr";
   if (prefs?.effective?.backend === "nvidia") return "nvidia";
   if (prefs?.effective?.backend === "apple") return "apple";
   if (prefs?.effective?.backend === "viegem") return "viegem";
@@ -1491,6 +1494,7 @@ function PersonalTranscriptionSection({
   const activeBackend = resolveManagedBackend(prefs, runtime);
   const effectiveAvailable = prefs?.available_backends ?? availableBackends;
   const cpuConfigured = effectiveAvailable.includes("viegem");
+  const tinyasrConfigured = effectiveAvailable.includes("tinyasr");
   const cudaConfigured = effectiveAvailable.includes("nvidia");
   const macConfigured = effectiveAvailable.includes("apple");
   const enabled = runtime ? runtime.account.enabled : prefs?.runtime_enabled !== false;
@@ -1565,13 +1569,14 @@ function PersonalTranscriptionSection({
     }
   };
 
-  const sharedWorker = (["viegem", "nvidia", "apple"] as const).some((id) => {
+  const sharedWorker = (["viegem", "tinyasr", "nvidia", "apple"] as const).some((id) => {
     const worker = runtime?.workers[id];
     const count = runtime?.counts[id] ?? 0;
     return !!worker?.running && count > (activeBackend === id && enabled ? 1 : 0);
   });
 
   const cpuState = workerStateBadge(cpuConfigured, updating && pendingBackend === "viegem", runtime?.workers.viegem, !!runtime, !!runtimeFetchError);
+  const tinyasrState = workerStateBadge(tinyasrConfigured, updating && pendingBackend === "tinyasr", runtime?.workers.tinyasr, !!runtime, !!runtimeFetchError);
   const cudaState = workerStateBadge(cudaConfigured, updating && pendingBackend === "nvidia", runtime?.workers.nvidia, !!runtime, !!runtimeFetchError);
   const macState = workerStateBadge(macConfigured, updating && pendingBackend === "apple", runtime?.workers.apple, !!runtime, !!runtimeFetchError);
 
@@ -1587,6 +1592,20 @@ function PersonalTranscriptionSection({
         </span>
       ),
       disabled: !cpuConfigured,
+    },
+    {
+      value: "tinyasr" as const,
+      label: "TinyASR (Streaming CPU)",
+      icon: <WebIcon name="cpu" size={18} />,
+      description: tinyasrConfigured
+        ? "True WS streaming · VI + EN · Silero VAD · ~73 MiB CPU"
+        : "TinyASR streaming worker not provisioned on this host",
+      badge: (
+        <span className={tinyasrState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
+          {tinyasrState.label}
+        </span>
+      ),
+      disabled: !tinyasrConfigured,
     },
     {
       value: "nvidia" as const,
@@ -1761,6 +1780,8 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
     "default_backend",
     "viegem_url",
     "viegem_token",
+    "tinyasr_url",
+    "tinyasr_token",
     "nvidia_url",
     "nvidia_token",
     "apple_url",
@@ -1787,7 +1808,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
   const dirty = KEYS.some((k) => (values[k] ?? "") !== (initial[k] ?? ""));
   const hasLegacyDefault =
     !!values.default_backend &&
-    !["viegem", "nvidia", "apple"].includes(values.default_backend);
+    !["viegem", "tinyasr", "nvidia", "apple"].includes(values.default_backend);
 
   const save = async () => {
     setBusy(true);
@@ -1850,6 +1871,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
               </option>
             )}
             <option value="viegem">CPU (Default) — VieGem + LM</option>
+            <option value="tinyasr">TinyASR — True Streaming CPU (VI/EN)</option>
             <option value="nvidia">GPU (CUDA) — NVIDIA</option>
             <option value="apple">GPU (MacBook) — VieGem MPS</option>
           </select>
@@ -1878,6 +1900,32 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
             value={values.viegem_token ?? ""}
             placeholder="Unchanged unless typed"
             onChange={(e) => setField("viegem_token", e.target.value)}
+          />
+        </div>
+
+        <div className={styles.field}>
+          <label className={styles.fieldLabel} htmlFor="tina-global-tinyasr-url">
+            TinyASR · Streaming CPU endpoint
+          </label>
+          <input
+            id="tina-global-tinyasr-url"
+            className={styles.input}
+            value={values.tinyasr_url ?? ""}
+            placeholder="http://tinyasr:8000"
+            onChange={(e) => setField("tinyasr_url", e.target.value)}
+          />
+        </div>
+        <div className={styles.field}>
+          <label className={styles.fieldLabel} htmlFor="tina-global-tinyasr-token">
+            TinyASR · Streaming token
+          </label>
+          <input
+            id="tina-global-tinyasr-token"
+            type="password"
+            className={styles.input}
+            value={values.tinyasr_token ?? ""}
+            placeholder="Unchanged unless typed"
+            onChange={(e) => setField("tinyasr_token", e.target.value)}
           />
         </div>
 

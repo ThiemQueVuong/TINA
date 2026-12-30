@@ -161,6 +161,8 @@ class Stack:
                 values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:viegem", "sha256").hexdigest()
             self.env["TINA_NVIDIA_DRAIN_KEY"] = hmac.new(
                 values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:nvidia", "sha256").hexdigest()
+            self.env["TINA_TINYASR_DRAIN_KEY"] = hmac.new(
+                values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:tinyasr", "sha256").hexdigest()
         legacy_url = urlsplit(values.get("TRANSCRIPTION_SERVICE_URL") or "")
         if legacy_url.hostname == "gipformer" or (
             legacy_url.hostname in {"host.docker.internal", "localhost", "127.0.0.1"}
@@ -188,6 +190,14 @@ class Stack:
             profiles = [p for p in profiles if p != "viegem"]
         elif self.viegem_device in {"cuda", "cpu"} and "viegem" not in profiles:
             profiles.append("viegem")
+        tinyasr_token = (values.get("TINA_TINYASR_TOKEN") or "").strip()
+        tinyasr_url = (values.get("TINA_TINYASR_URL") or "").strip()
+        tinyasr_host = urlsplit(tinyasr_url).hostname if tinyasr_url else None
+        if tinyasr_token and (not tinyasr_url or tinyasr_host == "tinyasr"):
+            if "tinyasr" not in profiles:
+                profiles.append("tinyasr")
+            if not tinyasr_url:
+                self.env["TINA_TINYASR_URL"] = "http://tinyasr:8000"
         self.voice_enabled = values.get('TINA_MEETING_VOICE', '').lower() in {'1', 'true', 'yes'}
         if (values.get('LIVEKIT_AGENT_URL') and not self.voice_enabled
                 and action in ('all', 'build', 'doctor')):
@@ -396,6 +406,10 @@ class Stack:
             if probe.returncode or "GPU" not in probe.stdout:
                 raise StackError("Docker cannot access an NVIDIA GPU. Check the Windows NVIDIA driver, WSL2 and Docker GPU support; no CPU fallback was used.")
         self.native_viegem("prepare")
+        if "tinyasr" in self.services:
+            tinyasr_tok = (self.services["admin-api"].get("environment", {}).get("TINA_TINYASR_TOKEN") or "").strip()
+            if len(tinyasr_tok) < 32:
+                raise StackError("The tinyasr profile requires TINA_TINYASR_TOKEN (at least 32 characters) in the selected deployment env.")
         self.build_bot()
         names = [name for name, spec in self.services.items() if spec.get("build")]
         self.compose("build", *names, "agent-worker")
@@ -409,7 +423,7 @@ class Stack:
             self.compose("pull", "--ignore-buildable", *registry_services)
         self.check_images()
         self.verify_viegem_cuda()
-        for service in ("viegem-models", "meeting-voice-models", "tts-models"):
+        for service in ("viegem-models", "tinyasr-models", "meeting-voice-models", "tts-models"):
             if service in self.services:
                 if service == "tts-models":
                     self.prepare_tts_models()
@@ -571,7 +585,7 @@ with urllib.request.urlopen(req, timeout=20) as response:
     def doctor_readiness(self):
         required = set(self.services)
         paused = set()
-        if (self.viegem_device != 'disabled' or 'viegem-cuda' in self.services) and self.services['admin-api'].get('environment', {}).get('INTERNAL_API_SECRET'):
+        if (self.viegem_device != 'disabled' or 'viegem-cuda' in self.services or 'tinyasr' in self.services) and self.services['admin-api'].get('environment', {}).get('INTERNAL_API_SECRET'):
             from asr_control import Identity, Workers, ControlError
             try:
                 counts = Identity(self).read()['counts']
@@ -579,6 +593,8 @@ with urllib.request.urlopen(req, timeout=20) as response:
                 managed = []
                 if 'viegem' in counts:
                     managed.append(('viegem', 'viegem'))
+                if 'tinyasr' in self.services or 'tinyasr' in counts:
+                    managed.append(('tinyasr', 'tinyasr'))
                 if 'apple' in counts:
                     managed.append(('apple', None))
                 if 'viegem-cuda' in self.services or 'nvidia' in counts:
@@ -695,7 +711,7 @@ with urllib.request.urlopen(req, timeout=20) as response:
                 self.compose("--profile", "viegem", "start", "viegem", capture=True, check=False)
             raise
         self.native_viegem("register")
-        if (self.viegem_device != "disabled" or "viegem-cuda" in self.services) and self.services["admin-api"].get("environment", {}).get("INTERNAL_API_SECRET"):
+        if (self.viegem_device != "disabled" or "viegem-cuda" in self.services or "tinyasr" in self.services) and self.services["admin-api"].get("environment", {}).get("INTERNAL_API_SECRET"):
             from asr_control import install
             install(self)
 

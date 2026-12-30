@@ -80,6 +80,11 @@ it("sends Connection: close and retries idempotent GET once on transient socket 
   expect(postRes.status).toBe(503);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ backend: "nvidia", enabled: true, revision: 1, user_id: "7" });
+
+  fetch.mockReset().mockResolvedValueOnce(Response.json({ account: { backend: "tinyasr", enabled: true, revision: 2 } }));
+  const tinyRes = await POST(request({ backend: "tinyasr", enabled: true, revision: 1 }));
+  expect(tinyRes.status).toBe(200);
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ backend: "tinyasr", enabled: true, revision: 1, user_id: "7" });
 });
 
 it("does not retry GET when the control plane times out", async () => {

@@ -3312,7 +3312,7 @@ def create_app(
                     t = json.loads(r.read())
                 if t.get("disabled"):
                     return "", "", "settings", model, t.get("backend"), True
-                if t.get("backend") in ("apple", "nvidia", "custom", "funasr", "sherpa", "viegem"):
+                if t.get("backend") in ("apple", "nvidia", "custom", "funasr", "sherpa", "viegem", "tinyasr"):
                     url, token, source = t.get("url") or "", t.get("token") or "", "settings"
                     model, configured_backend = t.get("model") or model, t.get("backend")
                 elif t.get("url") or t.get("token"):
@@ -3389,9 +3389,9 @@ def create_app(
                         batch = _merged_viegem_words_for(subject, live_terms)[:256]
                         url, token, _source, _model, configured_backend, disabled = _resolve_user_transcription(subject)
                         # Never leak user glossary terms to third-party `custom` or non-VieGem STT backends.
-                        if disabled or not url or configured_backend not in (None, "viegem"):
+                        if disabled or not url or configured_backend not in (None, "viegem", "tinyasr"):
                             continue
-                        target = _asr_custom_words_url(url, allow_public_host=(configured_backend == "viegem"))
+                        target = _asr_custom_words_url(url, allow_public_host=(configured_backend in ("viegem", "tinyasr")))
                         if not target:
                             continue
                         payload_bytes = json.dumps({"scope": scope, "words": batch}, ensure_ascii=False).encode("utf-8")

@@ -575,3 +575,38 @@ def test_env_managed_asr_url_guard_rejects_clear_mismatch_metadata_and_does_not_
     ):
         assert client.put("/internal/settings/transcription", headers=h, json={"nvidia_url": bad}).status_code == 422, bad
 
+
+def test_tinyasr_streaming_backend_coexists_with_viegem(client, monkeypatch):
+    h = _internal()
+    monkeypatch.setenv("TINA_VIEGEM_URL", "http://host.docker.internal:18005")
+    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "viegem-env-secret")
+    monkeypatch.setenv("TINA_TINYASR_URL", "http://tinyasr:8000")
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "tinyasr-env-secret-0123456789abcdef")
+
+    uid, tok = _user_token(client, email="tinyasr-user@example.test")
+    prefs = client.get("/user/transcription", headers={"X-API-Key": tok}).json()
+    assert "viegem" in prefs["available_backends"]
+    assert "tinyasr" in prefs["available_backends"]
+    assert "tinyasr-env-secret" not in str(prefs)
+
+    switched = client.put("/user/transcription", headers={"X-API-Key": tok}, json={"backend": "tinyasr"})
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["effective"]["backend"] == "tinyasr"
+    assert switched.json()["effective"]["label"] == "TinyASR · Streaming CPU"
+    assert switched.json()["effective"]["model"] == "TelegramMessenger/TinyASR"
+
+    runtime = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
+    assert set(runtime["counts"]) == {"viegem", "tinyasr"}
+    assert runtime["counts"]["tinyasr"] == 1
+    assert runtime["account"]["backend"] == "tinyasr"
+
+    effective = client.get(f"/internal/users/{uid}/transcription", headers=h).json()
+    assert effective["backend"] == "tinyasr"
+    assert effective["url"] == "http://tinyasr:8000"
+    assert effective["token"] == "tinyasr-env-secret-0123456789abcdef"
+    assert effective["model"] == "TelegramMessenger/TinyASR"
+
+    bot_ctx = client.get(f"/internal/users/{uid}/bot-context", headers=h).json()
+    assert bot_ctx["transcription"]["backend"] == "tinyasr"
+    assert bot_ctx["transcription"]["model"] == "TelegramMessenger/TinyASR"
+

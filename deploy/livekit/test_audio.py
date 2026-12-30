@@ -930,3 +930,155 @@ async def test_warmup_proxy_handles_non_json_and_transport_error(monkeypatch):
             assert r_err.status_code == 503 and 'synthetic-asr-secret' not in r_err.text
 
 
+async def test_capabilities_proxy_exposes_tinyasr_streaming_and_hides_non_streaming(bridge):
+    client, state, calls = bridge
+    state['backend_json'] = {
+        'model': 'TelegramMessenger/TinyASR',
+        'runtime': 'tinyasr-rust-int4',
+        'vad_runtime': 'silero-vad',
+        'languages': ['vi', 'en'],
+        'language_detection': True,
+        'word_timestamps': True,
+        'streaming': True,
+        'streaming_protocol': 'tinyasr-ws-v1',
+        'streaming_path': '/v1/audio/stream',
+    }
+    res = await client.get('/audio/1/session-a/capabilities', headers={'Authorization': 'Bearer ' + token(model='tinyasr')})
+    assert res.status_code == 200
+    body = res.json()
+    assert body['streaming'] is True
+    assert body['streaming_protocol'] == 'tinyasr-ws-v1'
+    assert body['streaming_path'] == '/tinyasr'
+    assert body['languages'] == ['vi', 'en']
+    assert body['word_timestamps'] is True
+
+    # VieGem / non-streaming backend stays streaming=False
+    state['backend_json'] = {'model': '5CD-AI/VieGem-ASR', 'streaming': False}
+    res_vg = await client.get('/audio/1/session-a/capabilities', headers={'Authorization': 'Bearer ' + token()})
+    assert res_vg.status_code == 200
+    assert res_vg.json()['streaming'] is False
+    assert 'streaming_path' not in res_vg.json()
+
+
+def test_tinyasr_ws_proxy_relays_frames_and_discards_on_revocation(monkeypatch):
+    import audio_stream
+    from fastapi import APIRouter
+
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    state = {'current': True}
+    sent_to_upstream = []
+    connect_calls = []
+
+    class FakeUpstreamWS:
+        def __init__(self):
+            self.incoming = asyncio.Queue()
+            self.closed = False
+
+        async def __aenter__(self):
+            await self.incoming.put(json.dumps({'type': 'ready', 'protocol': 'tinyasr-ws-v1'}))
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+
+        async def send(self, payload):
+            sent_to_upstream.append(payload)
+            if isinstance(payload, (bytes, bytearray)):
+                await self.incoming.put(json.dumps({
+                    'type': 'partial',
+                    'stream': 'ch-0:1',
+                    'text': 'Xin chào',
+                    'words': [{'word': 'Xin', 'start': 0.1, 'end': 0.3, 'start_ms': 1100, 'end_ms': 1300}],
+                    'origin_ms': 1000,
+                    'end_ms': 1300,
+                }))
+
+        async def close(self):
+            self.closed = True
+            await self.incoming.put(None)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.incoming.get()
+            if item is None:
+                raise StopAsyncIteration
+            return item
+
+    def fake_connect(url, **kwargs):
+        connect_calls.append((url, kwargs))
+        return FakeUpstreamWS()
+
+    async def authorize(mid, session, tok):
+        from audio import capability
+        target = capability(tok, mid, session)
+        if not state['current']:
+            from fastapi import HTTPException
+            raise HTTPException(409, 'revoked')
+        return target, {'current': True}
+
+    app = FastAPI()
+    router = APIRouter()
+    audio_stream.add_tinyasr_stream_route(router, authorize, ws_connect=fake_connect)
+    app.include_router(router)
+
+    cap = token(url='http://tinyasr:8000', token='upstream-secret', model='tinyasr')
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/session-a/tinyasr', subprotocols=['tina-audio-v1', 'cap.' + cap]) as ws:
+            ready = ws.receive_json()
+            assert ready['type'] == 'ready'
+            assert connect_calls[0][0] == 'ws://tinyasr:8000/v1/audio/stream'
+            assert connect_calls[0][1]['additional_headers'] == {'Authorization': 'Bearer upstream-secret'}
+            ws.send_bytes(b'\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x06ch-0:1\x01\x00\x02\x00')
+            ev = ws.receive_json()
+            assert ev['type'] == 'partial' and ev['text'] == 'Xin chào'
+
+    discard_msgs = [m for m in sent_to_upstream if isinstance(m, str) and json.loads(m) == {'type': 'discard', 'stream': '*'}]
+    assert len(discard_msgs) == 1
+
+
+def test_tinyasr_ws_proxy_handles_upstream_websocket_exceptions_cleanly(monkeypatch):
+    import audio_stream
+    import websockets.exceptions
+    from fastapi import APIRouter
+    from starlette.websockets import WebSocketDisconnect
+
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+
+    class DroppingUpstreamWS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, payload):
+            raise websockets.exceptions.ConnectionClosedError(None, None)
+
+        async def close(self):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise websockets.exceptions.ConnectionClosedError(None, None)
+
+    async def authorize(mid, session, tok):
+        from audio import capability
+        return capability(tok, mid, session), {'current': True}
+
+    app = FastAPI()
+    router = APIRouter()
+    audio_stream.add_tinyasr_stream_route(router, authorize, ws_connect=lambda url, **kw: DroppingUpstreamWS())
+    app.include_router(router)
+
+    cap = token(url='http://tinyasr:8000', token='upstream-secret', model='tinyasr')
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/session-a/tinyasr', subprotocols=['tina-audio-v1', 'cap.' + cap]) as ws:
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+
+
+

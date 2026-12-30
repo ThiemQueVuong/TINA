@@ -71,7 +71,8 @@ class Docker:
                 if "--environment" in args:
                     values = {k: v for k, v in self.config["services"]["admin-api"]["environment"].items()
                               if k == "TINA_VIEGEM_TOKEN"}
-                    keys = ("TINA_VIEGEM_DEVICE", "COMPOSE_PROFILES", "COMPOSE_FILE", "TINA_MEETING_VOICE", "TTS_API_TOKEN",
+                    keys = ("TINA_VIEGEM_DEVICE", "TINA_TINYASR_TOKEN", "TINA_TINYASR_URL", "COMPOSE_PROFILES",
+                            "COMPOSE_FILE", "TINA_MEETING_VOICE", "TTS_API_TOKEN",
                             "LIVEKIT_AGENT_URL", "TRANSCRIPTION_SERVICE_URL", "TRANSCRIPTION_SERVICE_TOKEN",
                             "TRANSCRIPTION_MODEL")
                     values.update({k: (env or {})[k] for k in keys if k in (env or {})})
@@ -796,6 +797,20 @@ class LiveKitCredentialTests(unittest.TestCase):
         self.assertNotIn(secret,result['LIVEKIT_KEYS'])
         self.assertNotEqual(result,stack.livekit_credentials({'INTERNAL_API_SECRET':secret+'2'}))
         with self.assertRaises(stack.StackError):stack.livekit_credentials({'INTERNAL_API_SECRET':''})
+
+    def test_tinyasr_token_auto_enables_local_profile_and_respects_remote_url(self):
+        fake = Docker()
+        tok = "tinyasr-fixture-token-0123456789abcdef"
+        with patch.object(stack, "run", side_effect=fake):
+            local_stack = stack.Stack("plan", env={"TINA_TINYASR_TOKEN": tok})
+            self.assertIn("tinyasr", local_stack.env["COMPOSE_PROFILES"].split(","))
+            self.assertEqual(local_stack.env["TINA_TINYASR_URL"], "http://tinyasr:8000")
+
+            remote_stack = stack.Stack(
+                "plan",
+                env={"TINA_TINYASR_TOKEN": tok, "TINA_TINYASR_URL": "https://asr.remote.example"},
+            )
+            self.assertNotIn("tinyasr", remote_stack.env["COMPOSE_PROFILES"].split(","))
 
 
 if __name__ == "__main__":

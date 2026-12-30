@@ -218,6 +218,25 @@
    "targets": [
     "compose"
    ]
+  },
+  {
+   "key": "TINA_TINYASR_URL",
+   "class": "defaulted",
+   "default": "",
+   "description": "Deployment-managed TinyASR true-streaming CPU ASR worker URL; enables 1-click streaming CPU selection alongside VieGem.",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
+   "key": "TINA_TINYASR_TOKEN",
+   "class": "defaulted",
+   "default": "",
+   "secret": true,
+   "description": "Deployment-managed TinyASR streaming worker bearer token; overrides any stored token without persisting it.",
+   "targets": [
+    "compose"
+   ]
   }
  ]
 }

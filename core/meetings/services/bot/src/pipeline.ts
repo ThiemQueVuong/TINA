@@ -27,6 +27,7 @@ import {
   type SpeakerStreamManagerConfig,
   type VoiceHypothesis,
   type AsrDiagnostic,
+  type LiveAsrStream,
 } from '@tina/gmeet-pipeline';
 import {
   ChunkedTranscriber,
@@ -252,6 +253,7 @@ function teamsToBotSegment(segment: TeamsCsrcTranscriptSegment): TranscriptSegme
     absolute_start_time: isoFromEpochSeconds(segment.startMs / 1000),
     absolute_end_time: isoFromEpochSeconds(segment.endMs / 1000),
     source: 'merged',
+    ...(segment.words ? { words: segment.words } : {}),
   };
 }
 
@@ -266,8 +268,9 @@ function createGmeetBotPipeline(
   onHypothesis?: (value: VoiceHypothesis) => void,
   onAsrDiagnostic?: (event: AsrDiagnostic) => void,
   stream?:StreamingAudio,
+  liveStream?: LiveAsrStream,
 ): BotPipeline {
-  const lane = createGmeetPipeline({ transcribe, onHypothesis, onAsrDiagnostic,
+  const lane = createGmeetPipeline({ transcribe, liveStream, onHypothesis, onAsrDiagnostic,
     onStreamAudio:stream?.feed.bind(stream),onStreamClosed:stream?.closeTurn.bind(stream),
     sink: laneSink(sink, onError), config,onError,onsetGapMs,onTimelineEvent:event=>{if(event.kind!=="overflow")console.log("[audio-timeline]",JSON.stringify(event));} });
   return {
@@ -276,7 +279,7 @@ function createGmeetBotPipeline(
     async start() { /* lane is lazy — begins on the first fed frame */ },
     async stop() {
       try { await lane.dispose(); }
-      finally { stream?.close();await sink.flush?.(); }
+      finally { liveStream?.close(); stream?.close(); await sink.flush?.(); }
     },
     feedAudio:(channel,glowName,pcm,tsMs,participantId,startSample)=>lane.feedAudio(channel,glowName,pcm,tsMs,participantId,startSample),
     feedMixedAudio() { /* not the gmeet lane */ },
@@ -297,11 +300,13 @@ function createTeamsBotPipeline(
   onHypothesis?: (value: VoiceHypothesis) => void,
   onAsrDiagnostic?: (event: AsrDiagnostic) => void,
   stream?: StreamingAudio,
+  liveStream?: LiveAsrStream,
 ): BotPipeline {
   const hintCounters: HintCounters = { received: 0, matched: 0, missed: 0 };
   const reportError = onError ?? ((error: unknown) => console.error(`[bot] pipeline(teams-csrc): ${String(error)}`));
 
   const transcriber = createTranscriber({
+    liveStream,
     transcribe: (pcm, prompt, _ctx, timing) => transcribe(pcm, prompt, timing),
     selfName,
     onHypothesis,
@@ -329,7 +334,7 @@ function createTeamsBotPipeline(
     async start() { /* lane is ready synchronously and begins on its first routed frame */ },
     async stop() {
       try { await transcriber.dispose(); }
-      finally { stream?.close(); await sink.flush?.(); }
+      finally { liveStream?.close(); stream?.close(); await sink.flush?.(); }
     },
     feedAudio() { /* Teams supplies one decoded mixed stream */ },
     feedMixedAudio: (pcm, tsMs) => transcriber.feedMixedAudio(pcm, tsMs),
@@ -645,6 +650,7 @@ export function createBotPipeline(
   opts: {
     transcribe?: Transcribe;
     stream?:StreamingAudio;
+    liveStream?: LiveAsrStream;
     onHypothesis?: (value: VoiceHypothesis) => void;
     onAsrDiagnostic?: (event: AsrDiagnostic) => void;
     config?: SpeakerStreamManagerConfig;
@@ -664,7 +670,7 @@ export function createBotPipeline(
   if (inv.platform === 'teams') {
     return createTeamsBotPipeline(
       transcribe, sink, opts.onError, opts.createTeamsTranscriber, opts.onObservation, inv.botName,
-      opts.onHypothesis, opts.onAsrDiagnostic, opts.stream,
+      opts.onHypothesis, opts.onAsrDiagnostic, opts.stream, opts.liveStream,
     );
   }
   // Zoom rides the per-channel (gmeet) lane per-track; only Jitsi remains on the legacy mixed
@@ -679,7 +685,7 @@ export function createBotPipeline(
   return createGmeetBotPipeline(
     transcribe, sink, perChannelLaneConfig(inv.platform, opts.config), opts.onError, perChannelOnsetGapMs(inv.platform),
       opts.onHypothesis, opts.onAsrDiagnostic,
-      opts.stream,
+      opts.stream, opts.liveStream,
   );
 }
 

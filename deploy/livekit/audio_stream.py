@@ -10,6 +10,7 @@ from collections import deque
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 import httpx
+import websockets
 
 
 class AudioWindows:
@@ -211,3 +212,149 @@ def add_stream_route(router,authorize,recognize,slots):
                         await asyncio.gather(*all_tasks,return_exceptions=True)
                 finally:
                     await close_ws()
+
+
+_MAX_TINYASR_BINARY_BYTES = 160_000 + 256
+_MAX_TINYASR_TEXT_BYTES = 16 * 1024
+
+
+def _tinyasr_ws_url(http_url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+    parts = urlsplit(http_url.strip())
+    if parts.scheme not in ('http', 'https') or not parts.hostname:
+        raise ValueError('Unsupported ASR URL scheme')
+    ws_scheme = 'wss' if parts.scheme == 'https' else 'ws'
+    clean_path = parts.path.rstrip('/').removesuffix('/audio/transcriptions').removesuffix('/v1')
+    return urlunsplit((ws_scheme, parts.netloc, clean_path + '/v1/audio/stream', '', ''))
+
+
+def add_tinyasr_stream_route(router, authorize, *, ws_connect=None):
+    connections = set()
+    connect_fn = ws_connect or websockets.connect
+
+    @router.websocket('/audio/{mid}/{session}/tinyasr')
+    async def tinyasr_stream(socket: WebSocket, mid: int, session: str):
+        protocols = socket.scope.get('subprotocols', [])
+        token = next((p.strip()[4:] for p in protocols if p.strip().startswith('cap.')), '')
+        slot = object()
+        permit_task = None
+        u2c_task = None
+        upstream_cm = None
+        upstream_ws = None
+        upstream_closed = False
+        revoked = False
+        accepted = False
+        send_lock = asyncio.Lock()
+
+        async def close_client(code=None):
+            if not accepted:
+                return
+            async with send_lock:
+                try:
+                    if code is not None:
+                        await socket.close(code=code)
+                    else:
+                        await socket.close()
+                except (WebSocketDisconnect, RuntimeError, OSError):
+                    pass
+
+        async def discard_and_close_upstream():
+            nonlocal upstream_closed
+            if upstream_ws is None or upstream_closed:
+                return
+            upstream_closed = True
+            try:
+                await asyncio.wait_for(
+                    upstream_ws.send(json.dumps({'type': 'discard', 'stream': '*'})),
+                    timeout=1.0,
+                )
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(upstream_ws.close(), timeout=1.0)
+            except Exception:
+                pass
+
+        async def watch_permit():
+            nonlocal revoked
+            try:
+                while True:
+                    await asyncio.sleep(5)
+                    await authorize(mid, session, token)
+            except asyncio.CancelledError:
+                raise
+            except (HTTPException, RuntimeError, OSError):
+                revoked = True
+                await discard_and_close_upstream()
+                await close_client(code=1008)
+
+        async def upstream_to_client():
+            try:
+                async for payload in upstream_ws:
+                    if revoked:
+                        break
+                    if not isinstance(payload, str) or len(payload.encode('utf-8')) > 262_144:
+                        raise ValueError('Unexpected upstream TinyASR frame')
+                    async with send_lock:
+                        await socket.send_text(payload)
+            except (WebSocketDisconnect, websockets.exceptions.WebSocketException, RuntimeError, OSError, ValueError):
+                pass
+            finally:
+                if not revoked:
+                    await close_client()
+
+        try:
+            target, _ = await authorize(mid, session, token)
+            if len(connections) >= 8:
+                raise HTTPException(503, 'TinyASR bridge capacity exceeded')
+            connections.add(slot)
+            upstream_url = _tinyasr_ws_url(target['url'])
+            upstream_headers = {'Authorization': 'Bearer ' + target['token']} if target.get('token') else {}
+            upstream_cm = connect_fn(
+                upstream_url,
+                additional_headers=upstream_headers,
+                max_size=262_144,
+                open_timeout=10,
+                ping_interval=20,
+                ping_timeout=20,
+            )
+            upstream_ws = await upstream_cm.__aenter__()
+            await socket.accept(subprotocol='tina-audio-v1')
+            accepted = True
+            permit_task = asyncio.create_task(watch_permit())
+            u2c_task = asyncio.create_task(upstream_to_client())
+
+            while not revoked:
+                msg = await socket.receive()
+                if msg.get('type') == 'websocket.disconnect':
+                    break
+                if revoked or u2c_task.done():
+                    break
+                raw_bytes = msg.get('bytes')
+                if raw_bytes is not None:
+                    if len(raw_bytes) > _MAX_TINYASR_BINARY_BYTES:
+                        raise ValueError('Audio frame exceeds bound')
+                    await upstream_ws.send(raw_bytes)
+                    continue
+                raw_text = msg.get('text')
+                if raw_text is not None:
+                    if len(raw_text.encode('utf-8')) > _MAX_TINYASR_TEXT_BYTES:
+                        raise ValueError('Control frame exceeds bound')
+                    await upstream_ws.send(raw_text)
+        except (WebSocketDisconnect, websockets.exceptions.WebSocketException, HTTPException, TimeoutError, ValueError, RuntimeError, OSError):
+            pass
+        finally:
+            connections.discard(slot)
+            for task in (permit_task, u2c_task):
+                if task is not None and not task.done():
+                    task.cancel()
+            await discard_and_close_upstream()
+            if upstream_cm is not None:
+                try:
+                    await upstream_cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            pending_tasks = [t for t in (permit_task, u2c_task) if t is not None]
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await close_client(code=1008 if revoked else None)

@@ -63,6 +63,9 @@ export type {
   TeamsCsrcGmeetPipelineHealth,
   TeamsCsrcGmeetPipelineOptions,
   TeamsCsrcTranscriptSegment,
+  TeamsLiveAsrEvent,
+  TeamsLiveAsrStream,
+  TeamsLiveAsrWord,
   TeamsVoiceHypothesis,
 } from './teams-csrc-gmeet-pipeline.js';
 export { hallucinationRule } from './hallucination-gate.js';

@@ -449,6 +449,54 @@ export class OffTheRecordGate {
   }
 
   /**
+   * Wrap a true-streaming ASR client (e.g. TinyAsrStreamClient) so PCM frames, turn starts/ends,
+   * AND inbound partial/commit/eou/final events are dropped/zeroed while Off-the-Record is active.
+   */
+  wrapLiveAsrStream<
+    T extends {
+      startTurn?(turn: string, originMs: number, language?: string): void;
+      feed(turn: string, pcm: Float32Array, captureMs: number): void;
+      closeTurn(turn: string): Promise<void> | void;
+      onEvent(handler: (event: any) => void): () => void;
+      discard(): void;
+      close(): void;
+    },
+  >(inner: T): T {
+    const gate = this;
+    return {
+      ...inner,
+      ...(inner.startTurn
+        ? {
+            startTurn(turn: string, originMs: number, language?: string) {
+              if (gate.isActive()) return;
+              inner.startTurn!(turn, originMs, language);
+            },
+          }
+        : {}),
+      feed(turn: string, pcm: Float32Array, captureMs: number) {
+        if (gate.shouldDropAudio(pcm)) return;
+        inner.feed(turn, pcm, captureMs);
+      },
+      closeTurn(turn: string) {
+        if (gate.isActive()) return Promise.resolve();
+        return inner.closeTurn(turn);
+      },
+      onEvent(handler: (event: any) => void) {
+        return inner.onEvent((ev) => {
+          if (gate.isActive()) return;
+          handler(ev);
+        });
+      },
+      discard() {
+        inner.discard();
+      },
+      close() {
+        inner.close();
+      },
+    };
+  }
+
+  /**
    * Wrap a BotRecordingSink so MediaRecorder chunks produced during off-the-record are zeroed and
    * dropped. If WebM chunk 0 (carrying the EBML/Info/Tracks init header before the first Cluster
    * `1F 43 B6 75`) is dropped while OTR is active, retain ONLY the audio-free container header

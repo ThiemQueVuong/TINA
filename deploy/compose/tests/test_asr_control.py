@@ -374,3 +374,32 @@ class ControlTests(unittest.TestCase):
             workers.running["nvidia"] = False
             ctrl.reconcile()
             self.assertIn(("start", "nvidia"), workers.calls)
+
+    def test_tinyasr_streaming_ws_activity_protects_idle_seconds(self):
+        import time
+        selected = SimpleNamespace(
+            services={"tinyasr": {}, "admin-api": {"environment": {"TINA_TINYASR_TOKEN": "tok-tiny"}}},
+            viegem_device="disabled",
+            endpoint=lambda name, port: "http://127.0.0.1:18008" if name == "tinyasr" else "",
+        )
+        workers = control.Workers(selected)
+        now_ms = int(time.time() * 1000)
+        # Active WS connection with 0 HTTP requests -> idle_seconds MUST be 0
+        with patch.object(control, "request_json", return_value={
+            "model": {"asr_model": "TelegramMessenger/TinyASR", "device": "cpu"},
+            "streaming": {"connections": 1, "active_streams": 2, "last_activity_ms": now_ms - 60_000},
+            "recent": [],
+        }):
+            st_active = workers.status("tinyasr")
+        self.assertTrue(st_active["ready"])
+        self.assertEqual(st_active["idle_seconds"], 0)
+
+        # Just-disconnected WS (2s ago) with 0 HTTP requests -> idle_seconds ~2s (respects grace window)
+        with patch.object(control, "request_json", return_value={
+            "model": {"asr_model": "TelegramMessenger/TinyASR", "device": "cpu"},
+            "streaming": {"connections": 0, "active_streams": 0, "last_activity_ms": now_ms - 2_000},
+            "recent": [],
+        }):
+            st_recent = workers.status("tinyasr")
+        self.assertTrue(st_recent["ready"])
+        self.assertLess(st_recent["idle_seconds"], 10)

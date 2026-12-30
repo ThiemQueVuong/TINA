@@ -87,21 +87,23 @@ afterEach(() => {
 });
 
 describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
-  it("shows only CPU (Default), GPU (CUDA), and GPU (MacBook) with zero URL/token inputs", async () => {
+  it("shows only CPU (Default), TinyASR (Streaming CPU), GPU (CUDA), and GPU (MacBook) with zero URL/token inputs", async () => {
     render(<WebModelsPanel scopeMode="personal" />);
     fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
 
     const group = await screen.findByRole("radiogroup", { name: "Transcription compute backend" });
     const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
-    expect(radios).toHaveLength(3);
-    expect(radios.map((r) => r.value)).toEqual(["viegem", "nvidia", "apple"]);
+    expect(radios).toHaveLength(4);
+    expect(radios.map((r) => r.value)).toEqual(["viegem", "tinyasr", "nvidia", "apple"]);
 
     const cpu = within(group).getByRole("radio", { name: "CPU (Default)" }) as HTMLInputElement;
+    const tinyasr = within(group).getByRole("radio", { name: "TinyASR (Streaming CPU)" }) as HTMLInputElement;
     const cuda = within(group).getByRole("radio", { name: "GPU (CUDA)" }) as HTMLInputElement;
     const mac = within(group).getByRole("radio", { name: "GPU (MacBook)" }) as HTMLInputElement;
 
     await waitFor(() => expect(cpu.checked).toBe(true));
     expect(cpu.disabled).toBe(false);
+    expect(tinyasr.disabled).toBe(true);
     expect(cuda.disabled).toBe(true);
     expect(mac.disabled).toBe(true);
 
@@ -159,7 +161,7 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
     await waitFor(() => expect(cpu.checked).toBe(true));
   });
 
-  it("exposes only CPU, GPU (CUDA), and GPU (MacBook) endpoints in Global Transcription Backend", async () => {
+  it("exposes CPU, TinyASR, GPU (CUDA), and GPU (MacBook) endpoints in Global Transcription Backend", async () => {
     vi.mocked(settingsApi.setGlobalSetting).mockResolvedValue({
       default_backend: "viegem",
       viegem_url: "http://host.docker.internal:18005",
@@ -168,7 +170,7 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
 
     render(<WebModelsPanel scopeMode="global" />);
     const select = (await screen.findByLabelText("Default backend")) as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.value)).toEqual(["viegem", "nvidia", "apple"]);
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(["viegem", "tinyasr", "nvidia", "apple"]);
 
     expect(screen.queryByLabelText(/FunASR/i)).toBeNull();
     expect(screen.queryByLabelText(/Sherpa/i)).toBeNull();

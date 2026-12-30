@@ -324,13 +324,47 @@ def build_audio_router(http,core):
         event=await adapter.recognize(frame,conn_options=APIConnectOptions(max_retry=0,timeout=95))
         return event.alternatives[0].metadata['tina_result'],adapter.response_headers
 
-    from audio_stream import add_stream_route
+    from audio_stream import add_stream_route, add_tinyasr_stream_route
     add_stream_route(router,authorize,recognize,slots)
+    add_tinyasr_stream_route(router,authorize)
     from vad_shadow import add_vad_route
     add_vad_route(router,authorize,native)
 
     def _backend_base(url:str)->str:
         return url.rstrip('/').removesuffix('/audio/transcriptions').removesuffix('/v1')
+
+    @router.get('/audio/{mid}/{session}/capabilities')
+    async def capabilities(mid:int,session:str,authorization:str=Header(default='')):
+        """Authorized capability discovery proxy so bots detect native streaming backends (e.g. TinyASR)."""
+        target,_=await authorize(mid,session,_bearer_token(authorization))
+        base=_backend_base(target['url'])
+        headers={'Authorization':'Bearer '+target['token']} if target['token'] else {}
+        try:
+            response=await http.get(base+'/capabilities',headers=headers,timeout=5)
+        except httpx.HTTPError:
+            return {'streaming':False}
+        if response.status_code!=200:
+            return {'streaming':False}
+        try:
+            body=response.json()
+        except ValueError:
+            return {'streaming':False}
+        if not isinstance(body,dict):
+            return {'streaming':False}
+        streaming=bool(body.get('streaming')) and body.get('streaming_protocol')=='tinyasr-ws-v1'
+        out:dict[str,object]={
+            'model':body.get('model') if isinstance(body.get('model'),str) else target.get('model',''),
+            'runtime':body.get('runtime') if isinstance(body.get('runtime'),str) else '',
+            'vad_runtime':body.get('vad_runtime') if isinstance(body.get('vad_runtime'),str) else '',
+            'languages':[lang for lang in body.get('languages',[]) if isinstance(lang,str)][:16] if isinstance(body.get('languages'),list) else [],
+            'language_detection':bool(body.get('language_detection')),
+            'word_timestamps':bool(body.get('word_timestamps')),
+            'streaming':streaming,
+        }
+        if streaming:
+            out['streaming_protocol']='tinyasr-ws-v1'
+            out['streaming_path']='/tinyasr'
+        return out
 
     @router.get('/audio/{mid}/{session}/health')
     async def health(mid:int,session:str,authorization:str=Header(default='')):

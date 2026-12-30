@@ -255,6 +255,8 @@ services:
       - TINA_NVIDIA_TOKEN=${TINA_NVIDIA_TOKEN:-}
       - TINA_APPLE_URL=${TINA_APPLE_URL:-}
       - TINA_APPLE_TOKEN=${TINA_APPLE_TOKEN:-}
+      - TINA_TINYASR_URL=${TINA_TINYASR_URL:-}
+      - TINA_TINYASR_TOKEN=${TINA_TINYASR_TOKEN:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       # ── the publish edge (config.v1 class `publish-edge`) ──────────────────────────────────
       # Identity hands `onboarding.completed` to flows here. Same variable, same default-empty
@@ -740,6 +742,49 @@ services:
       timeout: 5s
       retries: 5
       start_period: 120s
+    init: true
+    restart: unless-stopped
+    networks: [tina]
+
+  tinyasr-models:
+    profiles: ["tinyasr"]
+    build:
+      context: ../..
+      dockerfile: deploy/transcription/tinyasr/Dockerfile
+    image: tina/v012-tinyasr:${IMAGE_TAG:-dev}
+    entrypoint: ["python", "/app/tinyasr/install-models.py", "--directory", "/app/models/tinyasr"]
+    volumes:
+      - ../transcription/models/tinyasr:/app/models/tinyasr
+    networks: [tina]
+
+  tinyasr:
+    profiles: ["tinyasr"]
+    build:
+      context: ../..
+      dockerfile: deploy/transcription/tinyasr/Dockerfile
+    image: tina/v012-tinyasr:${IMAGE_TAG:-dev}
+    environment:
+      - TINA_TINYASR_HOST=0.0.0.0
+      - TINA_TINYASR_PORT=8000
+      - TINA_TINYASR_MODEL_DIR=/app/models/tinyasr
+      - TINA_TINYASR_TOKEN=${TINA_TINYASR_TOKEN:-}
+      - TINA_TINYASR_DRAIN_KEY=${TINA_TINYASR_DRAIN_KEY:-}
+      - TINA_TINYASR_DEFAULT_LANG=${TINA_TINYASR_DEFAULT_LANG:-vi}
+      - TINA_TINYASR_THREADS=${TINA_TINYASR_THREADS:-4}
+      - TINA_TINYASR_BEAM=${TINA_TINYASR_BEAM:-4}
+    ports:
+      - "127.0.0.1:${TINYASR_HOST_PORT:-18008}:8000"
+    volumes:
+      - ../transcription/models/tinyasr:/app/models/tinyasr:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      tinyasr-models:
+        condition: service_completed_successfully
     init: true
     restart: unless-stopped
     networks: [tina]

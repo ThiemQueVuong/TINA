@@ -15,6 +15,8 @@ it("keeps transcription worker tokens write-only for the browser on read and sav
       default_backend: "viegem",
       viegem_url: "http://host.docker.internal:18005",
       viegem_token: "managed-worker-private",
+      tinyasr_url: "http://tinyasr:8000",
+      tinyasr_token: "managed-tinyasr-private",
       gipformer_token: "managed-gipformer-private",
       nvidia_url: "http://host.docker.internal:8083",
       nvidia_token: "managed-nvidia-private",
@@ -30,6 +32,7 @@ it("keeps transcription worker tokens write-only for the browser on read and sav
   expect((await read.json()).value).toEqual({
     default_backend: "viegem",
     viegem_url: "http://host.docker.internal:18005",
+    tinyasr_url: "http://tinyasr:8000",
     nvidia_url: "http://host.docker.internal:8083",
     apple_url: "http://host.docker.internal:8084",
   });
@@ -39,6 +42,7 @@ it("keeps transcription worker tokens write-only for the browser on read and sav
       method: "PUT",
       body: JSON.stringify({
         viegem_token: "managed-worker-private",
+        tinyasr_token: "managed-tinyasr-private",
         nvidia_token: "managed-nvidia-private",
         apple_token: "managed-apple-private",
         token: "managed-generic-private",
@@ -49,6 +53,7 @@ it("keeps transcription worker tokens write-only for the browser on read and sav
   const body = await write.text();
   for (const secret of [
     "managed-worker-private",
+    "managed-tinyasr-private",
     "managed-gipformer-private",
     "managed-nvidia-private",
     "managed-apple-private",
@@ -57,6 +62,7 @@ it("keeps transcription worker tokens write-only for the browser on read and sav
     expect(body).not.toContain(secret);
   }
   expect(fetch.mock.calls[1][1].body).toContain("managed-worker-private");
+  expect(fetch.mock.calls[1][1].body).toContain("managed-tinyasr-private");
   expect(fetch.mock.calls[1][1].body).toContain("managed-nvidia-private");
   expect(fetch.mock.calls[1][1].body).toContain("managed-apple-private");
   expect(fetch.mock.calls[1][1].body).toContain("managed-generic-private");

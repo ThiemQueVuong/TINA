@@ -732,7 +732,7 @@ async def request_bot(
     configured_backend = configured.get("backend")
     if configured.get("disabled") and transcribe_enabled:
         raise TranscriptionNotConfigured("transcription is stopped for this account — start it in Settings")
-    if transcribe_enabled and configured_backend in ("apple", "nvidia", "funasr", "sherpa", "viegem", "custom"):
+    if transcribe_enabled and configured_backend in ("apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr", "custom"):
         if not configured.get("url"):
             raise TranscriptionNotConfigured(
                 f"the selected {configured_backend} transcription backend is not configured "

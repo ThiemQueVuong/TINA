@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 
 const TRANSCRIPTION_SECRET_FIELDS = [
   "viegem_token",
+  "tinyasr_token",
   "gipformer_token",
   "nvidia_token",
   "apple_token",

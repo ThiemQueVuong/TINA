@@ -32,13 +32,14 @@ type ModelSettingsScope = "agent" | "transcription" | "global";
 // shortcut: recognize legacy custom URLs; managed VieGem selections resolve their endpoint on the server.
 const TRANSCRIPTION_PRESETS: Record<string, { url: string; label: string }> = {
   viegem: { url: "http://host.docker.internal:18005", label: "VieGem + LM" },
+  tinyasr: { url: "http://host.docker.internal:18008", label: "TinyASR · Streaming CPU" },
 };
 
 function transcriptionFormValues(value: object): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, item] of Object.entries(value)) if (typeof item === "string" && item) out[key] = item;
   if (out.backend === "custom") {
-    const preset = Object.entries(TRANSCRIPTION_PRESETS).find(([key, item]) => key !== "viegem" && item.url === out.url);
+    const preset = Object.entries(TRANSCRIPTION_PRESETS).find(([key, item]) => key !== "viegem" && key !== "tinyasr" && item.url === out.url);
     if (preset) out.backend = preset[0];
   }
   return out;
@@ -492,6 +493,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     { key: "backend", label: "Backend", options: [
       { value: "managed", label: "Model selected above", disabled: true },
       { value: "default", label: "Follow platform default" },
+      { value: "tinyasr", label: availableTranscriptionBackends.includes("tinyasr") ? "TinyASR · Streaming CPU" : "TinyASR · Streaming CPU — not configured", disabled: !availableTranscriptionBackends.includes("tinyasr") },
       { value: "apple", label: availableTranscriptionBackends.includes("apple") ? "Apple GPU (VieGem MPS)" : "Apple GPU (VieGem MPS) — not configured", disabled: !availableTranscriptionBackends.includes("apple") },
       { value: "nvidia", label: availableTranscriptionBackends.includes("nvidia") ? "NVIDIA GPU (CUDA)" : "NVIDIA GPU (CUDA) — not configured", disabled: !availableTranscriptionBackends.includes("nvidia") },
       { value: "funasr", label: availableTranscriptionBackends.includes("funasr") ? "FunASR · Qwen + FSMN-VAD" : "FunASR · Qwen + FSMN-VAD — not configured", disabled: !availableTranscriptionBackends.includes("funasr") },
@@ -507,6 +509,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
       { value: "funasr", label: "FunASR · Qwen + FSMN-VAD" },
       { value: "sherpa", label: "Sherpa · Qwen INT8 + Silero" },
       { value: "viegem", label: "VieGem + LM" },
+      { value: "tinyasr", label: "TinyASR · Streaming CPU" },
       { value: "apple", label: "Apple GPU (VieGem MPS)" },
       { value: "nvidia", label: "NVIDIA GPU (CUDA)" },
     ] },
@@ -516,6 +519,8 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     { key: "sherpa_url", label: "Sherpa native URL", placeholder: "http://host.docker.internal:18001" },
     { key: "viegem_url", label: "VieGem + LM URL", placeholder: "http://host.docker.internal:18005" },
     { key: "viegem_token", label: "VieGem worker token", placeholder: "unchanged unless typed", secret: true },
+    { key: "tinyasr_url", label: "TinyASR streaming URL", placeholder: "http://tinyasr:8000" },
+    { key: "tinyasr_token", label: "TinyASR worker token", placeholder: "unchanged unless typed", secret: true },
     { key: "apple_url", label: "Apple GPU (VieGem MPS) URL", placeholder: "http://host.docker.internal:18005" },
     { key: "apple_token", label: "Apple GPU (VieGem MPS) token", placeholder: "unchanged unless typed", secret: true },
     { key: "nvidia_url", label: "NVIDIA GPU URL", placeholder: "CUDA transcription worker URL" },
@@ -593,7 +598,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
           <summary><Icon name="chevR" size={13} />Other providers</summary>
           {otherProvidersOpen && <ConfigForm key={runtimeVersion} fields={transcriptionFields} load={async () => {
             const values = transcriptionFormValues(await getTranscriptionPrefs());
-            if (values.backend in TRANSCRIPTION_PRESETS) values.backend = "managed";
+            if (values.backend === "viegem") values.backend = "managed";
             return values;
           }} save={async (update) => {
             const value = await setTranscriptionPrefs(update);
