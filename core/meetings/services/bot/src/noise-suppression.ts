@@ -89,7 +89,7 @@ export class NoiseSuppressor {
   private channelOrder=new Map<number,number[]>();
   constructor(private factory:NoiseFactory=nativeNoiseWorker,
     private log:(state:NoiseState)=>void=state=>console.log(JSON.stringify({type:'noise_suppression',state,at_ms:Date.now()})),
-    private frameTimeoutMs=1500, private startupTimeoutMs=5000){}
+    private frameTimeoutMs=2500, private startupTimeoutMs=5000){}
   private mode(state:NoiseState){if(this.state!==state){this.state=state;try{this.log(state);}catch{ /* Metrics cannot block audio. */ }}}
   private drain(state:NoiseState, permanent=false){
     this.retryAt=state==='failed'?(permanent?Number.POSITIVE_INFINITY:Date.now()+5000):0;

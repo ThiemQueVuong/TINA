@@ -1100,59 +1100,104 @@ export async function startCaptureBridge(
           resolvedTeamsUrlCache.set(safeUrl, null);
           return undefined;
         }
-        let dataUrl = validAvatarDataUrl(`data:${mime};base64,${buf.toString('base64')}`);
-        if (!dataUrl) {
-          // Oversized (>24 KB): safely resize on an untainted 64×64 canvas inside the page.
-          const resized = await evaluateMainWorld(page, (srcDataUrl: string) => new Promise<string | null>((resolve) => {
-            let done = false;
-            const finish = (val: string | null) => {
-              if (done) return;
-              done = true;
-              resolve(val);
+        // Always inspect + normalize on an untainted 64×64 canvas inside the page so Teams
+        // anonymous-guest initials monogram PNGs (e.g. "VN" on a flat pastel square) are rejected
+        // instead of overwriting a user's real profile photo, and real photos are compact thumbnails.
+        const rawDataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        const processed = await evaluateMainWorld(page, (srcDataUrl: string) => new Promise<{ kind: 'ok'; value: string } | { kind: 'monogram' } | { kind: 'error' }>((resolve) => {
+          let done = false;
+          const finish = (val: { kind: 'ok'; value: string } | { kind: 'monogram' } | { kind: 'error' }) => {
+            if (done) return;
+            done = true;
+            resolve(val);
+          };
+          const timer = setTimeout(() => finish({ kind: 'error' }), 2000);
+          try {
+            const g = globalThis as unknown as {
+              Image: new () => {
+                naturalWidth?: number;
+                naturalHeight?: number;
+                onload: (() => void) | null;
+                onerror: (() => void) | null;
+                src: string;
+              };
+              document: {
+                createElement: (tag: string) => {
+                  width: number;
+                  height: number;
+                  getContext: (id: string) => {
+                    drawImage: (...args: unknown[]) => void;
+                    getImageData?: (sx: number, sy: number, sw: number, sh: number) => { data: ArrayLike<number> };
+                  } | null;
+                  toDataURL: (type?: string, quality?: number) => string;
+                };
+              };
             };
-            const timer = setTimeout(() => finish(null), 2000);
-            try {
-              const g = globalThis as unknown as {
-                Image: new () => {
-                  naturalWidth?: number;
-                  naturalHeight?: number;
-                  onload: (() => void) | null;
-                  onerror: (() => void) | null;
-                  src: string;
-                };
-                document: {
-                  createElement: (tag: string) => {
-                    width: number;
-                    height: number;
-                    getContext: (id: string) => { drawImage: (...args: unknown[]) => void } | null;
-                    toDataURL: (type?: string, quality?: number) => string;
-                  };
-                };
-              };
-              const img = new g.Image();
-              img.onload = () => {
-                clearTimeout(timer);
-                try {
-                  const nw = img.naturalWidth || 0;
-                  const nh = img.naturalHeight || 0;
-                  if (nw < 16 || nh < 16) { finish(null); return; }
-                  const canvas = g.document.createElement('canvas');
-                  canvas.width = 64;
-                  canvas.height = 64;
-                  const ctx = canvas.getContext('2d');
-                  if (!ctx) { finish(null); return; }
-                  const side = Math.min(nw, nh);
-                  ctx.drawImage(img, Math.floor((nw - side) / 2), Math.floor((nh - side) / 2), side, side, 0, 0, 64, 64);
-                  const wUrl = canvas.toDataURL('image/webp', 0.82);
-                  finish(wUrl.startsWith('data:image/webp;base64,') ? wUrl : canvas.toDataURL('image/jpeg', 0.82));
-                } catch { finish(null); }
-              };
-              img.onerror = () => { clearTimeout(timer); finish(null); };
-              img.src = srcDataUrl;
-            } catch { clearTimeout(timer); finish(null); }
-          }), `data:${mime};base64,${buf.toString('base64')}`).catch(() => null);
-          dataUrl = validAvatarDataUrl(resized);
-        }
+            const img = new g.Image();
+            img.onload = () => {
+              clearTimeout(timer);
+              try {
+                const nw = img.naturalWidth || 0;
+                const nh = img.naturalHeight || 0;
+                if (nw < 16 || nh < 16) { finish({ kind: 'error' }); return; }
+                const canvas = g.document.createElement('canvas');
+                canvas.width = 64;
+                canvas.height = 64;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) { finish({ kind: 'error' }); return; }
+                const side = Math.min(nw, nh);
+                ctx.drawImage(img, Math.floor((nw - side) / 2), Math.floor((nh - side) / 2), side, side, 0, 0, 64, 64);
+                if (typeof ctx.getImageData === 'function') {
+                  const px = ctx.getImageData(0, 0, 64, 64).data;
+                  const r0 = px[0], g0 = px[1], b0 = px[2];
+                  const nearBg = (r: number, gr: number, b: number) =>
+                    Math.abs(r - r0) + Math.abs(gr - g0) + Math.abs(b - b0) <= 36;
+                  let borderTotal = 0, borderMatch = 0;
+                  for (let x = 0; x < 64; x++) {
+                    for (const y of [0, 1, 62, 63]) {
+                      const i = (y * 64 + x) * 4;
+                      borderTotal++;
+                      if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                    }
+                  }
+                  for (let y = 2; y < 62; y++) {
+                    for (const x of [0, 1, 62, 63]) {
+                      const i = (y * 64 + x) * 4;
+                      borderTotal++;
+                      if (nearBg(px[i], px[i + 1], px[i + 2])) borderMatch++;
+                    }
+                  }
+                  if (borderTotal > 0 && borderMatch / borderTotal >= 0.96) {
+                    let bgCount = 0;
+                    const buckets = new Set<number>();
+                    for (let p = 0; p < 64 * 64; p++) {
+                      const i = p * 4;
+                      const r = px[i], gr = px[i + 1], b = px[i + 2];
+                      if (nearBg(r, gr, b)) bgCount++;
+                      buckets.add(((r >> 4) << 8) | ((gr >> 4) << 4) | (b >> 4));
+                    }
+                    if (bgCount / (64 * 64) >= 0.72 && buckets.size <= 64) {
+                      finish({ kind: 'monogram' });
+                      return;
+                    }
+                  }
+                }
+                const wUrl = canvas.toDataURL('image/webp', 0.82);
+                finish({
+                  kind: 'ok',
+                  value: wUrl.startsWith('data:image/webp;base64,') ? wUrl : canvas.toDataURL('image/jpeg', 0.82),
+                });
+              } catch { finish({ kind: 'error' }); }
+            };
+            img.onerror = () => { clearTimeout(timer); finish({ kind: 'error' }); };
+            img.src = srcDataUrl;
+          } catch { clearTimeout(timer); finish({ kind: 'error' }); }
+        }), rawDataUrl).catch(() => ({ kind: 'error' as const }));
+        const dataUrl = processed.kind === 'ok'
+          ? validAvatarDataUrl(processed.value)
+          : processed.kind === 'monogram'
+            ? undefined
+            : validAvatarDataUrl(rawDataUrl);
         if (resolvedTeamsUrlCache.size > 100) {
           const oldest = resolvedTeamsUrlCache.keys().next().value;
           if (oldest !== undefined) resolvedTeamsUrlCache.delete(oldest);

@@ -780,9 +780,69 @@ function isLikelyTeamsAvatarImg(img: HTMLImageElement, surface: HTMLElement): bo
   return nw >= 24 && nh >= 24;
 }
 
-function rasterizeTeamsAvatarImg(img: HTMLImageElement): string | undefined {
+/**
+ * Detect flat synthetic initials/monogram avatars (e.g. Teams anonymous-guest PNGs showing
+ * centered letters like "VN" on a uniform pastel square) so they do not overwrite a user's
+ * real account profile photo. Real photographic portraits have varied edge/background colors
+ * and far more distinct color buckets.
+ *
+ * Calibrated against real Teams guest "VN" PNGs (borderUniform=1.000, bgRatio=0.913, buckets=40)
+ * vs real photos (borderUniform<=0.92, bgRatio<=0.55, buckets>=400).
+ */
+export function isLikelyMonogramPixels(
+  data: ArrayLike<number>,
+  width: number,
+  height: number,
+): boolean {
+  if (width < 8 || height < 8 || data.length < width * height * 4) return false;
+  const r0 = data[0];
+  const g0 = data[1];
+  const b0 = data[2];
+  const nearBg = (r: number, g: number, b: number): boolean =>
+    Math.abs(r - r0) + Math.abs(g - g0) + Math.abs(b - b0) <= 36;
+
+  let borderTotal = 0;
+  let borderMatch = 0;
+  for (let x = 0; x < width; x++) {
+    for (const y of [0, 1, height - 2, height - 1]) {
+      const i = (y * width + x) * 4;
+      borderTotal++;
+      if (nearBg(data[i], data[i + 1], data[i + 2])) borderMatch++;
+    }
+  }
+  for (let y = 2; y < height - 2; y++) {
+    for (const x of [0, 1, width - 2, width - 1]) {
+      const i = (y * width + x) * 4;
+      borderTotal++;
+      if (nearBg(data[i], data[i + 1], data[i + 2])) borderMatch++;
+    }
+  }
+  const borderUniform = borderTotal > 0 ? borderMatch / borderTotal : 0;
+  if (borderUniform < 0.96) return false;
+
+  const total = width * height;
+  let bgCount = 0;
+  const buckets = new Set<number>();
+  for (let p = 0; p < total; p++) {
+    const i = p * 4;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    if (nearBg(r, g, b)) bgCount++;
+    buckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+  }
+  const bgRatio = bgCount / total;
+  return bgRatio >= 0.72 && buckets.size <= 64;
+}
+
+type RasterizedTeamsAvatar =
+  | { kind: 'ok'; value: string }
+  | { kind: 'monogram' }
+  | { kind: 'unavailable' };
+
+function rasterizeTeamsAvatarImg(img: HTMLImageElement): RasterizedTeamsAvatar {
   const rawSrc = img.currentSrc || img.src || img.getAttribute?.('src') || '';
-  if (!rawSrc) return undefined;
+  if (!rawSrc) return { kind: 'unavailable' };
   try {
     const nw = Number(img.naturalWidth || 0);
     const nh = Number(img.naturalHeight || 0);
@@ -796,18 +856,25 @@ function rasterizeTeamsAvatarImg(img: HTMLImageElement): string | undefined {
         const sx = Math.floor((nw - side) / 2);
         const sy = Math.floor((nh - side) / 2);
         ctx.drawImage(img, sx, sy, side, side, 0, 0, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX);
+        if (typeof ctx.getImageData === 'function') {
+          const pixels = ctx.getImageData(0, 0, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX);
+          if (isLikelyMonogramPixels(pixels.data, TEAMS_AVATAR_CANVAS_PX, TEAMS_AVATAR_CANVAS_PX)) {
+            return { kind: 'monogram' };
+          }
+        }
         const webp = validTeamsAvatarDataUrl(canvas.toDataURL('image/webp', 0.82));
-        if (webp && webp.startsWith('data:image/webp;base64,')) return webp;
+        if (webp && webp.startsWith('data:image/webp;base64,')) return { kind: 'ok', value: webp };
         const jpeg = validTeamsAvatarDataUrl(canvas.toDataURL('image/jpeg', 0.82));
-        if (jpeg) return jpeg;
+        if (jpeg) return { kind: 'ok', value: jpeg };
       }
     }
   } catch {
     // Tainted cross-origin image: fall through to validated data/HTTPS URL handling below.
   }
   const inline = validTeamsAvatarDataUrl(rawSrc);
-  if (inline) return inline;
-  return validTeamsAvatarFetchUrl(rawSrc);
+  if (inline) return { kind: 'ok', value: inline };
+  const fetchUrl = validTeamsAvatarFetchUrl(rawSrc);
+  return fetchUrl ? { kind: 'ok', value: fetchUrl } : { kind: 'unavailable' };
 }
 
 function extractTeamsSurfaceAvatar(surface: HTMLElement): string | undefined {
@@ -821,7 +888,8 @@ function extractTeamsSurfaceAvatar(surface: HTMLElement): string | undefined {
   for (const img of ordered) {
     if (!isLikelyTeamsAvatarImg(img, surface)) continue;
     const extracted = rasterizeTeamsAvatarImg(img);
-    if (extracted) return extracted;
+    if (extracted.kind === 'monogram') continue;
+    if (extracted.kind === 'ok') return extracted.value;
   }
   return undefined;
 }

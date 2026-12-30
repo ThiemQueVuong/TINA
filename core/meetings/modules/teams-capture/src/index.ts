@@ -24,6 +24,7 @@ export {
   plausibleNameFromLeaves,
   validTeamsAvatarDataUrl,
   validTeamsAvatarFetchUrl,
+  isLikelyMonogramPixels,
 } from './msteams-speakers.js';
 export type {
   TeamsSpeakers,

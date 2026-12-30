@@ -219,13 +219,18 @@ const KWS_WAKE_THRESHOLD = 0.3;
 
 export async function voiceAsrReady(inv: Invocation, fetchImpl = globalThis.fetch): Promise<boolean> {
   if (!inv.transcriptionServiceUrl || inv.transcribeEnabled === false) return false;
-  try {
-    const base = inv.transcriptionServiceUrl.replace(/\/v1(?:\/audio\/transcriptions)?\/?$/, '').replace(/\/$/, '');
-    const response = await fetchImpl(base + '/health', { headers: inv.transcriptionServiceToken
-      ? { Authorization: `Bearer ${inv.transcriptionServiceToken}` } : {}, signal: AbortSignal.timeout(2500) });
-    await response.body?.cancel();
-    return response.ok;
-  } catch { return false; }
+  const base = inv.transcriptionServiceUrl.replace(/\/v1(?:\/audio\/transcriptions)?\/?$/, '').replace(/\/$/, '');
+  const headers: Record<string, string> = inv.transcriptionServiceToken ? { Authorization: `Bearer ${inv.transcriptionServiceToken}` } : {};
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetchImpl(base + '/health', { headers, signal: AbortSignal.timeout(4000) });
+      await response.body?.cancel();
+      return response.ok;
+    } catch {
+      if (attempt === 1) return false;
+    }
+  }
+  return false;
 }
 
 class VoiceApiError extends Error {
@@ -370,6 +375,7 @@ export class MeetingVoice {
   private pollTimer?: ReturnType<typeof setTimeout>;
   private probeRecovery = false;
   private activePollFailures = 0;
+  private asrMisses = 0;
   private abort = new AbortController();
   private pendingState?: { state: VoiceState; id?: string; diagnostic?: VoiceDiagnostic };
   private diagnostic?: VoiceDiagnostic;
@@ -710,6 +716,7 @@ export class MeetingVoice {
   private async cancel(dispose = false, reason: VoiceDiagnosticCode = 'stopped') {
     this.probeRecovery = false;
     this.activePollFailures = 0;
+    this.asrMisses = 0;
     const requestId=this.requestId,playedText=this.playedText,started=this.playbackStarted;
     this.finishTiming(reason);
     const generation = ++this.generation;
@@ -764,6 +771,15 @@ export class MeetingVoice {
       const asrReady = config.enabled && config.ready ? await this.asrReady() : false;
       probing = false;
       this.activePollFailures = 0;
+      if (config.enabled && config.ready && !asrReady && this.worker && !this.externalSpeaking) {
+        if (++this.asrMisses < 3) {
+          this.log(`asr_probe_transient_miss:${this.asrMisses}`);
+          this.publishState(this.state, this.requestId);
+          return;
+        }
+      } else {
+        this.asrMisses = 0;
+      }
       const ready = config.enabled && config.ready && asrReady;
       if (this.closed) return;
       if (!ready) {
