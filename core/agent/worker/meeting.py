@@ -30,6 +30,7 @@ from llm import (
     completion_from_env,
     looks_like_auth_failure,
     model_error_event,
+    resolve_workspace_ref_with_okf,
     run_post_meeting_graph,
 )
 from llm.ports import CompletionPort, commit_workspace_paths
@@ -39,7 +40,13 @@ from shared.agent_config import (
     DEFAULT_TAG_RULES,
 )
 from shared.adapters import workspace_write_lock
-from shared.okf import build_generated, build_source_entry, format_rfc3339_utc
+from shared.okf import (
+    _is_safe_regular_file,
+    build_generated,
+    build_source_entry,
+    format_rfc3339_utc,
+    okf_rank_key,
+)
 from worker.engine import _Stream, _ensure_repo, _principal_author
 
 log = logging.getLogger("agent_api.worker")
@@ -831,8 +838,13 @@ def _escape_md_line(text: str) -> str:
     return escaped.replace("[", "&#91;").replace("]", "&#93;").replace("`", "&#96;")
 
 
-def _validated_meeting_wiki_refs(workspace: Path, raw_refs: list[str] | tuple[str, ...]) -> list[str]:
-    """Keep ONLY real, non-symlink files inside ``workspace`` or authorized mounts (rejecting hallucinated or traversal paths)."""
+def _validated_meeting_wiki_refs(
+    workspace: Path,
+    raw_refs: list[str] | tuple[str, ...],
+    *,
+    exclude_self_rel: str | None = None,
+) -> list[str]:
+    """Keep ONLY allowed, active (OKF non-deprecated), non-symlink Wiki Markdown files inside workspace/mounts."""
     from llm.workspace_tools import load_mounts
 
     mounts: dict[str, dict] = {}
@@ -843,56 +855,22 @@ def _validated_meeting_wiki_refs(workspace: Path, raw_refs: list[str] | tuple[st
         except (TypeError, ValueError):
             mounts = {}
 
-    validated: list[str] = []
-    for raw in raw_refs:
-        ref = str(raw or "").strip().replace("\\", "/")
-        while ref.startswith("./"):
-            ref = ref[2:]
-        if (
-            not ref
-            or ref.startswith("/")
-            or ref.startswith("~")
-            or "`" in ref
-            or "\n" in ref
-            or "\r" in ref
-            or "\x00" in ref
-        ):
+    ranked: list[tuple[tuple[int, int, int], int, str]] = []
+    seen: set[str] = set()
+    for idx, raw in enumerate(raw_refs):
+        resolved, meta, _contested = resolve_workspace_ref_with_okf(
+            str(raw or ""),
+            work=workspace,
+            mounts=mounts or None,
+            exclude_self_rel=exclude_self_rel,
+        )
+        if not resolved or resolved in seen:
             continue
-        parts = [p for p in ref.split("/") if p]
-        if not parts or any(p in (".", "..") for p in parts):
-            continue
-        normalized = "/".join(parts)
-        exists = False
-        try:
-            if _workspace_meeting_target(workspace, workspace / normalized).is_file():
-                exists = True
-        except ValueError:
-            pass
-        if not exists and mounts:
-            mount = mounts.get(parts[0])
-            if mount and len(parts) > 1 and mount.get("path"):
-                m_root = Path(mount["path"])
-                try:
-                    if _workspace_meeting_target(m_root, m_root / "/".join(parts[1:])).is_file():
-                        exists = True
-                except ValueError:
-                    pass
-            if not exists:
-                for mount in mounts.values():
-                    if not mount.get("path"):
-                        continue
-                    m_root = Path(mount["path"])
-                    try:
-                        if _workspace_meeting_target(m_root, m_root / normalized).is_file():
-                            exists = True
-                            break
-                    except ValueError:
-                        pass
-        if exists and normalized not in validated:
-            validated.append(normalized)
-        if len(validated) >= 12:
-            break
-    return validated
+        seen.add(resolved)
+        rank = okf_rank_key(meta) if meta is not None else (0, 0, 2)
+        ranked.append((rank, idx, resolved))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked[:12]]
 
 
 def meeting_doc_turn(
@@ -1055,9 +1033,10 @@ def meeting_doc_turn(
         if entries:
             sections.append(f"## {heading}\n\n" + "\n".join(f"- [[{entry}]]" for entry in entries))
     wiki_refs: list[str] = []
+    self_rel_path = f"kg/entities/meeting/{document_id}.md"
     if graph_result is not None:
         raw_wiki_refs = [str(p).strip() for p in (getattr(graph_result, "wiki_references", ()) or ()) if str(p).strip()]
-        wiki_refs = _validated_meeting_wiki_refs(workspace, raw_wiki_refs)
+        wiki_refs = _validated_meeting_wiki_refs(workspace, raw_wiki_refs, exclude_self_rel=self_rel_path)
         conflicts = [str(c).strip() for c in (getattr(graph_result, "conflicts_or_updates", ()) or ()) if str(c).strip()]
         if wiki_refs:
             sections.append(
@@ -1080,7 +1059,7 @@ def meeting_doc_turn(
     ]
     for idx, ref in enumerate(wiki_refs[:8], start=1):
         clean_ref = ref.lstrip("/")
-        if clean_ref.startswith("kg/"):
+        if clean_ref.startswith("kg/") and _is_safe_regular_file(workspace, clean_ref):
             bundle_ref = "/" + quote(clean_ref[3:], safe="/")
         else:
             bundle_ref = f"workspace:{clean_ref}"

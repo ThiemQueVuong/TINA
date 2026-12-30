@@ -17,6 +17,8 @@ def test_research_uses_private_destination_and_distinguishes_evidence(tmp_path):
     assert 'verified_at' in result and 'revision' in result and 'commit' in result
     assert 'Do not send private workspace or meeting content to public web search' in result
     assert 'canonical transcript' in result
+    assert 'OKF v0.3' in result
+    assert 'stale_after' in result and 'sources:' in result and 'Never fabricate `verified:`' in result
     assert not (tmp_path / 'personal').exists()
 
 
@@ -33,3 +35,24 @@ def test_research_refuses_symlinked_destination_outside_workspace(tmp_path):
     (workspace / 'notes').symlink_to(outside, target_is_directory=True)
     with pytest.raises(HTTPException):
         research_instructions([SimpleNamespace(slug='personal', path=str(workspace), role='private', write=True)])
+
+
+def test_research_instructions_roundtrips_through_parse_research_request_and_specifies_root_relative_sources(tmp_path):
+    """Regression for P1-1 & P1-12: quoted created_at parses cleanly and prompt specifies `/kg/...` sources."""
+    from llm.strands_harness.multiagent.router import parse_research_request
+    from llm.workspace_tools import CONTEXT_SENTINEL
+
+    personal = tmp_path / 'personal'
+    mounts = [SimpleNamespace(slug='personal', path=str(personal), role='private', write=True, primary=True)]
+    instructions = research_instructions(mounts)
+    assert 'root-relative workspace path' in instructions
+    assert 'resource: "/kg/entities/..."' in instructions
+
+    full_prompt = f"{instructions}\n\n{CONTEXT_SENTINEL}\nCompare OKF v0.3 vs v0.1 governance."
+    mounts_map = {'personal': {'slug': 'personal', 'path': str(personal), 'role': 'private', 'write': True}}
+    req = parse_research_request(full_prompt, mounts=mounts_map)
+    assert req is not None
+    assert req.workspace_slug == 'personal'
+    assert req.destination_rel.startswith('notes/research/') and req.destination_rel.endswith('.md')
+    assert req.created_at and '"' not in req.created_at and "'" not in req.created_at
+

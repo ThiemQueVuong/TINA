@@ -1137,3 +1137,371 @@ def test_recap_endpoints_dispatch_post_meeting_memory_with_system_mount(
     r3 = client.post("/api/workspace/meeting-knowledge/102/recap", headers={"X-User-Id": "2"})
     assert r3.status_code == 200
     assert len(dispatched_jobs) == 2
+
+
+def test_post_meeting_graph_okf_superseded_resolution_and_deprecated_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llm.strands_harness.multiagent.post_meeting_graph import (
+        VerifiedMemoryFact,
+        _resolve_workspace_ref_with_okf,
+    )
+
+    ws = tmp_path / "ws_okf_pm"
+    _init_git_workspace(ws)
+    _setup_strands_env(monkeypatch, ws)
+    dec_dir = ws / "kg" / "entities" / "decision"
+    dec_dir.mkdir(parents=True, exist_ok=True)
+    (ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (dec_dir / "v1.md").write_text(
+        "---\ntype: decision\ntitle: Old Plan\nstatus: deprecated\nsuperseded_by: v2.md\n---\nOld.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "v2.md").write_text(
+        "---\ntype: decision\ntitle: Active Plan\nstatus: stable\n"
+        "verified:\n  - by: human:2\n    at: '2026-12-20T09:00:00Z'\n---\nActive.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "dead.md").write_text(
+        "---\ntype: decision\ntitle: Dead Plan\nstatus: deprecated\n---\nDead.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "cyc1.md").write_text(
+        "---\ntype: decision\ntitle: C1\nstatus: deprecated\nsuperseded_by: cyc2.md\n---\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "cyc2.md").write_text(
+        "---\ntype: decision\ntitle: C2\nstatus: deprecated\nsuperseded_by: cyc1.md\n---\n",
+        encoding="utf-8",
+    )
+
+    # 1. _resolve_workspace_ref_with_okf follows superseded_by, rejects terminal deprecated, and breaks cycles
+    resolved_v1, meta_v1 = _resolve_workspace_ref_with_okf("kg/entities/decision/v1.md", work=ws)
+    assert resolved_v1 == "kg/entities/decision/v2.md"
+    assert meta_v1 is not None and meta_v1.trust_tier == "human-reviewed"
+
+    resolved_dead, meta_dead = _resolve_workspace_ref_with_okf("kg/entities/decision/dead.md", work=ws)
+    assert resolved_dead is None
+    assert meta_dead is not None and meta_dead.lifecycle_status == "deprecated"
+
+    resolved_cyc, _ = _resolve_workspace_ref_with_okf("kg/entities/decision/cyc1.md", work=ws)
+    assert resolved_cyc is None
+
+    # 2. _build_extraction_candidates rewrites superseded ref to v2.md and drops terminal deprecated verified fact
+    report = WikiCrossCheckReport(
+        refined_summary="Confirmed active plan.",
+        wiki_references=["kg/entities/decision/v1.md", "kg/entities/decision/dead.md"],
+        verified_memory_facts=[
+            VerifiedMemoryFact(
+                topic="priority-projects",
+                fact="Active plan confirmed for Q1 rollout.",
+                wiki_reference="kg/entities/decision/v1.md",
+                status="verified",
+            ),
+            VerifiedMemoryFact(
+                topic="priority-projects",
+                fact="Legacy plan fact anchored only on deprecated page.",
+                wiki_reference="kg/entities/decision/dead.md",
+                status="verified",
+            ),
+        ],
+    )
+    candidates = _build_extraction_candidates(
+        meeting_title="Q1 Sync",
+        meeting_date="2026-12-30",
+        distillation=None,
+        cross_check=report,
+        secrets=(),
+        work=ws,
+    )
+    combined = "\n".join(c.content for c in candidates)
+    assert "[ref: kg/entities/decision/v2.md]" in combined
+    assert "dead.md" not in combined
+    assert "Legacy plan fact" not in combined
+
+    # 3. End-to-end run_post_meeting_graph resolves superseded wiki_references cleanly
+    seen_checker_prompts: list[str] = []
+
+    def _route(call: dict[str, Any]) -> list[Any]:
+        sys_txt = call["system_text"]
+        if "Distillation Extractor" in sys_txt:
+            return [
+                TextDelta(text=MeetingDistillation(summary="Confirmed Q1 active plan.").model_dump_json()),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=20)),
+            ]
+        if "Wiki Cross-Checker" in sys_txt:
+            seen_checker_prompts.append(sys_txt)
+            return [
+                TextDelta(text=report.model_dump_json()),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=30)),
+            ]
+        raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+    res = run_post_meeting_graph(
+        work=ws,
+        cards=[{"kind": "decision", "title": "Active Plan", "body": "Confirmed Q1 active plan."}],
+        meeting_id="okf-pm-1",
+        meeting_title="Q1 Sync",
+        meeting_date="2026-12-30",
+        write_memory=False,
+        transport_factory=lambda _cfg: _ScriptedTransport(_route),
+    )
+    assert res.ok is True
+    assert res.wiki_references == ["kg/entities/decision/v2.md"]
+    assert seen_checker_prompts and "superseded_by" in seen_checker_prompts[0]
+
+
+def test_post_meeting_okf_p0_p1_p2_dotfiles_updated_status_cross_mount_contested_stale_and_ranking(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Comprehensive regression suite for post_meeting_graph & worker/meeting.py P0-7, P0-8, P1-11, P1-13, P2-3, P2-4, P2-6."""
+    from llm.strands_harness.multiagent.post_meeting_graph import resolve_workspace_ref_with_okf
+    from shared.okf import validate_okf_document
+
+    ws = tmp_path / "ws_pm_hard"
+    team_ws = tmp_path / "team_pm_hard"
+    _init_git_workspace(ws)
+    (team_ws / "kg" / "entities" / "project").mkdir(parents=True)
+    (team_ws / "kg" / "entities" / "project" / "shared_only.md").write_text(
+        "---\ntype: project\nid: shared_only\ntitle: Shared Only\nstatus: stable\n"
+        "verified:\n  - by: human:1\n    at: '2026-12-10T09:00:00Z'\n---\nShared.\n",
+        encoding="utf-8",
+    )
+
+    # Seed dotfiles, non-md, reserved OKF files, self-meeting file, deprecated/active, contested, stale, big FM, and 10 unverified files
+    (ws / ".env").write_text("SECRET=123\n", encoding="utf-8")
+    (ws / "notes" / "script.py").write_text("print('hi')\n", encoding="utf-8")
+    (ws / "kg").mkdir(parents=True, exist_ok=True)
+    (ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (ws / "kg" / "log.md").write_text("---\ntitle: Log\n---\n", encoding="utf-8")
+    dec_dir = ws / "kg" / "entities" / "decision"
+    proj_dir = ws / "kg" / "entities" / "project"
+    meet_dir = ws / "kg" / "entities" / "meeting"
+    dec_dir.mkdir(parents=True, exist_ok=True)
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    meet_dir.mkdir(parents=True, exist_ok=True)
+    (meet_dir / "self-meet-01.md").write_text(
+        "---\ntype: meeting\nid: self-meet-01\ntitle: Self\nstatus: stable\n---\n",
+        encoding="utf-8",
+    )
+    (proj_dir / "alpha.md").write_text(
+        "---\ntype: project\nid: alpha\ntitle: Alpha\nstatus: stable\n"
+        "verified:\n  - by: human:2\n    at: '2026-12-20T09:00:00Z'\n---\nAlpha.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "v1.md").write_text(
+        "---\ntype: decision\nid: v1\ntitle: V1\nstatus: deprecated\nsuperseded_by: v2.md\n---\nOld.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "v2.md").write_text(
+        "---\ntype: decision\nid: v2\ntitle: V2\nstatus: stable\n"
+        "verified:\n  - by: human:3\n    at: '2026-12-20T09:00:00Z'\n---\nActive.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "dead.md").write_text(
+        "---\ntype: decision\nid: dead\ntitle: Dead\nstatus: deprecated\n---\nDead.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "contested.md").write_text(
+        "---\ntype: decision\nid: contested\ntitle: Contested\nstatus: stable\nx-tina-decision-status: contested\n---\nDisputed.\n",
+        encoding="utf-8",
+    )
+    (dec_dir / "stale_doc.md").write_text(
+        "---\ntype: decision\nid: stale_doc\ntitle: Stale Doc\nstatus: stable\nstale_after: '2020-01-01'\n---\nOld spec.\n",
+        encoding="utf-8",
+    )
+    # >16KB (<32KB) frontmatter doc
+    (dec_dir / "big_fm.md").write_text(
+        f'---\ntype: decision\nid: big_fm\ntitle: Big FM\nstatus: deprecated\nsuperseded_by: v2.md\nx-pad: "{"x" * 18_000}"\n---\n',
+        encoding="utf-8",
+    )
+    # Symlink parent directory
+    outside = tmp_path / "outside_pm"
+    outside.mkdir()
+    (outside / "ext.md").write_text("---\ntype: project\ntitle: Ext\n---\n", encoding="utf-8")
+    (ws / "kg" / "entities" / "symdir").symlink_to(outside, target_is_directory=True)
+    # 9 unverified project docs to test OKF trust ranking before [:8] slice in meeting_doc_turn
+    for i in range(9):
+        (proj_dir / f"unverified_{i}.md").write_text(
+            f"---\ntype: project\nid: u{i}\ntitle: U{i}\nstatus: stable\n---\nU{i}.\n",
+            encoding="utf-8",
+        )
+
+    mounts = {
+        "seed": {"slug": "seed", "path": str(ws), "role": "private", "write": True},
+        "team": {"slug": "team", "path": str(team_ws), "role": "shared", "write": False},
+    }
+
+    # P0-7 + P1-13: Dotfiles, reserved files, non-md, self-ref, symlink parent, and >255-byte segment all rejected cleanly!
+    for bad_ref in (
+        ".env",
+        ".git/config",
+        "kg/index.md",
+        "kg/log.md",
+        "notes/script.py",
+        "kg/entities/meeting/self-meet-01.md",
+        "kg/entities/symdir/ext.md",
+        "kg/entities/project/" + ("a" * 260) + ".md",
+    ):
+        res_bad, _, _ = resolve_workspace_ref_with_okf(
+            bad_ref,
+            work=ws,
+            mounts=mounts,
+            exclude_self_rel="kg/entities/meeting/self-meet-01.md",
+        )
+        assert res_bad is None, f"Expected rejection for {bad_ref}, got {res_bad}"
+
+    # P1-13: >16KB (<32KB) frontmatter still resolves superseded_by -> v2.md
+    res_big, meta_big, _ = resolve_workspace_ref_with_okf("kg/entities/decision/big_fm.md", work=ws, mounts=mounts)
+    assert res_big == "kg/entities/decision/v2.md"
+    assert meta_big is not None and meta_big.trust_tier == "human-reviewed"
+
+    # P1-11: Same-mount prefixed strips slug; other-mount unprefixed attaches slug
+    res_same, _, _ = resolve_workspace_ref_with_okf("seed/kg/entities/project/alpha.md", work=ws, mounts=mounts)
+    assert res_same == "kg/entities/project/alpha.md"
+    res_other_unpref, _, _ = resolve_workspace_ref_with_okf("kg/entities/project/shared_only.md", work=ws, mounts=mounts)
+    res_other_pref, _, _ = resolve_workspace_ref_with_okf("team/kg/entities/project/shared_only.md", work=ws, mounts=mounts)
+    assert res_other_unpref == "team/kg/entities/project/shared_only.md"
+    assert res_other_pref == "team/kg/entities/project/shared_only.md"
+
+    # P0-8 + P2-3: status="updated" grounded on terminal deprecated or missing ref is dropped;
+    #              contested doc fact is held back; stale doc fact gets `(stale)` marker!
+    report_mem = WikiCrossCheckReport(
+        refined_summary="Reviewed docs.",
+        wiki_references=[
+            "kg/entities/decision/contested.md",
+            "kg/entities/decision/stale_doc.md",
+            "kg/entities/project/alpha.md",
+        ],
+        verified_memory_facts=[
+            VerifiedMemoryFact(
+                topic="priority-projects",
+                fact="Updated fact grounded on terminal deprecated doc must drop.",
+                wiki_reference="kg/entities/decision/dead.md",
+                status="updated",
+            ),
+            VerifiedMemoryFact(
+                topic="priority-projects",
+                fact="Updated fact with missing wiki reference must drop.",
+                wiki_reference="",
+                status="updated",
+            ),
+            VerifiedMemoryFact(
+                topic="priority-projects",
+                fact="Fact grounded on contested decision must be held back.",
+                wiki_reference="kg/entities/decision/contested.md",
+                status="verified",
+            ),
+            VerifiedMemoryFact(
+                topic="priority-projects",
+                fact="Fact grounded on stale decision carries stale caveat.",
+                wiki_reference="kg/entities/decision/stale_doc.md",
+                status="verified",
+            ),
+        ],
+    )
+    cands = _build_extraction_candidates(
+        meeting_title="Hard Sync",
+        meeting_date="2026-12-30",
+        distillation=None,
+        cross_check=report_mem,
+        secrets=(),
+        work=ws,
+        mounts=mounts,
+    )
+    joined_cands = "\n".join(c.content for c in cands)
+    assert "terminal deprecated doc" not in joined_cands
+    assert "missing wiki reference" not in joined_cands
+    assert "contested decision" not in joined_cands
+    assert "[ref: kg/entities/decision/stale_doc.md (stale)]" in joined_cands
+
+    # P2-3 + P2-6: End-to-end run_post_meeting_graph ranks human-reviewed ahead of stale/unverified & appends caveats
+    _setup_strands_env(monkeypatch, ws)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True},
+        {"slug": "team", "role": "shared", "path": str(team_ws), "write": False, "primary": False},
+    ]))
+    e2e_report = WikiCrossCheckReport(
+        refined_summary="Cross-checked contested and stale docs.",
+        wiki_references=[
+            "kg/entities/decision/stale_doc.md",
+            "kg/entities/project/unverified_0.md",
+            "kg/entities/decision/contested.md",
+            "kg/entities/project/alpha.md",
+            "kg/entities/project/shared_only.md",
+            ".env",
+            "kg/index.md",
+        ],
+        conflicts_or_updates=[],
+        verified_memory_facts=[],
+    )
+
+    def _route_hard(call: dict[str, Any]) -> list[Any]:
+        if "Distillation Extractor" in call["system_text"]:
+            return [TextDelta(text=MeetingDistillation(summary="Hard summary.").model_dump_json()), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=15))]
+        return [TextDelta(text=e2e_report.model_dump_json()), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=20))]
+
+    res_hard = run_post_meeting_graph(
+        work=ws,
+        cards=[{"kind": "decision", "title": "Hard check", "body": "Body"}],
+        meeting_id="pm-hard-01",
+        meeting_title="Hard Sync",
+        meeting_date="2026-12-30",
+        write_memory=False,
+        transport_factory=lambda _cfg: _ScriptedTransport(_route_hard),
+    )
+    assert res_hard.ok is True
+    assert ".env" not in res_hard.wiki_references and "kg/index.md" not in res_hard.wiki_references
+    # Human-reviewed refs (`alpha.md`, `team/.../shared_only.md`) must rank BEFORE unverified and stale!
+    assert res_hard.wiki_references[0] == "kg/entities/project/alpha.md"
+    assert res_hard.wiki_references[1] == "team/kg/entities/project/shared_only.md"
+    assert res_hard.wiki_references[-1] == "kg/entities/decision/stale_doc.md"
+    assert any("contested" in c.lower() and "contested.md" in c for c in res_hard.conflicts_or_updates)
+    assert any("stale" in c.lower() and "stale_doc.md" in c for c in res_hard.conflicts_or_updates)
+
+    # P1-11 + P2-4 + P2-6: meeting_doc_turn re-enforces superseded_by/deprecated, dedups same-mount prefix,
+    # emits `workspace:team/...` for other mounts, OKF-ranks before [:8], and produces 0 OKF validation issues!
+    many_refs = [f"kg/entities/project/unverified_{i}.md" for i in range(9)] + [
+        "seed/kg/entities/project/alpha.md",
+        "kg/entities/project/alpha.md",
+        "kg/entities/decision/v1.md",
+        "kg/entities/decision/dead.md",
+        "kg/entities/project/shared_only.md",
+        ".env",
+        "kg/index.md",
+        "kg/entities/meeting/doc-hard-01.md",
+    ]
+    evs_doc = list(worker.meeting_doc_turn(
+        ws,
+        [{"kind": "decision", "title": "Confirm Alpha", "body": "Confirmed"}],
+        native="doc-hard-01",
+        meeting_id="doc-hard-01",
+        session_uid="doc-hard-01",
+        platform="google_meet",
+        date="2026-12-30",
+        title="Hard Doc Turn",
+        graph_runner=lambda **_kw: PostMeetingGraphResult(
+            ok=True,
+            summary="Confirmed Alpha and V2 active decisions.",
+            wiki_references=many_refs,
+        ),
+    ))
+    assert any(e.get("type") == "done" and e.get("ok") is True for e in evs_doc)
+    doc_text = (ws / "kg" / "entities" / "meeting" / "doc-hard-01.md").read_text(encoding="utf-8")
+    doc_fm, _ = parse_entity(doc_text)
+    src_resources = [s["resource"] for s in doc_fm["sources"]]
+    assert "/entities/project/alpha.md" in src_resources
+    assert src_resources.count("/entities/project/alpha.md") == 1  # deduped same-mount prefix
+    assert "/entities/decision/v2.md" in src_resources  # superseded_by re-enforced in meeting_doc_turn!
+    assert "workspace:team/kg/entities/project/shared_only.md" in src_resources  # cross-mount NOT broken /entities/...
+    assert all("dead.md" not in r and ".env" not in r and "index.md" not in r and "doc-hard-01.md" not in r for r in src_resources)
+    doc_issues, _ = validate_okf_document(
+        doc_text,
+        rel_path="kg/entities/meeting/doc-hard-01.md",
+        workspace_root=ws,
+    )
+    assert doc_issues == [], f"Expected 0 OKF validation issues on meeting doc, got {doc_issues}"
+
+

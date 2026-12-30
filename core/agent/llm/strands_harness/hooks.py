@@ -336,10 +336,11 @@ class TinaGovernanceHookProvider(HookProvider):
         secrets = self._gov.all_secrets
 
         if event.cancel_message is not None:
-            err_msg = redact_secrets(str(event.cancel_message), secrets)[:240]
+            redacted_cancel = redact_secrets(str(event.cancel_message), secrets)
+            err_msg = redacted_cancel[:800]
             serialized = json.dumps({"error": err_msg}, ensure_ascii=False)
             ok = False
-            summary = err_msg
+            summary = redacted_cancel[:240]
             if isinstance(event.result, dict):
                 event.result["status"] = "error"
                 event.result["content"] = [{"text": serialized}]

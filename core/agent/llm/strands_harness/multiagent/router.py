@@ -26,7 +26,7 @@ _RESEARCH_HEADER = "## Explicit Knowledge research and save request"
 _RESEARCH_DEST_RE = re.compile(
     r'Create a NEW note at EXACTLY ("(?:\\.|[^"\\])*") in PRIVATE workspace ("(?:\\.|[^"\\])*")',
 )
-_RESEARCH_CREATED_RE = re.compile(r"created_at:\s*([0-9T:\-+Z]+)")
+_RESEARCH_CREATED_RE = re.compile(r"""created_at:\s*["']?([0-9T:\-+Z]+)["']?""")
 _COUNCIL_RE = re.compile(r"^\s*/council(?:\s|$)", re.IGNORECASE)
 
 

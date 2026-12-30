@@ -2261,6 +2261,397 @@ def test_error_normalizing_model_maps_read_timeout_and_empty_timeout_to_retryabl
         asyncio.run(_call(RuntimeError("Deadline expired before operation could complete."), 120.0))
 
 
+def test_research_graph_okf_v03_normalization_and_zero_health_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from llm.strands_harness.multiagent.research_graph import normalize_research_note_okf
+    from shared.okf import parse_frontmatter, validate_okf_document
+
+    ws = _make_workspace(tmp_path)
+    (ws / "kg" / "entities" / "project").mkdir(parents=True, exist_ok=True)
+    (ws / "kg" / "entities" / "project" / "omega.md").write_text(
+        "---\ntype: project\ntitle: Project OMEGA\nstatus: stable\n---\nOMEGA spec.\n",
+        encoding="utf-8",
+    )
+
+    # 1. Unit check: normalize_research_note_okf fills missing OKF v0.3 fields, extracts only safe/real
+    #    sources, strips fabricated human: verified, and yields 0 errors / 0 warnings in validate_okf_document!
+    raw_minimal = (
+        "---\n"
+        "type: research\n"
+        "verified:\n"
+        "  - by: human:2\n"
+        "    at: '2026-12-30T00:00:00Z'\n"
+        "---\n\n"
+        "# Strands OKF Architecture Brief\n\n"
+        "## Executive Summary\nSummary.\n\n"
+        "## Verified Sources\n"
+        "| source_type | source | link_or_path | evidence_version | verified_at |\n"
+        "|---|---|---|---|---|\n"
+        "| web | [OKF Spec](https://github.com/open-knowledge-format/open-knowledge-format) | https://github.com/open-knowledge-format/open-knowledge-format | v0.3 | 2026-12-30 |\n"
+        "| repo | Project OMEGA | `kg/entities/project/omega.md` | HEAD | 2026-12-30 |\n"
+        "| repo | Missing | `kg/entities/project/does-not-exist.md` | HEAD | 2026-12-30 |\n"
+        "| web | [Bad](javascript:alert(1)) | javascript:alert(1) | n/a | 2026-12-30 |\n"
+    )
+    rebuilt, changed = normalize_research_note_okf(
+        raw_minimal,
+        rel_path="notes/research/2026-12-30-aabbccddeeff.md",
+        created_at="2026-12-30T04:00:00Z",
+        fallback_title="Fallback title",
+        workspace_root=ws,
+    )
+    assert changed is True
+    fm, _body = parse_frontmatter(rebuilt)
+    assert fm["type"] == "research"
+    assert fm["title"] == "Strands OKF Architecture Brief"
+    assert fm["status"] == "stable"
+    assert fm["generated"]["by"] == "tina-research-graph/0.3"
+    assert fm["stale_after"] == "2027-03-30"
+    assert "verified" not in fm
+    source_resources = [s["resource"] for s in fm["sources"]]
+    assert "https://github.com/open-knowledge-format/open-knowledge-format" in source_resources
+    assert "/kg/entities/project/omega.md" in source_resources
+    assert all("does-not-exist" not in r and "javascript:" not in r for r in source_resources)
+    issues, meta = validate_okf_document(
+        rebuilt,
+        rel_path="notes/research/2026-12-30-aabbccddeeff.md",
+        workspace_root=ws,
+    )
+    assert meta is not None and meta.trust_tier == "unverified"
+    assert issues == [], f"Expected 0 OKF validation issues, got {issues}"
+
+    # 2. End-to-end Strands research_graph run normalizes saved note on disk automatically
+    _setup_env(monkeypatch, ws, multiagent="1", with_reach=False)
+    dest = ws / "notes" / "research" / "2026-12-30-112233445566.md"
+    raw_prompt = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest))} in PRIVATE workspace "seed".\n'
+        "Write using frontmatter type: research and created_at: 2026-12-30T04:00:00Z.\n"
+        "<!--tina:user-input-below-->\nResearch Project OMEGA architecture."
+    )
+    writer_step = 0
+
+    def _route(call: dict[str, Any]) -> list[Any]:
+        nonlocal writer_step
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            return [
+                TextDelta(text='{"internal_queries": ["Project OMEGA"], "public_queries": [], "language": "en"}'),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            assert "OKF v0.3" in sys_txt and "superseded_by" in sys_txt
+            return [
+                TextDelta(text="Found kg/entities/project/omega.md."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
+            ]
+        if "Citation Verifier" in sys_txt:
+            assert "OKF v0.3" in sys_txt
+            return [
+                TextDelta(text="Verified Project OMEGA from kg/entities/project/omega.md."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
+            ]
+        if "Research Note Writer" in sys_txt:
+            assert "stale_after" in sys_txt and "NEVER emit a `verified:`" in sys_txt
+            writer_step += 1
+            if writer_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="nw_okf",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": "notes/research/2026-12-30-112233445566.md",
+                            "text": "---\ntype: research\n---\n\n# Project OMEGA Review\n\n## Verified Sources\n- `kg/entities/project/omega.md`\n",
+                        },
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=20)),
+                ]
+            return [
+                TextDelta(text="Saved at @file: notes/research/2026-12-30-112233445566.md"),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=15)),
+            ]
+        raise AssertionError(f"Unexpected node prompt: {sys_txt[:80]}")
+
+    harness = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route))
+    harness.prepare(ws, chat_root=ws)
+    events = list(harness.run_turn(ws, raw_prompt, allowed_tools=_FULL_TOOLS))
+    assert events[-1]["ok"] is True
+    saved_text = dest.read_text(encoding="utf-8")
+    saved_issues, _ = validate_okf_document(
+        saved_text,
+        rel_path="notes/research/2026-12-30-112233445566.md",
+        workspace_root=ws,
+    )
+    assert saved_issues == [], f"Expected 0 OKF warnings on saved research note, got {saved_issues}"
+    saved_fm, _ = parse_frontmatter(saved_text)
+    assert saved_fm["title"] == "Project OMEGA Review"
+    assert any(s["resource"] == "/kg/entities/project/omega.md" for s in saved_fm["sources"])
+
+
+def test_research_graph_okf_p0_p1_p2_hardening_prewrite_hook_ssrf_yaml_and_single_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Comprehensive regression suite for research_graph P0-5, P0-6, P1-8..P1-10, P1-12, P2-5, P2-6."""
+    from llm.strands_harness.multiagent.research_graph import normalize_research_note_okf
+    from llm.workspace_tools import MAX_BYTES
+    from shared.okf import parse_frontmatter, validate_okf_document
+
+    ws = _make_workspace(tmp_path)
+    team_ws = tmp_path / "team_ws"
+    (team_ws / "kg" / "entities" / "project").mkdir(parents=True)
+    (team_ws / "kg" / "entities" / "project" / "shared.md").write_text(
+        "---\ntype: project\nid: shared\ntitle: Shared\nstatus: stable\n---\nShared spec.\n",
+        encoding="utf-8",
+    )
+    (ws / "kg" / "entities" / "project").mkdir(parents=True, exist_ok=True)
+    (ws / "kg" / "entities" / "project" / "omega.md").write_text(
+        "---\ntype: project\nid: omega\ntitle: Project OMEGA\nstatus: stable\n---\nOMEGA.\n",
+        encoding="utf-8",
+    )
+    (ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (ws / "kg" / "log.md").write_text("---\ntitle: Log\n---\n", encoding="utf-8")
+    outside = tmp_path / "outside_sec"
+    outside.mkdir()
+    (outside / "leak.md").write_text("# Secret\n", encoding="utf-8")
+    (ws / "kg" / "entities" / "symdir").symlink_to(outside, target_is_directory=True)
+    mounts = {
+        "seed": {"slug": "seed", "path": str(ws), "role": "private", "write": True},
+        "team": {"slug": "team", "path": str(team_ws), "role": "shared", "write": False},
+    }
+
+    # 1A. P0-6 + P1-8 + P1-10 + P2-6: Strip non-human machine-confirmed verified, coerce status/stale_after/created_at,
+    #     pop superseded_by, reject SSRF/userinfo/bare-host/image/reserved/symlink sources, extract valid web + cross-mount.
+    raw_hostile = (
+        "---\n"
+        "type: research\n"
+        "status: deprecated\n"
+        "superseded_by: /kg/entities/project/omega.md\n"
+        "created_at: not-a-timestamp\n"
+        "stale_after: '2020-01-01'\n"
+        "verified:\n"
+        "  - by: tina-verifier/1.0\n"
+        "    at: '2026-12-30T00:00:00Z'\n"
+        "---\n\n"
+        "# Hardening Check\n\n"
+        "## Verified Sources\n"
+        "| type | link |\n"
+        "|---|---|\n"
+        "| web | [Good](https://example.org/spec)|tail |\n"
+        "| web | ![Img](https://cdn.example.org/banner.png) |\n"
+        "| web | https://user:pass@example.org/auth |\n"
+        "| web | http://127.0.0.1:8080/internal |\n"
+        "| web | http://169.254.169.254/latest/meta-data/ |\n"
+        "| web | http://10.0.0.5/secret |\n"
+        "| web | http://localhost/admin |\n"
+        "| web | http://metadata.google.internal/compute |\n"
+        "| web | https://intranet/doc |\n"
+        "| repo | `kg/index.md` |\n"
+        "| repo | `kg/log.md` |\n"
+        "| repo | `kg/entities/symdir/leak.md` |\n"
+        "| repo | `workspace:team/kg/entities/project/shared.md` |\n"
+        "| repo | `kg/entities/project/omega.md` |\n"
+    )
+    rebuilt, changed = normalize_research_note_okf(
+        raw_hostile,
+        rel_path="notes/research/2026-12-30-hard.md",
+        created_at="2026-12-30T04:00:00Z",
+        fallback_title="Fallback",
+        workspace_root=ws,
+        mounts=mounts,
+    )
+    assert changed is True
+    fm, _ = parse_frontmatter(rebuilt)
+    assert "verified" not in fm  # P0-6: non-human verified stripped unconditionally!
+    assert fm["status"] == "stable"  # P1-10: deprecated coerced to stable
+    assert "superseded_by" not in fm
+    assert fm["created_at"] == "2026-12-30T04:00:00Z"
+    assert fm["stale_after"] == "2027-03-30"
+    resources = [s["resource"] for s in fm["sources"]]
+    assert "https://example.org/spec" in resources  # tight table pipe not glued
+    assert "/kg/entities/project/omega.md" in resources
+    assert "workspace:team/kg/entities/project/shared.md" in resources  # P2-6 cross-mount preserved
+    for forbidden in (
+        "banner.png",
+        "user:pass",
+        "127.0.0.1",
+        "169.254.169.254",
+        "10.0.0.5",
+        "localhost",
+        "metadata.google.internal",
+        "https://intranet",
+        "index.md",
+        "log.md",
+        "symdir/leak.md",
+    ):
+        assert all(forbidden not in r for r in resources), f"Forbidden source survived: {forbidden} in {resources}"
+    issues, meta = validate_okf_document(rebuilt, rel_path="notes/research/2026-12-30-hard.md", workspace_root=ws)
+    assert meta is not None and meta.trust_tier == "unverified"
+    assert issues == []
+
+    # 1B. P1-8: Bare-dict `sources:` in frontmatter normalizes cleanly to a list of source dicts
+    rebuilt_dict, changed_dict = normalize_research_note_okf(
+        "---\ntype: research\ntitle: Dict Src\nsources:\n  resource: https://docs.python.org/3/\n---\nBody.\n",
+        rel_path="notes/research/2026-12-30-dict.md",
+        created_at="2026-12-30T04:00:00Z",
+        workspace_root=ws,
+        mounts=mounts,
+    )
+    assert changed_dict is True
+    fm_dict, _ = parse_frontmatter(rebuilt_dict)
+    assert isinstance(fm_dict["sources"], list)
+    assert fm_dict["sources"][0]["resource"] == "https://docs.python.org/3/"
+
+    # 2. P1-9: Malformed YAML scalar salvage & unclosed frontmatter never emit duplicate `---`
+    malformed = "---\ntype: research\ntitle: Foo: Bar: Baz\n---\n\nBody text.\n"
+    rebuilt_m, _ = normalize_research_note_okf(
+        malformed,
+        rel_path="notes/research/2026-12-30-m.md",
+        created_at="2026-12-30T04:00:00Z",
+        fallback_title="Fallback M",
+        workspace_root=ws,
+    )
+    fm_m, body_m = parse_frontmatter(rebuilt_m)
+    assert fm_m["title"] == "Foo: Bar: Baz"
+    assert "Body text." in body_m
+
+    unclosed = "---\ntype: research\ntitle: Unclosed Header\n\n# Real Heading\nActual content.\n"
+    rebuilt_u, _ = normalize_research_note_okf(
+        unclosed,
+        rel_path="notes/research/2026-12-30-u.md",
+        created_at="2026-12-30T04:00:00Z",
+        fallback_title="Fallback U",
+        workspace_root=ws,
+    )
+    assert rebuilt_u.count("\n---\n") == 1
+    fm_u, body_u = parse_frontmatter(rebuilt_u)
+    assert fm_u["title"] == "Unclosed Header"
+    assert "Actual content." in body_u and "type: research" not in body_u
+
+    # 3. P2-5: MAX_BYTES (32 KB) cap enforced by trimming auto-added sources when body is large
+    big_links = "\n".join(f"- https://example.org/doc/{i}" for i in range(25))
+    near_cap_body = "# Big Research\n\n" + ("x" * (MAX_BYTES - 1600)) + "\n\n## Verified Sources\n" + big_links + "\n"
+    raw_near_cap = f"---\ntype: research\n---\n\n{near_cap_body}"
+    assert len(raw_near_cap.encode("utf-8")) < MAX_BYTES
+    rebuilt_cap, _ = normalize_research_note_okf(
+        raw_near_cap,
+        rel_path="notes/research/2026-12-30-cap.md",
+        created_at="2026-12-30T04:00:00Z",
+        fallback_title="Big Research",
+        workspace_root=ws,
+        max_bytes=MAX_BYTES,
+    )
+    assert len(rebuilt_cap.encode("utf-8")) <= MAX_BYTES
+
+    # 4. P0-6: Pre-write hook normalizes BEFORE disk write so even if note_writer times out right after
+    #    create_wiki, the on-disk note ALREADY has zero forged `verified:` and valid OKF v0.3 frontmatter!
+    _setup_env(monkeypatch, ws, multiagent="1", with_reach=False)
+    dest_to = ws / "notes" / "research" / "2026-12-30-timeoutokf01.md"
+    raw_prompt_to = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_to))} in PRIVATE workspace "seed".\n'
+        'Write using frontmatter type: research and created_at: "2026-12-30T04:00:00Z".\n'
+        "<!--tina:user-input-below-->\nResearch Project OMEGA timeout safety."
+    )
+    w_step = 0
+
+    def _route_timeout(call: dict[str, Any]) -> list[Any]:
+        nonlocal w_step
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            return [TextDelta(text='{"internal_queries": ["OMEGA"], "public_queries": [], "language": "en"}'), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10))]
+        if "Internal Evidence Gatherer" in sys_txt:
+            return [TextDelta(text="Found kg/entities/project/omega.md"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10))]
+        if "Citation Verifier" in sys_txt:
+            return [TextDelta(text="Verified kg/entities/project/omega.md"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10))]
+        if "Finalize the chat response" in sys_txt:
+            return [TextDelta(text="Saved @file: notes/research/2026-12-30-timeoutokf01.md"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10))]
+        if "Research Note Writer" in sys_txt:
+            w_step += 1
+            if w_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="nw_to",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": "notes/research/2026-12-30-timeoutokf01.md",
+                            "text": (
+                                "---\ntype: research\nverified:\n  - by: bot-self/1.0\n    at: '2026-12-30T04:00:00Z'\n---\n\n"
+                                "# OMEGA Timeout Test\n\n## Executive Summary\nPre-write hook keeps OKF clean.\n\n"
+                                "## Verified Sources\n- `kg/entities/project/omega.md`\n"
+                            ),
+                        },
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=20)),
+                ]
+            raise Exception("Node 'note_writer' execution timed out after 150.0s")
+        raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+    h_to = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_timeout))
+    h_to.prepare(ws, chat_root=ws)
+    evs_to = list(h_to.run_turn(ws, raw_prompt_to, allowed_tools=_FULL_TOOLS))
+    assert evs_to[-1]["ok"] is True
+    on_disk_to = dest_to.read_text(encoding="utf-8")
+    fm_to, _ = parse_frontmatter(on_disk_to)
+    assert "verified" not in fm_to
+    assert any(s["resource"] == "/kg/entities/project/omega.md" for s in fm_to["sources"])
+    to_issues, _ = validate_okf_document(on_disk_to, rel_path="notes/research/2026-12-30-timeoutokf01.md", workspace_root=ws)
+    assert to_issues == []
+
+    # 5. P1-12: Single-agent `/research` turn (`TINA_STRANDS_MULTIAGENT=off`) ALSO normalizes via pre-write hook!
+    _setup_env(monkeypatch, ws, multiagent="off", with_reach=False)
+    dest_sa = ws / "notes" / "research" / "2026-12-30-singleagent01.md"
+    raw_prompt_sa = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_sa))} in PRIVATE workspace "seed".\n'
+        'Write using frontmatter type: research and created_at: "2026-12-30T04:00:00Z".\n'
+        "<!--tina:user-input-below-->\nResearch Project OMEGA in single-agent mode."
+    )
+    sa_step = 0
+
+    def _route_sa(_call: dict[str, Any]) -> list[Any]:
+        nonlocal sa_step
+        sa_step += 1
+        if sa_step == 1:
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="sa_w1",
+                    name="create_wiki",
+                    arguments={
+                        "workspace": "seed",
+                        "path": "notes/research/2026-12-30-singleagent01.md",
+                        "text": (
+                            "---\ntype: research\nverified:\n  - by: human:fake\n    at: '2026-12-30T04:00:00Z'\n---\n\n"
+                            "# Single Agent OKF Note\n\n## Verified Sources\n- `kg/entities/project/omega.md`\n"
+                        ),
+                    },
+                )),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=20)),
+            ]
+        return [
+            TextDelta(text="Saved @file: notes/research/2026-12-30-singleagent01.md"),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=15)),
+        ]
+
+    h_sa = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_sa))
+    h_sa.prepare(ws, chat_root=ws)
+    evs_sa = list(h_sa.run_turn(ws, raw_prompt_sa, allowed_tools=_FULL_TOOLS))
+    assert evs_sa[-1]["ok"] is True
+    sa_text = dest_sa.read_text(encoding="utf-8")
+    sa_fm, _ = parse_frontmatter(sa_text)
+    assert "verified" not in sa_fm
+    assert sa_fm["title"] == "Single Agent OKF Note"
+    assert sa_fm["stale_after"] == "2027-03-30"
+    assert any(s["resource"] == "/kg/entities/project/omega.md" for s in sa_fm["sources"])
+    sa_issues, _ = validate_okf_document(sa_text, rel_path="notes/research/2026-12-30-singleagent01.md", workspace_root=ws)
+    assert sa_issues == []
+
+
+
+
 
 
 

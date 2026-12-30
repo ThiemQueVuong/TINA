@@ -27,6 +27,7 @@ from llm.ports import (
 )
 from llm.strands_harness.multiagent.post_meeting_graph import (
     PostMeetingGraphResult,
+    resolve_workspace_ref_with_okf,
     run_post_meeting_graph,
 )
 from llm.registry import (
@@ -58,6 +59,7 @@ __all__ = [
     "HarnessExec",
     "HarnessPort",
     "PostMeetingGraphResult",
+    "resolve_workspace_ref_with_okf",
     "run_harness_turn",
     "run_post_meeting_graph",
     "harness_subprocess_env",

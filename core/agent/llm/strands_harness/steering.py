@@ -26,11 +26,12 @@ import hashlib
 import json
 import logging
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import threading
 import unicodedata
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+import yaml
 
 from strands.hooks.events import AfterModelCallEvent, AfterToolCallEvent, BeforeToolCallEvent
 from strands.plugins import hook
@@ -45,7 +46,24 @@ from strands.vended_plugins.steering import (
 from strands.vended_plugins.steering.core.context import SteeringContext
 from strands.types.tools import ToolUse
 
-from llm.workspace_tools import resolve_mount
+from llm.workspace_tools import (
+    ENTITY_RE,
+    MAX_BYTES,
+    is_allowed_wiki_path,
+    normalize_relative_path,
+    read_regular_file,
+    resolve_mount,
+    wiki_parent,
+)
+from shared.okf import (
+    OkfMetadata,
+    extract_okf_metadata,
+    is_human_actor,
+    is_okf_version_at_least,
+    is_reserved_okf_path,
+    parse_frontmatter,
+    read_bundle_okf_version,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +72,13 @@ STEERING_PLUGIN_NAME = "tina:steering"
 MAX_GUIDES_SOFT_RULE = 1
 MAX_GUIDES_REPEAT_LOOP = 2
 MAX_TOTAL_GUIDES_PER_TURN = 4
+MAX_INTEGRITY_GUIDES_PER_TURN = 4
 REPEAT_UNPRODUCTIVE_THRESHOLD = 2
+
+_SAFE_ACTOR_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,48}$")
+_UNSAFE_UNICODE_CATS = frozenset({"Cc", "Cf", "Zl", "Zp"})
+_STRICT_FM_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)??---[ \t]*(?:\n|\Z)", re.DOTALL)
+_UNCLOSED_FM_OPEN_RE = re.compile(r"\A---[ \t]*(?:\n|\Z)")
 
 _WIKI_EDIT_TOOLS = frozenset({"patch_wiki", "update_wiki"})
 _WIKI_READ_SEED_TOOLS = frozenset({"read_wiki", "create_wiki"})
@@ -118,6 +142,18 @@ _DIRECT_SYNC_CONFIRM_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DIRECT_SYNC_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:"
+    r"not|no|never|without|neither|"
+    r"don'?t|do\s+not|did(?:n'?t|\s+not)|have(?:n'?t|\s+not)|has(?:n'?t|\s+not)|won'?t|will\s+not|"
+    r"chua|dung|khoan|"
+    r"khong(?:\s+(?:can|muon|nen|phai|duoc|he))?"
+    r")(?:\s+\w+){0,2}\s*$",
+    re.IGNORECASE,
+)
+
+_CLAUSE_BOUNDARY_RE = re.compile(r"[.,;!?()\[\]\n]")
+
 
 def _is_true_flag(val: Any) -> bool:
     """Strict boolean parser matching ``executor._is_true_flag`` (rejects truthy strings like ``'false'``)."""
@@ -135,16 +171,59 @@ def _fold_ascii(text: str) -> str:
 
 
 def user_confirmed_direct_sync(user_input: str) -> bool:
-    """Return True when the user's prompt explicitly confirms writing synced tasks without preview."""
+    """Return True when the user's prompt explicitly confirms writing synced tasks without preview.
+
+    Rejects matches preceded by an English or Vietnamese negation within the same clause
+    (e.g. ``không cần xác nhận ghi ngay``, ``chưa xác nhận tạo``, ``do not create tasks now``).
+    """
     folded = _fold_ascii(user_input)
-    return bool(_DIRECT_SYNC_CONFIRM_RE.search(folded))
+    for match in _DIRECT_SYNC_CONFIRM_RE.finditer(folded):
+        prefix = folded[: match.start()]
+        clause_prefix = _CLAUSE_BOUNDARY_RE.split(prefix)[-1]
+        if _DIRECT_SYNC_NEGATION_PREFIX_RE.search(clause_prefix):
+            continue
+        return True
+    return False
 
 
-def _norm_rel_path(raw: Any) -> str:
+def _has_unsafe_unicode(value: str) -> bool:
+    return any(unicodedata.category(ch) in _UNSAFE_UNICODE_CATS for ch in value)
+
+
+def _sanitize_steering_actor(raw: Any) -> str:
+    """Restrict untrusted YAML actor names interpolated into steering text to prevent prompt injection."""
+    if not isinstance(raw, str):
+        return "a human reviewer"
+    cleaned = raw.strip()
+    if not cleaned or _has_unsafe_unicode(cleaned) or not _SAFE_ACTOR_RE.fullmatch(cleaned):
+        return "a human reviewer"
+    return cleaned
+
+
+def _sanitize_steering_path(raw: Any, *, max_len: int = 120) -> str:
+    """Sanitize any file path before interpolating into ``Guide.reason``."""
+    if not isinstance(raw, str):
+        return "(path)"
+    cleaned = raw.strip()
+    if (
+        not cleaned
+        or _has_unsafe_unicode(cleaned)
+        or any(ch in cleaned for ch in ("'", '"', "`", "\n", "\r", "\t", "\\"))
+    ):
+        return "(path)"
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 1] + "…"
+    return cleaned
+
+
+def _norm_rel_path(raw: Any, mount: Optional[Mapping[str, Any]] = None) -> str:
+    if mount is not None:
+        normalized = normalize_relative_path(dict(mount), raw)
+        return normalized or ""
     if not isinstance(raw, str):
         return ""
-    cleaned = raw.strip().replace("\\", "/")
-    if not cleaned:
+    cleaned = raw.strip()
+    if not cleaned or _has_unsafe_unicode(cleaned) or "\\" in cleaned:
         return ""
     parts = [p for p in PurePosixPath(cleaned).parts if p not in ("", ".", "/")]
     if not parts or any(p == ".." for p in parts):
@@ -159,6 +238,168 @@ def _norm_workspace(raw: Any, mounts: Optional[Mapping[str, dict[str, Any]]] = N
         if resolved is not None:
             return resolved[0].lower()
     return (cleaned or "personal").lower()
+
+
+def _resolve_wiki_target(
+    mounts: Optional[Mapping[str, dict[str, Any]]],
+    raw_workspace: Any,
+    raw_path: Any,
+    *,
+    writing: bool,
+) -> tuple[str, Optional[dict[str, Any]], str, bool]:
+    """Resolve ``(workspace_key, mount_dict, rel_path, is_allowed)`` matching ``workspace_tools.py``."""
+    if not mounts:
+        return _norm_workspace(raw_workspace, None), None, _norm_rel_path(raw_path), True
+    resolved = resolve_mount(dict(mounts), str(raw_workspace or "").strip() or "personal")
+    if resolved is None:
+        return _norm_workspace(raw_workspace, None), None, _norm_rel_path(raw_path), False
+    slug, mount = resolved
+    rel = _norm_rel_path(raw_path, mount)
+    is_global = mount.get("role") == "global"
+    if writing and (mount.get("write") is not True or is_global):
+        return slug.lower(), mount, rel, False
+    allowed = bool(rel and is_allowed_wiki_path(rel, is_global=is_global, writing=writing))
+    return slug.lower(), mount, rel, allowed
+
+
+def _inspect_wiki_page(
+    mount: Optional[Mapping[str, Any]],
+    rel_path: str,
+) -> Optional[tuple[dict[str, Any], OkfMetadata, str]]:
+    """Read an existing allowed Wiki file via ``wiki_parent`` (O_DIRECTORY|O_NOFOLLOW, up to MAX_BYTES)."""
+    if not mount or not rel_path or not rel_path.endswith(".md"):
+        return None
+    root_str = str(mount.get("path") or "").strip()
+    if not root_str:
+        return None
+    try:
+        with wiki_parent(root_str, rel_path, create_dirs=False) as (directory, filename):
+            text = read_regular_file(directory, filename, max_bytes=MAX_BYTES)
+        fm, _ = parse_frontmatter(text)
+        root = Path(root_str)
+        bundle_ver = read_bundle_okf_version(root)
+        meta = extract_okf_metadata(fm, rel_path=rel_path, okf_version=bundle_ver, workspace_root=root)
+        return fm, meta, text
+    except Exception:
+        return None
+
+
+def _is_contested_page(fm: Mapping[str, Any], meta: OkfMetadata) -> bool:
+    if meta.lifecycle_status == "deprecated":
+        return False
+    raw_dec = str(fm.get("x-tina-decision-status") or "").strip().lower()
+    return (meta.raw_status or "").strip().lower() == "contested" or raw_dec == "contested"
+
+
+def _latest_human_verifier(meta: OkfMetadata) -> str:
+    human_actors = [ev["by"] for ev in meta.current_verifications if is_human_actor(ev.get("by"))]
+    return _sanitize_steering_actor(human_actors[-1] if human_actors else None)
+
+
+def _resolve_active_superseded_target(
+    mount: Optional[Mapping[str, Any]],
+    start_rel: str,
+    start_meta: OkfMetadata,
+    *,
+    max_hops: int = 5,
+) -> Optional[str]:
+    """Walk ``superseded_by`` chains up to ``max_hops``, rejecting broken, unallowed, symlink, or cyclic links."""
+    if not mount or not start_meta.superseded_by:
+        return None
+    visited: set[str] = {start_rel}
+    cur_target: Optional[str] = start_meta.superseded_by
+    for _ in range(max_hops):
+        if not cur_target or cur_target in visited:
+            return None
+        if is_reserved_okf_path(cur_target) or not is_allowed_wiki_path(cur_target, is_global=False, writing=False):
+            return None
+        visited.add(cur_target)
+        inspected = _inspect_wiki_page(mount, cur_target)
+        if inspected is None:
+            return None
+        _, next_meta, _ = inspected
+        if next_meta.lifecycle_status != "deprecated":
+            return cur_target
+        cur_target = next_meta.superseded_by
+    return None
+
+
+def _parse_frontmatter_strict(text: str) -> tuple[dict[str, Any], Optional[str]]:
+    """Parse YAML frontmatter strictly so malformed or unclosed YAML is surfaced explicitly."""
+    normalized = text.replace("\r\n", "\n")
+    match = _STRICT_FM_RE.match(normalized)
+    if match is None:
+        if _UNCLOSED_FM_OPEN_RE.match(normalized):
+            return {}, "close the YAML frontmatter with a matching `---` delimiter"
+        return {}, None
+    raw_yaml = match.group(1) or ""
+    try:
+        loaded = yaml.safe_load(raw_yaml)
+    except yaml.YAMLError:
+        return {}, "fix invalid YAML syntax in frontmatter (quote values containing `:`)"
+    if loaded is None:
+        return {}, None
+    if not isinstance(loaded, dict):
+        return {}, "make YAML frontmatter a key-value mapping"
+    return loaded, None
+
+
+def _extract_human_verifications(fm: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Return canonical sorted `(by, at)` tuples for ALL `human:` entries in `verified` (even malformed `at`)."""
+    raw = fm.get("verified")
+    if isinstance(raw, dict):
+        items: Sequence[Any] = (raw,)
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    out: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        actor = item.get("by")
+        if is_human_actor(actor):
+            out.append((str(actor).strip(), str(item.get("at") or "").strip()))
+    out.sort()
+    return out
+
+
+def _project_edited_wiki_text(
+    tool_name: str,
+    args: Mapping[str, Any],
+    existing_text: Optional[str],
+) -> Optional[str]:
+    """Compute projected post-write Markdown for ``create_wiki``, ``update_wiki(replace)``, or ``patch_wiki``."""
+    if tool_name == "create_wiki":
+        raw = args.get("text")
+        return raw if isinstance(raw, str) and raw.strip() else None
+    if tool_name == "update_wiki":
+        mode = str(args.get("mode") or "append").strip().lower()
+        if mode != "replace":
+            return None
+        raw = args.get("text")
+        return raw if isinstance(raw, str) and raw.strip() else None
+    if tool_name == "patch_wiki" and existing_text is not None:
+        old_text = args.get("old_text")
+        new_text = args.get("new_text")
+        if not isinstance(old_text, str) or not isinstance(new_text, str) or not old_text or old_text == new_text:
+            return None
+        old_norm = old_text.replace("\r\n", "\n")
+        new_norm = new_text.replace("\r\n", "\n")
+        existing_norm = existing_text.replace("\r\n", "\n")
+        occurrences = existing_norm.count(old_norm)
+        replace_all = _is_true_flag(args.get("replace_all"))
+        if occurrences == 0 or (occurrences > 1 and not replace_all):
+            return None
+        replaced_count = occurrences if replace_all else 1
+        projected_bytes = (
+            len(existing_norm.encode("utf-8"))
+            + replaced_count * (len(new_norm.encode("utf-8")) - len(old_norm.encode("utf-8")))
+        )
+        if projected_bytes > MAX_BYTES:
+            return None
+        return existing_norm.replace(old_norm, new_norm) if replace_all else existing_norm.replace(old_norm, new_norm, 1)
+    return None
 
 
 def _safe_pos_int(raw: Any) -> Optional[int]:
@@ -245,13 +486,26 @@ class _SteeringLedgerState:
         *,
         initial_read_wiki_keys: Sequence[tuple[str, str]] = (),
         initial_previewed_sync_meetings: Sequence[int] = (),
+        mounts: Optional[Mapping[str, dict[str, Any]]] = None,
     ) -> None:
         self.lock = threading.RLock()
-        self.read_wiki_keys: set[tuple[str, str]] = set(initial_read_wiki_keys)
+        normalized_reads: set[tuple[str, str]] = set()
+        for raw_ws, raw_path in initial_read_wiki_keys:
+            if raw_ws == "*":
+                clean_p = _norm_rel_path(raw_path)
+                if clean_p:
+                    normalized_reads.add(("*", clean_p))
+            else:
+                ws_key, mount, rel, _ = _resolve_wiki_target(mounts, raw_ws, raw_path, writing=False)
+                if rel:
+                    normalized_reads.add((ws_key, rel))
+        self.read_wiki_keys: set[tuple[str, str]] = normalized_reads
         self.previewed_sync_meetings: set[int] = set(initial_previewed_sync_meetings)
         self.unproductive_counts: dict[str, int] = {}
         self.steering_cancelled_ids: set[str] = set()
         self.guide_counts: dict[str, int] = {}
+        self.soft_guides: int = 0
+        self.integrity_guides: int = 0
         self.total_guides: int = 0
         self.triggered_rules: list[str] = []
 
@@ -265,19 +519,16 @@ def _apply_wiki_ledger_mutation(
 ) -> None:
     """Keep ``read_keys`` accurate across read/create/delete/move wiki operations."""
     if tool_name in _WIKI_READ_SEED_TOOLS:
-        rel_path = _norm_rel_path(args.get("path"))
+        ws, _mount, rel_path, _ = _resolve_wiki_target(mounts, args.get("workspace"), args.get("path"), writing=False)
         if rel_path:
-            ws = _norm_workspace(args.get("workspace"), mounts)
             read_keys.add((ws, rel_path))
     elif tool_name == _WIKI_DELETE_TOOL:
-        rel_path = _norm_rel_path(args.get("path"))
+        ws, _mount, rel_path, _ = _resolve_wiki_target(mounts, args.get("workspace"), args.get("path"), writing=False)
         if rel_path:
-            ws = _norm_workspace(args.get("workspace"), mounts)
             read_keys.discard((ws, rel_path))
     elif tool_name == _WIKI_MOVE_TOOL:
-        src_path = _norm_rel_path(args.get("path"))
-        dst_path = _norm_rel_path(args.get("destination"))
-        ws = _norm_workspace(args.get("workspace"), mounts)
+        ws, mount, src_path, _ = _resolve_wiki_target(mounts, args.get("workspace"), args.get("path"), writing=False)
+        dst_path = _norm_rel_path(args.get("destination"), mount)
         was_read = bool(src_path and (ws, src_path) in read_keys)
         if src_path:
             read_keys.discard((ws, src_path))
@@ -379,12 +630,19 @@ class _TinaSteeringLedgerProvider(SteeringContextProvider):
 class TinaSteeringHandler(SteeringHandler):
     """Deterministic, zero-LLM-cost Strands ``SteeringHandler`` for TINA workspaces.
 
-    Enforces 3 contextual just-in-time guidance rules without interfering with hard security
+    Enforces contextual just-in-time guidance rules without interfering with hard security
     governance hooks, MCP approval interrupts, or streaming text output:
-    1. ``read_before_edit``: require ``read_wiki`` before ``patch_wiki`` / ``update_wiki(replace)``.
-    2. ``sync_dry_run``: require ``sync_meeting_tasks(dry_run=true)`` before live task sync unless
+    1. ``okf_reserved_type`` / ``okf_create_frontmatter``: prevent reserved ``index.md``/``log.md``
+       ``type:`` violations, missing ``type``/``title`` on OKF concepts/research notes, and fabricated
+       ``human:`` verification entries on ``create_wiki``.
+    2. ``okf_deprecated_edit``: redirect edits away from ``status: deprecated`` pages toward their
+       ``superseded_by`` replacement.
+    3. ``read_before_edit``: require ``read_wiki`` before ``patch_wiki`` / ``update_wiki(replace)``.
+    4. ``okf_human_reviewed_edit``: warn once before modifying or deleting an OKF ``human-reviewed``
+       concept (which invalidates verification to ``Needs re-review``).
+    5. ``sync_dry_run``: require ``sync_meeting_tasks(dry_run=true)`` before live task sync unless
        already previewed in this session or explicitly confirmed by the user.
-    3. ``repeat_loop``: redirect the model if the exact same ``(tool, args)`` call has already
+    6. ``repeat_loop``: redirect the model if the exact same ``(tool, args)`` call has already
        failed or returned empty ``>= 2`` times in this turn.
     """
 
@@ -403,6 +661,7 @@ class TinaSteeringHandler(SteeringHandler):
         self._state = _SteeringLedgerState(
             initial_read_wiki_keys=initial_read_wiki_keys,
             initial_previewed_sync_meetings=initial_previewed_sync_meetings,
+            mounts=mounts,
         )
         self._user_input = user_input or ""
         self._direct_sync_confirmed = user_confirmed_direct_sync(self._user_input)
@@ -429,18 +688,38 @@ class TinaSteeringHandler(SteeringHandler):
         with self._state.lock:
             return tuple(self._state.triggered_rules)
 
-    def _consume_guide_budget(self, rule: str, target_key: str, *, cap: int) -> bool:
+    def _consume_guide_budget(
+        self,
+        rule: str,
+        target_key: str,
+        *,
+        cap: int,
+        integrity: bool = False,
+    ) -> bool:
         with self._state.lock:
-            if self._state.total_guides >= MAX_TOTAL_GUIDES_PER_TURN:
+            if integrity:
+                if self._state.integrity_guides >= MAX_INTEGRITY_GUIDES_PER_TURN:
+                    return False
+            elif self._state.soft_guides >= MAX_TOTAL_GUIDES_PER_TURN:
                 return False
             key = f"{rule}:{target_key}"
             used = self._state.guide_counts.get(key, 0)
             if used >= cap:
                 return False
             self._state.guide_counts[key] = used + 1
+            if integrity:
+                self._state.integrity_guides += 1
+            else:
+                self._state.soft_guides += 1
             self._state.total_guides += 1
             self._state.triggered_rules.append(rule)
             return True
+
+    def _mark_rule_consumed(self, rule: str, target_key: str) -> None:
+        with self._state.lock:
+            key = f"{rule}:{target_key}"
+            if self._state.guide_counts.get(key, 0) < MAX_GUIDES_SOFT_RULE:
+                self._state.guide_counts[key] = MAX_GUIDES_SOFT_RULE
 
     @hook
     async def provide_tool_steering_guidance(self, event: BeforeToolCallEvent) -> None:
@@ -482,26 +761,210 @@ class TinaSteeringHandler(SteeringHandler):
         if not tool_name or tool_name.startswith("mcp__") or tool_name in self._external_tools:
             return Proceed(reason="External or unnamed tool skipped by steering.")
         args = _strip_internal_args(tool_use.get("input"))
+        is_wiki_write = tool_name in ("create_wiki", "update_wiki", "patch_wiki", _WIKI_DELETE_TOOL, _WIKI_MOVE_TOOL)
+        if is_wiki_write:
+            ws, mount, rel_path, target_allowed = _resolve_wiki_target(
+                self._mounts, args.get("workspace"), args.get("path"), writing=True
+            )
+            if target_allowed and rel_path:
+                safe_path = _sanitize_steering_path(rel_path)
+                inspected = _inspect_wiki_page(mount, rel_path) if tool_name != "create_wiki" else None
+                existing_fm: dict[str, Any] = inspected[0] if inspected is not None else {}
+                existing_okf: Optional[OkfMetadata] = inspected[1] if inspected is not None else None
+                existing_text: Optional[str] = inspected[2] if inspected is not None else None
 
-        # Rule 1: Read existing wiki page before patching or full-page replacing it.
-        if tool_name in _WIKI_EDIT_TOOLS:
-            mode = str(args.get("mode") or "").strip().lower()
-            needs_read = tool_name == "patch_wiki" or mode != "append"
-            rel_path = _norm_rel_path(args.get("path"))
-            if needs_read and rel_path:
-                ws = _norm_workspace(args.get("workspace"), self._mounts)
-                with self._state.lock:
-                    already_read = (ws, rel_path) in self._state.read_wiki_keys or (
-                        "*",
-                        rel_path,
-                    ) in self._state.read_wiki_keys
-                if not already_read and self._consume_guide_budget(
-                    "read_before_edit", f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE
+                # OKF Rule A1: Block moving any concept onto reserved `index.md` / `log.md`.
+                if tool_name == _WIKI_MOVE_TOOL:
+                    dst_rel = _norm_rel_path(args.get("destination"), mount)
+                    if dst_rel and is_reserved_okf_path(dst_rel) and self._consume_guide_budget(
+                        "okf_reserved_type", f"{ws}:{dst_rel}", cap=MAX_GUIDES_SOFT_RULE, integrity=True
+                    ):
+                        safe_dst = _sanitize_steering_path(dst_rel)
+                        return Guide(
+                            reason=(
+                                f"Cannot move '{safe_path}' onto reserved OKF file '{safe_dst}' "
+                                "(index.md/log.md are non-concept bundle files, §8.1-8.2). Pick a different path."
+                            )
+                        )
+
+                # OKF Rule A2: Inspect projected Markdown on create_wiki, update_wiki(replace), and patch_wiki.
+                projected = _project_edited_wiki_text(tool_name, args, existing_text)
+                if projected is not None:
+                    proj_fm, yaml_err = _parse_frontmatter_strict(projected)
+                    if is_reserved_okf_path(rel_path):
+                        reserved_problems: list[str] = []
+                        if yaml_err:
+                            reserved_problems.append(yaml_err)
+                        if "type" in proj_fm:
+                            reserved_problems.append("remove forbidden `type:` field (OKF §8.1-8.2)")
+                        if (
+                            rel_path == "kg/index.md"
+                            and is_okf_version_at_least(existing_fm.get("okf_version"), (0, 3))
+                            and not is_okf_version_at_least(proj_fm.get("okf_version"), (0, 3))
+                        ):
+                            reserved_problems.append('keep `okf_version: "0.3"`')
+                        if reserved_problems and self._consume_guide_budget(
+                            "okf_reserved_type", f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE, integrity=True
+                        ):
+                            return Guide(
+                                reason=f"Before writing reserved OKF file '{safe_path}': {'; '.join(reserved_problems)}."
+                            )
+                    else:
+                        existing_humans = _extract_human_verifications(existing_fm)
+                        projected_humans = _extract_human_verifications(proj_fm)
+                        forged_human = (
+                            bool(projected_humans)
+                            if tool_name == "create_wiki"
+                            else any(item not in existing_humans for item in projected_humans)
+                        )
+                        is_kg_concept = rel_path.startswith("kg/")
+                        is_entity = bool(ENTITY_RE.match(rel_path))
+                        is_research = rel_path.startswith("notes/research/")
+                        had_existing_type = isinstance(existing_fm.get("type"), str) and bool(existing_fm["type"].strip())
+                        has_proj_type = isinstance(proj_fm.get("type"), str) and bool(proj_fm["type"].strip())
+                        has_proj_title = isinstance(proj_fm.get("title"), str) and bool(proj_fm["title"].strip())
+                        has_proj_id = isinstance(proj_fm.get("id"), str) and bool(proj_fm["id"].strip())
+
+                        problems: list[str] = []
+                        if forged_human:
+                            problems.append("remove forged `verified:` `human:` entries")
+                        if yaml_err:
+                            problems.append(yaml_err)
+                        else:
+                            if (is_kg_concept or is_research or had_existing_type) and not has_proj_type:
+                                problems.append("add `type:`" + (" (`research`)" if is_research else ""))
+                            if is_entity and not has_proj_id:
+                                problems.append("add `id:`")
+                            if (is_kg_concept or is_research or had_existing_type or has_proj_type) and not has_proj_title:
+                                problems.append("add `title:`")
+
+                        if problems:
+                            rule_name = "okf_create_frontmatter" if tool_name == "create_wiki" else "okf_frontmatter_integrity"
+                            if self._consume_guide_budget(
+                                rule_name, f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE, integrity=True
+                            ):
+                                return Guide(
+                                    reason=(
+                                        f"Fix OKF v0.3 frontmatter for '{safe_path}' before `{tool_name}`: "
+                                        + "; ".join(problems)
+                                        + "."
+                                    )
+                                )
+
+                # OKF Rule B: Redirect edits/moves away from `status: deprecated` concepts toward active `superseded_by`.
+                if (
+                    tool_name in (*_WIKI_EDIT_TOOLS, _WIKI_MOVE_TOOL)
+                    and existing_okf is not None
+                    and existing_okf.lifecycle_status == "deprecated"
+                    and self._consume_guide_budget("okf_deprecated_edit", f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE)
+                ):
+                    if tool_name == _WIKI_MOVE_TOOL:
+                        return Guide(
+                            reason=(
+                                f"'{safe_path}' is `deprecated`; moving it can break relative `superseded_by`/source "
+                                "links (OKF §6.2). Leave deprecated records in place unless explicitly requested."
+                            )
+                        )
+                    active_rep = _resolve_active_superseded_target(mount, rel_path, existing_okf)
+                    if active_rep:
+                        safe_rep = _sanitize_steering_path(active_rep)
+                        return Guide(
+                            reason=(
+                                f"'{safe_path}' is `deprecated` (superseded by '{safe_rep}'). "
+                                "Read and update that active replacement instead of editing the deprecated page."
+                            )
+                        )
+                    note = " (`superseded_by` is missing or broken)" if existing_okf.raw_superseded_by else ""
+                    return Guide(
+                        reason=(
+                            f"'{safe_path}' has OKF status `deprecated`{note}. "
+                            "Avoid editing deprecated records; update or create an active replacement page instead."
+                        )
+                    )
+
+                is_human_reviewed = bool(
+                    existing_okf is not None
+                    and existing_okf.trust_tier == "human-reviewed"
+                    and existing_okf.lifecycle_status != "deprecated"
+                )
+                is_contested = bool(existing_okf is not None and _is_contested_page(existing_fm, existing_okf))
+
+                # Rule 1: Read existing wiki page before patching or full-page replacing it.
+                if tool_name in _WIKI_EDIT_TOOLS:
+                    mode = str(args.get("mode") or "append").strip().lower()
+                    needs_read = tool_name == "patch_wiki" or mode != "append"
+                    if needs_read:
+                        with self._state.lock:
+                            already_read = (ws, rel_path) in self._state.read_wiki_keys or (
+                                "*",
+                                rel_path,
+                            ) in self._state.read_wiki_keys
+                        if not already_read and self._consume_guide_budget(
+                            "read_before_edit", f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE
+                        ):
+                            extra = ""
+                            if is_human_reviewed and existing_okf is not None:
+                                verifier = _latest_human_verifier(existing_okf)
+                                extra = (
+                                    f" Note: page is `human-reviewed` (by {verifier}); if you edit it, "
+                                    "bump `generated.at` to current UTC while keeping `verified:` history."
+                                )
+                                self._mark_rule_consumed("okf_human_reviewed_edit", f"{ws}:{rel_path}")
+                            elif is_contested:
+                                extra = " Note: page is a `contested` decision; preserve provenance/sources."
+                                self._mark_rule_consumed("okf_contested_edit", f"{ws}:{rel_path}")
+                            return Guide(
+                                reason=(
+                                    f"Read '{safe_path}' via `read_wiki` before `{tool_name}` "
+                                    f"to verify exact existing content.{extra}"
+                                )
+                            )
+
+                # OKF Rule C1: Warn once before editing, moving, or deleting an OKF `human-reviewed` concept.
+                if (
+                    tool_name in (*_WIKI_EDIT_TOOLS, _WIKI_DELETE_TOOL, _WIKI_MOVE_TOOL)
+                    and is_human_reviewed
+                    and existing_okf is not None
+                    and self._consume_guide_budget(
+                        "okf_human_reviewed_edit", f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE
+                    )
+                ):
+                    verifier = _latest_human_verifier(existing_okf)
+                    if tool_name == _WIKI_DELETE_TOOL:
+                        return Guide(
+                            reason=(
+                                f"'{safe_path}' is `human-reviewed` (by {verifier}). "
+                                "Prefer deprecating (`status: deprecated` + `superseded_by`) over deleting "
+                                "unless deletion was explicitly requested."
+                            )
+                        )
+                    if tool_name == _WIKI_MOVE_TOOL:
+                        return Guide(
+                            reason=(
+                                f"'{safe_path}' is `human-reviewed` (by {verifier}). "
+                                "Moving it may disrupt provenance/backlinks; confirm the move was requested."
+                            )
+                        )
+                    return Guide(
+                        reason=(
+                            f"'{safe_path}' is `human-reviewed` (by {verifier}). "
+                            f"Confirm `{tool_name}` was requested; if editing, keep `verified:` history and bump "
+                            "`generated: {by, at}` to current UTC so it transitions to `Needs re-review`."
+                        )
+                    )
+
+                # OKF Rule C2: Warn once before editing, moving, or deleting a `contested` decision.
+                if (
+                    tool_name in (*_WIKI_EDIT_TOOLS, _WIKI_DELETE_TOOL, _WIKI_MOVE_TOOL)
+                    and is_contested
+                    and self._consume_guide_budget(
+                        "okf_contested_edit", f"{ws}:{rel_path}", cap=MAX_GUIDES_SOFT_RULE
+                    )
                 ):
                     return Guide(
                         reason=(
-                            f"Read '{rel_path}' via `read_wiki` before editing it with `{tool_name}` "
-                            "so you verify the exact existing content and avoid overwriting or mismatching text."
+                            f"'{safe_path}' is a `contested` decision with conflicting meeting statements. "
+                            "Preserve provenance/sources and do not overwrite/delete it unless the user resolved the dispute."
                         )
                     )
 
@@ -521,19 +984,18 @@ class TinaSteeringHandler(SteeringHandler):
                         )
                     )
 
-        # Rule 3: Break identical failing/empty retry loops.
+        # Rule 3: Break identical failing/empty retry loops (protected integrity budget).
         if tool_name not in _REPEAT_SKIP_TOOLS:
             fp = _call_fingerprint(tool_name, args)
             with self._state.lock:
                 prev_unproductive = self._state.unproductive_counts.get(fp, 0)
             if prev_unproductive >= REPEAT_UNPRODUCTIVE_THRESHOLD and self._consume_guide_budget(
-                "repeat_loop", fp, cap=MAX_GUIDES_REPEAT_LOOP
+                "repeat_loop", fp, cap=MAX_GUIDES_REPEAT_LOOP, integrity=True
             ):
                 return Guide(
                     reason=(
-                        f"`{tool_name}` already failed or returned empty {prev_unproductive} times with "
-                        "these exact arguments in this turn. Change your query/parameters or pick a "
-                        "different tool instead of repeating the identical call."
+                        f"`{tool_name}` failed or returned empty {prev_unproductive} times with identical args. "
+                        "Change your query/parameters or pick a different tool."
                     )
                 )
 

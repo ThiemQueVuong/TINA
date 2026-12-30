@@ -621,3 +621,46 @@ Mentions unicorn-needle in body.
     assert big_match["status"] == "contested"
 
 
+def test_okf_p0_p1_p2_empty_frontmatter_unicode_paths_and_unsafe_uri_scheme(tmp_path: Path) -> None:
+    """Regression suite for Strands+OKF review P0-1, P1-6, and P2-7."""
+    from shared import okf
+
+    # P1-6: Empty frontmatter (`---\n---`) must NOT swallow body text up to a later horizontal rule `---`.
+    empty_fm_doc = "---\n---\nFirst body line\n---\nSecond section\n"
+    fm, body = okf.parse_frontmatter(empty_fm_doc)
+    assert fm == {}
+    assert body.startswith("First body line\n---\nSecond section")
+
+    # P0-1: resolve_bundle_path rejects Unicode Cc/Cf/Zl/Zp (bidi/line-sep) and overlong paths
+    assert okf.resolve_bundle_path("entities/decision/bad\u202e.md", source_rel_path="kg/entities/decision/a.md") is None
+    assert okf.resolve_bundle_path("entities/decision/bad%E2%80%AE.md", source_rel_path="kg/entities/decision/a.md") is None
+    assert okf.resolve_bundle_path("entities/decision/bad\u2028.md", source_rel_path="kg/entities/decision/a.md") is None
+    assert okf.resolve_bundle_path("entities/decision/bad\u0085.md", source_rel_path="kg/entities/decision/a.md") is None
+    assert okf.resolve_bundle_path("entities/decision/" + ("a" * 245) + ".md", source_rel_path="kg/entities/decision/a.md") is None
+    assert okf.resolve_bundle_path("/" + ("%61" * 200), source_rel_path="kg/entities/decision/a.md") is None
+
+    # P2-7: validate_okf_document uses is_unsafe_uri_scheme to catch obfuscated control-char/whitespace schemes
+    ws = tmp_path / "ws_uri"
+    (ws / "kg" / "entities" / "project").mkdir(parents=True)
+    bad_source_doc = (
+        "---\n"
+        "type: project\n"
+        "title: URI Safety Test\n"
+        "status: stable\n"
+        "sources:\n"
+        "  - id: s1\n"
+        '    resource: "java\\tscript:alert(1)"\n'
+        "  - id: s2\n"
+        '    resource: "data:text/html,<script>alert(1)</script>"\n'
+        "---\nBody.\n"
+    )
+    issues, _meta = okf.validate_okf_document(
+        bad_source_doc,
+        rel_path="kg/entities/project/uri.md",
+        workspace_root=ws,
+    )
+    codes = [i["code"] for i in issues]
+    assert codes.count("unsafe_source_uri") == 2
+
+
+

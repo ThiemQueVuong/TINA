@@ -21,7 +21,10 @@ from llm.strands_harness.multiagent.post_meeting_graph import (
     run_post_meeting_graph,
     run_post_meeting_graph_async,
 )
-from llm.strands_harness.multiagent.research_graph import run_research_graph
+from llm.strands_harness.multiagent.research_graph import (
+    ResearchNoteOkfPreWriteHook,
+    run_research_graph,
+)
 from llm.strands_harness.multiagent.router import (
     MultiAgentMode,
     ResearchRequestSpec,
@@ -42,6 +45,7 @@ __all__ = [
     "MeetingDistillation",
     "MultiAgentMode",
     "PostMeetingGraphResult",
+    "ResearchNoteOkfPreWriteHook",
     "ResearchRequestSpec",
     "RoutingDecision",
     "SPECIALIST_TOOL_NAMES",

@@ -94,6 +94,7 @@ from llm.strands_harness.memory import (
 from llm.strands_harness.models import build_retry_strategy, build_strands_model
 from llm.strands_harness.multiagent import (
     SPECIALIST_TOOL_NAMES,
+    ResearchNoteOkfPreWriteHook,
     build_delegation_tools,
     openui_multiagent_enabled,
     parse_research_request,
@@ -522,6 +523,7 @@ class StrandsWorkspaceHarness:
             # hijack `/council` or `/research` topologies (multi-agent OpenUI is wired per-node below).
             if is_live_lookup:
                 topology = "single"
+                parsed_research_spec = None
                 research_spec = None
             else:
                 with attach_span_exporter(self._span_exporter):
@@ -535,11 +537,8 @@ class StrandsWorkspaceHarness:
                         secrets=all_secrets,
                     )
                 topology = routing_decision.topology
-                research_spec = (
-                    parse_research_request(prompt, router.mounts)
-                    if topology == "research_graph"
-                    else None
-                )
+                parsed_research_spec = None if voice_sandbox else parse_research_request(prompt, router.mounts)
+                research_spec = parsed_research_spec if topology == "research_graph" else None
                 if topology == "research_graph" and research_spec is None:
                     topology = "single"
 
@@ -845,7 +844,7 @@ class StrandsWorkspaceHarness:
                 external_tools=gov.external_tools,
             )
 
-            hooks = [
+            hooks: list[Any] = [
                 TinaGovernanceHookProvider(
                     gov,
                     cancel_signal=cancel_signal,
@@ -855,6 +854,14 @@ class StrandsWorkspaceHarness:
                     structured_output=(output_schema is not None),
                 )
             ]
+            if parsed_research_spec is not None and topology != "research_graph":
+                hooks.append(
+                    ResearchNoteOkfPreWriteHook(
+                        research_spec=parsed_research_spec,
+                        mounts=router.mounts,
+                        fallback_title=persisted_user_text,
+                    )
+                )
             system_prompt_text = "\n\n".join(b for b in system_blocks if b)
 
             agent_kwargs: dict[str, Any] = {

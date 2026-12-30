@@ -19,6 +19,7 @@ import posixpath
 import re
 import stat
 from typing import Any, Literal
+import unicodedata
 from urllib.parse import unquote
 import yaml
 
@@ -30,7 +31,7 @@ RESERVED_OKF_FILENAMES = frozenset({"index.md", "log.md"})
 TrustTier = Literal["human-reviewed", "machine-confirmed", "unverified"]
 LifecycleStatus = Literal["draft", "stable", "deprecated", "unknown"]
 
-_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)?---[ \t]*(?:\n|\Z)", re.DOTALL)
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)??---[ \t]*(?:\n|\Z)", re.DOTALL)
 _FULL_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 _RFC3339_DATETIME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$",
@@ -39,6 +40,11 @@ _RFC3339_DATETIME_RE = re.compile(
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _ENCODED_TRAVERSAL_RE = re.compile(r"%(?:2e|2f|5c)", re.IGNORECASE)
+_UNSAFE_UNICODE_CATS = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def _has_unsafe_unicode(value: str) -> bool:
+    return any(unicodedata.category(ch) in _UNSAFE_UNICODE_CATS for ch in value)
 
 
 def parse_rfc3339(value: Any) -> datetime | None:
@@ -316,7 +322,7 @@ def resolve_bundle_path(
     if not isinstance(target, str):
         return None
     raw = target.strip()
-    if not raw or _CONTROL_CHAR_RE.search(raw) or "\\" in raw:
+    if not raw or len(raw) > 512 or _CONTROL_CHAR_RE.search(raw) or _has_unsafe_unicode(raw) or "\\" in raw:
         return None
     if _URI_SCHEME_RE.match(raw) or raw.startswith("//"):
         return None
@@ -326,7 +332,9 @@ def resolve_bundle_path(
     decoded = unquote(without_frag)
     if (
         not decoded
+        or len(decoded) > 240
         or _CONTROL_CHAR_RE.search(decoded)
+        or _has_unsafe_unicode(decoded)
         or "\\" in decoded
         or _URI_SCHEME_RE.match(decoded)
         or decoded.startswith("//")
@@ -1293,7 +1301,7 @@ def validate_okf_document(
                 _add("warning", "invalid_source", f"`sources[{idx}]` is missing a non-empty `resource` field.")
                 continue
             res_str = item["resource"].strip()
-            if re.match(r"^(?:javascript|data|vbscript):", res_str, re.IGNORECASE):
+            if is_unsafe_uri_scheme(res_str):
                 _add(
                     "error",
                     "unsafe_source_uri",
