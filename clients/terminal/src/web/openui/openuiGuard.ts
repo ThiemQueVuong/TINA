@@ -1734,10 +1734,49 @@ export async function copyTextWithFallback(text: string): Promise<boolean> {
   return false;
 }
 
+const SEMANTIC_INLINE_TAG_MD_RE = /<(meeting|task|note)\b([^<>\n]{0,360})\/>/gi;
+const INLINE_ATTR_MD_RE = /([a-z][a-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+const INLINE_CODE_SPAN_MD_RE = /(`+)(?:(?!\1).)*?\1/g;
+
+function semanticInlineTagToText(full: string, tagName: string, rawAttrs: string): string {
+  const attrs: Record<string, string> = {};
+  INLINE_ATTR_MD_RE.lastIndex = 0;
+  for (const m of rawAttrs.matchAll(INLINE_ATTR_MD_RE)) {
+    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? "").trim();
+  }
+  const tag = tagName.toLowerCase();
+  if (tag === "meeting") {
+    const id = attrs.id ?? "";
+    if (!/^[1-9]\d*$/.test(id)) return full;
+    const label = attrs.label || attrs.title || `Meeting #${id}`;
+    const ts = attrs.ts || attrs.time;
+    return ts && /^(?:\d{1,2}:)?[0-5]?\d:[0-5]\d$/.test(ts) ? `${label} (${ts})` : label;
+  }
+  const path = attrs.path ?? "";
+  if (!path || !isSafeNavEntityPath(path)) return full;
+  const fallback = path.split("/").pop()?.replace(/\.md$/i, "").replace(/[-_]+/g, " ") || path;
+  return attrs.label || attrs.title || fallback;
+}
+
+function replaceInlineSemanticTagsInLine(line: string): string {
+  if (!line.includes("<")) return line;
+  let out = "";
+  let pos = 0;
+  INLINE_CODE_SPAN_MD_RE.lastIndex = 0;
+  for (let m = INLINE_CODE_SPAN_MD_RE.exec(line); m !== null; m = INLINE_CODE_SPAN_MD_RE.exec(line)) {
+    out += line.slice(pos, m.index).replace(SEMANTIC_INLINE_TAG_MD_RE, semanticInlineTagToText);
+    out += m[0];
+    pos = m.index + m[0].length;
+  }
+  out += line.slice(pos).replace(SEMANTIC_INLINE_TAG_MD_RE, semanticInlineTagToText);
+  return out;
+}
+
 /** Convert any fenced ```openui / ~~~openui blocks in a reply (including blockquote/list nested fences)
- *  into clean GFM Markdown for Copy, Share, Save to Knowledge, note title inference, and Checkpoint excerpts. */
+ *  and inline `<meeting/>` / `<task/>` / `<note/>` tags into clean GFM Markdown for Copy, Share,
+ *  Save to Knowledge, note title inference, and Checkpoint excerpts. */
 export function openuiToMarkdown(raw: string): string {
-  if (!raw || !/openui/i.test(raw)) return raw;
+  if (!raw || !/openui|<(?:meeting|task|note)\b/i.test(raw)) return raw;
   const srcLines = raw.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
   let i = 0;
@@ -1769,8 +1808,21 @@ export function openuiToMarkdown(raw: string): string {
         changed = true;
         continue;
       }
+      // Keep non-openui fenced code blocks completely verbatim.
+      out.push(srcLines[i]);
+      i += 1;
+      while (i < srcLines.length) {
+        out.push(srcLines[i]);
+        const closeStripped = stripMdContainerPrefix(srcLines[i]).rest;
+        const cm = SIMPLE_FENCE_CLOSE_RE.exec(closeStripped);
+        i += 1;
+        if (cm && cm[1][0] === ch && cm[1].length >= len) break;
+      }
+      continue;
     }
-    out.push(srcLines[i]);
+    const lineOut = replaceInlineSemanticTagsInLine(srcLines[i]);
+    if (lineOut !== srcLines[i]) changed = true;
+    out.push(lineOut);
     i += 1;
   }
 

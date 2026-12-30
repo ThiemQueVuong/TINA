@@ -7,6 +7,7 @@ import { Markdown, type MarkdownCodeBlockInfo } from "../../ui-kit/Markdown";
 import type { InlineCitationSource } from "../../ui-kit/InlineCitationBadge";
 import { OpenUiBlockRenderer } from "./OpenUiBlockRenderer";
 import { OpenUiWidgetRenderer } from "./OpenUiWidgetRenderer";
+import { renderSemanticInlineTag } from "./inlineEntityTags";
 import { OPENUI_WIDGET_FENCE_LANG } from "./openuiGuard";
 
 const OPENUI_FENCE_LANGS = new Set(["openui", "openui-lang"]);
@@ -171,6 +172,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     ],
   );
 
+  const renderInlineTag = useCallback(
+    (tagName: string, rawAttrs: string, key: string) =>
+      renderSemanticInlineTag(tagName, rawAttrs, key, {
+        allowEntityNavigation,
+        interactive,
+      }),
+    [allowEntityNavigation, interactive],
+  );
+
   return (
     <Markdown
       style={style}
@@ -179,6 +189,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       streaming={isStreaming}
       enableMath
       renderCodeBlock={renderCodeBlock}
+      renderInlineTag={renderInlineTag}
     >
       {children}
     </Markdown>

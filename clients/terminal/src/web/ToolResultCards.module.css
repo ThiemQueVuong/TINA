@@ -1333,8 +1333,10 @@
 .kpiGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-  gap: 1px;
-  background: var(--gc-border-soft);
+  gap: 0;
+  margin-left: -1px;
+  margin-top: -1px;
+  background: var(--gc-bg);
 }
 
 .kpiTile {
@@ -1344,6 +1346,8 @@
   gap: 5px;
   padding: 12px 14px;
   background: var(--gc-bg);
+  border-left: 1px solid var(--gc-border-soft);
+  border-top: 1px solid var(--gc-border-soft);
   min-width: 0;
 }
 

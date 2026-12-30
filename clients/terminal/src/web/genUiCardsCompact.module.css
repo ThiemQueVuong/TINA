@@ -33,8 +33,8 @@
 }
 
 .card.embeddedCard .kpiGridCompact {
-  background: var(--gc-border-soft, var(--tw-line-soft, transparent));
-  border-top: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
+  margin-top: 0;
+  background: var(--gc-bg, var(--tw-card, transparent));
   border-bottom: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
 }
 
@@ -406,6 +406,10 @@
 
   .card .kpiTileCompact {
     padding: 8px 10px;
+  }
+
+  .card .kpiTileCompact:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 
   .card .kpiValueCompact {

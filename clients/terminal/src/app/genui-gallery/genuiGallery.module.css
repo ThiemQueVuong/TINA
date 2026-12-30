@@ -1,0 +1,249 @@
+.page {
+  min-height: 0;
+  background: var(--tw-bg);
+  color: var(--tw-text);
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar {
+  flex: none;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--tw-line);
+  background: var(--tw-chrome);
+}
+
+.titleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--tw-text);
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--tw-text-3);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-bg);
+}
+
+.page .segBtn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 9px;
+  min-height: 26px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.page .segBtn:hover {
+  color: var(--tw-text);
+}
+
+.page .segBtnActive {
+  background: var(--tw-raised);
+  border-color: var(--tw-line);
+  color: var(--tw-text);
+  font-weight: 600;
+}
+
+.page .segBtn:focus-visible,
+.page .filterBtn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 2px;
+}
+
+.subBar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--tw-line-soft);
+  background: var(--tw-bg);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.page .filterBtn {
+  appearance: none;
+  border: 1px solid var(--tw-line);
+  background: transparent;
+  color: var(--tw-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.page .filterBtn:hover {
+  color: var(--tw-text);
+  border-color: var(--tw-line-strong);
+}
+
+.page .filterBtnActive {
+  background: var(--tw-raised);
+  color: var(--tw-text);
+  border-color: var(--tw-line-strong);
+  font-weight: 600;
+}
+
+.eventLog {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  color: var(--tw-text-3);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eventLog strong {
+  color: var(--tw-text-2);
+  font-weight: 600;
+}
+
+.canvas {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  padding: 24px 20px 64px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.stage {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  transition: max-width 180ms ease;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--tw-line-soft);
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--tw-text);
+}
+
+.sectionDesc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--tw-text-3);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.proseCard {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-card);
+  color: var(--tw-text);
+  font-size: 13.5px;
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.proseCardCompact {
+  padding: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 640px) {
+  .toolbar,
+  .subBar {
+    padding-inline: 14px;
+  }
+
+  .canvas {
+    padding: 16px 12px 48px;
+  }
+
+  .sectionHead {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segBtn,
+  .filterBtn,
+  .stage {
+    transition: none;
+  }
+}

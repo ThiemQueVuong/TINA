@@ -255,9 +255,21 @@ function renderCodeSpan(code: string, key: string): ReactNode {
   );
 }
 
+export interface InlineTagRenderResult {
+  node: ReactNode;
+  text: string;
+}
+
+export type InlineTagRenderer = (
+  tagName: string,
+  rawAttrs: string,
+  key: string,
+) => InlineTagRenderResult | null;
+
 interface ProtectedSpan {
   node: ReactNode;
   raw: string;
+  isTag?: boolean;
 }
 
 interface InlineCtx {
@@ -345,7 +357,7 @@ function pushStreamableText(slice: string, key: string, ctx: InlineCtx, out: Rea
   out.push(<StreamingRevealText key={key} text={slice} />);
 }
 
-function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode[]): void {
+function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode[], inLink = false): void {
   if (!chunk) return;
   if (!ctx.placeholderRe) {
     pushStreamableText(chunk, key, ctx, out);
@@ -358,7 +370,12 @@ function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode
   while ((m = re.exec(chunk)) !== null) {
     if (m.index > last) pushStreamableText(chunk.slice(last, m.index), `${key}-s${idx}`, ctx, out);
     const spanIdx = Number(m[1]);
-    out.push(<Fragment key={`${key}-p${idx}`}>{ctx.spans[spanIdx]?.node}</Fragment>);
+    const span = ctx.spans[spanIdx];
+    out.push(
+      <Fragment key={`${key}-p${idx}`}>
+        {inLink && span?.isTag ? span.raw : span?.node}
+      </Fragment>,
+    );
     last = re.lastIndex;
     idx++;
   }
@@ -369,6 +386,7 @@ const INLINE_MATH_RE =
   /\\\(((?:\\.|[^\\\n])+?)\\\)|(?<!\\)\$\$([^\n]+?)\$\$|(?<!\\|\$)\$(?!\s)((?:\\.|[^$\n])+?)(?<!\s|\\)\$(?![\d$])/g;
 const COMMONMARK_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const INLINE_BR_RE = /<br\s*\/?>/gi;
+const INLINE_SEMANTIC_TAG_RE = /<(meeting|task|note)\b([^<>\n]{0,360})\/>/gi;
 
 /** Trim GFM §6.9 trailing punctuation from bare autolinks without clipping balanced parentheses. */
 function trimAutolinkTrailing(rawUrl: string): { url: string; trailing: string } {
@@ -406,6 +424,7 @@ function inline(
   streamWords = false,
   enableMath = false,
   allowInlineBr = false,
+  renderInlineTag?: InlineTagRenderer,
 ): ReactNode[] {
   const spans: ProtectedSpan[] = [];
   let marker = "\uE000";
@@ -414,6 +433,19 @@ function inline(
   const openEsc = `${marker}E`;
   const close = `\uE001`;
   let protectedText = protectInlineCodeSpans(text, openCode, close, spans);
+  if (renderInlineTag && protectedText.includes("<")) {
+    INLINE_SEMANTIC_TAG_RE.lastIndex = 0;
+    protectedText = protectedText.replace(
+      INLINE_SEMANTIC_TAG_RE,
+      (full, tagName: string, rawAttrs: string) => {
+        const idx = spans.length;
+        const rendered = renderInlineTag(tagName.toLowerCase(), rawAttrs, `t${idx}`);
+        if (!rendered) return full;
+        spans.push({ node: rendered.node, raw: rendered.text, isTag: true });
+        return `${openCode}${idx}${close}`;
+      },
+    );
+  }
   if (enableMath && (protectedText.includes("$") || protectedText.includes("\\("))) {
     INLINE_MATH_RE.lastIndex = 0;
     protectedText = protectedText.replace(
@@ -483,7 +515,7 @@ function emphasis(
   let m: RegExpExecArray | null;
   let i = 0;
   while ((m = re.exec(text)) !== null) {
-    if (m.index > last) hydrateChunk(text.slice(last, m.index), `${key}-t${i}`, ctx, out);
+    if (m.index > last) hydrateChunk(text.slice(last, m.index), `${key}-t${i}`, ctx, out, inLink);
     const tok = m[0];
     if (m[1]) {
       // ![alt](src) — render safe https:// or root-relative images only; unsafe schemes degrade to alt text
@@ -642,7 +674,7 @@ function emphasis(
     last = re.lastIndex;
     i++;
   }
-  if (last < text.length) hydrateChunk(text.slice(last), `${key}-t${i}`, ctx, out);
+  if (last < text.length) hydrateChunk(text.slice(last), `${key}-t${i}`, ctx, out, inLink);
 }
 
 // ── <Card>/<CardGroup> fallback parity ─────────────────────────────────────────────
@@ -818,12 +850,14 @@ function MarkdownTable({
   rows,
   sources,
   enableMath = false,
+  renderInlineTag,
 }: {
   header: string[];
   align: TableAlign[];
   rows: string[][];
   sources?: InlineCitationSource[];
   enableMath?: boolean;
+  renderInlineTag?: InlineTagRenderer;
 }) {
   const [copiedMode, setCopiedMode] = useState<"md" | "csv" | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -899,7 +933,7 @@ function MarkdownTable({
                   className={`${richStyles.th} ${col < header.length - 1 ? richStyles.cellBorderRight : ""}`}
                   style={{ textAlign: align[col] }}
                 >
-                  {inline(cell, sources, false, enableMath, true)}
+                  {inline(cell, sources, false, enableMath, true, renderInlineTag)}
                 </th>
               ))}
             </tr>
@@ -913,7 +947,7 @@ function MarkdownTable({
                     className={`${richStyles.td} ${rowIndex < rows.length - 1 ? richStyles.cellBorderBottom : ""} ${col < header.length - 1 ? richStyles.cellBorderRight : ""}`}
                     style={{ textAlign: align[col] }}
                   >
-                    {inline(cell, sources, false, enableMath, true)}
+                    {inline(cell, sources, false, enableMath, true, renderInlineTag)}
                   </td>
                 ))}
               </tr>
@@ -1058,13 +1092,14 @@ function renderListItemLines(
   sources: InlineCitationSource[] | undefined,
   streamSelf: boolean,
   enableMath: boolean,
+  renderInlineTag?: InlineTagRenderer,
 ): ReactNode {
   return itemLines.map((ln, idx) => {
     const isLast = idx === itemLines.length - 1;
     return (
       <Fragment key={idx}>
         {idx > 0 && <br />}
-        {inline(ln, sources, streamSelf && isLast, enableMath)}
+        {inline(ln, sources, streamSelf && isLast, enableMath, false, renderInlineTag)}
       </Fragment>
     );
   });
@@ -1077,6 +1112,7 @@ function renderListGroup(
   sources?: InlineCitationSource[],
   trailingStream = false,
   enableMath = false,
+  renderInlineTag?: InlineTagRenderer,
 ): ReactNode {
   const Tag = group.ordered ? "ol" : "ul";
   const isPureTaskList = !group.ordered && group.items.length > 0 && group.items.every((it) => it.checked !== undefined);
@@ -1122,7 +1158,7 @@ function renderListGroup(
               </span>
               <span className={richStyles.taskContent}>
                 <span className={item.checked ? richStyles.taskContentChecked : undefined}>
-                  {renderListItemLines(item.lines, sources, streamSelf, enableMath)}
+                  {renderListItemLines(item.lines, sources, streamSelf, enableMath, renderInlineTag)}
                 </span>
                 {streamSelf && <StreamingCaret />}
                 {item.children.map((child, ci) =>
@@ -1133,6 +1169,7 @@ function renderListGroup(
                     sources,
                     isLastItem && ci === item.children.length - 1,
                     enableMath,
+                    renderInlineTag,
                   ),
                 )}
               </span>
@@ -1141,7 +1178,7 @@ function renderListGroup(
         }
         return (
           <li key={j} className={`${richStyles.listItem} ${group.loose ? richStyles.listItemLoose : ""}`}>
-            {renderListItemLines(item.lines, sources, streamSelf, enableMath)}
+            {renderListItemLines(item.lines, sources, streamSelf, enableMath, renderInlineTag)}
             {streamSelf && <StreamingCaret />}
             {item.children.map((child, ci) =>
               renderListGroup(
@@ -1151,6 +1188,7 @@ function renderListGroup(
                 sources,
                 isLastItem && ci === item.children.length - 1,
                 enableMath,
+                renderInlineTag,
               ),
             )}
           </li>
@@ -1290,6 +1328,7 @@ interface BlockRenderContext {
   streaming: boolean;
   enableMath: boolean;
   renderCodeBlock?: (block: MarkdownCodeBlockInfo) => ReactNode | null;
+  renderInlineTag?: InlineTagRenderer;
   codeBlockCounter: { count: number };
   depth: number;
 }
@@ -1298,7 +1337,7 @@ function renderMarkdownBlocks(
   lines: string[],
   ctx: BlockRenderContext,
 ): { blocks: ReactNode[]; caretPlaced: boolean } {
-  const { effectiveSources, structuredUrlSet, hideWebSourcesBlock, streaming, enableMath, renderCodeBlock, depth } = ctx;
+  const { effectiveSources, structuredUrlSet, hideWebSourcesBlock, streaming, enableMath, renderCodeBlock, renderInlineTag, depth } = ctx;
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -1385,7 +1424,7 @@ function renderMarkdownBlocks(
           data-md-heading={lvl}
           className={`${richStyles.heading} ${HEADING_CLASS[lvl]}`}
         >
-          {inline(h[2], effectiveSources, trail, enableMath)}
+          {inline(h[2], effectiveSources, trail, enableMath, false, renderInlineTag)}
           {trail && <StreamingCaret />}
         </HeadingTag>,
       );
@@ -1448,7 +1487,7 @@ function renderMarkdownBlocks(
         if (trail) caretPlaced = true;
         blocks.push(
           <blockquote key={key++} className={richStyles.blockquote}>
-            {inline(buf.join("\n"), effectiveSources, trail, enableMath)}
+            {inline(buf.join("\n"), effectiveSources, trail, enableMath, false, renderInlineTag)}
             {trail && <StreamingCaret />}
           </blockquote>,
         );
@@ -1461,7 +1500,7 @@ function renderMarkdownBlocks(
     if (parsedList) {
       const trail = isTrailingAt(parsedList.nextIndex);
       if (trail) caretPlaced = true;
-      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources, trail, enableMath));
+      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources, trail, enableMath, renderInlineTag));
       i = parsedList.nextIndex;
       continue;
     }
@@ -1476,11 +1515,11 @@ function renderMarkdownBlocks(
       const parsed = parseCardBlock(buf.join("\n"));
       if (parsed.cards.length === 0) {
         // not actually card markup (e.g. a lone unclosed tag) — show it as literal text
-        blocks.push(<p key={key++} className={richStyles.p}>{inline(buf.join(" "), effectiveSources, false, enableMath)}</p>);
+        blocks.push(<p key={key++} className={richStyles.p}>{inline(buf.join(" "), effectiveSources, false, enableMath, false, renderInlineTag)}</p>);
         continue;
       }
       const rendered = parsed.cards.map((c, j) => (
-        <Card key={j} title={c.title} icon={c.icon} href={c.href}>{c.body ? inline(c.body.replace(/\s*\n\s*/g, " "), effectiveSources, false, enableMath) : undefined}</Card>
+        <Card key={j} title={c.title} icon={c.icon} href={c.href}>{c.body ? inline(c.body.replace(/\s*\n\s*/g, " "), effectiveSources, false, enableMath, false, renderInlineTag) : undefined}</Card>
       ));
       blocks.push(parsed.grouped
         ? <CardGroup key={key++} cols={parsed.cols}>{rendered}</CardGroup>
@@ -1507,6 +1546,7 @@ function renderMarkdownBlocks(
           rows={rows}
           sources={effectiveSources}
           enableMath={enableMath}
+          renderInlineTag={renderInlineTag}
         />,
       );
       continue;
@@ -1539,7 +1579,7 @@ function renderMarkdownBlocks(
           return (
             <Fragment key={j}>
               {j > 0 && <br />}
-              {inline(pl, effectiveSources, isTrailLine, enableMath)}
+              {inline(pl, effectiveSources, isTrailLine, enableMath, false, renderInlineTag)}
               {isTrailLine && <StreamingCaret />}
             </Fragment>
           );
@@ -1560,6 +1600,7 @@ export const Markdown = memo(function Markdown({
   streaming = false,
   enableMath = false,
   renderCodeBlock,
+  renderInlineTag,
 }: {
   children: string;
   style?: React.CSSProperties;
@@ -1568,6 +1609,7 @@ export const Markdown = memo(function Markdown({
   streaming?: boolean;
   enableMath?: boolean;
   renderCodeBlock?: (block: MarkdownCodeBlockInfo) => ReactNode | null;
+  renderInlineTag?: InlineTagRenderer;
 }): ReactNode {
   const src = stripHallucinatedHtmlUi(children ?? "");
   const lines = src.replace(/\r\n/g, "\n").split("\n");
@@ -1606,6 +1648,7 @@ export const Markdown = memo(function Markdown({
     streaming,
     enableMath,
     renderCodeBlock,
+    renderInlineTag,
     codeBlockCounter: { count: 0 },
     depth: 0,
   });

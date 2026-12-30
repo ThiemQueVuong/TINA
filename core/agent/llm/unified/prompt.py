@@ -383,7 +383,12 @@ def build_turn_prompts(
                 "Interactive UI cards: TINA automatically renders clickable UI cards below your reply for "
                 f"{', '.join(genui_tools)}. After calling these tools, reply with a concise 1-2 sentence takeaway "
                 "(or brief intro ahead of your ```openui block when building an interactive Canvas) instead of repeating every row verbatim; "
-                "only write out a full Markdown list/table when the user explicitly asks for copyable text, a table, or a detailed breakdown."
+                "only write out a full Markdown list/table when the user explicitly asks for copyable text, a table, or a detailed breakdown.\n"
+                "Inline citation tags: Inside prose (outside code fences/backticks), you may embed compact clickable chips using ONLY verified IDs/paths returned by tools: "
+                '`<meeting id="122" ts="04:12" label="Sprint Sync" />` (`ts` optional MM:SS or H:MM:SS), '
+                '`<task path="kg/entities/task/foo.md" ws="team" label="Ship API" />`, or '
+                '`<note path="notes/q1.md" ws="team" label="Q1 Plan" />` (`ws` optional for personal). '
+                "Never invent IDs/paths, keep `label` short (2-5 words), never place bare `-` bullets before chips inside table cells, never put these tags inside links, and never wrap them in backticks."
             )
     if has_reach:
         core_rules.append(
