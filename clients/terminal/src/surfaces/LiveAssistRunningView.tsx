@@ -498,10 +498,17 @@ function EvidencePreview({
 }) {
   const copy = LIVE_ASSIST_COPY[locale];
   const idPrefix = useId();
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const [inWeb, setInWeb] = useState(false);
   const [openTriggerId, setOpenTriggerId] = useState<string | null>(null);
   const [carouselIdx, setCarouselIdx] = useState(0);
   const sources = item.evidence || [];
-  if (!sources.length) return trailingActions ? <>{trailingActions}</> : null;
+  const hasSources = sources.length > 0;
+  useEffect(() => {
+    if (!hasSources) return;
+    setInWeb(Boolean(wrapperRef.current?.closest(".tina-web")));
+  }, [hasSources]);
+  if (!hasSources) return trailingActions ? <>{trailingActions}</> : null;
 
   const keyed = sources.map((evidence, index) => ({
     evidence,
@@ -535,12 +542,13 @@ function EvidencePreview({
   };
 
   return (
-    <div className={styles.citedBlock} aria-label="Evidence citations">
+    <div ref={wrapperRef} className={styles.citedBlock} aria-label="Evidence citations">
       <Popover.Root
         open={isOpen}
         triggerId={anchorEntry?.triggerId ?? null}
         onOpenChange={(nextOpen, eventDetails) => {
           if (nextOpen) {
+            setInWeb(Boolean(wrapperRef.current?.closest(".tina-web")));
             const triggerEl = eventDetails.trigger;
             const matched =
               (triggerEl ? keyed.find((entry) => entry.triggerId === triggerEl.id) : undefined) ?? keyed[0];
@@ -591,7 +599,7 @@ function EvidencePreview({
             align="start"
             sideOffset={6}
             collisionPadding={12}
-            className={styles.citedPreviewPositioner}
+            className={inWeb ? `${styles.citedPreviewPositioner} tina-web-portal` : styles.citedPreviewPositioner}
           >
             <Popover.Popup
               className={styles.citedPreviewPopup}

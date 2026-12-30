@@ -500,28 +500,28 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
     expect(activeRow.getAttribute("aria-current")).toBe("time");
     expect(activeRow.getAttribute("data-playing")).toBe("true");
 
-    const followBtn = screen.getByRole("button", { name: /Following/i });
-    expect(followBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: /Following|Follow paused/i })).toBeNull();
+    expect(screen.queryByTestId("transcript-jump-playing")).toBeNull();
 
     const scrollContainer = activeRow.parentElement!;
     // Non-scrollable transcript (scrollHeight <= clientHeight) must NOT pause auto-follow on wheel
     Object.defineProperty(scrollContainer, "scrollHeight", { value: 120, configurable: true });
     Object.defineProperty(scrollContainer, "clientHeight", { value: 200, configurable: true });
     fireEvent.wheel(scrollContainer);
-    expect(screen.getByRole("button", { name: /Following/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Following|Follow paused/i })).toBeNull();
     expect(screen.queryByTestId("transcript-jump-playing")).toBeNull();
 
     // Scrollable transcript: scrollbar drag / PageDown (onScroll) pauses auto-follow and surfaces "Back to playing"
     Object.defineProperty(scrollContainer, "scrollHeight", { value: 600, configurable: true });
     Object.defineProperty(scrollContainer, "clientHeight", { value: 200, configurable: true });
     fireEvent.scroll(scrollContainer);
-    expect(await screen.findByRole("button", { name: /Follow paused/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Following|Follow paused/i })).toBeNull();
     const jumpPill = await screen.findByTestId("transcript-jump-playing");
     expect(jumpPill.textContent).toContain("Back to playing");
 
     fireEvent.click(jumpPill);
-    expect(await screen.findByRole("button", { name: /Following/i })).toBeTruthy();
-    expect(screen.queryByTestId("transcript-jump-playing")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("transcript-jump-playing")).toBeNull());
+    expect(screen.queryByRole("button", { name: /Following|Follow paused/i })).toBeNull();
   });
 
   it("renders ArtifactCard safely with copy button", async () => {

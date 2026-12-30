@@ -1496,4 +1496,45 @@ describe("LiveAssistRunningView Nhóm 1 upgrades", () => {
     fireEvent.click(within(sourcesSection).getByRole("button", { name: /Jump to source An/i }));
     expect(onJumpToSource).toHaveBeenCalledWith({ segmentId: "seg-1", startMs: 10_000 });
   });
+
+  it("scopes the citation preview portal with tina-web-portal only when mounted inside .tina-web", async () => {
+    const { unmount } = render(
+      <div className="tina-web">
+        <LiveAssistRunningView
+          meetingId="120"
+          meetingTitle="Release Sync"
+          state={makeRichState(true)}
+          busy={false}
+          error=""
+          syncedAt={Date.now()}
+          pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+          onAction={vi.fn(async () => true)}
+          onRetryDraft={vi.fn()}
+        />
+      </div>,
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Minh/i })[0]);
+    const webPopup = await screen.findByRole("dialog", { name: /Citation 1/i });
+    expect(webPopup.closest(".tina-web-portal")).not.toBeNull();
+    unmount();
+
+    render(
+      <LiveAssistRunningView
+        meetingId="120"
+        meetingTitle="Release Sync"
+        state={makeRichState(true)}
+        busy={false}
+        error=""
+        syncedAt={Date.now()}
+        pendingDraft={EMPTY_LIVE_ASSIST_DRAFT}
+        onAction={vi.fn(async () => true)}
+        onRetryDraft={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Minh/i })[0]);
+    const terminalPopup = await screen.findByRole("dialog", { name: /Citation 1/i });
+    expect(terminalPopup.closest(".tina-web-portal")).toBeNull();
+  });
 });

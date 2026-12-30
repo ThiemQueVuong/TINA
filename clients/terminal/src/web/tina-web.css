@@ -4,7 +4,8 @@
    ========================================================================== */
 
 .tina-web,
-.tina-login-shell {
+.tina-login-shell,
+.tina-web-portal {
   --tw-teal: var(--teal-600, #176b5b);
   --tw-on-teal: #fff;
   --tw-teal-hover: var(--teal-700, #115447);
@@ -4829,7 +4830,8 @@ html[data-theme="light"] .tina-web .tina-web-modal {
 
 /* ---------- Light Theme Support (wired to src/app/theme.ts) ---------- */
 
-html[data-theme="light"] .tina-web {
+html[data-theme="light"] .tina-web,
+html[data-theme="light"] .tina-web-portal {
   --tw-teal: #176b5b;
   --tw-teal-hover: #115447;
   --tw-mint: #146353;
@@ -5139,7 +5141,8 @@ html[data-theme="light"] .tina-web .tina-web-caught-up > span {
 /* ---------- Terminal-to-Web CSS Variable Bridge (Harmonizes Embedded Surfaces) ---------- */
 
 .tina-web-embedded-surface,
-.tina-web-detail {
+.tina-web-detail,
+.tina-web-portal {
   --bg: var(--tw-bg);
   --canvas: var(--tw-bg);
   --sidebar: var(--tw-chrome);
@@ -5170,8 +5173,18 @@ html[data-theme="light"] .tina-web .tina-web-caught-up > span {
   --display: var(--tw-font-display);
 }
 
+.tina-web-portal {
+  --terminal-canvas: var(--tw-bg);
+  --danger: var(--tw-danger);
+  --dangerbg: var(--tw-danger-bg);
+  --violetbg: color-mix(in oklch, var(--tw-text) 6%, transparent);
+  --blue: #7ab8f5;
+  --bluebg: rgba(122, 184, 245, 0.14);
+}
+
 html[data-theme="light"] .tina-web-embedded-surface,
-html[data-theme="light"] .tina-web-detail {
+html[data-theme="light"] .tina-web-detail,
+html[data-theme="light"] .tina-web-portal {
   --accent: var(--tw-teal);
   --brand: var(--tw-teal);
   --brand-hover: var(--tw-teal-hover);
@@ -5180,6 +5193,12 @@ html[data-theme="light"] .tina-web-detail {
   --on-brand: #ffffff;
   --warn: #7a5210;
   --focus: var(--tw-teal);
+}
+
+html[data-theme="light"] .tina-web-portal {
+  --terminal-canvas: var(--tw-text);
+  --blue: #1d4ed8;
+  --bluebg: rgba(29, 78, 216, 0.1);
 }
 
 /* ---------- Upgraded Settings Hub (Personal / Team) ---------- */

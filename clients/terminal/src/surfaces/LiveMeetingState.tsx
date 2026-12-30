@@ -25,8 +25,13 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   const modalCopy = LIVE_ASSIST_COPY[locale].snapshotModal;
   const copy = LIVE_ASSIST_COPY[locale];
   const body = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const [opened, setOpened] = useState(false);
+  const [inWeb, setInWeb] = useState(false);
+  useEffect(() => {
+    setInWeb(Boolean(triggerRef.current?.closest('.tina-web')));
+  }, [opened]);
   const [snapshot, setData] = useState<State | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -536,11 +541,16 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       open={opened}
       modal
       onOpenChange={(nextOpen) => {
-        if (nextOpen) setOpened(true);
-        else closeModal();
+        if (nextOpen) {
+          setInWeb(Boolean(triggerRef.current?.closest('.tina-web')));
+          setOpened(true);
+        } else {
+          closeModal();
+        }
       }}
     >
       <Dialog.Trigger
+        ref={triggerRef}
         render={
           <button
             type="button"
@@ -560,8 +570,8 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
         }
       />
       <Dialog.Portal>
-        <Dialog.Backdrop className={styles.dialogBackdrop} />
-        <Dialog.Viewport className={styles.dialogViewport}>
+        <Dialog.Backdrop className={inWeb ? `${styles.dialogBackdrop} tina-web-portal` : styles.dialogBackdrop} />
+        <Dialog.Viewport className={inWeb ? `${styles.dialogViewport} tina-web-portal` : styles.dialogViewport}>
           <Dialog.Popup
             aria-labelledby={titleId}
             className={`${styles.dialog} ${styles.dialogBaseUi} ${advanced ? styles.advanced : ''}`}

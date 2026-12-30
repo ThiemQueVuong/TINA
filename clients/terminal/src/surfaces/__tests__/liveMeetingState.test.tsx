@@ -209,3 +209,21 @@ it('cancels an open inline draft on first Escape and closes modal on second Esca
   fireEvent.keyDown(window, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
+
+it('scopes the snapshot dialog portal with tina-web-portal only when mounted inside .tina-web', async () => {
+  const { unmount } = render(
+    <div className="tina-web">
+      <LiveMeetingState meetingId="120" />
+    </div>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Live State' }));
+  const webDialog = await screen.findByRole('dialog');
+  expect(webDialog.parentElement?.classList.contains('tina-web-portal')).toBe(true);
+  expect(document.body.querySelector('.tina-web-portal[role="presentation"]')).not.toBeNull();
+  unmount();
+
+  render(<LiveMeetingState meetingId="120" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Live State' }));
+  const terminalDialog = await screen.findByRole('dialog');
+  expect(terminalDialog.closest('.tina-web-portal')).toBeNull();
+});

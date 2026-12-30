@@ -2908,7 +2908,12 @@ export function MeetingSidePanel({
               />
             )}
 
-            <div className={styles.transcriptMetaRow}>
+            {((voiceReplies.length > 0 && !smartFilter) ||
+              Boolean(speakerFilter) ||
+              Boolean(smartFilter) ||
+              Boolean(trackerFilter) ||
+              (showLatest && isLive)) && (
+              <div className={styles.transcriptMetaRow}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 {voiceReplies.length > 0 && !smartFilter && (
                   <button
@@ -2960,23 +2965,6 @@ export function MeetingSidePanel({
                 )}
               </div>
 
-              {isAudioPlaying && activeSegmentItem && (
-                <button
-                  type="button"
-                  className={`${styles.ghostBtn} ${followPlayback ? styles.ghostBtnActive : ""}`}
-                  style={{ minHeight: 26, padding: "0 8px", fontSize: 12 }}
-                  aria-pressed={followPlayback}
-                  title={followPlayback ? "Auto-scrolling with audio playback" : "Resume auto-scroll with audio"}
-                  onClick={() => {
-                    if (followPlayback) setFollowPlayback(false);
-                    else jumpToPlayingSegment();
-                  }}
-                >
-                  <WebIcon name={followPlayback ? "volume" : "pause"} size={12} />
-                  <span>{followPlayback ? "Following" : "Follow paused"}</span>
-                </button>
-              )}
-
               {showLatest && isLive && (
                 <button
                   type="button"
@@ -2994,7 +2982,8 @@ export function MeetingSidePanel({
                   Latest ↓
                 </button>
               )}
-            </div>
+              </div>
+            )}
 
             {!smartFilter && language !== "vi" && (translationError || translationSnapshot?.status === "paused") && (
               <div className={styles.translationNotice}>
