@@ -454,6 +454,8 @@ def _is_empty_search_output(tool_name: str, raw_text: str) -> bool:
     if tool_name not in _EMPTY_RESULT_TOOLS:
         return False
     cleaned = raw_text.strip()
+    if cleaned.startswith("[OKF Trust:"):
+        cleaned = cleaned.split("\n", 1)[1].strip() if "\n" in cleaned else ""
     if not cleaned:
         return True
     if _EMPTY_TEXT_RE.match(cleaned):
@@ -586,6 +588,21 @@ class _TinaSteeringAfterToolCallback(SteeringContextCallback[AfterToolCallEvent]
                         _apply_wiki_ledger_mutation(
                             self._state.read_wiki_keys, tool_name, args, mounts=self._mounts
                         )
+                    elif tool_name == "promote_memory_to_wiki":
+                        try:
+                            promoted_payload = json.loads(raw_text) if raw_text.startswith("{") else {}
+                        except ValueError:
+                            promoted_payload = {}
+                        if isinstance(promoted_payload, Mapping):
+                            p_ws = promoted_payload.get("workspace") or args.get("workspace")
+                            p_path = promoted_payload.get("path") or args.get("path")
+                            if p_path:
+                                _apply_wiki_ledger_mutation(
+                                    self._state.read_wiki_keys,
+                                    "create_wiki",
+                                    {"workspace": p_ws, "path": p_path},
+                                    mounts=self._mounts,
+                                )
                     elif tool_name == _SYNC_MEETING_TOOL and _is_true_flag(args.get("dry_run")):
                         mid = _safe_pos_int(args.get("meeting_id"))
                         if mid is not None:

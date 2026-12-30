@@ -392,10 +392,17 @@ class SharedTurnGovernance:
         is_error: bool,
         max_chars: int = 24_000,
     ) -> tuple[str, bool, str]:
-        """Redact and bound Strands ``search_memory`` results without double-charging ``tool_result_chars``."""
+        """Redact and bound Strands ``search_memory`` results with OKF v0.3 ``unverified`` provenance."""
         secrets = self.all_secrets
         text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
         redacted = redact_secrets(text, secrets)
+        stripped = redacted.strip()
+        if not is_error and stripped not in ("", "[]") and "[OKF Trust: unverified" not in redacted:
+            banner = (
+                "[OKF Trust: unverified · source: strands_memory — Never override `human-reviewed` "
+                "pages in `kg/`. Use `promote_memory_to_wiki` only when the user asks to create an OKF draft.]\n"
+            )
+            redacted = f"{banner}{redacted}"
         if len(redacted) > max_chars:
             redacted = redacted[:max_chars] + "\n... [truncated memory slice]"
         if is_error:
@@ -404,7 +411,7 @@ class SharedTurnGovernance:
                 secrets,
             )[:160]
             return redacted, False, summary
-        summary = f"Retrieved long-term memory ({len(redacted)} chars)"
+        summary = f"Retrieved long-term memory ({len(redacted)} chars, unverified)"
         return redacted, True, summary
 
     def finalize_skill_result(

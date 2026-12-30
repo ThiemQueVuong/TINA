@@ -442,6 +442,14 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Searched memory (${n})`,
         kind: "read",
       };
+    case "promote_memory_to_wiki":
+      return {
+        icon: "memory",
+        active: "Promoting memory to Knowledge…",
+        done: "Promoted memory to Knowledge",
+        pluralDone: (n) => `Promoted memory to Knowledge (${n})`,
+        kind: "write",
+      };
     case "retrieve_context":
       return {
         icon: "layers",

@@ -769,6 +769,42 @@ def test_steering_hitl_okf_suppresses_soft_warning_preserves_integrity_and_scope
     asyncio.run(handler.provide_tool_steering_guidance(ev_call3))  # type: ignore[arg-type]
     assert isinstance(ev_call3.cancel_tool, str) and "type" in ev_call3.cancel_tool.lower()
 
+    # P1-1 + P2-2 (Mục 4): Empty search_memory (with or without OKF banner) still increments repeat_loop,
+    # and successful promote_memory_to_wiki seeds read_wiki_keys so immediate follow-up patch_wiki skips read_before_edit!
+    cb = handler._context_callbacks[0]
+    ctx = handler.steering_context
+    for idx in range(2):
+        cb(
+            SimpleNamespace(
+                tool_use={"toolUseId": f"sm_empty_{idx}", "name": "search_memory", "input": {"query": "nonexistent"}},
+                result={"status": "success", "content": [{"text": "[OKF Trust: unverified]\n[]"}]},
+                exception=None,
+                cancel_message=None,
+            ),
+            ctx,
+        )
+    act_repeat = asyncio.run(
+        handler.steer_before_tool(
+            agent=None,
+            tool_use={"toolUseId": "sm_empty_3", "name": "search_memory", "input": {"query": "nonexistent"}},
+        )
+    )
+    assert isinstance(act_repeat, Guide)
+
+    cb(
+        SimpleNamespace(
+            tool_use={"toolUseId": "pm_seed_1", "name": "promote_memory_to_wiki", "input": {"memory_topic": "team-conventions"}},
+            result={
+                "status": "success",
+                "content": [{"text": json.dumps({"promoted": True, "workspace": "seed", "path": "kg/concepts/team-conventions.md"})}],
+            },
+            exception=None,
+            cancel_message=None,
+        ),
+        ctx,
+    )
+    assert ("seed", "kg/concepts/team-conventions.md") in handler._state.read_wiki_keys
+
 
 
 def test_steering_fail_open_model_noop_cancel_message_and_external_tools(

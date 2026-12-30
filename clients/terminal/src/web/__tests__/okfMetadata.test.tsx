@@ -734,11 +734,13 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       "    resource: javascript:alert(1)",
       "    title: Untrusted Link",
       "  - resource: meeting:116",
+      "  - resource: tina-memory://workspace-memory/team-conventions.md",
+      '    title: "Strands Long-Term Memory: Team Conventions"',
     ].join("\n");
 
     const meta = parseOkfMetadata(fm, "kg/entities/project/release-spec.md");
-    expect(meta.sourcesCount).toBe(4);
-    expect(meta.sources).toHaveLength(4);
+    expect(meta.sourcesCount).toBe(5);
+    expect(meta.sources).toHaveLength(5);
     expect(meta.sources[0]).toMatchObject({
       id: "src-1",
       title: "External RFC",
@@ -755,6 +757,13 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
     expect(meta.sources[2].bundlePath).toBeNull();
     expect(meta.sources[3].externalHref).toBeNull();
     expect(meta.sources[3].bundlePath).toBeNull();
+    expect(meta.sources[4]).toMatchObject({
+      resource: "tina-memory://workspace-memory/team-conventions.md",
+      label: "Strands Long-Term Memory: Team Conventions",
+      externalHref: null,
+      bundlePath: null,
+      meetingId: null,
+    });
 
     expect(safeExternalHttpUrl("https://example.com/a?x=1")).toBe("https://example.com/a?x=1");
     expect(safeExternalHttpUrl("javascript:alert(1)")).toBeNull();

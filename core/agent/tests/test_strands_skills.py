@@ -556,3 +556,18 @@ def test_okf_steward_static_skill_capability_filtering_and_invocation(
     )
     assert plugin_off is None and mode_off == "off"
 
+    # Item 4 bridge: okf-steward exposes search_memory & promote_memory_to_wiki when available,
+    # and omits promote_memory_to_wiki on read-only capability sets.
+    bridge_skills = build_static_skills(
+        available_tools=("list_entities", "read_wiki", "search_memory", "promote_memory_to_wiki"),
+    )
+    assert [s.name for s in bridge_skills] == ["okf-steward"]
+    assert "search_memory" in bridge_skills[0].allowed_tools
+    assert "promote_memory_to_wiki" in bridge_skills[0].allowed_tools
+    assert "promote_memory_to_wiki" in bridge_skills[0].instructions
+    assert "Unverified memory candidates" in bridge_skills[0].instructions
+
+    ro_mem_skills = build_static_skills(available_tools=("list_entities", "read_wiki", "search_memory"))
+    assert "search_memory" in ro_mem_skills[0].allowed_tools
+    assert "promote_memory_to_wiki" not in ro_mem_skills[0].allowed_tools
+
