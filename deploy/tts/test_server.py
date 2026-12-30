@@ -524,5 +524,56 @@ class DrainingCapTests(unittest.TestCase):
             server.server_close()
 
 
+class ThreadAlignmentTests(unittest.TestCase):
+    def test_engine_aligns_omp_num_threads_with_tina_tts_threads(self):
+        import os
+        captured_omp = []
+
+        class _FakeOnnx:
+            @staticmethod
+            def disable_telemetry_events():
+                captured_omp.append(os.environ.get("OMP_NUM_THREADS"))
+
+        class _FakeVieneuMod:
+            @staticmethod
+            def Vieneu(**kwargs):
+                captured_omp.append(kwargs.get("threads"))
+                return SimpleNamespace(sample_rate=24000)
+
+        with patch.dict(os.environ, {"TINA_TTS_THREADS": "4"}, clear=False):
+            os.environ.pop("OMP_NUM_THREADS", None)
+            with patch.object(engine, "verify_assets", return_value=Path("/tmp/fake")), \
+                    patch.dict(sys.modules, {"onnxruntime": _FakeOnnx(), "vieneu": _FakeVieneuMod()}):
+                engine.Engine(Path("/tmp/models"))
+        self.assertEqual(captured_omp, ["4", 4])
+
+    def test_engine_preserves_explicit_omp_num_threads_override(self):
+        import os
+        captured_omp = []
+
+        class _FakeOnnx:
+            @staticmethod
+            def disable_telemetry_events():
+                captured_omp.append(os.environ.get("OMP_NUM_THREADS"))
+
+        class _FakeVieneuMod:
+            @staticmethod
+            def Vieneu(**kwargs):
+                captured_omp.append(kwargs.get("threads"))
+                return SimpleNamespace(sample_rate=24000)
+
+        with patch.dict(os.environ, {"TINA_TTS_THREADS": "4", "OMP_NUM_THREADS": "6"}, clear=False):
+            with patch.object(engine, "verify_assets", return_value=Path("/tmp/fake")), \
+                    patch.dict(sys.modules, {"onnxruntime": _FakeOnnx(), "vieneu": _FakeVieneuMod()}):
+                engine.Engine(Path("/tmp/models"))
+        self.assertEqual(captured_omp, ["6", 4])
+
+    def test_engine_rejects_out_of_range_tina_tts_threads(self):
+        import os
+        with patch.dict(os.environ, {"TINA_TTS_THREADS": "9"}, clear=False):
+            with self.assertRaises(ValueError):
+                engine.Engine(Path("/tmp/models"))
+
+
 if __name__ == "__main__":
     unittest.main()
