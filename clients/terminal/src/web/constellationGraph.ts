@@ -167,7 +167,7 @@ export function buildConstellationGraph(
     if (!options.includePages && (!fmId || !clean.fieldMap.title || !fmType)) continue;
 
     const type = inferNodeType(file.path, fmType);
-    const title = clean.explicitTitle || friendlyPageTitle(file.path);
+    const title = clean.explicitTitle || friendlyPageTitle(file.path, raw);
     const id = `${file.wsId}:${file.path}`;
 
     const stripped = raw.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");

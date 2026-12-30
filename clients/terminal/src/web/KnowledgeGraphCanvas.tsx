@@ -52,27 +52,27 @@ const NODE_HEIGHT = 48;
 const LANE_STEP = 252;
 const ROW_STEP = 74;
 
-/** Luminous starlight palette harmonized with Obsidian/Cosmic Constellation reference (Dark & Light). */
+/** Distinct starlight palette harmonized for both Dark & Light modes so every category reads clearly. */
 const STAR_COLORS_DARK: Record<ConstellationNodeType, string> = {
-  person: "#67e8f9",
-  meeting: "#5eead4",
-  project: "#7dd3fc",
-  organization: "#a5b4fc",
-  task: "#86efac",
-  topic: "#c4b5fd",
-  page: "#bae6fd",
+  person: "#38bdf8",
+  meeting: "#2dd4bf",
+  project: "#fbbf24",
+  organization: "#c084fc",
+  task: "#4ade80",
+  topic: "#fb7185",
+  page: "#cbd5e1",
   tag: "#818cf8",
 };
 
 const STAR_COLORS_LIGHT: Record<ConstellationNodeType, string> = {
   person: "#0284c7",
   meeting: "#0f766e",
-  project: "#0369a1",
-  organization: "#4f46e5",
+  project: "#d97706",
+  organization: "#7c3aed",
   task: "#15803d",
-  topic: "#7c3aed",
-  page: "#334155",
-  tag: "#6366f1",
+  topic: "#e11d48",
+  page: "#475569",
+  tag: "#4f46e5",
 };
 
 interface Position {
@@ -182,6 +182,7 @@ export function KnowledgeGraphCanvas({
   const [query, setQuery] = useState("");
   const [activeType, setActiveType] = useState<string>("all");
   const [unlinkedOnly, setUnlinkedOnly] = useState(false);
+  const [connectedOnly, setConnectedOnly] = useState(false);
   const [focusSelected, setFocusSelected] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -324,6 +325,12 @@ export function KnowledgeGraphCanvas({
     () => graph.nodes.filter((n) => n.degree === 0).length,
     [graph],
   );
+  const connectedCount = graph.nodes.length - unlinkedCount;
+  const fileNodeCount = useMemo(
+    () => graph.nodes.filter((n) => !n.isTag).length,
+    [graph],
+  );
+  const tagNodeCount = graph.nodes.length - fileNodeCount;
 
   const neighborSet = useMemo(() => {
     if (!focusSelected || !selectedId) return null;
@@ -347,9 +354,10 @@ export function KnowledgeGraphCanvas({
     let nodes = graph.nodes;
     if (activeType !== "all") nodes = nodes.filter((n) => n.type === activeType);
     if (unlinkedOnly) nodes = nodes.filter((n) => n.degree === 0);
+    if (connectedOnly) nodes = nodes.filter((n) => n.degree > 0);
     if (neighborSet) nodes = nodes.filter((n) => neighborSet.has(n.id));
     return nodes;
-  }, [graph, activeType, unlinkedOnly, neighborSet]);
+  }, [graph, activeType, unlinkedOnly, connectedOnly, neighborSet]);
 
   const needle = query.trim().toLocaleLowerCase();
   const matchingIds = useMemo(
@@ -453,8 +461,26 @@ export function KnowledgeGraphCanvas({
     return pos;
   }, [lanes]);
 
-  const rawWidth = Math.max(620, 36 + Math.max(0, lanes.length - 1) * LANE_STEP + NODE_WIDTH + 40);
+  const rawWidth = Math.max(620, 36 + Math.max(0, lanes.length - 1) * LANE_STEP + NODE_WIDTH + 92);
   const rawHeight = Math.max(380, 108 + Math.max(0, ...lanes.map((l) => l.nodes.length)) * ROW_STEP);
+
+  // Auto-fit Columns view cleanly on narrow viewports so the rightmost lane is never clipped under the inspector.
+  const autoFitColumnsDoneRef = useRef(false);
+  useEffect(() => {
+    if (viewMode !== "columns") {
+      autoFitColumnsDoneRef.current = false;
+      return;
+    }
+    if (autoFitColumnsDoneRef.current) return;
+    const el = columnsWrapRef.current;
+    if (!el || el.clientWidth <= 100) return;
+    autoFitColumnsDoneRef.current = true;
+    const availW = Math.max(320, el.clientWidth - 28);
+    if (rawWidth > availW) {
+      const next = Math.max(0.55, Math.min(1, Number((availW / rawWidth).toFixed(2))));
+      setColumnsZoom(next);
+    }
+  }, [viewMode, rawWidth, inspectorOpen]);
 
   const handleFitToView = useCallback(() => {
     if (viewMode === "constellation") {
@@ -758,6 +784,21 @@ export function KnowledgeGraphCanvas({
         const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
         const showAllAtZoom = st.visibleNodes.length <= 36 || cam.scale >= 1.1;
 
+        // Reserve bounding boxes around forced (hovered/selected) nodes so neighbor labels avoid covering them
+        const activeStar = st.hoveredId ?? st.selectedId;
+        if (activeStar) {
+          const activePos = screenPos.get(activeStar);
+          if (activePos) {
+            const pad = activePos.r + 6;
+            placedBoxes.push({
+              x1: activePos.x - pad,
+              y1: activePos.y - pad,
+              x2: activePos.x + pad,
+              y2: activePos.y + pad,
+            });
+          }
+        }
+
         // Sort so hovered, selected, search hits, and high-degree hubs claim label space first
         const labelOrder = [...st.visibleNodes].sort((a, b) => {
           const score = (n: ConstellationNode) =>
@@ -769,17 +810,18 @@ export function KnowledgeGraphCanvas({
           return score(b) - score(a);
         });
 
-        ctx.textAlign = "center";
         ctx.textBaseline = "top";
+
+        const overlapsAny = (box: { x1: number; y1: number; x2: number; y2: number }) =>
+          placedBoxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2));
 
         for (const node of labelOrder) {
           const pos = screenPos.get(node.id);
           if (!pos) continue;
-          const isImportant =
-            node.id === st.hoveredId ||
-            node.id === st.selectedId ||
-            (focusId && focusNeighbors.has(node.id)) ||
-            (st.needle && st.matchingIds.has(node.id));
+          const isForced = node.id === st.hoveredId || node.id === st.selectedId;
+          const isNeighbor = Boolean(focusId && focusNeighbors.has(node.id));
+          const isSearchHit = Boolean(st.needle && st.matchingIds.has(node.id));
+          const isImportant = isForced || isNeighbor || isSearchHit;
           if (!isImportant && !showAllAtZoom && node.degree < 2) continue;
 
           const isDimmed = Boolean(
@@ -791,22 +833,56 @@ export function KnowledgeGraphCanvas({
           const fontSize = isImportant ? 12 : node.degree >= 4 ? 11.5 : 10.5;
           ctx.font = `${isImportant || node.degree >= 4 ? 600 : 500} ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
           const textW = ctx.measureText(text).width;
-          const lx = pos.x;
-          const ly = pos.y + pos.r + 6;
-          const box = { x1: lx - textW / 2 - 4, y1: ly - 1, x2: lx + textW / 2 + 4, y2: ly + fontSize + 4 };
 
-          // Skip overlapping labels unless this is the actively hovered/selected star
-          if (!isImportant) {
-            const overlaps = placedBoxes.some(
-              (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2),
-            );
-            if (overlaps) continue;
-          }
-          placedBoxes.push(box);
+          const candidates: Array<{
+            lx: number;
+            ly: number;
+            align: CanvasTextAlign;
+            box: { x1: number; y1: number; x2: number; y2: number };
+          }> = [
+            {
+              lx: pos.x,
+              ly: pos.y + pos.r + 6,
+              align: "center",
+              box: { x1: pos.x - textW / 2 - 4, y1: pos.y + pos.r + 5, x2: pos.x + textW / 2 + 4, y2: pos.y + pos.r + fontSize + 10 },
+            },
+            {
+              lx: pos.x,
+              ly: pos.y - pos.r - fontSize - 7,
+              align: "center",
+              box: { x1: pos.x - textW / 2 - 4, y1: pos.y - pos.r - fontSize - 8, x2: pos.x + textW / 2 + 4, y2: pos.y - pos.r - 3 },
+            },
+            {
+              lx: pos.x + pos.r + 8,
+              ly: pos.y - fontSize / 2,
+              align: "left",
+              box: { x1: pos.x + pos.r + 4, y1: pos.y - fontSize / 2 - 2, x2: pos.x + pos.r + textW + 12, y2: pos.y + fontSize / 2 + 4 },
+            },
+            {
+              lx: pos.x - pos.r - 8,
+              ly: pos.y - fontSize / 2,
+              align: "right",
+              box: { x1: pos.x - pos.r - textW - 12, y1: pos.y - fontSize / 2 - 2, x2: pos.x - pos.r - 4, y2: pos.y + fontSize / 2 + 4 },
+            },
+          ];
 
-          if (!st.isLightTheme) {
-            ctx.fillStyle = isDimmed ? "rgba(4, 7, 12, 0.25)" : "rgba(4, 7, 12, 0.68)";
-            ctx.fillRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1);
+          // Forced node always gets its preferred slot; neighbors & others try below/above/right/left to avoid overlap
+          const chosen = isForced
+            ? candidates[0]
+            : candidates.find((c) => !overlapsAny(c.box));
+          if (!chosen) continue;
+
+          placedBoxes.push(chosen.box);
+          ctx.textAlign = chosen.align;
+
+          if (st.isLightTheme) {
+            if (!isDimmed) {
+              ctx.fillStyle = "rgba(244, 247, 251, 0.86)";
+              ctx.fillRect(chosen.box.x1, chosen.box.y1, chosen.box.x2 - chosen.box.x1, chosen.box.y2 - chosen.box.y1);
+            }
+          } else {
+            ctx.fillStyle = isDimmed ? "rgba(4, 7, 12, 0.25)" : "rgba(4, 7, 12, 0.72)";
+            ctx.fillRect(chosen.box.x1, chosen.box.y1, chosen.box.x2 - chosen.box.x1, chosen.box.y2 - chosen.box.y1);
           }
 
           ctx.fillStyle = st.isLightTheme
@@ -820,7 +896,7 @@ export function KnowledgeGraphCanvas({
               : isImportant
                 ? "#f8fafc"
                 : "rgba(224, 242, 254, 0.86)";
-          ctx.fillText(text, lx, ly);
+          ctx.fillText(text, chosen.lx, chosen.ly);
         }
       }
 
@@ -1001,10 +1077,12 @@ export function KnowledgeGraphCanvas({
           <div className={styles.graphFilterGroup} role="group" aria-label="Quick map filters">
             <button
               type="button"
-              className={`${styles.graphSegBtn} ${activeType === "all" && !unlinkedOnly ? styles.graphSegBtnActive : ""}`}
+              className={`${styles.graphSegBtn} ${activeType === "all" && !unlinkedOnly && !connectedOnly ? styles.graphSegBtnActive : ""}`}
+              title={tagNodeCount > 0 ? `${fileNodeCount} pages · ${tagNodeCount} tags` : `${fileNodeCount} pages`}
               onClick={() => {
                 setActiveType("all");
                 setUnlinkedOnly(false);
+                setConnectedOnly(false);
               }}
             >
               <span>All</span>{" "}
@@ -1012,9 +1090,24 @@ export function KnowledgeGraphCanvas({
             </button>
             <button
               type="button"
+              className={`${styles.graphSegBtn} ${connectedOnly ? styles.graphSegBtnActive : ""}`}
+              disabled={connectedCount === 0}
+              onClick={() => {
+                setConnectedOnly((v) => !v);
+                setUnlinkedOnly(false);
+                setFocusSelected(false);
+              }}
+              title="Show only pages, entities, and tags that have at least one link"
+            >
+              <span>Connected</span>{" "}
+              <span className={styles.graphSegCount}>({connectedCount})</span>
+            </button>
+            <button
+              type="button"
               className={`${styles.graphSegBtn} ${unlinkedOnly ? styles.graphSegBtnActive : ""}`}
               onClick={() => {
                 setUnlinkedOnly((v) => !v);
+                setConnectedOnly(false);
                 setFocusSelected(false);
               }}
               title="Show pages that aren't linked to anything yet"
@@ -1030,6 +1123,7 @@ export function KnowledgeGraphCanvas({
               onClick={() => {
                 setFocusSelected((v) => !v);
                 setUnlinkedOnly(false);
+                setConnectedOnly(false);
               }}
               title="Focus on the selected item and its direct connections"
             >
@@ -1287,7 +1381,7 @@ export function KnowledgeGraphCanvas({
                 onPointerUp={handleColumnsPointerUp}
                 onPointerCancel={handleColumnsPointerUp}
               >
-                <div style={{ width: rawWidth * columnsZoom, height: rawHeight * columnsZoom + 56 }}>
+                <div style={{ width: rawWidth * columnsZoom + 24, height: rawHeight * columnsZoom + 56, paddingRight: 24 }}>
                 <svg
                   className={styles.graphSvg}
                   width={rawWidth}
@@ -1436,6 +1530,7 @@ export function KnowledgeGraphCanvas({
                       onClick={() => {
                         setActiveType((cur) => (cur === type ? "all" : type));
                         setUnlinkedOnly(false);
+                        setConnectedOnly(false);
                       }}
                     >
                       <span
@@ -1452,8 +1547,16 @@ export function KnowledgeGraphCanvas({
               )}
 
               <div className={styles.graphZoomHud} role="group" aria-label="Map zoom and stats">
-                <span className={styles.graphHudStats}>
+                <span
+                  className={styles.graphHudStats}
+                  title={
+                    tagNodeCount > 0
+                      ? `${fileNodeCount} pages/entities · ${tagNodeCount} tags total`
+                      : `${fileNodeCount} pages/entities total`
+                  }
+                >
                   {visibleNodes.length} stars · {visibleEdges.length} links
+                  {tagNodeCount > 0 && visibleNodes.length === graph.nodes.length ? ` (${fileNodeCount}p · ${tagNodeCount}t)` : ""}
                 </span>
                 <span className={styles.graphHudDivider} aria-hidden="true" />
                 <button
@@ -1576,6 +1679,7 @@ export function KnowledgeGraphCanvas({
                         onClick={() => {
                           setActiveType("all");
                           setUnlinkedOnly(false);
+                          setConnectedOnly(false);
                           setSelectedId(target.id);
                         }}
                       >
@@ -1600,6 +1704,7 @@ export function KnowledgeGraphCanvas({
                         onClick={() => {
                           setActiveType("all");
                           setUnlinkedOnly(false);
+                          setConnectedOnly(false);
                           setSelectedId(source.id);
                         }}
                       >

@@ -48,9 +48,12 @@ import {
   buildNewPageTemplate,
   categorizePath,
   ensureEntityFrontmatterForPath,
+  extractDocumentDateKey,
   fileExtensionBadge,
   formatOkfDateInput,
+  formatShortIsoDate,
   friendlyPageTitle,
+  inferSourceMeetingId,
   isOkfConceptPath,
   needsNoteTitleHydration,
   friendlyRoleLabel,
@@ -63,6 +66,7 @@ import {
   type NewPageKind,
 } from "./knowledgeFriendly";
 import { MdxDoc } from "../ui-kit/MdxDoc";
+import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { TreeView, type TreeNode as UiTreeNode } from "../ui-kit/TreeView";
 import {
   DocMetaContext,
@@ -2418,25 +2422,33 @@ export function KnowledgeView({
     activeWs && activeWs.kind === "shared" && activeWs.slug && activeWs.role !== "owner",
   );
   const overview = activeTab === "documents" && !selectedPath;
+  const overviewScrollRef = useRef<HTMLDivElement>(null);
+  const { progress: overviewFadeProgress, syncScrollFade: syncOverviewScrollFade } = useScrollFade(
+    overviewScrollRef,
+    `${activeWs?.id ?? ""}:${overview}`,
+  );
   const libraryLoading = wsLoading || treeLoading || loadedTreeId !== activeWs?.id;
   const meetingTitles = useMemo(() => new Map(meetings?.map(({ id, title }) => [id, title])), [meetings]);
-  const featuredPath = overview && !libraryLoading
-    ? userVisibleFiles.find((path) => meetingWikiReference(path).answer)
-      ?? userVisibleFiles.find((path) => categorizePath(path) === "meetings")
-    : undefined;
-  const [featuredDoc, setFeaturedDoc] = useState<{ path: string; workspace: string; slug?: string; content: string } | null>(null);
   const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
+  const [resolvedMeetingIds, setResolvedMeetingIds] = useState<Record<string, string>>({});
+  const [resolvedDates, setResolvedDates] = useState<Record<string, string>>({});
   const [titleHydrationEpoch, setTitleHydrationEpoch] = useState(0);
   const titleHydrateAttemptedRef = useRef<Set<string>>(new Set());
   const featuredWorkspace = activeWs?.id;
   const featuredSlug = activeWs?.slug;
+  const featuredPath = overview && !libraryLoading
+    ? userVisibleFiles.find((path) => meetingWikiReference(path).answer)
+      ?? userVisibleFiles.find((path) => categorizePath(path) === "meetings" && !/\/brief-row-\d+\.md$/i.test(path))
+      ?? userVisibleFiles.find((path) => categorizePath(path) === "meetings")
+    : undefined;
+  const [featuredDoc, setFeaturedDoc] = useState<{ path: string; workspace: string; slug?: string; content: string } | null>(null);
   useEffect(() => {
     if (libraryLoading || !featuredWorkspace || typeof readWorkspaceDocument !== "function") return;
     const candidates = sortHydrationCandidates(
       userVisibleFiles
         .filter((p) => needsNoteTitleHydration(p) && p !== selectedPath)
         .filter((p) => !titleHydrateAttemptedRef.current.has(titleCacheKey(featuredWorkspace, featuredSlug, p))),
-    ).slice(0, 50);
+    ).slice(0, 60);
     if (candidates.length === 0) return;
 
     let cancelled = false;
@@ -2458,6 +2470,16 @@ export function KnowledgeView({
           if (!loaded?.content) continue;
           const title = friendlyPageTitle(path, loaded.content);
           setResolvedTitles((prev) => (prev[key] === title ? prev : { ...prev, [key]: title }));
+          const inferredMeetingId = inferSourceMeetingId(path, loaded.content);
+          if (inferredMeetingId) {
+            setResolvedMeetingIds((prev) =>
+              prev[key] === inferredMeetingId ? prev : { ...prev, [key]: inferredMeetingId },
+            );
+          }
+          const dateKey = extractDocumentDateKey(path, loaded.content);
+          if (dateKey) {
+            setResolvedDates((prev) => (prev[key] === dateKey ? prev : { ...prev, [key]: dateKey }));
+          }
         } catch {
           if (cancelled) {
             titleHydrateAttemptedRef.current.delete(key);
@@ -2509,6 +2531,14 @@ export function KnowledgeView({
       if (item.lifecycle_status === "deprecated") set.add(item.path);
     }
     return set;
+  }, [okfStatus]);
+
+  const okfItemByPath = useMemo(() => {
+    const map = new Map<string, NonNullable<WorkspaceOkfStatus["items"]>[number]>();
+    for (const item of okfStatus?.items ?? []) {
+      map.set(item.path, item);
+    }
+    return map;
   }, [okfStatus]);
 
   const supersedeCandidates = useMemo(() => {
@@ -2609,22 +2639,38 @@ export function KnowledgeView({
 
   const categoryTreeNodes = useMemo<UiTreeNode[]>(
     () =>
-      groupedLibrary.map(({ meta, items }) => ({
-        id: `cat:${meta.id}`,
-        label: meta.label,
-        badge: items.length,
-        icon: <WebIcon name={meta.icon} size={13} />,
-        children: items.map((path) => {
+      groupedLibrary.map(({ meta, items }) => {
+        const labelCounts = new Map<string, number>();
+        for (const path of items) {
           const label = libraryPageTitle(path);
-          return {
-            id: path,
-            label,
-            title: label,
-            icon: <WebIcon name={meta.icon} size={13} />,
-          };
-        }),
-      })),
-    [groupedLibrary, libraryPageTitle],
+          labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+        }
+        return {
+          id: `cat:${meta.id}`,
+          label: meta.label,
+          badge: items.length,
+          icon: <WebIcon name={meta.icon} size={13} />,
+          children: items.map((path) => {
+            const label = libraryPageTitle(path);
+            const isDup = (labelCounts.get(label) ?? 0) > 1;
+            const dateKey =
+              resolvedDates[titleCacheKey(activeWs?.id, activeWs?.slug, path)] ?? extractDocumentDateKey(path);
+            const dupHint = isDup
+              ? dateKey
+                ? formatShortIsoDate(dateKey)
+                : (path.split("/").pop()?.replace(/\.md$/i, "").slice(-4) ?? undefined)
+              : undefined;
+            return {
+              id: path,
+              label,
+              title: dateKey ? `${label} · ${dateKey}` : label,
+              badge: dupHint ? <span className={styles.treeDupBadge}>{dupHint}</span> : undefined,
+              icon: <WebIcon name={meta.icon} size={13} />,
+            };
+          }),
+        };
+      }),
+    [groupedLibrary, libraryPageTitle, resolvedDates, activeWs?.id, activeWs?.slug],
   );
 
   const expandedCategoryIds = useMemo(
@@ -3551,7 +3597,9 @@ export function KnowledgeView({
         {activeTab === "documents" && (
           <div className={styles.docPane}>
             {!selectedPath ? (
-              <div className={styles.docScroll}>
+              <div className={styles.docScrollWrap}>
+                <ScrollFade progress={overviewFadeProgress} />
+                <div ref={overviewScrollRef} className={styles.docScroll} onScroll={syncOverviewScrollFade}>
                 <div className={styles.overviewWrap}>
                   <header className={styles.overviewHero}>
                     <div>
@@ -3597,8 +3645,13 @@ export function KnowledgeView({
                     </div>
                   )}
 
-                  {featuredPath && (
-                    <section className={styles.featuredMeeting} aria-labelledby="knowledge-featured-title">
+                  {featuredPath && (() => {
+                    const hasVerifiedSources = Boolean(featuredSource?.meeting && featuredSource.answer);
+                    return (
+                    <section
+                      className={`${styles.featuredMeeting} ${!hasVerifiedSources ? styles.featuredMeetingCompact : ""}`}
+                      aria-labelledby="knowledge-featured-title"
+                    >
                       <div className={styles.featuredCopy}>
                         <h2 id="knowledge-featured-title">{featuredTitle}</h2>
                         <p>
@@ -3609,14 +3662,15 @@ export function KnowledgeView({
                           Open meeting note
                         </button>
                       </div>
-                      <div className={styles.featuredSources}>
-                        <h3>Transcript sources</h3>
-                        {featuredSource?.meeting && featuredSource.answer
-                          ? <MeetingSourceList key={featuredPath} meeting={featuredSource.meeting} check={checkedSource} limit={3} />
-                          : <p className={styles.sourceHint}>Open the note to see its meeting context.</p>}
-                      </div>
+                      {hasVerifiedSources && (
+                        <div className={styles.featuredSources}>
+                          <h3>Transcript sources</h3>
+                          <MeetingSourceList key={featuredPath} meeting={featuredSource!.meeting!} check={checkedSource} limit={3} />
+                        </div>
+                      )}
                     </section>
-                  )}
+                    );
+                  })()}
 
                   <section className={styles.overviewSection} aria-labelledby="knowledge-library-title">
                     <div className={styles.overviewSectionHead}>
@@ -3638,8 +3692,24 @@ export function KnowledgeView({
                             {libraryRows.slice(0, libraryLimit).map(({ path, wsId, wsName }) => {
                               const local = wsId === activeWs.id;
                               const category = CATEGORY_BY_ID[categorizePath(path)];
-                              const reference = meetingWikiReference(path, local && path === featuredPath ? featuredContent : undefined);
-                              const sourceTitle = reference.meeting && (meetingTitles.get(reference.meeting) || "Linked meeting");
+                              const docContent = local && path === featuredPath ? featuredContent : undefined;
+                              const reference = meetingWikiReference(path, docContent);
+                              const cachedMeetingId = local
+                                ? resolvedMeetingIds[titleCacheKey(activeWs.id, activeWs.slug, path)]
+                                : undefined;
+                              const sourceMeetingId =
+                                reference.meeting ?? cachedMeetingId ?? inferSourceMeetingId(path, docContent);
+                              const sourceTitle = sourceMeetingId
+                                ? meetingTitles.get(sourceMeetingId) || `Meeting #${sourceMeetingId}`
+                                : null;
+                              const okfItem = local ? okfItemByPath.get(path) : undefined;
+                              const statusChip = okfItem?.lifecycle_status === "deprecated"
+                                ? { label: "Deprecated", cls: styles.okfPillMuted }
+                                : okfItem?.stale
+                                  ? { label: "Stale", cls: styles.okfPillWarn }
+                                  : okfItem?.needs_review
+                                    ? { label: "Needs review", cls: styles.okfPillWarn }
+                                    : null;
                               return (
                                 <tr key={`${wsId}:${path}`}>
                                   <td>
@@ -3649,7 +3719,12 @@ export function KnowledgeView({
                                     </button>
                                     {devView && <span className={styles.devPathLine}>{path}</span>}
                                   </td>
-                                  <td>{category.singular}</td>
+                                  <td>
+                                    <span className={styles.libraryTypeCell}>
+                                      <span>{category.singular}</span>
+                                      {statusChip && <span className={statusChip.cls}>{statusChip.label}</span>}
+                                    </span>
+                                  </td>
                                   <td>{sourceTitle || "—"}</td>
                                 </tr>
                               );
@@ -3707,6 +3782,7 @@ export function KnowledgeView({
                       </button>
                     )}
                   </div>
+                </div>
                 </div>
               </div>
             ) : (
@@ -3774,6 +3850,7 @@ export function KnowledgeView({
                           setDraft(doc.content);
                         }}
                         onNavigateDoc={handleDocNavigate}
+                        resolveTitle={libraryPageTitle}
                       />
                     ) : doc && parsedDoc ? (
                       <>

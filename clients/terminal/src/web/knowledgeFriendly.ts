@@ -230,14 +230,59 @@ const GENERIC_SECTION_HEADINGS = new Set([
 
 const HASH_NOTE_BASENAME_RE = /^(\d{4})-(\d{2})-(\d{2})-([0-9a-f]{8,16})\.md$/i;
 const NOTES_HASH_SUFFIX_RE = /-[0-9a-z]{4}\.md$/i;
+const TASK_HEX_SUFFIX_RE = /-[0-9a-f]{8}$/i;
+const BRIEF_ROW_RE = /^brief-row-(\d+)\.md$/i;
+const TASK_MEETING_RE = /^meeting-(\d+)-/i;
 
 /** Whether a workspace markdown path is likely a generated note whose filename hides its real title. */
 export function needsNoteTitleHydration(path: string): boolean {
   const clean = path.replace(/^\/+/, "");
   if (!clean.toLowerCase().endsWith(".md")) return false;
-  if (clean.startsWith("notes/")) return true;
+  if (
+    clean.startsWith("notes/") ||
+    clean.startsWith("kg/entities/meeting/") ||
+    clean.startsWith("kg/entities/task/")
+  ) {
+    return true;
+  }
   const base = clean.split("/").pop() ?? clean;
   return HASH_NOTE_BASENAME_RE.test(base) || NOTES_HASH_SUFFIX_RE.test(base);
+}
+
+/** Extract a meeting ID implied by a workspace file path or its frontmatter/reference metadata. */
+export function inferSourceMeetingId(path: string, content?: string | null): string | undefined {
+  const clean = path.replace(/^\/+/, "");
+  const folder = /^wiki\/meetings\/(\d+)\//.exec(clean);
+  if (folder?.[1]) return folder[1];
+  const base = clean.split("/").pop() ?? clean;
+  if (clean.startsWith("kg/entities/meeting/")) {
+    const briefMatch = BRIEF_ROW_RE.exec(base);
+    if (briefMatch?.[1]) return briefMatch[1];
+  }
+  if (clean.startsWith("kg/entities/task/")) {
+    const taskMatch = TASK_MEETING_RE.exec(base);
+    if (taskMatch?.[1]) return taskMatch[1];
+  }
+  if (content) {
+    const parsed = parseFrontmatterDocument(content);
+    const rawMeetingId = yamlAsString(parsed.dataLower.meeting_id)?.trim();
+    if (rawMeetingId && /^\d+$/.test(rawMeetingId)) return rawMeetingId;
+  }
+  return undefined;
+}
+
+/** Extract a short YYYY-MM-DD date string from a file path or YAML frontmatter for duplicate disambiguation. */
+export function extractDocumentDateKey(path: string, content?: string | null): string | undefined {
+  if (content) {
+    const parsed = parseFrontmatterDocument(content);
+    for (const key of ["date", "meeting_date", "generated_at", "updated", "created"]) {
+      const val = yamlAsString(parsed.dataLower[key])?.trim();
+      const m = val?.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (m?.[1]) return m[1];
+    }
+  }
+  const mPath = path.match(/(\d{4}-\d{2}-\d{2})/);
+  return mPath?.[1];
 }
 
 function formatShortNoteDate(year: string, month: string, day: string): string {
@@ -248,6 +293,12 @@ function formatShortNoteDate(year: string, month: string, day: string): string {
   } catch {
     return `${year}-${month}-${day}`;
   }
+}
+
+export function formatShortIsoDate(isoDate: string): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return isoDate;
+  return formatShortNoteDate(m[1], m[2], m[3]);
 }
 
 function fallbackNoteTitleFromBody(path: string, parsed: ParsedDocument): string | null {
@@ -285,7 +336,15 @@ export function friendlyPageTitle(path: string, content?: string | null): string
   if (clean.startsWith("uploads/") || !clean.toLowerCase().endsWith(".md")) {
     return stripUploadHash(base);
   }
-  return humanizeSlug(base.replace(/\.md$/i, ""));
+  if (clean.startsWith("kg/entities/meeting/")) {
+    const briefMatch = BRIEF_ROW_RE.exec(base);
+    if (briefMatch?.[1]) return `Meeting Brief #${briefMatch[1]}`;
+  }
+  let stem = base.replace(/\.md$/i, "");
+  if (clean.startsWith("kg/entities/task/")) {
+    stem = stem.replace(TASK_HEX_SUFFIX_RE, "");
+  }
+  return humanizeSlug(stem);
 }
 
 /** Friendly display name for a workspace in non-tech UI. */

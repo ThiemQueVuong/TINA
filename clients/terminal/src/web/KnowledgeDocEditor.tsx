@@ -4,7 +4,7 @@
  *    selector (for Projects/Tasks), distraction-free 1-column writer (with Preview & Split toggles), visual
  *    "Link page" picker + `[[` wikilink autocomplete, and a single clean Save (`⌘S`) action.
  *  - Developer view: Unlocks Raw Markdown + YAML editing and custom Git commit message controls. */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
 import { WebIcon } from "./Icons";
 import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
 import { LucianSelectionFormatting } from "./lucian/LucianSelectionFormatting";
@@ -68,6 +68,7 @@ export function KnowledgeDocEditor({
   onSave,
   onCancel,
   onNavigateDoc,
+  resolveTitle,
 }: {
   path: string;
   slug?: string;
@@ -84,22 +85,45 @@ export function KnowledgeDocEditor({
   onSave: () => void;
   onCancel: () => void;
   onNavigateDoc: DocNavigate;
+  resolveTitle?: (path: string) => string;
 }) {
+  const linkListboxId = `kpicker-${useId().replace(/:/g, "")}`;
   const [mode, setMode] = useState<EditorMode>("write");
   const [cursorPos, setCursorPos] = useState<number>(0);
   const [acIndex, setAcIndex] = useState<number>(0);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkPickerQuery, setLinkPickerQuery] = useState("");
+  const [linkPickerIndex, setLinkPickerIndex] = useState(0);
   const [findOpen, setFindOpen] = useState(false);
   const [findSeedQuery, setFindSeedQuery] = useState("");
   const [findFocusSeq, setFindFocusSeq] = useState(0);
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const previewPaneRef = useRef<HTMLDivElement>(null);
+  const linkPickerAnchorRef = useRef<HTMLSpanElement>(null);
+  const linkPickerBtnRef = useRef<HTMLButtonElement>(null);
+  const isSyncingScrollRef = useRef(false);
 
   // If Developer view is turned off while in "raw" mode, gracefully return to clean Write mode
   useEffect(() => {
     if (!devView && mode === "raw") setMode("write");
   }, [devView, mode]);
+
+  // Close Link page popover when entering Preview mode or clicking outside the picker anchor
+  useEffect(() => {
+    if (mode === "preview") setLinkPickerOpen(false);
+  }, [mode]);
+
+  useEffect(() => {
+    if (!linkPickerOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!linkPickerAnchorRef.current?.contains(e.target as Node)) {
+        setLinkPickerOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [linkPickerOpen]);
 
   const parsed = useMemo(() => parseDocumentClean(draft, path), [draft, path]);
   const [titleInput, setTitleInput] = useState<string>(() => parseDocumentClean(initialContent, path).displayTitle);
@@ -111,6 +135,7 @@ export function KnowledgeDocEditor({
   const catMeta = CATEGORY_BY_ID[category];
   const isDirty = draft !== initialContent;
   const isRawMode = mode === "raw" && devView;
+  const isPreviewMode = mode === "preview";
   const editorValue = isRawMode ? draft : parsed.bodyWithoutLeadingH1;
   const initialParsed = useMemo(() => parseDocumentClean(initialContent, path), [initialContent, path]);
   const changeCount = useMemo(() => {
@@ -185,10 +210,10 @@ export function KnowledgeDocEditor({
       .filter((f) => f.endsWith(".md") && f !== path && categorizePath(f) !== "system")
       .map((f) => ({
         path: f,
-        label: friendlyPageTitle(f),
+        label: resolveTitle ? resolveTitle(f) : friendlyPageTitle(f),
         category: CATEGORY_BY_ID[categorizePath(f)].singular,
       }));
-  }, [files, path]);
+  }, [files, path, resolveTitle]);
 
   const wikiQuery = useMemo(() => {
     const before = editorValue.slice(0, cursorPos);
@@ -208,9 +233,17 @@ export function KnowledgeDocEditor({
   const pickerMatches = useMemo(() => {
     const q = linkPickerQuery.trim().toLowerCase();
     return linkCandidates
-      .filter((c) => !q || c.label.toLowerCase().includes(q) || c.category.toLowerCase().includes(q))
+      .filter(
+        (c) =>
+          !q ||
+          c.label.toLowerCase().includes(q) ||
+          c.category.toLowerCase().includes(q) ||
+          c.path.toLowerCase().includes(q),
+      )
       .slice(0, 10);
   }, [linkCandidates, linkPickerQuery]);
+
+  const activePickerIndex = pickerMatches.length > 0 ? Math.min(linkPickerIndex, pickerMatches.length - 1) : -1;
 
   const applyWikilink = (label: string) => {
     if (!wikiQuery) return;
@@ -229,6 +262,7 @@ export function KnowledgeDocEditor({
   };
 
   const insertPageLinkAtCursor = (label: string) => {
+    if (isPreviewMode) return;
     const ta = taRef.current;
     const start = ta?.selectionStart ?? editorValue.length;
     const end = ta?.selectionEnd ?? editorValue.length;
@@ -239,6 +273,7 @@ export function KnowledgeDocEditor({
     setCursorPos(nextPos);
     setLinkPickerOpen(false);
     setLinkPickerQuery("");
+    setLinkPickerIndex(0);
     window.requestAnimationFrame(() => {
       taRef.current?.focus();
       taRef.current?.setSelectionRange(nextPos, nextPos);
@@ -246,6 +281,7 @@ export function KnowledgeDocEditor({
   };
 
   const wrapSelection = (prefix: string, suffix = "", placeholder = "") => {
+    if (isPreviewMode) return;
     const ta = taRef.current;
     const start = ta?.selectionStart ?? editorValue.length;
     const end = ta?.selectionEnd ?? editorValue.length;
@@ -257,6 +293,21 @@ export function KnowledgeDocEditor({
     window.requestAnimationFrame(() => {
       taRef.current?.focus();
       taRef.current?.setSelectionRange(start + prefix.length, nextEnd);
+    });
+  };
+
+  const handleEditorScroll = (e: UIEvent<HTMLTextAreaElement>) => {
+    if (mode !== "split" || isSyncingScrollRef.current) return;
+    const preview = previewPaneRef.current;
+    if (!preview) return;
+    const ta = e.currentTarget;
+    const maxTa = ta.scrollHeight - ta.clientHeight;
+    const maxPreview = preview.scrollHeight - preview.clientHeight;
+    if (maxTa <= 0 || maxPreview <= 0) return;
+    isSyncingScrollRef.current = true;
+    preview.scrollTop = (ta.scrollTop / maxTa) * maxPreview;
+    window.requestAnimationFrame(() => {
+      isSyncingScrollRef.current = false;
     });
   };
 
@@ -276,6 +327,7 @@ export function KnowledgeDocEditor({
       if (sel && !sel.includes("\n") && sel.length <= 80) {
         setFindSeedQuery(sel);
       }
+      setLinkPickerOpen(false);
       setFindOpen(true);
       setFindFocusSeq((n) => n + 1);
       return;
@@ -434,11 +486,12 @@ export function KnowledgeDocEditor({
 
       {/* ── Formatting & View Toolbar ── */}
       <div className={styles.editorToolbar}>
-        <div className={styles.railHeadActions} style={{ flexWrap: "wrap", position: "relative" }}>
+        <div className={styles.railHeadActions} style={{ flexWrap: "wrap" }}>
           <button
             type="button"
             className={styles.tinyBtn}
-            title="Add section heading"
+            title={isPreviewMode ? "Switch to Write or Split to edit" : "Add section heading"}
+            disabled={isPreviewMode}
             onClick={() => wrapSelection("## ", "", "Section heading")}
           >
             Heading
@@ -446,7 +499,8 @@ export function KnowledgeDocEditor({
           <button
             type="button"
             className={styles.tinyBtn}
-            title="Bold"
+            title={isPreviewMode ? "Switch to Write or Split to edit" : "Bold"}
+            disabled={isPreviewMode}
             onClick={() => wrapSelection("**", "**", "bold text")}
           >
             <strong>B</strong>
@@ -454,7 +508,8 @@ export function KnowledgeDocEditor({
           <button
             type="button"
             className={styles.tinyBtn}
-            title="Italic"
+            title={isPreviewMode ? "Switch to Write or Split to edit" : "Italic"}
+            disabled={isPreviewMode}
             onClick={() => wrapSelection("_", "_", "italic")}
           >
             <em>I</em>
@@ -462,7 +517,8 @@ export function KnowledgeDocEditor({
           <button
             type="button"
             className={styles.tinyBtn}
-            title="Bullet list"
+            title={isPreviewMode ? "Switch to Write or Split to edit" : "Bullet list"}
+            disabled={isPreviewMode}
             onClick={() => wrapSelection("- ", "", "Item")}
           >
             • List
@@ -470,24 +526,100 @@ export function KnowledgeDocEditor({
           <button
             type="button"
             className={styles.tinyBtn}
-            title="Checklist item"
+            title={isPreviewMode ? "Switch to Write or Split to edit" : "Checklist item"}
+            disabled={isPreviewMode}
             onClick={() => wrapSelection("- [ ] ", "", "Follow up")}
           >
             ☐ Checklist
           </button>
-          <button
-            type="button"
-            className={styles.tinyBtn}
-            title="Link to another page in this space"
-            aria-expanded={linkPickerOpen}
-            onClick={() => {
-              setLinkPickerOpen((v) => !v);
-              setLinkPickerQuery("");
-            }}
-          >
-            <WebIcon name="link" size={12} />
-            <span>Link page</span>
-          </button>
+          <span ref={linkPickerAnchorRef} className={styles.linkPickerAnchor}>
+            <button
+              ref={linkPickerBtnRef}
+              type="button"
+              className={styles.tinyBtn}
+              title={isPreviewMode ? "Switch to Write or Split to insert links" : "Link to another page in this space"}
+              aria-expanded={linkPickerOpen}
+              aria-haspopup="dialog"
+              disabled={isPreviewMode}
+              onClick={() => {
+                setLinkPickerOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setFindOpen(false);
+                    setLinkPickerQuery("");
+                    setLinkPickerIndex(0);
+                  }
+                  return next;
+                });
+              }}
+            >
+              <WebIcon name="link" size={12} />
+              <span>Link page</span>
+            </button>
+            {linkPickerOpen && !isPreviewMode && (
+              <div className={styles.linkPickerPopover} role="dialog" aria-label="Link another page">
+                <div className={styles.searchBox} style={{ height: 30 }}>
+                  <WebIcon name="search" size={12} />
+                  <input
+                    type="search"
+                    autoFocus
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-controls={linkListboxId}
+                    aria-activedescendant={
+                      activePickerIndex >= 0 ? `${linkListboxId}-opt-${activePickerIndex}` : undefined
+                    }
+                    aria-label="Search pages to link"
+                    placeholder="Find a page to link…"
+                    value={linkPickerQuery}
+                    onChange={(e) => {
+                      setLinkPickerQuery(e.target.value);
+                      setLinkPickerIndex(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setLinkPickerOpen(false);
+                        linkPickerBtnRef.current?.focus();
+                      } else if (e.key === "ArrowDown" && pickerMatches.length > 0) {
+                        e.preventDefault();
+                        setLinkPickerIndex((i) => (i + 1) % pickerMatches.length);
+                      } else if (e.key === "ArrowUp" && pickerMatches.length > 0) {
+                        e.preventDefault();
+                        setLinkPickerIndex((i) => (i - 1 + pickerMatches.length) % pickerMatches.length);
+                      } else if (e.key === "Enter" && activePickerIndex >= 0) {
+                        e.preventDefault();
+                        const chosen = pickerMatches[activePickerIndex];
+                        if (chosen) insertPageLinkAtCursor(chosen.label);
+                      }
+                    }}
+                  />
+                </div>
+                <div id={linkListboxId} className={styles.linkPickerList} role="listbox" aria-label="Matching pages">
+                  {pickerMatches.map((item, idx) => (
+                    <button
+                      key={item.path}
+                      id={`${linkListboxId}-opt-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === activePickerIndex}
+                      className={`${styles.acItem} ${idx === activePickerIndex ? styles.acItemActive : ""}`}
+                      onMouseEnter={() => setLinkPickerIndex(idx)}
+                      onClick={() => insertPageLinkAtCursor(item.label)}
+                    >
+                      <span className={styles.linkPickerItemLabel}>{item.label}</span>
+                      <span className={styles.wsTag}>{item.category}</span>
+                    </button>
+                  ))}
+                  {pickerMatches.length === 0 && (
+                    <div className={styles.cardSub} style={{ padding: "8px 10px" }}>
+                      No other pages found.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </span>
           <button
             type="button"
             className={styles.tinyBtn}
@@ -495,6 +627,7 @@ export function KnowledgeDocEditor({
             aria-pressed={findOpen}
             onClick={() => {
               if (!findOpen) {
+                setLinkPickerOpen(false);
                 if (mode === "preview") setMode("write");
                 if (selectedEditorText && !selectedEditorText.includes("\n") && selectedEditorText.length <= 80) {
                   setFindSeedQuery(selectedEditorText);
@@ -511,48 +644,12 @@ export function KnowledgeDocEditor({
             <button
               type="button"
               className={styles.tinyBtn}
-              title="Inline code"
+              title={isPreviewMode ? "Switch to Write or Split to edit" : "Inline code"}
+              disabled={isPreviewMode}
               onClick={() => wrapSelection("`", "`", "code")}
             >
               {"</>"}
             </button>
-          )}
-
-          {linkPickerOpen && (
-            <div className={styles.linkPickerPopover} role="dialog" aria-label="Link another page">
-              <div className={styles.searchBox} style={{ height: 30 }}>
-                <WebIcon name="search" size={12} />
-                <input
-                  type="search"
-                  autoFocus
-                  aria-label="Search pages to link"
-                  placeholder="Find a page to link…"
-                  value={linkPickerQuery}
-                  onChange={(e) => setLinkPickerQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setLinkPickerOpen(false);
-                  }}
-                />
-              </div>
-              <div className={styles.linkPickerList}>
-                {pickerMatches.map((item) => (
-                  <button
-                    key={item.path}
-                    type="button"
-                    className={styles.acItem}
-                    onClick={() => insertPageLinkAtCursor(item.label)}
-                  >
-                    <span>{item.label}</span>
-                    <span className={styles.wsTag}>{item.category}</span>
-                  </button>
-                ))}
-                {pickerMatches.length === 0 && (
-                  <div className={styles.cardSub} style={{ padding: "8px 10px" }}>
-                    No other pages found.
-                  </div>
-                )}
-              </div>
-            </div>
           )}
         </div>
 
@@ -566,6 +663,8 @@ export function KnowledgeDocEditor({
                 onClick={() => {
                   onDraftChange(initialContent);
                   setTitleInput(parseDocumentClean(initialContent, path).displayTitle);
+                  setSelectionRange({ start: 0, end: 0 });
+                  setCursorPos(0);
                 }}
               >
                 Revert
@@ -576,7 +675,10 @@ export function KnowledgeDocEditor({
             <LucianSlidingTabs<EditorMode>
               ariaLabel="Editor view mode"
               value={mode}
-              onChange={setMode}
+              onChange={(nextMode) => {
+                setMode(nextMode);
+                if (nextMode === "preview") setLinkPickerOpen(false);
+              }}
               tabs={modeTabs}
             />
           </div>
@@ -618,7 +720,10 @@ export function KnowledgeDocEditor({
       {/* ── Writing / Preview Canvas ── */}
       <div className={`${styles.editorGrid} ${mode === "split" ? styles.editorGridSplit : ""}`}>
         {mode !== "preview" && (
-          <div style={{ position: "relative" }}>
+          <div className={styles.editorPaneCol}>
+            {mode === "split" && (
+              <div className={styles.editorPaneLabel}>{isRawMode ? "Raw Markdown" : "Markdown"}</div>
+            )}
             <LucianSelectionFormatting
               selectedText={selectedEditorText}
               onWrap={(prefix, suffix, placeholder) => {
@@ -627,7 +732,7 @@ export function KnowledgeDocEditor({
             />
             <textarea
               ref={taRef}
-              className={`${styles.editorTextarea} ${isRawMode ? styles.editorTextareaRaw : styles.editorTextareaClean}`}
+              className={`${styles.editorTextarea} ${mode === "split" ? styles.editorTextareaSplit : ""} ${isRawMode ? styles.editorTextareaRaw : styles.editorTextareaClean}`}
               aria-label={isRawMode ? "Raw Markdown editor" : "Page content editor"}
               placeholder={
                 isRawMode
@@ -640,6 +745,7 @@ export function KnowledgeDocEditor({
                 syncSelection(e.currentTarget);
                 setAcIndex(0);
               }}
+              onScroll={handleEditorScroll}
               onSelect={(e) => syncSelection(e.currentTarget)}
               onMouseUp={(e) => syncSelection(e.currentTarget)}
               onClick={(e) => syncSelection(e.currentTarget)}
@@ -676,13 +782,19 @@ export function KnowledgeDocEditor({
         )}
 
         {mode !== "write" && mode !== "raw" && (
-          <div className={styles.editorPreviewPane}>
-            <div className={styles.docProse}>
-              <DocNavContext.Provider value={onNavigateDoc}>
-                <DocMetaContext.Provider value={{ path, slug }}>
-                  <MdxDoc>{parsed.bodyWithoutLeadingH1}</MdxDoc>
-                </DocMetaContext.Provider>
-              </DocNavContext.Provider>
+          <div className={styles.editorPaneCol}>
+            {mode === "split" && <div className={styles.editorPaneLabel}>Preview</div>}
+            <div
+              ref={previewPaneRef}
+              className={`${styles.editorPreviewPane} ${mode === "split" ? styles.editorPreviewPaneSplit : ""}`}
+            >
+              <div className={styles.docProse}>
+                <DocNavContext.Provider value={onNavigateDoc}>
+                  <DocMetaContext.Provider value={{ path, slug }}>
+                    <MdxDoc>{parsed.bodyWithoutLeadingH1}</MdxDoc>
+                  </DocMetaContext.Provider>
+                </DocNavContext.Provider>
+              </div>
             </div>
           </div>
         )}
