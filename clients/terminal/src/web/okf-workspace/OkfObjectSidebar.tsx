@@ -2,6 +2,7 @@
 /** OkfObjectSidebar — Twenty-style left Objects navigation rail for OKF v0.3 Knowledge & Memory. */
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
   readOkfMoreObjectsExpanded,
@@ -153,9 +154,15 @@ export function OkfObjectSidebar({
         </div>
       </div>
 
-      <div className={styles.sidebarScrollWrap}>
-        <ScrollFade progress={progress} />
-        <div ref={scrollRef} className={styles.sidebarScroll} onScroll={syncScrollFade}>
+      <ScrollArea
+        orientation="vertical"
+        className={styles.sidebarScrollWrap}
+        viewportRef={scrollRef}
+        viewportClassName={styles.sidebarScroll}
+        contentClassName={styles.sidebarScrollContent}
+        overlaySlot={<ScrollFade progress={progress} />}
+        onScroll={syncScrollFade}
+      >
           <div className={styles.sidebarSection}>
             <div className={styles.sidebarSectionLabel}>Workspace</div>
             {workspaceObjects.map(renderObjectButton)}
@@ -211,8 +218,7 @@ export function OkfObjectSidebar({
               {memoryObjects.map(renderObjectButton)}
             </div>
           )}
-        </div>
-      </div>
+      </ScrollArea>
 
       <div className={styles.sidebarFooter}>
         {onOpenSync && (

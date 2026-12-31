@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { MeetingPlatformIcon, resolvePlatformVisual } from "./MeetingPlatformIcon";
 import { buildMentionCatalog } from "./chatComposerUtils";
@@ -449,7 +450,7 @@ export function HomeView({
   return (
     <div className="tina-web-home">
       <TetHeroDecor variant="home" />
-      <div className="tina-web-home-scroll">
+      <ScrollArea orientation="vertical" className="tina-web-home-scroll">
         <div className="tina-web-home-inner">
           <TetGreetingBadge lang="vi" />
           <div className="tina-web-greeting-row">
@@ -752,7 +753,7 @@ export function HomeView({
             )}
           </div>
         </div>
-      </div>
+      </ScrollArea>
 
       {!meetingsOnly && !hideComposer && (
         <div className="tina-web-composer-wrap">

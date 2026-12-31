@@ -20,6 +20,7 @@ import type {
   UiVizKpiPayload,
 } from "../../surfaces/chatMeta";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ChartCard, KpiGridCard, parseSortableNumber } from "../VizCards";
 import { VALID_TASK_PRIORITIES, isSafeTaskPath, isValidIsoDate, resolveTaskWorkspaceTarget } from "../taskMutations";
 import {
@@ -775,7 +776,11 @@ function DataTableView({
           })}
         </div>
       )}
-      <div className={`${styles.tableScroll} ${useStickyHead ? styles.tableScrollSticky : ""}`}>
+      <ScrollArea
+        orientation={useStickyHead ? "both" : "horizontal"}
+        maxHeight={useStickyHead ? 360 : undefined}
+        className={`${styles.tableScroll} ${useStickyHead ? styles.tableScrollSticky : ""}`}
+      >
         <table className={styles.table}>
           <thead>
             <tr>
@@ -858,7 +863,7 @@ function DataTableView({
             )}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
       {truncatedNote && <div className={styles.tableFoot}>{truncatedNote}</div>}
     </div>
   );

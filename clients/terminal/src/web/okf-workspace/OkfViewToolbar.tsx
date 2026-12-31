@@ -4,6 +4,7 @@
  *  and a conditional active-filter strip that stays invisible when unfiltered). */
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import {
   OKF_COLUMNS,
   type OkfColumnId,
@@ -333,6 +334,7 @@ export function OkfViewToolbar({
             </button>
             {openMenu === "filter" && (
               <div className={`${styles.popover} ${styles.popoverRight} ${styles.filterPopover}`} role="dialog" aria-label="Filter records">
+                <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
                 <div className={styles.popoverHeader}>
                   <span>Filters</span>
                   {dropdownFilterCount > 0 && (
@@ -416,6 +418,7 @@ export function OkfViewToolbar({
                     </select>
                   </label>
                 )}
+                </ScrollArea>
               </div>
             )}
           </div>
@@ -435,6 +438,7 @@ export function OkfViewToolbar({
             </button>
             {openMenu === "sort" && (
               <div className={`${styles.popover} ${styles.popoverRight}`} role="menu" aria-label="Sort records">
+                <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
                 <div className={styles.popoverHeader}>Sort by</div>
                 <div className={styles.sortDirRow} role="group" aria-label="Sort direction">
                   <button
@@ -481,6 +485,7 @@ export function OkfViewToolbar({
                     </button>
                   );
                 })}
+                </ScrollArea>
               </div>
             )}
           </div>
@@ -500,6 +505,7 @@ export function OkfViewToolbar({
               </button>
               {openMenu === "columns" && (
                 <div className={`${styles.popover} ${styles.popoverRight}`} role="menu" aria-label="Visible columns">
+                  <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
                   <div className={styles.popoverHeader}>
                     <span>Columns</span>
                     <button type="button" className={styles.popoverResetLink} onClick={onResetColumns}>
@@ -524,6 +530,7 @@ export function OkfViewToolbar({
                       </div>
                     );
                   })}
+                  </ScrollArea>
                 </div>
               )}
             </div>

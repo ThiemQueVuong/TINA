@@ -195,10 +195,12 @@
   grid-template-rows: 0fr;
 }
 
-.u075-body > ul {
+.u075-list-scroll {
   min-height: 0;
   max-height: 240px;
-  overflow-y: auto;
+}
+
+.u075-body ul {
   margin: 0;
   padding: 0 8px;
   list-style: none;

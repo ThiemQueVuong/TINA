@@ -30,6 +30,7 @@ import {
 import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
 import { fetchDurableTranscript } from "../surfaces/liveMeetings";
 import { MeetingPlatformIcon, resolvePlatformVisual } from "./MeetingPlatformIcon";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import {
   formatShortDuration,
   meetingDurationMins,
@@ -627,6 +628,7 @@ export function MeetingsCalendarView({
         aria-label="Event details"
         data-testid="calendar-event-popover"
       >
+        <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverOverlayContent}>
         <div className={styles.popTitleCard}>
           <div className={styles.popTitleBlock}>
             <p className={styles.popTitle}>{title}</p>
@@ -838,6 +840,7 @@ export function MeetingsCalendarView({
             </button>
           )}
         </div>
+        </ScrollArea>
       </div>,
       getPortalTarget(),
     );
@@ -860,6 +863,7 @@ export function MeetingsCalendarView({
         aria-label={`Meetings on ${label}`}
         data-testid="calendar-overflow-popover"
       >
+        <ScrollArea className={styles.popoverScroll} contentClassName={styles.overflowContent}>
         <div className={styles.overflowHead}>
           <span>{label}</span>
           <button
@@ -891,6 +895,7 @@ export function MeetingsCalendarView({
             );
           })}
         </div>
+        </ScrollArea>
       </div>,
       getPortalTarget(),
     );
@@ -947,6 +952,7 @@ export function MeetingsCalendarView({
                 aria-label="Upcoming meetings menu"
                 data-testid="calendar-alerts-popover"
               >
+                <ScrollArea className={styles.popoverScroll} contentClassName={styles.alertsContent}>
                 <div className={styles.alertsHead}>
                   <span className={styles.alertsTitle}>Next 24 hours</span>
                   <span className={styles.alertsCount}>{upcomingAlerts.length}</span>
@@ -996,6 +1002,7 @@ export function MeetingsCalendarView({
                     })}
                   </div>
                 )}
+                </ScrollArea>
               </div>
             )}
           </div>
@@ -1021,6 +1028,7 @@ export function MeetingsCalendarView({
 
             {inboxOpen && (
               <div className={styles.inboxMenu} role="dialog" aria-label="Calendar feeds menu">
+                <ScrollArea className={styles.popoverScroll} contentClassName={styles.inboxContent}>
                 <button
                   type="button"
                   className={`${styles.inboxItem} ${selectedFeed === null ? styles.inboxItemActive : ""}`}
@@ -1077,6 +1085,7 @@ export function MeetingsCalendarView({
                     </button>
                   </>
                 )}
+                </ScrollArea>
               </div>
             )}
           </div>

@@ -26,6 +26,7 @@ import {
 import { InternalLink } from "../ui-kit/docLinks";
 import docLinkStyles from "../ui-kit/docLinks.module.css";
 import { Markdown } from "../ui-kit/Markdown";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { Select, type SelectOption } from "../ui-kit/Select";
 import { WebAvatar } from "./Avatar";
@@ -375,14 +376,15 @@ export function TaskDetailDrawer({
               </div>
             )}
 
-            <div className={styles.bodyWrap}>
-              <ScrollFade progress={fade.progress} />
-              <div
-                ref={scrollRef}
-                className={styles.bodyScroll}
-                onScroll={fade.syncScrollFade}
-              >
-                <div className={styles.bodyInner}>
+            <ScrollArea
+              orientation="vertical"
+              className={styles.bodyWrap}
+              viewportRef={scrollRef}
+              viewportClassName={styles.bodyScroll}
+              overlaySlot={<ScrollFade progress={fade.progress} />}
+              onScroll={fade.syncScrollFade}
+            >
+              <div className={styles.bodyInner}>
                   {task.meetingId && (
                     <div className={styles.sourceStrip}>
                       <span className={styles.sourceLabel}>
@@ -1008,8 +1010,7 @@ export function TaskDetailDrawer({
                     </>
                   )}
                 </div>
-              </div>
-            </div>
+            </ScrollArea>
           </motion.section>
         </div>
       )}

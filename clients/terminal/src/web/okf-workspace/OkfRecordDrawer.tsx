@@ -13,6 +13,7 @@ import {
   safeExternalHttpUrl,
 } from "../knowledgeFriendly";
 import { MdxDoc } from "../../ui-kit/MdxDoc";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { TinaPetAvatar } from "../../ui-kit/TinaPetAvatar";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../../ui-kit/docLinks";
@@ -690,9 +691,15 @@ export function OkfRecordDrawer({
         </div>
       </header>
 
-      <div className={styles.drawerBodyWrap}>
-        <ScrollFade progress={progress} />
-        <div ref={scrollRef} className={styles.drawerScroll} onScroll={syncScrollFade}>
+      <ScrollArea
+        orientation="vertical"
+        className={styles.drawerBodyWrap}
+        viewportRef={scrollRef}
+        viewportClassName={styles.drawerScroll}
+        contentClassName={styles.drawerScrollContent}
+        overlaySlot={<ScrollFade progress={progress} />}
+        onScroll={syncScrollFade}
+      >
           {loading && content === null ? (
             <div className={styles.emptyState}>
               <p className={styles.emptyCopy}>Loading document…</p>
@@ -1261,8 +1268,7 @@ export function OkfRecordDrawer({
               )}
             </>
           )}
-        </div>
-      </div>
+      </ScrollArea>
     </aside>
   );
 }

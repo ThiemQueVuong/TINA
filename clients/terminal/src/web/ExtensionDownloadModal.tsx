@@ -3,6 +3,7 @@
  *  `meettina-extension.zip` download from the Account menu (before Chrome Web Store approval). */
 import { useEffect, useRef, useState } from "react";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { emitWebToast } from "./lucian/webToast";
 
 export const EXTENSION_DOWNLOAD_URL = "/api/extension/download";
@@ -115,7 +116,7 @@ export function ExtensionDownloadModal({
           </button>
         </div>
 
-        <div className="tina-web-modal-body">
+        <ScrollArea className="tina-web-modal-body" contentClassName="tina-web-modal-body-content">
           <div className="tina-web-ext-banner" role="status">
             <WebIcon name="download" size={15} />
             <div className="tina-web-ext-banner-text">
@@ -184,7 +185,7 @@ export function ExtensionDownloadModal({
               Done
             </button>
           </div>
-        </div>
+        </ScrollArea>
       </div>
     </div>
   );

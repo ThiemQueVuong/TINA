@@ -2,6 +2,7 @@
 // Lucian UX/UI Prompt #046 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#046
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { WebIcon, type WebIconName } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-046.css";
 
 export interface LucianCommandItem {
@@ -225,9 +226,10 @@ export function LucianCommandPalette({
             aria-hidden="true"
             style={{ opacity: topFade }}
           />
-          <div
-            ref={bodyRef}
+          <ScrollArea
+            viewportRef={bodyRef}
             className="u046-body"
+            contentClassName="u046-body-content"
             onScroll={syncScrollFades}
           >
             <span ref={hlRef} className="u046-hl" aria-hidden="true" />
@@ -288,7 +290,7 @@ export function LucianCommandPalette({
                 </li>
               )}
             </ul>
-          </div>
+          </ScrollArea>
           <div
             className="u046-fade u046-fadeBottom"
             aria-hidden="true"

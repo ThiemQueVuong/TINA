@@ -215,13 +215,14 @@
 /* ── KaTeX Math (opt-in via ChatMarkdown) ────────────────────────────────── */
 .mathBlock {
   margin: 10px 0 14px;
-  padding: 10px 14px;
   border-radius: 10px;
-  overflow-x: auto;
-  overflow-y: hidden;
   max-width: 100%;
-  text-align: center;
   color: var(--t1);
+}
+
+.mathBlockViewport {
+  padding: 10px 14px;
+  text-align: center;
 }
 
 .mathInline {
@@ -361,7 +362,6 @@
 }
 
 .tableScroll {
-  overflow-x: auto;
   max-width: 100%;
 }
 

@@ -503,7 +503,8 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
     expect(screen.queryByRole("button", { name: /Following|Follow paused/i })).toBeNull();
     expect(screen.queryByTestId("transcript-jump-playing")).toBeNull();
 
-    const scrollContainer = activeRow.parentElement!;
+    const scrollContainer =
+      (activeRow.closest(".ui-sac__viewport") as HTMLElement | null) ?? activeRow.parentElement!;
     // Non-scrollable transcript (scrollHeight <= clientHeight) must NOT pause auto-follow on wheel
     Object.defineProperty(scrollContainer, "scrollHeight", { value: 120, configurable: true });
     Object.defineProperty(scrollContainer, "clientHeight", { value: 200, configurable: true });

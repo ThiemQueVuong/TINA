@@ -3,6 +3,7 @@
  *  selecting bullets, 1-click promoting to OKF v0.3 draft pages, or removing stale memories. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
   deleteWorkspaceMemory,
@@ -310,9 +311,15 @@ export function OkfMemoryInbox({
       ) : (
         <div className={styles.memorySplit}>
           <div className={styles.memoryListPane}>
-            <div className={styles.surfaceWrap}>
-              <ScrollFade progress={listProgress} />
-              <div ref={listScrollRef} className={styles.memoryListScroll} onScroll={syncListFade}>
+            <ScrollArea
+              orientation="vertical"
+              className={styles.surfaceWrap}
+              viewportRef={listScrollRef}
+              viewportClassName={styles.memoryListScroll}
+              contentClassName={styles.memoryListContent}
+              overlaySlot={<ScrollFade progress={listProgress} />}
+              onScroll={syncListFade}
+            >
                 {filteredTopics.map((topic) => {
                   const selected = activeTopic?.topic === topic.topic;
                   return (
@@ -335,12 +342,17 @@ export function OkfMemoryInbox({
                     </button>
                   );
                 })}
-              </div>
-            </div>
+            </ScrollArea>
           </div>
 
           {activeTopic && (
-            <div className={styles.memoryDetailPane} data-testid="okf-memory-detail">
+            <ScrollArea
+              orientation="vertical"
+              className={styles.memoryDetailPane}
+              viewportClassName={styles.memoryDetailViewport}
+              contentClassName={styles.memoryDetailContent}
+              data-testid="okf-memory-detail"
+            >
               <div className={styles.drawerTitleRow}>
                 <div>
                   <h3 className={styles.drawerTitle}>{activeTopic.title}</h3>
@@ -499,7 +511,7 @@ export function OkfMemoryInbox({
                   </button>
                 </div>
               </section>
-            </div>
+            </ScrollArea>
           )}
         </div>
       )}

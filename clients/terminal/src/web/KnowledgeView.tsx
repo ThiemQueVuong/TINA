@@ -80,6 +80,7 @@ import {
   type NewPageKind,
 } from "./knowledgeFriendly";
 import { MdxDoc } from "../ui-kit/MdxDoc";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { TreeView, type TreeNode as UiTreeNode } from "../ui-kit/TreeView";
 import {
@@ -616,7 +617,7 @@ export function KnowledgeView({
   const [copilotOpen, setCopilotOpen] = useState<boolean>(() => readKnowledgeCopilotOpen());
   const [copilotSeedPrompt, setCopilotSeedPrompt] = useState<string | null>(null);
   const [contextView, setContextView] = useState<"outline" | "sources" | null>("outline");
-  const contextRef = useRef<HTMLElement>(null);
+  const contextRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     writeKnowledgeCopilotOpen(copilotOpen);
@@ -3314,7 +3315,11 @@ export function KnowledgeView({
         );
 
   const syncPanel = activeTab === "sync" && activeWs && (
-          <div className={styles.syncScroll}>
+          <ScrollArea
+            orientation="vertical"
+            className={styles.syncScroll}
+            viewportClassName={styles.syncScrollViewport}
+          >
             <div className={styles.syncGrid}>
               {activeWs.kind !== "global" ? (
                 <>
@@ -3655,11 +3660,13 @@ export function KnowledgeView({
                                 </button>
                               </div>
                             ) : (
-                              <pre className={styles.diffPre}>
-                                {diffsBySha[commit.sha]
-                                  ? renderDiffLines(diffsBySha[commit.sha])
-                                  : "Loading diff…"}
-                              </pre>
+                              <ScrollArea orientation="horizontal" className={styles.diffPre}>
+                                <pre className={styles.diffPreCode}>
+                                  {diffsBySha[commit.sha]
+                                    ? renderDiffLines(diffsBySha[commit.sha])
+                                    : "Loading diff…"}
+                                </pre>
+                              </ScrollArea>
                             )}
                           </>
                         );
@@ -3771,7 +3778,12 @@ export function KnowledgeView({
                       </p>
                     ) : (
                       <>
-                        <div className={styles.okfIssueList} role="list" aria-label="OKF conformance issues">
+                        <ScrollArea
+                          maxHeight={280}
+                          className={styles.okfIssueList}
+                          contentClassName={styles.okfIssueListContent}
+                          viewportProps={{ role: "list", "aria-label": "OKF conformance issues" }}
+                        >
                           {okfValidation.issues.map((issue, idx) => {
                             const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
                             const issueLabel = issue.path
@@ -3838,7 +3850,7 @@ export function KnowledgeView({
                               </div>
                             );
                           })}
-                        </div>
+                        </ScrollArea>
                         {okfValidation.issues_truncated && (
                           <p className={styles.cardSub}>
                             Showing the first {okfValidation.issues.length} issues. Resolve top issues and click
@@ -4335,7 +4347,7 @@ export function KnowledgeView({
                 </section>
               )}
             </div>
-          </div>
+          </ScrollArea>
         );
 
   return (
@@ -5002,7 +5014,11 @@ export function KnowledgeView({
         </div>
 
         {/* Navigation & Library Tree */}
-        <div className={styles.treeWrap}>
+        <ScrollArea
+          orientation="vertical"
+          className={styles.treeWrap}
+          viewportClassName={styles.treeWrapViewport}
+        >
           {isSearching ? (
             <div className={styles.searchResultsWrap}>
               {titleMatches.length > 0 && (
@@ -5202,7 +5218,7 @@ export function KnowledgeView({
               )}
             </>
           )}
-        </div>
+        </ScrollArea>
 
         {/* Pinned Sidebar Footer: Activity & Settings + Subtle Developer View Switch */}
         <div className={styles.railFooter}>
@@ -5474,9 +5490,14 @@ export function KnowledgeView({
         {activeTab === "documents" && (
           <div className={styles.docPane}>
             {!selectedPath ? (
-              <div className={styles.docScrollWrap}>
-                <ScrollFade progress={overviewFadeProgress} />
-                <div ref={overviewScrollRef} className={styles.docScroll} onScroll={syncOverviewScrollFade}>
+              <ScrollArea
+                orientation="vertical"
+                className={styles.docScrollWrap}
+                viewportRef={overviewScrollRef}
+                viewportClassName={styles.docScroll}
+                overlaySlot={<ScrollFade progress={overviewFadeProgress} />}
+                onScroll={syncOverviewScrollFade}
+              >
                 <div className={styles.overviewWrap}>
                   <header className={styles.overviewHero}>
                     <div>
@@ -5660,12 +5681,16 @@ export function KnowledgeView({
                     )}
                   </div>
                 </div>
-                </div>
-              </div>
+              </ScrollArea>
             ) : (
               /* ── CLEAN PAGE READER / EDITOR / UPLOADED FILE VIEW ── */
               <div className={styles.docBodySplit}>
-                <div ref={docScrollRef} className={styles.docScroll}>
+                <ScrollArea
+                  orientation="vertical"
+                  className={styles.docScrollWrap}
+                  viewportRef={docScrollRef}
+                  viewportClassName={styles.docScroll}
+                >
                   <div className={styles.docInner} style={editing ? { maxWidth: 960 } : undefined}>
                     {docLoading || loadedDocKey !== `${activeWs.slug ?? ""}/${selectedPath}` ? (
                       <LucianSkeletonList count={4} variant="chat" label="Opening page…" />
@@ -5702,7 +5727,9 @@ export function KnowledgeView({
                         {doc?.content && (
                           <div className={styles.filePreviewBox}>
                             <div className={styles.outlineHead}>File preview</div>
-                            <pre className={styles.filePreviewPre}>{doc.content.slice(0, 8000)}</pre>
+                            <ScrollArea maxHeight={420} className={styles.filePreviewPre}>
+                              <pre className={styles.filePreviewPreCode}>{doc.content.slice(0, 8000)}</pre>
+                            </ScrollArea>
                           </div>
                         )}
                       </div>
@@ -5996,7 +6023,7 @@ export function KnowledgeView({
                       <p className={styles.cardSub}>This page could not be opened.</p>
                     )}
                   </div>
-                </div>
+                </ScrollArea>
 
                 {showOutlineRail && (() => {
                   const okfSources = parsedDoc?.okf.sources ?? [];
@@ -6004,7 +6031,14 @@ export function KnowledgeView({
                   const effectiveContextView =
                     contextView === "sources" && !hasContextSources ? "outline" : contextView;
                   return (
-                  <aside ref={contextRef} tabIndex={-1} className={styles.outlineRail} aria-label="Page context">
+                  <ScrollArea
+                    orientation="vertical"
+                    ref={contextRef}
+                    className={styles.outlineRail}
+                    viewportClassName={styles.outlineRailViewport}
+                    contentClassName={styles.outlineRailContent}
+                    viewportProps={{ role: "complementary", tabIndex: -1, "aria-label": "Page context" }}
+                  >
                     <div className={styles.contextActions}>
                       {hasContextSources ? (
                         <div className={styles.contextTabs}>
@@ -6180,7 +6214,7 @@ export function KnowledgeView({
                         </div>
                       </div>
                     )}
-                  </aside>
+                  </ScrollArea>
                   );
                 })()}
               </div>
@@ -6236,6 +6270,7 @@ export function KnowledgeView({
           onClick={() => setNewDocOpen(false)}
         >
           <form className={styles.modalCard} onClick={(e) => e.stopPropagation()} onSubmit={handleCreateDoc}>
+            <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
             <h3 className={styles.modalTitle}>
               {newDocCustomEntityType ? `Create a new ${newDocCustomEntityType}` : "Create a new page"}
             </h3>
@@ -6305,6 +6340,7 @@ export function KnowledgeView({
                 {busy ? "Creating…" : "Create page"}
               </button>
             </div>
+            </ScrollArea>
           </form>
         </div>
       )}
@@ -6319,6 +6355,7 @@ export function KnowledgeView({
           onClick={() => setMoveOpen(false)}
         >
           <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+            <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
             <h3 className={styles.modalTitle}>Rename or move page</h3>
             {devView ? (
               <>
@@ -6426,6 +6463,7 @@ export function KnowledgeView({
                 </button>
               )}
             </div>
+            </ScrollArea>
           </div>
         </div>
       )}
@@ -6442,6 +6480,7 @@ export function KnowledgeView({
           }}
         >
           <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+            <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
             <h3 className={styles.modalTitle}>
               {parsedDoc?.okf.lifecycleStatus === "deprecated"
                 ? "Update replacement page"
@@ -6501,7 +6540,12 @@ export function KnowledgeView({
               };
               const hasActiveInList = visibleOptions.some((o) => o.path === supersedeTarget);
               return (
-                <div className={styles.supersedeList} role="radiogroup" aria-label="Replacement page">
+                <ScrollArea
+                  maxHeight={240}
+                  className={styles.supersedeList}
+                  contentClassName={styles.supersedeListContent}
+                  viewportProps={{ role: "radiogroup", "aria-label": "Replacement page" }}
+                >
                   {visibleOptions.map((opt, idx) => {
                     const active = supersedeTarget === opt.path;
                     const tabIdx = active || (!hasActiveInList && idx === 0) ? 0 : -1;
@@ -6535,7 +6579,7 @@ export function KnowledgeView({
                       No matching replacement pages in this scope.
                     </p>
                   )}
-                </div>
+                </ScrollArea>
               );
             })()}
 
@@ -6567,6 +6611,7 @@ export function KnowledgeView({
                     : "Mark as deprecated"}
               </button>
             </div>
+            </ScrollArea>
           </div>
         </div>
       )}
@@ -6581,6 +6626,7 @@ export function KnowledgeView({
           onClick={() => setCreateWsOpen(false)}
         >
           <form className={styles.modalCard} onClick={(e) => e.stopPropagation()} onSubmit={handleCreateWorkspace}>
+            <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
             <h3 className={styles.modalTitle}>Create a new space</h3>
             <p className={styles.cardSub}>Keep a private library for yourself or start a shared space with your team.</p>
             <div className={styles.templateCardGrid}>
@@ -6628,6 +6674,7 @@ export function KnowledgeView({
                 {busy ? "Creating…" : "Create space"}
               </button>
             </div>
+            </ScrollArea>
           </form>
         </div>
       )}
@@ -6652,6 +6699,7 @@ export function KnowledgeView({
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleConfirmLifecycleModal}
           >
+            <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
             <h3 className={styles.modalTitle}>
               {lifecycleModal.action === "delete" ? (
                 <span className="u269-head">
@@ -6740,6 +6788,7 @@ export function KnowledgeView({
                 </button>
               )}
             </div>
+            </ScrollArea>
           </form>
         </div>
       )}

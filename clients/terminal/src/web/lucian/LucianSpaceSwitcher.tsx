@@ -2,6 +2,7 @@
 // Lucian UX/UI Prompt #037 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#037
 import { useEffect, useRef, type ReactNode } from "react";
 import { WebIcon, type WebIconName } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-037.css";
 
 function prefersReducedMotion(): boolean {
@@ -216,6 +217,7 @@ export function LucianSpaceSwitcher({
         inert={!open || undefined}
         onPointerLeave={clearHighlights}
       >
+        <ScrollArea className="u037-menu-scroll" contentClassName="u037-menu-content">
         {sections.map((section) => {
           if (section.items.length === 0) return null;
           return (
@@ -288,6 +290,7 @@ export function LucianSpaceSwitcher({
             </div>
           );
         })}
+        </ScrollArea>
       </div>
     </div>
   );

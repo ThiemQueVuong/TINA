@@ -451,11 +451,13 @@ html[data-theme="light"] .u459-others {
 }
 
 .u459-others-list {
+  max-height: 148px;
+}
+
+.u459-others-list-content {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 148px;
-  overflow-y: auto;
 }
 
 .u459-other-row {

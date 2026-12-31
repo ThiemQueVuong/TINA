@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronUp, Maximize2, Minimize2, PanelRight } from "lucide-react";
 import { WebIcon, type WebIconName } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { ChatMarkdown } from "./openui/ChatMarkdown";
 import { openuiToMarkdown, validateOpenUiEntityTarget } from "./openui/openuiGuard";
@@ -521,25 +522,25 @@ export function ArtifactCard({
             </div>
           ) : (
             <>
-              <div className={styles.inlineReaderScrollWrap}>
-                <ScrollFade progress={fadeProgress} />
-                <div
-                  ref={scrollRef}
-                  tabIndex={0}
-                  aria-label={`${displayTitle} content`}
-                  onScroll={syncScrollFade}
-                  className={`tina-web-agent-prose ${styles.inlineReaderBody} ${fullHeight ? styles.inlineReaderBodyFull : ""}`}
+              <ScrollArea
+                orientation="vertical"
+                className={styles.inlineReaderScrollWrap}
+                maxHeight={fullHeight ? undefined : 520}
+                viewportRef={scrollRef}
+                viewportClassName={`tina-web-agent-prose ${styles.inlineReaderBody} ${fullHeight ? styles.inlineReaderBodyFull : ""}`}
+                viewportProps={{ tabIndex: 0, "aria-label": `${displayTitle} content` }}
+                overlaySlot={<ScrollFade progress={fadeProgress} />}
+                onScroll={syncScrollFade}
+              >
+                <ChatMarkdown
+                  interactive={false}
+                  allowFollowUp={false}
+                  canSave={false}
+                  canMutate={false}
                 >
-                  <ChatMarkdown
-                    interactive={false}
-                    allowFollowUp={false}
-                    canSave={false}
-                    canMutate={false}
-                  >
-                    {loadedNote.body}
-                  </ChatMarkdown>
-                </div>
-              </div>
+                  {loadedNote.body}
+                </ChatMarkdown>
+              </ScrollArea>
               <div className={styles.inlineReaderFooter}>
                 <span className={styles.inlineReaderPath} title={artifact.sourcePath}>
                   {artifact.sourcePath}
@@ -856,7 +857,11 @@ export function ArtifactPane({
         </div>
       </div>
 
-      <div className={styles.paneBody}>
+      <ScrollArea
+        orientation="vertical"
+        className={styles.paneBody}
+        viewportClassName={styles.paneBodyViewport}
+      >
         {!effectiveContent && artifact.streaming ? (
           <div className={styles.streamingPlaceholder} role="status">
             Generating response…
@@ -883,7 +888,7 @@ export function ArtifactPane({
             <code>{openuiToMarkdown(effectiveContent)}</code>
           </pre>
         )}
-      </div>
+      </ScrollArea>
     </aside>
   );
 }

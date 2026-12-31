@@ -12,6 +12,7 @@ import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSliding
 import { LucianFindReplaceBar } from "./lucian/LucianFindReplaceBar";
 import { MdxDoc } from "../ui-kit/MdxDoc";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../ui-kit/docLinks";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import {
   CATEGORY_BY_ID,
   categorizePath,
@@ -610,7 +611,12 @@ export function KnowledgeDocEditor({
                     }}
                   />
                 </div>
-                <div id={linkListboxId} className={styles.linkPickerList} role="listbox" aria-label="Matching pages">
+                <ScrollArea
+                  maxHeight={220}
+                  className={styles.linkPickerList}
+                  contentClassName={styles.linkPickerListContent}
+                  viewportProps={{ id: linkListboxId, role: "listbox", "aria-label": "Matching pages" }}
+                >
                   {pickerMatches.map((item, idx) => (
                     <button
                       key={item.path}
@@ -631,7 +637,7 @@ export function KnowledgeDocEditor({
                       No other pages found.
                     </div>
                   )}
-                </div>
+                </ScrollArea>
               </div>
             )}
           </span>
@@ -799,9 +805,10 @@ export function KnowledgeDocEditor({
         {mode !== "write" && mode !== "raw" && (
           <div className={styles.editorPaneCol}>
             {mode === "split" && <div className={styles.editorPaneLabel}>Preview</div>}
-            <div
-              ref={previewPaneRef}
+            <ScrollArea
+              viewportRef={previewPaneRef}
               className={`${styles.editorPreviewPane} ${mode === "split" ? styles.editorPreviewPaneSplit : ""}`}
+              viewportClassName={styles.editorPreviewPaneViewport}
             >
               <div className={styles.docProse}>
                 <DocNavContext.Provider value={onNavigateDoc}>
@@ -810,7 +817,7 @@ export function KnowledgeDocEditor({
                   </DocMetaContext.Provider>
                 </DocNavContext.Provider>
               </div>
-            </div>
+            </ScrollArea>
           </div>
         )}
       </div>

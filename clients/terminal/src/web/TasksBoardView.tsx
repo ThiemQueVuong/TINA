@@ -23,6 +23,7 @@ import {
   Video,
   type LucideIcon,
 } from "lucide-react";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { WebAvatar } from "./Avatar";
 import {
@@ -618,13 +619,15 @@ function BoardColumn({
         )}
       </header>
 
-      <div className={styles.laneScrollWrap}>
-        <ScrollFade progress={fade.progress} />
-        <div
-          ref={scrollRef}
-          className={styles.laneScroll}
-          onScroll={fade.syncScrollFade}
-        >
+      <ScrollArea
+        orientation="vertical"
+        className={styles.laneScrollWrap}
+        viewportRef={scrollRef}
+        viewportClassName={styles.laneScroll}
+        contentClassName={styles.laneScrollContent}
+        overlaySlot={<ScrollFade progress={fade.progress} />}
+        onScroll={fade.syncScrollFade}
+      >
           {tasks.length === 0 ? (
             <div className={styles.emptyLane}>
               <span>{draggedTaskKey ? "Drop task here" : "No tasks"}</span>
@@ -666,8 +669,7 @@ function BoardColumn({
               <span>New ticket</span>
             </button>
           )}
-        </div>
-      </div>
+      </ScrollArea>
     </section>
   );
 }
@@ -837,7 +839,14 @@ export function TasksBoardView({
   if (swimlane !== "none") {
     const sections = groupWorkspaceTasks(tasks, swimlane);
     return (
-      <div ref={boardRef} className={styles.boardScroll} data-testid="tasks-kanban-board" data-swimlane={swimlane}>
+      <ScrollArea
+        orientation="horizontal"
+        className={styles.boardScroll}
+        viewportRef={boardRef}
+        viewportClassName={styles.boardViewport}
+        viewportProps={{ "data-testid": "tasks-kanban-board", "data-swimlane": swimlane }}
+        data-swimlane={swimlane}
+      >
         <div className={styles.swimlaneHeaderRow}>
           {BOARD_COLUMNS.map((col) => {
             const totalInCol = allTasks.filter((t) => taskBoardColumn(t.state) === col.id).length;
@@ -1053,12 +1062,18 @@ export function TasksBoardView({
             })
           )}
         </div>
-      </div>
+      </ScrollArea>
     );
   }
 
   return (
-    <div ref={boardRef} className={styles.boardScroll} data-testid="tasks-kanban-board">
+    <ScrollArea
+      orientation="horizontal"
+      className={styles.boardScroll}
+      viewportRef={boardRef}
+      viewportClassName={styles.boardViewport}
+      viewportProps={{ "data-testid": "tasks-kanban-board" }}
+    >
       <div className={styles.boardGrid}>
         {BOARD_COLUMNS.map((col) => {
           const colTasks = tasks.filter((t) => taskBoardColumn(t.state) === col.id);
@@ -1108,6 +1123,6 @@ export function TasksBoardView({
           );
         })}
       </div>
-    </div>
+    </ScrollArea>
   );
 }

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { emitWebToast } from "./lucian/webToast";
 import { presentError } from "../surfaces/apiClient";
 import { fallbackChoicesForMode, hasLiveCatalog, type ModelChoice } from "../surfaces/modelCatalog";
@@ -481,6 +482,7 @@ export function ComposerModelSelector({
         }
       }}
     >
+      <ScrollArea className={styles.menuScroll} contentClassName={styles.menuContent}>
       {pendingClearSwitch && (
         <div className={styles.confirmBox} role="alert">
           <p className={styles.confirmText}>
@@ -551,7 +553,11 @@ export function ComposerModelSelector({
                 <span>{PROVIDER_LABELS[byoMode] ?? byoMode}</span>
                 {catalogLoading && <span className={styles.loadingTag}>Syncing…</span>}
               </div>
-              <div className={styles.scrollList}>
+              <ScrollArea
+                maxHeight={180}
+                className={styles.scrollList}
+                contentClassName={styles.scrollListContent}
+              >
                 {byoOptions.map((opt) => {
                   const selected = activeMode === byoMode && activeModel === opt.id;
                   return (
@@ -576,7 +582,7 @@ export function ComposerModelSelector({
                     </button>
                   );
                 })}
-              </div>
+              </ScrollArea>
             </div>
           </>
         )}
@@ -598,6 +604,7 @@ export function ComposerModelSelector({
           </button>
         </>
       )}
+      </ScrollArea>
     </div>
   ) : null;
 

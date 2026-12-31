@@ -13,6 +13,7 @@ import {
 } from "react";
 import { WebIcon } from "../Icons";
 import { safeExternalHttpUrl } from "../knowledgeFriendly";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
   MAX_COLUMN_WIDTH,
@@ -622,19 +623,21 @@ export function OkfObjectTable({
         </div>
       )}
 
-      <div className={styles.surfaceWrap}>
-        <ScrollFade progress={progress} className={styles.tableScrollFade} />
-        <div
-          ref={scrollRef}
-          className={styles.tableScroll}
-          onScroll={() => {
-            syncScrollFade();
-            if (activeEditor) closeCellEditor(false);
-          }}
-        >
-          <table
+      <ScrollArea
+        orientation="both"
+        className={styles.surfaceWrap}
+        viewportRef={scrollRef}
+        viewportClassName={styles.tableScroll}
+        overlaySlot={<ScrollFade progress={progress} className={styles.tableScrollFade} />}
+        onScroll={() => {
+          syncScrollFade();
+          if (activeEditor) closeCellEditor(false);
+        }}
+      >
+        <table
             className={styles.table}
             style={{ width: "100%", minWidth: totalTableWidth }}
+            data-bulk={selectedInView.length > 0 ? "true" : undefined}
             data-testid="okf-object-table"
           >
             <colgroup>
@@ -994,8 +997,7 @@ export function OkfObjectTable({
               )}
             </tbody>
           </table>
-        </div>
-      </div>
+      </ScrollArea>
 
       <footer className={styles.tableFooter} data-testid="okf-table-footer" aria-label="Table summary">
         <div className={styles.tableFooterStats}>

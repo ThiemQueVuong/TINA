@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { formatWorkspaceDisplay, resolveWorkspaceIcon } from "./workspaceIcons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { MeetingsCalendarView } from "./MeetingsCalendarView";
@@ -419,7 +420,13 @@ export function MeetingsView({
 
   return (
     <div className="tina-web-meetings-layout">
-      <aside className="tina-web-channels" aria-label="Meeting channels">
+      <ScrollArea
+        orientation="vertical"
+        className="tina-web-channels"
+        viewportClassName="tina-web-channels-viewport"
+        contentClassName="tina-web-channels-content"
+        viewportProps={{ role: "complementary", "aria-label": "Meeting channels" }}
+      >
         <div className="tina-web-channels-title">Channels</div>
         <button
           type="button"
@@ -493,7 +500,7 @@ export function MeetingsView({
             })}
           </>
         )}
-      </aside>
+      </ScrollArea>
 
       <section className="tina-web-meetings-pane">
         <div className="tina-web-channel-strip" role="tablist" aria-label="Switch meeting channel">
@@ -681,7 +688,7 @@ export function MeetingsView({
 
                 <div className="tina-web-filter-body">
                   {filterTab === "date" && (
-                    <div className="tina-web-filter-pane">
+                    <ScrollArea className="tina-web-filter-pane" contentClassName="tina-web-filter-pane-content">
                       <div className="tina-web-filter-options">
                         {DATE_PRESETS.map((preset) => (
                           <label key={preset.id} className="tina-web-filter-check">
@@ -722,11 +729,11 @@ export function MeetingsView({
                           />
                         </label>
                       </div>
-                    </div>
+                    </ScrollArea>
                   )}
 
                   {filterTab === "platform" && (
-                    <div className="tina-web-filter-pane">
+                    <ScrollArea className="tina-web-filter-pane" contentClassName="tina-web-filter-pane-content">
                       {facets.platforms.length === 0 ? (
                         <p className="tina-web-muted-note">No platforms found yet.</p>
                       ) : (
@@ -743,11 +750,11 @@ export function MeetingsView({
                           ))}
                         </div>
                       )}
-                    </div>
+                    </ScrollArea>
                   )}
 
                   {filterTab === "participants" && (
-                    <div className="tina-web-filter-pane">
+                    <ScrollArea className="tina-web-filter-pane" contentClassName="tina-web-filter-pane-content">
                       {facets.participants.length === 0 ? (
                         <p className="tina-web-muted-note">No participant names recorded yet.</p>
                       ) : (
@@ -764,11 +771,11 @@ export function MeetingsView({
                           ))}
                         </div>
                       )}
-                    </div>
+                    </ScrollArea>
                   )}
 
                   {filterTab === "duration" && (
-                    <div className="tina-web-filter-pane">
+                    <ScrollArea className="tina-web-filter-pane" contentClassName="tina-web-filter-pane-content">
                       <div className="tina-web-filter-options">
                         {DURATION_PRESETS.map((preset) => (
                           <label key={preset.id} className="tina-web-filter-check">
@@ -785,11 +792,11 @@ export function MeetingsView({
                           </label>
                         ))}
                       </div>
-                    </div>
+                    </ScrollArea>
                   )}
 
                   {filterTab === "recording" && (
-                    <div className="tina-web-filter-pane">
+                    <ScrollArea className="tina-web-filter-pane" contentClassName="tina-web-filter-pane-content">
                       <label className="tina-web-filter-check">
                         <input
                           type="checkbox"
@@ -801,7 +808,7 @@ export function MeetingsView({
                         />
                         <span>Only meetings with audio recording</span>
                       </label>
-                    </div>
+                    </ScrollArea>
                   )}
 
                   <div className="tina-web-filter-foot">
@@ -905,9 +912,14 @@ export function MeetingsView({
           </div>
         )}
 
-        <div className="tina-web-meeting-list-wrap">
-          <ScrollFade progress={listFade.progress} />
-          <div className="tina-web-meeting-list" ref={listScrollRef} onScroll={listFade.syncScrollFade}>
+        <ScrollArea
+          orientation="vertical"
+          className="tina-web-meeting-list-wrap"
+          viewportRef={listScrollRef}
+          viewportClassName="tina-web-meeting-list"
+          overlaySlot={<ScrollFade progress={listFade.progress} />}
+          onScroll={listFade.syncScrollFade}
+        >
           <div className="tina-web-meetings-inner">
           {viewMode === "calendar" ? (
             <MeetingsCalendarView
@@ -1285,8 +1297,7 @@ export function MeetingsView({
             </>
           )}
           </div>
-          </div>
-        </div>
+        </ScrollArea>
       </section>
 
       {dialog?.type === "rename" && (
@@ -1304,7 +1315,8 @@ export function MeetingsView({
                 <WebIcon name="close" size={16} />
               </button>
             </div>
-            <form onSubmit={submitRename} className="tina-web-modal-body">
+            <form onSubmit={submitRename} className="tina-web-modal-form">
+              <ScrollArea className="tina-web-modal-body" contentClassName="tina-web-modal-body-content">
               <label className="tina-web-field">
                 <span>Meeting title</span>
                 <input
@@ -1328,6 +1340,7 @@ export function MeetingsView({
                   {dialogBusy ? "Saving…" : "Save title"}
                 </button>
               </div>
+              </ScrollArea>
             </form>
           </div>
         </div>
@@ -1348,7 +1361,7 @@ export function MeetingsView({
                 <WebIcon name="close" size={16} />
               </button>
             </div>
-            <div className="tina-web-modal-body">
+            <ScrollArea className="tina-web-modal-body" contentClassName="tina-web-modal-body-content">
               <p className="tina-web-muted-note">
                 Permanently remove <strong>{dialog.meeting.title_custom || dialog.meeting.title}</strong> and its stored transcript artifacts? This cannot be undone.
               </p>
@@ -1370,7 +1383,7 @@ export function MeetingsView({
                   {dialogBusy ? "Deleting…" : "Delete meeting"}
                 </button>
               </div>
-            </div>
+            </ScrollArea>
           </div>
         </div>
       )}
@@ -1476,7 +1489,8 @@ function ShareMeetingModal({
             <WebIcon name="close" size={16} />
           </button>
         </div>
-        <form onSubmit={createLink} className="tina-web-modal-body">
+        <form onSubmit={createLink} className="tina-web-modal-form">
+          <ScrollArea className="tina-web-modal-body" contentClassName="tina-web-modal-body-content">
           <div className="tina-web-field">
             <span>Access</span>
             <LucianRadioCards ariaLabel="Access" value={mode} disabled={busy} onChange={setMode} options={[
@@ -1544,6 +1558,7 @@ function ShareMeetingModal({
               {busy ? "Creating…" : link ? "Generate new link" : "Create share link"}
             </button>
           </div>
+          </ScrollArea>
         </form>
       </div>
     </div>

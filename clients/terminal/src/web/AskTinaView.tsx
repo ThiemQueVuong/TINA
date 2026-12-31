@@ -34,6 +34,7 @@ import { WebIcon } from "./Icons";
 import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { AskGrainBackdrop } from "./AskGrainBackdrop";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
@@ -2743,17 +2744,22 @@ export function AskTinaView({
           )}
         </div>
 
-        <div
-          ref={sessionListRef}
+        <ScrollArea
+          orientation="vertical"
           className="tina-web-ask-session-list"
+          viewportRef={sessionListRef}
+          viewportClassName="tina-web-ask-session-list-viewport"
+          contentClassName="tina-web-ask-session-list-content"
           onScroll={() => {
             syncSessionListFades();
             if (contextMenu) setContextMenu(null);
           }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setContextMenu(null);
-            }
+          viewportProps={{
+            onKeyDown: (e) => {
+              if (e.key === "Escape") {
+                setContextMenu(null);
+              }
+            },
           }}
         >
           <LucianSessionHighlight
@@ -2792,7 +2798,7 @@ export function AskTinaView({
                 : "No conversations match that search."}
             </div>
           )}
-        </div>
+        </ScrollArea>
       </aside>
 
       <LucianUndoDeletePill
@@ -2923,9 +2929,15 @@ export function AskTinaView({
           </div>
         </div>
 
-        <div className="tina-web-ask-scroll-wrap">
-          {!emptyConversation && <ScrollFade progress={scrollFadeProgress} />}
-          <div ref={scrollRef} className="tina-web-ask-scroll" inert={historyOverlay} onScroll={handleThreadScroll}>
+        <ScrollArea
+          orientation="vertical"
+          className="tina-web-ask-scroll-wrap"
+          viewportRef={scrollRef}
+          viewportClassName="tina-web-ask-scroll"
+          viewportProps={{ inert: historyOverlay }}
+          overlaySlot={!emptyConversation ? <ScrollFade progress={scrollFadeProgress} /> : undefined}
+          onScroll={handleThreadScroll}
+        >
           <div className="tina-web-ask-thread">
             {sidebarCollapsed && historyIssue}
             {sessionError && (
@@ -3540,8 +3552,7 @@ export function AskTinaView({
             onAskSelection={handleAskSelection}
             onCreateTaskFromSelection={handleCreateTaskFromSelection}
           />
-          </div>
-        </div>
+        </ScrollArea>
 
         <div className="tina-web-ask-footer" inert={historyOverlay}>
           {showScrollDown && messages.length > 0 && !historyOverlay && (
@@ -3825,6 +3836,7 @@ export function AskTinaView({
                         }
                       }}
                     >
+                      <ScrollArea className="tina-web-ask-scope-scroll" contentClassName="tina-web-ask-scope-content">
                       <button
                         type="button"
                         role="option"
@@ -3870,6 +3882,7 @@ export function AskTinaView({
                           })}
                         </>
                       )}
+                      </ScrollArea>
                     </div>
                   )}
                 </div>

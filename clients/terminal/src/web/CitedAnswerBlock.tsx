@@ -4,6 +4,7 @@
  *  dialog + Save-to-Wiki confirmation with staleness protection). */
 import { useEffect, useRef, useState } from "react";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { emitWebToast } from "./lucian/webToast";
 import {
   applyCitedAnswerToWiki,
@@ -344,7 +345,7 @@ export function CitedSourceDialog({
       className={styles.sourceDialog}
     >
       {src && (
-        <div className={styles.sourceDialogInner}>
+        <ScrollArea className={styles.sourceDialogScroll} contentClassName={styles.sourceDialogInner}>
           <div className={styles.sourceDialogHead}>
             <h3>Cited source</h3>
             <button
@@ -438,7 +439,7 @@ export function CitedSourceDialog({
               Close
             </button>
           </div>
-        </div>
+        </ScrollArea>
       )}
     </dialog>
   );

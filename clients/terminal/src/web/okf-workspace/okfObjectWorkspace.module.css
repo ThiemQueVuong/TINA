@@ -106,8 +106,10 @@
 .sidebarScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding: 10px 8px 14px;
+}
+
+.sidebarScrollContent {
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -933,13 +935,23 @@
   left: 0;
   min-width: 210px;
   max-height: 320px;
-  overflow-y: auto;
-  padding: 5px;
+  overflow: hidden;
   border-radius: 9px;
   border: 1px solid var(--tw-line-strong);
   background: var(--tw-chrome);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
   z-index: 30;
+  display: flex;
+  flex-direction: column;
+}
+
+.popoverScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.popoverContent {
+  padding: 5px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1052,7 +1064,6 @@
 .tableScroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
 }
 
 .tableScrollFade {
@@ -1851,8 +1862,13 @@
 .boardScroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
   padding: 14px 18px 18px;
+}
+
+.boardContent {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
 .boardGrid {
@@ -2536,8 +2552,10 @@
 .drawerScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding: 18px 18px 32px;
+}
+
+.drawerScrollContent {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -3177,8 +3195,10 @@
 .memoryListScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding: 10px;
+}
+
+.memoryListContent {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -3230,8 +3250,14 @@
 
 .memoryDetailPane {
   min-height: 0;
-  overflow-y: auto;
+  flex: 1;
+}
+
+.memoryDetailViewport {
   padding: 18px 22px 28px;
+}
+
+.memoryDetailContent {
   display: flex;
   flex-direction: column;
   gap: 16px;

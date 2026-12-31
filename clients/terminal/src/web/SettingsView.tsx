@@ -12,6 +12,7 @@ import { GitHubTokenCard, TokensPanel } from "../surfaces/tokens";
 import { WordListCard } from "../surfaces/WordListCard";
 import { AsrFlywheelPanel } from "../surfaces/AsrFlywheelPanel";
 import { WebAvatar } from "./Avatar";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { WebIcon, type WebIconName } from "./Icons";
 import { SharedWorkspacesPanel } from "./SharedWorkspacesPanel";
 import { EmailNotificationsCard } from "./EmailNotificationsCard";
@@ -262,7 +263,7 @@ export function SettingsView({
   const [section, setSection] = useState<SettingsSectionId>(initial.section);
   const [search, setSearch] = useState("");
   const [theme] = useTheme();
-  const settingsNavRef = useRef<HTMLElement | null>(null);
+  const settingsNavRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const workspaceTabs = useMemo<ReadonlyArray<SlidingTabOption<SettingsWorkspace>>>(
@@ -666,18 +667,23 @@ export function SettingsView({
           </label>
         </div>
 
-        <nav
-          ref={settingsNavRef}
+        <ScrollArea
+          orientation="both"
           className="tina-web-settings-nav"
-          aria-label="Settings sections"
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              stepVisibleSection(1);
-            } else if (e.key === "ArrowUp") {
-              e.preventDefault();
-              stepVisibleSection(-1);
-            }
+          viewportRef={settingsNavRef}
+          contentClassName="tina-web-settings-nav-content"
+          viewportProps={{
+            role: "navigation",
+            "aria-label": "Settings sections",
+            onKeyDown: (e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                stepVisibleSection(1);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                stepVisibleSection(-1);
+              }
+            },
           }}
         >
           <LucianSessionHighlight
@@ -713,10 +719,15 @@ export function SettingsView({
               No matching settings
             </div>
           )}
-        </nav>
+        </ScrollArea>
       </aside>
 
-      <section className="tina-web-settings-main" aria-label={activeDef.label}>
+      <ScrollArea
+        orientation="vertical"
+        className="tina-web-settings-main"
+        aria-label={activeDef.label}
+        viewportClassName="tina-web-settings-main-viewport"
+      >
         <div className="tina-web-settings-content">
           <header className="tina-web-settings-header">
             <div className="tina-web-settings-crumb">
@@ -729,7 +740,7 @@ export function SettingsView({
           </header>
           {renderSectionBody(activeDef.id)}
         </div>
-      </section>
+      </ScrollArea>
     </div>
   );
 }

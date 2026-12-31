@@ -13,6 +13,7 @@ import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebAvatar, resolveSpeakerAvatarImage, validSpeakerAvatarUrl } from "./Avatar";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -2160,9 +2161,12 @@ export function MeetingSidePanel({
 
           return (
             <>
-              <div
-                className={styles.sideBody}
-                ref={chatBodyRef}
+              <ScrollArea
+                orientation="vertical"
+                className={styles.sideBodyWrap}
+                viewportRef={chatBodyRef}
+                viewportClassName={styles.sideBody}
+                contentClassName={styles.sideBodyContent}
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
@@ -2586,7 +2590,7 @@ export function MeetingSidePanel({
                     <div ref={chatEndRef} />
                   </div>
                 )}
-              </div>
+              </ScrollArea>
 
               <div className={styles.sideFoot}>
                 {citeMode && (
@@ -3007,20 +3011,25 @@ export function MeetingSidePanel({
           </div>
 
           <div className={styles.transcriptBody}>
-          <div
-            className={styles.transcriptScroll}
-            ref={transcriptRef}
-            onWheel={(e) => {
-              const el = e.currentTarget;
-              if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
-              lastManualTranscriptScrollAtRef.current = Date.now();
-              if (isAudioPlaying && followPlayback) setFollowPlayback(false);
-            }}
-            onTouchMove={(e) => {
-              const el = e.currentTarget;
-              if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
-              lastManualTranscriptScrollAtRef.current = Date.now();
-              if (isAudioPlaying && followPlayback) setFollowPlayback(false);
+          <ScrollArea
+            orientation="vertical"
+            className={styles.transcriptScrollWrap}
+            viewportRef={transcriptRef}
+            viewportClassName={styles.transcriptScroll}
+            contentClassName={styles.transcriptScrollContent}
+            viewportProps={{
+              onWheel: (e) => {
+                const el = e.currentTarget;
+                if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
+                lastManualTranscriptScrollAtRef.current = Date.now();
+                if (isAudioPlaying && followPlayback) setFollowPlayback(false);
+              },
+              onTouchMove: (e) => {
+                const el = e.currentTarget;
+                if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
+                lastManualTranscriptScrollAtRef.current = Date.now();
+                if (isAudioPlaying && followPlayback) setFollowPlayback(false);
+              },
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
@@ -3229,7 +3238,7 @@ export function MeetingSidePanel({
                 })}
               </>
             )}
-          </div>
+          </ScrollArea>
           {isAudioPlaying && activeSegmentItem && !followPlayback && (
             <button
               type="button"

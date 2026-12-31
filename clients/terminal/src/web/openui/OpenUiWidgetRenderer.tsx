@@ -20,6 +20,7 @@ import {
 import { Code2, Maximize2 } from "lucide-react";
 import { Renderer, type LibraryActionEvent, type OpenUIError, type ParseResult } from "@openuidev/react-lang";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { emitWebToast } from "../lucian/webToast";
 import { OpenUiExpandModal } from "./OpenUiExpandModal";
 import {
@@ -209,7 +210,11 @@ function WidgetFallback({
           )}
         </div>
       </div>
-      {showRaw && <pre className={styles.fallbackPre}>{code}</pre>}
+      {showRaw && (
+        <ScrollArea orientation="both" maxHeight={220} className={styles.fallbackPre}>
+          <pre className={styles.fallbackPreCode}>{code}</pre>
+        </ScrollArea>
+      )}
     </div>
   );
 }
@@ -503,7 +508,11 @@ export function OpenUiWidgetRenderer({
           renderSingleInstance("inline")
         )}
       </div>
-      {showCode && <pre className={styles.fallbackPre}>{effectiveCode}</pre>}
+      {showCode && (
+        <ScrollArea orientation="both" maxHeight={220} className={styles.fallbackPre}>
+          <pre className={styles.fallbackPreCode}>{effectiveCode}</pre>
+        </ScrollArea>
+      )}
 
       <OpenUiExpandModal
         open={expanded}

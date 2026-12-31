@@ -334,7 +334,9 @@
 
 .u451-scroll {
   max-height: 248px;
-  overflow-y: auto;
+}
+
+.u451-scroll-content {
   padding: 5px 5px 6px;
 }
 

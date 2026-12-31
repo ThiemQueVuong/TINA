@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
 import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
@@ -4114,11 +4115,15 @@ export function MeetingDetailView({
               </div>
 
               {docTab === "live-assist" && liveAssistEnabled && liveAssistState && (
-                <div
-                  role="tabpanel"
-                  id={`${docTabsIdPrefix}-panel-live-assist`}
-                  aria-labelledby={`${docTabsIdPrefix}-tab-live-assist`}
+                <ScrollArea
+                  orientation="vertical"
                   className={styles.liveAssistPane}
+                  viewportClassName={styles.liveAssistViewport}
+                  viewportProps={{
+                    role: "tabpanel",
+                    id: `${docTabsIdPrefix}-panel-live-assist`,
+                    "aria-labelledby": `${docTabsIdPrefix}-tab-live-assist`,
+                  }}
                 >
                   <LiveAssistRunningView
                     key={resolvedId}
@@ -4158,12 +4163,14 @@ export function MeetingDetailView({
                     onDismissLookup={handleDismissLookup}
                     onClearLookups={handleClearLookups}
                   />
-                </div>
+                </ScrollArea>
               )}
 
-              <div
-                ref={notesScrollRef}
-                className={styles.docScroll}
+              <ScrollArea
+                orientation="vertical"
+                className={styles.docScrollWrap}
+                viewportRef={notesScrollRef}
+                viewportClassName={styles.docScroll}
                 hidden={docTab === "live-assist" && liveAssistEnabled && Boolean(liveAssistState)}
               >
                   <LucianSelectionTooltip
@@ -4700,12 +4707,15 @@ export function MeetingDetailView({
                                 </div>
                               )}
                               {customRun?.text && (
-                                <div
+                                <ScrollArea
+                                  orientation={customExpanded ? "horizontal" : "both"}
+                                  maxHeight={customExpanded ? undefined : 440}
                                   className={`${styles.skillOutput} ${customExpanded ? styles.skillOutputExpanded : ""}`}
+                                  viewportClassName={styles.skillOutputViewport}
                                   data-expanded={customExpanded ? "true" : "false"}
                                 >
                                   <Markdown>{customRun.text}</Markdown>
-                                </div>
+                                </ScrollArea>
                               )}
                               <div className={styles.skillFooter}>
                                 {customRun?.loading ? (
@@ -4825,12 +4835,15 @@ export function MeetingDetailView({
                                 )}
                                 {run?.text && (
                                   <>
-                                    <div
+                                    <ScrollArea
+                                      orientation={isExpanded ? "horizontal" : "both"}
+                                      maxHeight={isExpanded ? undefined : 440}
                                       className={`${styles.skillOutput} ${isExpanded ? styles.skillOutputExpanded : ""}`}
+                                      viewportClassName={styles.skillOutputViewport}
                                       data-expanded={isExpanded ? "true" : "false"}
                                     >
                                       <Markdown>{run.text}</Markdown>
-                                    </div>
+                                    </ScrollArea>
                                     {!run.loading && (
                                       <div className={styles.skillFooter}>
                                         <button
@@ -4879,7 +4892,7 @@ export function MeetingDetailView({
                     )}
                     </div>
                   </div>
-                </div>
+                </ScrollArea>
             </section>
             )}
 

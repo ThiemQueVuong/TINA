@@ -5,6 +5,7 @@ import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Video } from "luc
 import { motion, useReducedMotion } from "motion/react";
 import { MeetingPlatformIcon, resolvePlatformVisual } from "../MeetingPlatformIcon";
 import type { MeetingMock } from "../../surfaces/meetingModel";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-459.css";
 
 interface LiveStatusMeta {
@@ -357,7 +358,11 @@ export function LucianDynamicIsland({
             {otherMeetings.length > 0 && (
               <div className="u459-others" role="group" aria-label="Other live meetings">
                 <div className="u459-others-head">Also live</div>
-                <div className="u459-others-list">
+                <ScrollArea
+                  maxHeight={148}
+                  className="u459-others-list"
+                  contentClassName="u459-others-list-content"
+                >
                   {otherMeetings.map((m) => {
                     const mTitle = (m.title_custom || m.title || "Live meeting").trim();
                     const mMeta = resolveLiveMeta(m.live_status);
@@ -384,7 +389,7 @@ export function LucianDynamicIsland({
                       </button>
                     );
                   })}
-                </div>
+                </ScrollArea>
               </div>
             )}
           </motion.div>

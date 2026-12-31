@@ -1,0 +1,320 @@
+/* ScrollArea — Affect UI `scroll-area-clean` adapted for TINA Light / Dark / Tết 2027 themes.
+ * Preserves native scroll (wheel, trackpad, touch, keyboard, find-in-page) with a floating 5px -> 7px
+ * overlay thumb that reveals on hover/scroll and fades cleanly on idle. */
+
+@property --ui-sac-y-start { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --ui-sac-y-end { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --ui-sac-x-start { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --ui-sac-x-end { syntax: "<length>"; inherits: true; initial-value: 0px; }
+
+.ui-sac {
+  --ui-sac-thumb: rgba(0, 0, 0, 0.2);
+  --ui-sac-thumb-hover: rgba(0, 0, 0, 0.34);
+  --ui-sac-thumb-active: rgba(0, 0, 0, 0.45);
+  --ui-sac-size: 5px;
+  --ui-sac-size-hover: 7px;
+  --ui-sac-inset: 2px;
+  --ui-sac-fade: 24px;
+  --ui-sac-focus: var(--focus, rgba(23, 107, 91, 0.72));
+  --ui-sac-ease: var(--aui-ease, cubic-bezier(0.22, 1, 0.36, 1));
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ui-sac *,
+.ui-sac *::before,
+.ui-sac *::after {
+  box-sizing: border-box;
+}
+
+.ui-sac[hidden] {
+  display: none;
+}
+
+.ui-sac__viewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ui-sac__viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.ui-sac[data-orientation="vertical"] > .ui-sac__viewport {
+  overflow-y: auto;
+}
+
+.ui-sac[data-orientation="horizontal"] > .ui-sac__viewport {
+  overflow-x: auto;
+}
+
+.ui-sac[data-orientation="both"] > .ui-sac__viewport {
+  overflow: auto;
+}
+
+.ui-sac__viewport:focus {
+  outline: none;
+}
+
+.ui-sac__viewport:focus-visible {
+  outline: 2px solid var(--ui-sac-focus);
+  outline-offset: -2px;
+}
+
+.ui-sac__content {
+  min-width: 0;
+}
+
+/* Horizontal / 2D scroll: keep 100% width when narrower than viewport, expand to fit-content when wider. */
+.ui-sac:not([data-orientation="vertical"]) > .ui-sac__viewport > .ui-sac__content {
+  width: 100%;
+  min-width: fit-content;
+}
+
+/* Optional soft mask fades at scrolling ends */
+.ui-sac[data-fade][data-scroll-y] > .ui-sac__viewport {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--ui-sac-y-start),
+    #000 calc(100% - var(--ui-sac-y-end)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--ui-sac-y-start),
+    #000 calc(100% - var(--ui-sac-y-end)),
+    transparent
+  );
+}
+
+.ui-sac[data-fade][data-scroll-x]:not([data-scroll-y]) > .ui-sac__viewport {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--ui-sac-x-start),
+    #000 calc(100% - var(--ui-sac-x-end)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--ui-sac-x-start),
+    #000 calc(100% - var(--ui-sac-x-end)),
+    transparent
+  );
+}
+
+.ui-sac[data-fade][dir="rtl"][data-scroll-x]:not([data-scroll-y]) > .ui-sac__viewport,
+[dir="rtl"] .ui-sac[data-fade][data-scroll-x]:not([data-scroll-y]) > .ui-sac__viewport {
+  -webkit-mask-image: linear-gradient(
+    to left,
+    transparent,
+    #000 var(--ui-sac-x-start),
+    #000 calc(100% - var(--ui-sac-x-end)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to left,
+    transparent,
+    #000 var(--ui-sac-x-start),
+    #000 calc(100% - var(--ui-sac-x-end)),
+    transparent
+  );
+}
+
+.ui-sac[data-fade] {
+  transition:
+    --ui-sac-y-start 160ms ease,
+    --ui-sac-y-end 160ms ease,
+    --ui-sac-x-start 160ms ease,
+    --ui-sac-x-end 160ms ease;
+}
+
+/* Floating overlay track & thumb — sits above ScrollFade (z-index: 8) and sticky table headers (z-index: 6). */
+.ui-sac__bar {
+  position: absolute;
+  z-index: 10;
+  display: none;
+  opacity: 0;
+  touch-action: none;
+  user-select: none;
+  transition: opacity 280ms var(--ui-sac-ease);
+}
+
+.ui-sac__bar[data-axis="y"] {
+  top: var(--ui-sac-inset);
+  bottom: var(--ui-sac-inset);
+  inset-inline-end: 0;
+  width: 10px;
+}
+
+.ui-sac__bar[data-axis="x"] {
+  left: var(--ui-sac-inset);
+  right: var(--ui-sac-inset);
+  bottom: 0;
+  height: 10px;
+}
+
+.ui-sac[data-scroll-y][data-scroll-x] > .ui-sac__bar[data-axis="y"] {
+  bottom: 10px;
+}
+
+.ui-sac[data-scroll-y][data-scroll-x] > .ui-sac__bar[data-axis="x"] {
+  inset-inline-end: 10px;
+}
+
+.ui-sac[data-scroll-y] > .ui-sac__bar[data-axis="y"],
+.ui-sac[data-scroll-x] > .ui-sac__bar[data-axis="x"] {
+  display: block;
+}
+
+.ui-sac__thumb {
+  position: absolute;
+  border-radius: 999px;
+  background: var(--ui-sac-thumb);
+  cursor: default;
+  transition:
+    background-color 150ms ease,
+    width 150ms var(--ui-sac-ease),
+    height 150ms var(--ui-sac-ease);
+  will-change: transform;
+}
+
+.ui-sac__thumb::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.ui-sac__bar[data-axis="y"] > .ui-sac__thumb {
+  top: 0;
+  inset-inline-end: var(--ui-sac-inset);
+  width: var(--ui-sac-size);
+}
+
+.ui-sac__bar[data-axis="x"] > .ui-sac__thumb {
+  inset-inline-start: 0;
+  bottom: var(--ui-sac-inset);
+  height: var(--ui-sac-size);
+}
+
+.ui-sac__bar[data-axis="y"]:hover > .ui-sac__thumb,
+.ui-sac[data-dragging] > .ui-sac__bar[data-axis="y"] > .ui-sac__thumb {
+  width: var(--ui-sac-size-hover);
+}
+
+.ui-sac__bar[data-axis="x"]:hover > .ui-sac__thumb,
+.ui-sac[data-dragging] > .ui-sac__bar[data-axis="x"] > .ui-sac__thumb {
+  height: var(--ui-sac-size-hover);
+}
+
+.ui-sac__bar:hover > .ui-sac__thumb {
+  background: var(--ui-sac-thumb-hover);
+}
+
+.ui-sac[data-dragging] .ui-sac__thumb {
+  background: var(--ui-sac-thumb-active);
+}
+
+.ui-sac[data-dragging] {
+  user-select: none;
+}
+
+/* Visibility rules: hover | scroll | always */
+.ui-sac[data-type="always"] > .ui-sac__bar,
+.ui-sac[data-scrolling] > .ui-sac__bar,
+.ui-sac[data-dragging] > .ui-sac__bar {
+  opacity: 1;
+  transition-duration: 120ms;
+}
+
+@media (hover: hover) {
+  .ui-sac[data-type="hover"]:hover > .ui-sac__bar {
+    opacity: 1;
+    transition-duration: 120ms;
+  }
+}
+
+.ui-sac > .ui-sac__bar {
+  pointer-events: none;
+}
+
+.ui-sac:is([data-type="always"], [data-scrolling], [data-dragging]) > .ui-sac__bar {
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .ui-sac[data-type="hover"]:hover > .ui-sac__bar {
+    pointer-events: auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .ui-sac {
+    --ui-sac-size: 4px;
+    --ui-sac-size-hover: 4px;
+  }
+
+  .ui-sac > .ui-sac__bar {
+    pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-sac__bar,
+  .ui-sac__thumb,
+  .ui-sac[data-fade] {
+    transition-duration: 1ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .ui-sac__thumb {
+    background: CanvasText;
+  }
+}
+
+/* Dark mode: follows .dark, data-theme="dark", or TINA web default before light opt-in */
+:where(.dark, [data-theme="dark"]) .ui-sac,
+html:not([data-theme="light"]) .tina-web .ui-sac {
+  --ui-sac-thumb: rgba(255, 255, 255, 0.2);
+  --ui-sac-thumb-hover: rgba(255, 255, 255, 0.34);
+  --ui-sac-thumb-active: rgba(255, 255, 255, 0.46);
+  --ui-sac-focus: var(--focus, rgba(145, 215, 190, 0.78));
+}
+
+/* Explicit light override guarantees parity even inside .tina-web */
+html[data-theme="light"] .ui-sac,
+html[data-theme="light"] .tina-web .ui-sac {
+  --ui-sac-thumb: rgba(0, 0, 0, 0.2);
+  --ui-sac-thumb-hover: rgba(0, 0, 0, 0.34);
+  --ui-sac-thumb-active: rgba(0, 0, 0, 0.45);
+  --ui-sac-focus: var(--focus, rgba(23, 107, 91, 0.72));
+}
+
+/* Tết 2027 skin harmonization */
+html[data-ui-theme="tet-2027"] .ui-sac {
+  --ui-sac-thumb: rgba(251, 191, 36, 0.22);
+  --ui-sac-thumb-hover: rgba(251, 191, 36, 0.38);
+  --ui-sac-thumb-active: rgba(251, 191, 36, 0.52);
+}
+
+html[data-ui-theme="tet-2027"][data-theme="light"] .ui-sac {
+  --ui-sac-thumb: rgba(180, 83, 9, 0.24);
+  --ui-sac-thumb-hover: rgba(185, 28, 28, 0.42);
+  --ui-sac-thumb-active: rgba(185, 28, 28, 0.56);
+}

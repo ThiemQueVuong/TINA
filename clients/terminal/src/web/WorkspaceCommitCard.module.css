@@ -317,7 +317,6 @@
 
 .diffTableWrap {
   max-height: 290px;
-  overflow: auto;
 }
 
 .diffFileSection + .diffFileSection {
@@ -461,15 +460,18 @@
 
 .diffPre {
   margin: 0;
-  padding: 8px 0;
   max-height: 280px;
-  overflow: auto;
+}
+
+.diffPreCode {
+  margin: 0;
+  padding: 8px 0;
   font-family: var(--mono, ui-monospace, monospace);
   font-size: 11.5px;
   line-height: 1.5;
 }
 
-.diffPre > code {
+.diffPreCode > code {
   display: block;
   min-width: max-content;
 }

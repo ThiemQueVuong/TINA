@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import {
   Bookmark,
   BookmarkPlus,
@@ -676,7 +677,12 @@ export function LucianSlashPopover({
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <div ref={scrollRef} className="u451-scroll u451-slash-scroll">
+      <ScrollArea
+        viewportRef={scrollRef}
+        maxHeight={316}
+        className="u451-scroll u451-slash-scroll"
+        contentClassName="u451-scroll-content"
+      >
         {items.length > 0 ? (
           <div className="u451-lb" id={listboxId} role="listbox" aria-label="Slash commands">
             {sections.map((section) => (
@@ -730,7 +736,7 @@ export function LucianSlashPopover({
             <span>Try <code>/research</code> · <code>/council</code> · <code>/ui</code> · <code>/widget</code> · <code>/recap</code></span>
           </div>
         )}
-      </div>
+      </ScrollArea>
       <div className="u451-ft" aria-hidden="true">
         <span><kbd>↑↓</kbd> move</span>
         <span><kbd>↵</kbd> / <kbd>Tab</kbd> pick</span>

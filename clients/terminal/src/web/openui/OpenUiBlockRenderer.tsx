@@ -21,6 +21,7 @@ import {
 import { OPEN_ENTITY_EVENT, dispatchOpenMeeting, dispatchOpenView } from "../../canvas/actions";
 import { saveReplyToKnowledge } from "../chatComposerUtils";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { emitWebToast } from "../lucian/webToast";
 import { OpenUiExpandModal } from "./OpenUiExpandModal";
 import { createOpenUiFormStateStore } from "./OpenUiForms";
@@ -117,7 +118,11 @@ function OpenUiFallback({
           )}
         </div>
       </div>
-      {showRaw && <pre className={styles.fallbackPre}>{code}</pre>}
+      {showRaw && (
+        <ScrollArea orientation="both" maxHeight={220} className={styles.fallbackPre}>
+          <pre className={styles.fallbackPreCode}>{code}</pre>
+        </ScrollArea>
+      )}
     </div>
   );
 }

@@ -22,6 +22,7 @@ import {
 import { notifyBriefChanged } from "./useOwnBriefIndex";
 import { Markdown } from "../ui-kit/Markdown";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { Select, type SelectOption, type SelectOptionGroup } from "../ui-kit/Select";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
@@ -2025,13 +2026,14 @@ export function MeetingPrepWorkspace({
         </div>
       )}
       {/* ── Left / Main Prep Stage ────────────────────────────────────────── */}
-      <div className={styles.mainScrollWrap}>
-        <ScrollFade progress={mainFadeProgress} />
-        <div
-          className={styles.mainScroll}
-          ref={mainScrollRef}
-          onScroll={syncMainScrollFade}
-        >
+      <ScrollArea
+        orientation="vertical"
+        className={styles.mainScrollWrap}
+        viewportRef={mainScrollRef}
+        viewportClassName={styles.mainScroll}
+        overlaySlot={<ScrollFade progress={mainFadeProgress} />}
+        onScroll={syncMainScrollFade}
+      >
         <PlannedLiveAssistProvider
           meetingId={meeting.id}
           draftKey={meeting.id}
@@ -2814,8 +2816,7 @@ export function MeetingPrepWorkspace({
             )}
           </div>
         </PlannedLiveAssistProvider>
-        </div>
-      </div>
+      </ScrollArea>
 
       {/* ── Right Rail: Live Brief Assistant Chat ─────────────────────────── */}
       {!meetingsOnly && (

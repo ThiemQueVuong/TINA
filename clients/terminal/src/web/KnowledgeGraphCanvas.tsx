@@ -16,6 +16,7 @@ import {
   type WheelEvent,
 } from "react";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { LucianCheckbox } from "./lucian/LucianFormControls";
 import { friendlyEntityLaneLabel, friendlyEntityType } from "./knowledgeFriendly";
@@ -1473,9 +1474,11 @@ export function KnowledgeGraphCanvas({
                 </div>
               </div>
             ) : (
-              <div
-                ref={columnsWrapRef}
+              <ScrollArea
+                orientation="both"
                 className={`${styles.graphCanvas} ${panning ? styles.graphCanvasPanning : ""}`}
+                viewportRef={columnsWrapRef}
+                viewportClassName={`${styles.graphCanvasViewport} ${panning ? styles.graphCanvasPanning : ""}`}
                 onPointerDown={handleColumnsPointerDown}
                 onPointerMove={handleColumnsPointerMove}
                 onPointerUp={handleColumnsPointerUp}
@@ -1589,7 +1592,7 @@ export function KnowledgeGraphCanvas({
                   })}
                 </svg>
               </div>
-            </div>
+            </ScrollArea>
             )}
 
             {/* Floating reveal pill when inspector is collapsed */}
@@ -1721,7 +1724,14 @@ export function KnowledgeGraphCanvas({
 
           {/* Collapsible Right Inspector Panel */}
           {inspectorOpen && (
-          <aside id={inspectorId} className={styles.graphInspector} aria-label="Selected item details">
+          <ScrollArea
+            orientation="vertical"
+            id={inspectorId}
+            className={styles.graphInspector}
+            viewportClassName={styles.graphInspectorViewport}
+            contentClassName={styles.graphInspectorContent}
+            viewportProps={{ role: "complementary", "aria-label": "Selected item details" }}
+          >
             {selected ? (
               <>
                 <div className={styles.graphInspectorHead}>
@@ -1877,7 +1887,7 @@ export function KnowledgeGraphCanvas({
                 </button>
               </div>
             )}
-          </aside>
+          </ScrollArea>
           )}
         </div>
       )}

@@ -4,6 +4,7 @@
  *  tags, Draft quick-add, and reconciled bottom summary bar. */
 import { useMemo, useRef, useState, type DragEvent } from "react";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
   canDropOnBoardColumn,
@@ -201,10 +202,17 @@ export function OkfObjectBoard({
 
   return (
     <div className={styles.surfaceWrap}>
-      <div className={styles.surfaceWrap}>
-        <ScrollFade progress={progress} />
-        <div ref={scrollRef} className={styles.boardScroll} onScroll={syncScrollFade} data-testid="okf-object-board">
-          <div className={styles.boardGrid}>
+      <ScrollArea
+        orientation="both"
+        className={styles.surfaceWrap}
+        viewportRef={scrollRef}
+        viewportClassName={styles.boardScroll}
+        contentClassName={styles.boardContent}
+        viewportProps={{ "data-testid": "okf-object-board" }}
+        overlaySlot={<ScrollFade progress={progress} />}
+        onScroll={syncScrollFade}
+      >
+        <div className={styles.boardGrid}>
             {columns.map((col) => {
               const dropMeta = draggingRecord ? canDropOnBoardColumn(draggingRecord, col.id) : null;
               const isDropAllowed = Boolean(draggingRecord && canHandleDropOn(draggingRecord, col.id));
@@ -419,8 +427,7 @@ export function OkfObjectBoard({
               );
             })}
           </div>
-        </div>
-      </div>
+      </ScrollArea>
 
       <footer className={styles.tableFooter} data-testid="okf-board-footer" aria-label="Board summary">
         <div className={styles.tableFooterStats}>

@@ -1,5 +1,6 @@
 "use client";
 // Lucian UX/UI Prompt #195 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#195
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-195.css";
 
 export interface ChapterRailItem {
@@ -28,7 +29,12 @@ export function LucianChapterRail({
           <i key={ch.id} className={idx <= activeIndex ? "on" : ""} />
         ))}
       </div>
-      <div className="chapters" role="group" aria-label="Jump to chapter">
+      <ScrollArea
+        orientation="horizontal"
+        className="chapters"
+        contentClassName="chapters-content"
+        viewportProps={{ role: "group", "aria-label": "Jump to chapter" }}
+      >
         {chapters.map((ch, idx) => {
           const isCurrent = idx === activeIndex;
           return (
@@ -45,7 +51,7 @@ export function LucianChapterRail({
             </button>
           );
         })}
-      </div>
+      </ScrollArea>
     </div>
   );
 }
