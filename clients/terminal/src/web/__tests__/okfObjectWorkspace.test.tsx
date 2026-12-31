@@ -2110,4 +2110,63 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(screen.getByTestId("okf-object-workspace").className).not.toContain("workspacePanelDocked");
     expect(screen.getByTestId("okf-record-drawer").getAttribute("data-editing")).toBe("true");
   });
+
+  it("renders calm 2-row toolbar: icon-free saved views, quiet default Sort, and conditional active-filter strip", () => {
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-toolbar-calm"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    // Saved View tabs are text + count only (no inline SVG icons)
+    const allTab = screen.getByTestId("okf-saved-view-all-table");
+    expect(allTab.querySelector("svg")).toBeNull();
+    expect(allTab.textContent).toBe("All6");
+
+    // Default Sort reads "Sort" (quiet) and expands only when customized
+    const sortBtn = screen.getByTestId("okf-sort-btn");
+    expect(sortBtn.textContent).toBe("Sort");
+    fireEvent.click(sortBtn);
+    fireEvent.click(screen.getByTestId("okf-sort-opt-name"));
+    expect(screen.getByTestId("okf-sort-btn").textContent).toBe("Sort: Name");
+
+    // Active filter bar stays unmounted when unfiltered
+    expect(screen.queryByTestId("okf-active-filter-bar")).toBeNull();
+
+    // Selecting a filtered Saved View mounts the slim active bar with chip + Clear + reconciled count
+    fireEvent.click(screen.getByTestId("okf-saved-view-verified"));
+    expect(screen.getByTestId("okf-saved-view-verified").getAttribute("aria-selected")).toBe("true");
+    const activeBar = screen.getByTestId("okf-active-filter-bar");
+    expect(activeBar.textContent).toContain("Trust: Human-reviewed");
+    expect(activeBar.textContent).toContain("Showing 2 of 6");
+
+    // Clicking Clear collapses the active filter bar AND restores selection to the All tab
+    fireEvent.click(screen.getByTestId("okf-reset-filters"));
+    expect(screen.queryByTestId("okf-active-filter-bar")).toBeNull();
+    expect(screen.getByTestId("okf-saved-view-all-table").getAttribute("aria-selected")).toBe("true");
+
+    // Switching a Saved View while Filter popover is open dismisses the popover cleanly
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    expect(screen.getByRole("dialog", { name: "Filter records" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-saved-view-verified"));
+    expect(screen.queryByRole("dialog", { name: "Filter records" })).toBeNull();
+
+    // Pressing Escape closes only the open popover without propagating to document listeners behind it
+    const onDocEscape = vi.fn();
+    document.addEventListener("keydown", onDocEscape);
+    try {
+      fireEvent.click(screen.getByTestId("okf-filter-btn"));
+      expect(screen.getByRole("dialog", { name: "Filter records" })).toBeTruthy();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Filter records" })).toBeNull();
+      expect(onDocEscape).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", onDocEscape);
+    }
+  });
 });

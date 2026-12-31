@@ -237,7 +237,7 @@
   background: var(--okf-pane-bg);
 }
 
-/* ── Twenty-Style 2-Row View Toolbar ────────────────────────────────── */
+/* ── Calm 2-Row Object Toolbar (Identity + Actions · Views + Quiet Controls) ─ */
 .toolbar {
   flex: 0 0 auto;
   display: flex;
@@ -247,13 +247,17 @@
 }
 
 .toolbarHead {
-  min-height: 44px;
-  padding: 0 18px;
+  min-height: 48px;
+  padding: 10px 20px 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid var(--tw-line-soft);
+}
+
+.toolbarHead:only-child {
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
 .toolbarTitleGroup {
@@ -261,33 +265,32 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
 }
 
 .objectGlyph {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  color: var(--tw-text-2);
-  background: color-mix(in oklch, var(--tw-text) 6%, transparent);
+  color: var(--tw-text-3);
   flex: 0 0 auto;
 }
 
 .objectTitle {
   margin: 0;
   font-family: var(--tw-font-display);
-  font-size: 15px;
+  font-size: 16.5px;
   font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--tw-text);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .headDivider {
   width: 1px;
-  height: 16px;
+  height: 14px;
   background: var(--tw-line);
   flex: 0 0 auto;
 }
@@ -295,8 +298,26 @@
 .toolbarActions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 0 0 auto;
+}
+
+/* Keep secondary header actions (e.g. Ask Tina) borderless so the primary CTA stands alone */
+.toolbarHead .ghostBtn {
+  border-color: transparent;
+  color: var(--tw-text-3);
+}
+
+.toolbarHead .ghostBtn:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in oklch, var(--tw-text) 6%, transparent);
+  color: var(--tw-text);
+}
+
+.toolbarHead .ghostBtnActive {
+  border-color: transparent;
+  background: color-mix(in oklch, var(--tw-text) 9%, transparent);
+  color: var(--tw-text);
 }
 
 .segmented {
@@ -335,8 +356,8 @@
 
 .primaryBtn {
   height: 30px;
-  padding: 0 11px;
-  border-radius: 7px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--tw-teal);
   color: var(--tw-on-teal);
@@ -401,55 +422,12 @@
   cursor: not-allowed;
 }
 
-.viewTabsInline {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 44px;
-  margin-left: 4px;
-  padding-left: 12px;
-  border-left: 1px solid var(--tw-line-soft);
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-
-.viewTabsInline::-webkit-scrollbar {
-  display: none;
-}
-
-.workspaceCompactDrawer .toolbarHead,
-.workspacePanelDocked .toolbarHead {
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-
-.workspaceCompactDrawer .toolbarTitleGroup,
-.workspaceCompactDrawer .toolbarActions,
-.workspacePanelDocked .toolbarTitleGroup,
-.workspacePanelDocked .toolbarActions {
-  min-height: 44px;
-}
-
-.workspaceCompactDrawer .viewTabsInline,
-.workspacePanelDocked .viewTabsInline {
-  flex: 1 0 100%;
-  order: 3;
-  height: 36px;
-  margin: 0 -18px;
-  padding: 0 18px;
-  border-left: 0;
-  border-top: 1px solid var(--tw-line-soft);
-}
-
 .panelToggleBtn {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border-radius: 7px;
-  border: 1px solid var(--tw-line);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--tw-text-3);
   display: inline-flex;
@@ -457,19 +435,17 @@
   justify-content: center;
   cursor: pointer;
   flex: 0 0 auto;
-  transition: color 100ms ease, background 100ms ease, border-color 100ms ease;
+  transition: color 100ms ease, background 100ms ease;
 }
 
 .panelToggleBtn:hover {
   color: var(--tw-text);
-  border-color: var(--tw-line-strong);
-  background: color-mix(in oklch, var(--tw-text) 5%, transparent);
+  background: color-mix(in oklch, var(--tw-text) 6%, transparent);
 }
 
 .panelToggleBtnActive {
   color: var(--tw-text);
-  border-color: var(--tw-line-strong);
-  background: color-mix(in oklch, var(--tw-text) 8%, transparent);
+  background: color-mix(in oklch, var(--tw-text) 9%, transparent);
 }
 
 .panelToggleBtn:focus-visible {
@@ -477,32 +453,26 @@
   outline-offset: 1px;
 }
 
-@media (max-width: 1120px) {
-  .toolbarHead {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
+.viewTabsBar {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  display: flex;
+  align-items: stretch;
+  gap: 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
 
-  .toolbarTitleGroup,
-  .toolbarActions {
-    min-height: 44px;
-  }
-
-  .viewTabsInline {
-    flex: 1 0 100%;
-    order: 3;
-    height: 36px;
-    margin: 0 -18px;
-    padding: 0 18px;
-    border-left: 0;
-    border-top: 1px solid var(--tw-line-soft);
-  }
+.viewTabsBar::-webkit-scrollbar {
+  display: none;
 }
 
 .viewTab {
   flex: 0 0 auto;
   height: 100%;
-  padding: 0 9px;
+  padding: 0;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -534,18 +504,8 @@
   border-bottom-color: var(--tw-mint);
 }
 
-.viewTabIcon {
-  display: inline-flex;
-  color: inherit;
-  opacity: 0.78;
-}
-
-.viewTabActive .viewTabIcon {
-  opacity: 1;
-}
-
 .viewTabCount {
-  font-size: 12px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--tw-text-4);
   font-weight: 450;
@@ -557,7 +517,132 @@
 
 .toolbarSub {
   min-height: 38px;
-  padding: 5px 18px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.toolbarControls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.workspacePanelDocked .toolbarHead {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.workspacePanelDocked .toolbarSub {
+  padding: 0 16px;
+  gap: 10px;
+}
+
+.workspacePanelDocked .toolbarActiveBar {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.workspacePanelDocked .viewTabsBar {
+  gap: 12px;
+}
+
+.workspacePanelDocked .toolbarControls {
+  gap: 2px;
+}
+
+.workspacePanelDocked .toolbarToolBtn {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.toolbarToolBtn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.toolbarToolBtn:hover {
+  background: color-mix(in oklch, var(--tw-text) 6%, transparent);
+  color: var(--tw-text);
+}
+
+.toolbarToolBtnActive {
+  background: color-mix(in oklch, var(--tw-text) 9%, transparent);
+  color: var(--tw-text);
+}
+
+.toolbarToolBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
+}
+
+.toolbarToolSep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--tw-line-soft);
+  flex: 0 0 auto;
+}
+
+.layoutSwitch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in oklch, var(--tw-text) 5%, transparent);
+  gap: 2px;
+}
+
+.layoutSwitchBtn {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--tw-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease, box-shadow 100ms ease;
+}
+
+.layoutSwitchBtn:hover {
+  color: var(--tw-text);
+}
+
+.layoutSwitchBtnActive {
+  background: var(--tw-card);
+  color: var(--tw-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.layoutSwitchBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: -1px;
+}
+
+.toolbarActiveBar {
+  min-height: 32px;
+  padding: 4px 20px 6px;
+  border-top: 1px solid var(--tw-line-soft);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -565,12 +650,52 @@
   flex-wrap: wrap;
 }
 
-.toolbarControls {
+.toolbarActiveChips {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
   min-width: 0;
+}
+
+.toolbarClearLink {
+  border: 0;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.toolbarClearLink:hover {
+  color: var(--tw-text);
+  background: color-mix(in oklch, var(--tw-text) 6%, transparent);
+}
+
+.toolbarClearLink:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
+}
+
+@media (max-width: 980px) {
+  .toolbarSub {
+    flex-wrap: wrap;
+    padding-bottom: 6px;
+    row-gap: 4px;
+  }
+
+  .viewTabsBar {
+    flex: 1 0 100%;
+    height: 34px;
+  }
+
+  .toolbarControls {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
 }
 
 .filterChip {
@@ -694,36 +819,53 @@
 }
 
 .inlineSearch {
-  width: 196px;
+  width: 164px;
   height: 28px;
   padding: 0 24px 0 26px;
   border-radius: 7px;
-  border: 1px solid var(--tw-line);
-  background: var(--tw-card);
+  border: 1px solid transparent;
+  background: color-mix(in oklch, var(--tw-text) 5%, transparent);
   color: var(--tw-text);
   font-size: 12.5px;
   outline: none;
+  transition: width 140ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.workspacePanelDocked .inlineSearch {
+  width: 104px;
 }
 
 .inlineSearch::placeholder {
   color: var(--tw-text-4);
 }
 
-.inlineSearch:focus {
+.inlineSearch:hover {
+  background: color-mix(in oklch, var(--tw-text) 7%, transparent);
+}
+
+.inlineSearch:focus,
+.inlineSearchFilled {
+  width: 196px;
   border-color: var(--tw-line-strong);
+  background: var(--tw-bg);
+}
+
+.workspacePanelDocked .inlineSearch:focus,
+.workspacePanelDocked .inlineSearchFilled {
+  width: 152px;
 }
 
 .searchKbd {
   position: absolute;
   right: 5px;
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   border-radius: 4px;
-  border: 1px solid var(--tw-line);
-  background: color-mix(in oklch, var(--tw-text) 4%, var(--tw-bg));
+  border: 0;
+  background: color-mix(in oklch, var(--tw-text) 7%, transparent);
   color: var(--tw-text-4);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
   display: inline-flex;
@@ -3269,13 +3411,52 @@
 }
 
 :global(html[data-theme="light"]) .inlineSearch {
-  background: #f7f9f8;
-  border-color: #d8e0dc;
+  background: rgba(17, 24, 21, 0.045);
+  border-color: transparent;
 }
 
-:global(html[data-theme="light"]) .inlineSearch:focus {
+:global(html[data-theme="light"]) .inlineSearch:hover {
+  background: rgba(17, 24, 21, 0.07);
+}
+
+:global(html[data-theme="light"]) .inlineSearch:focus,
+:global(html[data-theme="light"]) .inlineSearchFilled {
   background: #ffffff;
   border-color: #b7c5bf;
+}
+
+:global(html[data-theme="light"]) .toolbarToolBtn {
+  color: #55645d;
+}
+
+:global(html[data-theme="light"]) .toolbarToolBtn:hover {
+  background: rgba(17, 24, 21, 0.05);
+  color: #111815;
+}
+
+:global(html[data-theme="light"]) .toolbarToolBtnActive {
+  background: #edf4f1;
+  color: #111815;
+}
+
+:global(html[data-theme="light"]) .layoutSwitch {
+  background: rgba(17, 24, 21, 0.05);
+}
+
+:global(html[data-theme="light"]) .layoutSwitchBtnActive {
+  background: #ffffff;
+  color: #111815;
+  box-shadow: 0 1px 2px rgba(17, 24, 21, 0.09);
+}
+
+:global(html[data-theme="light"]) .toolbarHead .ghostBtn:hover:not(:disabled) {
+  background: rgba(17, 24, 21, 0.05);
+  color: #111815;
+}
+
+:global(html[data-theme="light"]) .toolbarHead .ghostBtnActive {
+  background: #edf4f1;
+  color: #111815;
 }
 
 :global(html[data-theme="light"]) .segmented {
@@ -3389,13 +3570,13 @@
 }
 
 :global(html[data-theme="light"]) .panelToggleBtn:hover {
-  background: rgba(17, 24, 21, 0.04);
-  border-color: #b7c5bf;
+  background: rgba(17, 24, 21, 0.05);
+  color: #111815;
 }
 
 :global(html[data-theme="light"]) .panelToggleBtnActive {
-  background: #eef2f0;
-  border-color: #c2ceca;
+  background: #edf4f1;
+  color: #111815;
 }
 
 :global(html[data-theme="light"]) .tr:hover .td,
@@ -3588,6 +3769,9 @@
   .cellPopoverItem,
   .cellPresetBtn,
   .searchKbd,
+  .inlineSearch,
+  .toolbarToolBtn,
+  .layoutSwitchBtn,
   .panelToggleBtn,
   .drawerUtilBtn,
   .drawerIconBtn,
