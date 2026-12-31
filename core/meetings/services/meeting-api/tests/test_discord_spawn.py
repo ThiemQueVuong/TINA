@@ -140,13 +140,14 @@ async def test_request_bot_discord_uses_the_connector_profile_and_dc_id(monkeypa
     assert inv["platform"] == "discord"
     assert inv["nativeMeetingId"] == NATIVE
     assert inv["meetingUrl"] == URL
-    # Browser-only fields are absent, not false: nothing downstream can mistake this for a
-    # browser bot that merely failed to record.
+    # Browser-only fields are absent, not false, while audio recording upload & OTR/voice parity work.
     assert "authenticated" not in inv
     assert "recordingEnabled" not in inv or inv["recordingEnabled"] is False
-    assert "recordingUploadUrl" not in inv
+    assert inv["recordingUploadUrl"] == "http://meeting-api:8080/internal/recordings/upload"
     assert "captureSignalEnabled" not in inv
     assert "captureModes" not in inv
+    assert spec["env"]["TINA_OTR_URL"].endswith(f"/bots/voice/{meeting['id']}/{inv['connectionId']}")
+    assert spec["env"]["TINA_OTR_TOKEN"]
     # No lobby on Discord — the connector's own alone timers apply.
     assert "automaticLeave" not in inv
     # The session got the eager create + the connector workload id, exactly like any spawn.
@@ -154,20 +155,31 @@ async def test_request_bot_discord_uses_the_connector_profile_and_dc_id(monkeypa
     assert meeting["bot_container_id"] == spec["workloadId"]
 
 
-async def test_request_bot_discord_downgrades_inherited_recording_policy(monkeypatch):
-    """Auto-join resolves recording from the CALENDAR policy (default ON) and calls request_bot
-    directly. Discord cannot record, so the policy is downgraded — the join still happens."""
+async def test_request_bot_discord_supports_audio_recording_and_voice_assistant(monkeypatch):
+    """Discord has full parity with Google Meet & Teams: WAV audio recording, Voice Assistant,
+    TTS playback, and LiveKit audio bridge env are wired per workload."""
     monkeypatch.setenv("TRANSCRIPTION_SERVICE_URL", "http://localhost:8083")
     monkeypatch.setenv("TRANSCRIPTION_SERVICE_TOKEN", "tok-test")
+    monkeypatch.setenv("TTS_SERVICE_URL", "http://tts:8000")
+    monkeypatch.setenv("TTS_API_TOKEN", "tts-tok")
+    monkeypatch.setenv("TINA_MEETING_VOICE", "1")
     runtime = FakeRuntimeClient()
-    await request_bot(
+    meeting = await request_bot(
         InMemoryMeetingRepo(), runtime, user_id=USER, platform="discord",
-        native_meeting_id=NATIVE, recording_enabled=True,
-        redis_url="redis://redis:6379/0", token_secret=SECRET,
+        native_meeting_id=NATIVE, recording_enabled=True, voice_agent_enabled=True,
+        redis_url="redis://redis:6379/0", meeting_api_url="http://meeting-api:8080",
+        token_secret=SECRET,
     )
-    inv = json.loads(runtime.specs[0]["env"]["TINA_BOT_CONFIG"])
-    assert "recordingEnabled" not in inv or inv["recordingEnabled"] is False
-    assert "recordingUploadUrl" not in inv
+    spec = runtime.specs[0]
+    inv = json.loads(spec["env"]["TINA_BOT_CONFIG"])
+    assert inv["recordingEnabled"] is True
+    assert inv["captureModes"] == ["audio"]
+    assert inv["recordingUploadUrl"] == "http://meeting-api:8080/internal/recordings/upload"
+    assert inv["voiceAgentEnabled"] is True
+    assert spec["env"]["TINA_VOICE_URL"] == f"http://meeting-api:8080/bots/voice/{meeting['id']}/{inv['connectionId']}"
+    assert spec["env"]["TINA_VOICE_TOKEN"]
+    assert spec["env"]["TTS_SERVICE_URL"] == "http://tts:8000"
+    assert meeting["data"]["voice_assistant_capable"] is True
 
 
 # ── Composite runtime: create on profile, delete/get on the id prefix ──────────────────────────
@@ -241,15 +253,64 @@ def test_post_bots_discord_bad_native_id_is_422():
     assert "snowflake" in r.json()["detail"]
 
 
-def test_post_bots_discord_explicit_recording_is_refused_before_spawn():
+def test_post_bots_discord_explicit_recording_and_voice_are_accepted(monkeypatch):
+    monkeypatch.setenv("TTS_SERVICE_URL", "http://tts:8000")
+    monkeypatch.setenv("TINA_MEETING_VOICE", "1")
     runtime = FakeRuntimeClient()
     c = _client(runtime=runtime)
     r = c.post("/bots", headers=HEADERS,
                json={"platform": "discord", "native_meeting_id": NATIVE,
-                     "recording_enabled": True})
-    assert r.status_code == 422, r.text
-    assert "recording_enabled is not supported" in r.json()["detail"]
-    assert runtime.specs == []
+                     "recording_enabled": True, "voice_agent_enabled": True})
+    assert r.status_code == 201, r.text
+    inv = json.loads(runtime.specs[0]["env"]["TINA_BOT_CONFIG"])
+    assert inv["recordingEnabled"] is True
+    assert inv["captureModes"] == ["audio"]
+    assert inv["voiceAgentEnabled"] is True
+
+
+def test_discord_speaker_registry_trusts_participant_id_and_cdn_avatars():
+    from meeting_api.collector.speakers import observe, record_avatars, view
+
+    data: dict = {}
+    meeting = {"id": 99, "platform": "discord", "native_meeting_id": NATIVE}
+    avatar_url = f"https://cdn.discordapp.com/avatars/{GUILD}/a_deadbeef1234.webp?size=128"
+    changed, accepted = record_avatars(
+        data,
+        {GUILD: avatar_url, CHANNEL: "https://evil.example/bad.png"},
+        meeting_id=99,
+        platform="discord",
+    )
+    assert changed is True and accepted == 1
+
+    segs = [{
+        "segment_id": "ch-0:1:1000",
+        "speaker": "Nam",
+        "speaker_key": "ch-0:1",
+        "participant_id": GUILD,
+        "text": "Xin chào Discord",
+        "start": 1.0,
+        "end": 2.0,
+        "completed": True,
+        "source": "glow-bound",
+        "session_uid": "sess-1",
+    }]
+    observe(data, meeting, segs)
+    assert segs[0]["speaker"] == "Nam"
+    assert segs[0]["speaker_status"] == "observed"
+    assert segs[0]["speaker_avatar_url"] == avatar_url
+    speakers_doc = view(data, 99)
+    assert speakers_doc["speakers"][0]["source"] == "discord_voice"
+    assert speakers_doc["speakers"][0]["avatar_url"] == avatar_url
+
+
+def test_discord_summon_url_validation():
+    from fastapi import HTTPException
+    from meeting_api.lifecycle.capture_handoff import _validate_summon_meeting_url
+
+    assert _validate_summon_meeting_url("discord", URL) == URL
+    with pytest.raises(HTTPException) as exc:
+        _validate_summon_meeting_url("discord", f"https://evil-discord.com/channels/{GUILD}/{CHANNEL}")
+    assert exc.value.status_code == 422
 
 
 def test_delete_bots_discord_is_a_supported_platform():

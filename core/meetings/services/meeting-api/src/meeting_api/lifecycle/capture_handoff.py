@@ -49,6 +49,7 @@ from ..bot_spawn.service import (
     resolve_teams_base_host,
 )
 from ..collector.adapters import _iso_to_epoch_ms, _numeric_to_epoch_ms
+from ..collector.meeting_link import parse_discord_channel_url
 from ..service_authority import (
     ServiceAuthorityRequest,
     ServiceAuthorityUnavailable,
@@ -58,7 +59,7 @@ from .stop_router import _resolve_user_id
 from .voice import new_meeting_voice_policy
 
 CaptureMode = Literal['bot_free_desktop', 'bot_free_extension', 'live_voice_bot']
-_SUMMONABLE_PLATFORMS = frozenset({'google_meet', 'teams'})
+_SUMMONABLE_PLATFORMS = frozenset({'google_meet', 'teams', 'discord'})
 _SUMMONABLE_STATUSES = frozenset({'active', 'requested', 'joining', 'awaiting_admission', 'needs_help'})
 _PREACTIVE_STATUSES = frozenset({'requested', 'joining', 'awaiting_admission'})
 _TERMINAL_OR_STOPPING = frozenset({'stopping', 'completed', 'failed'})
@@ -96,6 +97,9 @@ def _validate_summon_meeting_url(platform: str, url: str) -> str:
     elif platform == 'teams':
         if resolve_teams_base_host(host) is None:
             raise HTTPException(422, 'Microsoft Teams summon URL must target an allowed Teams host')
+    elif platform == 'discord':
+        if parse_discord_channel_url(raw) is None:
+            raise HTTPException(422, 'Discord summon URL must be a valid https://discord.com/channels/<guildId>/<channelId> link')
     return raw
 
 
@@ -318,7 +322,7 @@ def build_capture_handoff_router(
                 if platform not in _SUMMONABLE_PLATFORMS:
                     raise HTTPException(
                         422,
-                        f"Live Voice Bot summon currently supports Google Meet and Microsoft Teams (got '{platform}'); "
+                        f"Live Voice Bot summon currently supports Google Meet, Microsoft Teams, and Discord (got '{platform}'); "
                         'continue using Bot-Free capture for this platform.',
                     )
                 data = dict(row.get('data') or {})

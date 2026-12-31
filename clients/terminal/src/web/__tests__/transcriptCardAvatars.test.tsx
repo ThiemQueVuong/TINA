@@ -7,6 +7,8 @@ const USER_PHOTO = "https://lh3.googleusercontent.com/a/quang-photo=s96-c";
 const ALICE_PHOTO = "https://lh5.googleusercontent.com/a/alice-meet=s96-c";
 const TEAMS_AVATAR_RAW = "/transcripts/by-id/122/speakers/11111111-1111-4111-8111-111111111111/avatar?v=deadbeef01";
 const TEAMS_AVATAR_API = "/api/transcripts/by-id/122/speakers/11111111-1111-4111-8111-111111111111/avatar?v=deadbeef01";
+const DISCORD_AVATAR = "https://cdn.discordapp.com/avatars/123456789012345678/a_deadbeef1234.webp?size=128";
+const DISCORD_ATTACHMENT = "https://cdn.discordapp.com/attachments/123456789012345678/987654321098765432/evil.png";
 
 afterEach(cleanup);
 
@@ -26,6 +28,8 @@ describe("TranscriptExcerptCard speaker avatars", () => {
         { start_ms: 3000, end_ms: 4000, speaker: "Alice (unverified)", speaker_avatar_url: ALICE_PHOTO, text: "Unverified" },
         { start_ms: 4000, end_ms: 5000, speaker: "Minh Tran", speaker_avatar_url: TEAMS_AVATAR_RAW, text: "Teams avatar" },
         { start_ms: 5000, end_ms: 6000, speaker: "Mallory", speaker_avatar_url: "/api/admin/secret", text: "Bad path" },
+        { start_ms: 6000, end_ms: 7000, speaker: "Nam", speaker_avatar_url: DISCORD_AVATAR, text: "Discord avatar" },
+        { start_ms: 7000, end_ms: 8000, speaker: "Eve", speaker_avatar_url: DISCORD_ATTACHMENT, text: "Discord attachment blocked" },
       ],
     }) as UiTranscriptWindowPayload;
 
@@ -35,6 +39,8 @@ describe("TranscriptExcerptCard speaker avatars", () => {
     expect(win.segments[3].speaker_avatar_url).toBeUndefined();
     expect(win.segments[4].speaker_avatar_url).toBe(TEAMS_AVATAR_API);
     expect(win.segments[5].speaker_avatar_url).toBeUndefined();
+    expect(win.segments[6].speaker_avatar_url).toBe(DISCORD_AVATAR);
+    expect(win.segments[7].speaker_avatar_url).toBeUndefined();
 
     const hits = sanitizeToolUiPayload({
       kind: "transcript_hits",

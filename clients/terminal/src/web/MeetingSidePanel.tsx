@@ -2048,7 +2048,7 @@ export function MeetingSidePanel({
     ],
     [meetingsOnly, totalBadgeCount],
   );
-  const isVoiceCapablePlatform = ["google_meet", "teams"].includes(platformApiSlug(meeting?.platform, ""));
+  const isVoiceCapablePlatform = ["google_meet", "teams", "discord"].includes(platformApiSlug(meeting?.platform, ""));
   const [voiceExpiryTick, setVoiceExpiryTick] = useState(0);
   useEffect(() => {
     if (!isLive || !voiceSnapshot || typeof voiceSnapshot !== "object") return;

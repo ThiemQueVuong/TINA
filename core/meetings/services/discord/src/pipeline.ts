@@ -3,16 +3,23 @@
  *
  * Discord's audio topology is the friendliest TINA has: **one Opus stream per user**. That is
  * exactly the gmeet lane's premise (a channel per participant, the name bound at capture), so
- * no diarization and no mixed-lane namer are involved. The connector only has to give each
- * Discord user a stable channel index and their display name.
+ * no diarization and no mixed-lane namer are involved. The connector gives each Discord user a
+ * stable channel index, display name, and snowflake participant_id.
  *
- * STT is the shared stt.v1 client (`@tina/transcribe-whisper`), pointed at the endpoint the
- * invocation carries. When transcription is disabled or unconfigured the lane is still built —
- * it simply produces no text — so a join/leave-only meeting remains observable instead of
- * crashing the connector.
+ * Supports all three ASR transports identically to Google Meet and Microsoft Teams:
+ *   1. True-streaming WebSocket (`liveStream`: TinyASR `tinyasr-ws-v1`, bridge or direct),
+ *   2. LiveKit audio-bridge windowed WS (`stream`: `LiveKitStt`) with HTTP fallback, and
+ *   3. Direct HTTP stt.v1 (`@tina/transcribe-whisper` `TranscriptionClient`).
  */
-import { createGmeetPipeline, type GmeetPipeline, type SpeakerStreamManagerConfig } from '@tina/gmeet-pipeline';
-import { TranscriptionClient } from '@tina/transcribe-whisper';
+import {
+  createGmeetPipeline,
+  type AsrDiagnostic,
+  type GmeetPipeline,
+  type LiveAsrStream,
+  type SpeakerStreamManagerConfig,
+  type VoiceHypothesis,
+} from '@tina/gmeet-pipeline';
+import { TranscriptionClient, type TranscriptionTiming, type TranscriptionWindowRequest } from '@tina/transcribe-whisper';
 import type { LanePort } from './ports.js';
 import type { ConnectorTranscriptSink } from './egress.js';
 import { laneSinkAdapter } from './egress.js';
@@ -26,12 +33,36 @@ export interface LaneInvocation {
   transcriptionModel?: string | null;
 }
 
+export interface StreamingAudioPort {
+  feed(stream: string, pcm: Float32Array, stamp: number): void;
+  closeTurn(stream: string): void;
+  close(): void;
+  requestWindow?: TranscriptionWindowRequest;
+}
+
+export type DiscordTranscribeFn = (
+  pcm: Float32Array,
+  prompt?: string,
+  timing?: TranscriptionTiming,
+) => Promise<{ text: string; language?: string; duration?: number; segments?: unknown[]; queue_ms?: number }>;
+
 export interface DiscordLaneOptions {
   invocation: LaneInvocation;
   transcripts: ConnectorTranscriptSink;
   /** Injected transcription round-trip (tests); default: the shared stt.v1 client. */
-  transcribe?: (pcm: Float32Array, prompt?: string) => Promise<{ text: string; language?: string; duration?: number; segments?: unknown[] }>;
+  transcribe?: DiscordTranscribeFn;
+  /** Optional wrapper around the transcribe closure (e.g. OffTheRecordGate.wrapTranscribe). */
+  wrapTranscribe?: (fn: DiscordTranscribeFn) => DiscordTranscribeFn;
+  /** True-streaming ASR backend (TinyASR `tinyasr-ws-v1`). Bypasses HTTP windowing when present. */
+  liveStream?: LiveAsrStream;
+  /** LiveKit audio-bridge windowed stream (`LiveKitStt`). */
+  stream?: StreamingAudioPort;
+  /** Voice assistant hypothesis observer (for wake/follow-up and voice OTR command detection). */
+  onHypothesis?: (value: VoiceHypothesis) => void;
+  /** Per-request ASR latency/error diagnostic observer for MeetingVoice. */
+  onAsrDiagnostic?: (event: AsrDiagnostic) => void;
   config?: SpeakerStreamManagerConfig;
+  env?: NodeJS.ProcessEnv;
   onError?: (e: unknown) => void;
 }
 
@@ -52,8 +83,8 @@ export function speakerConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Spea
   };
 }
 
-/** The real stt.v1 round-trip, closed over the invocation's language. */
-function transcribeFrom(inv: LaneInvocation) {
+/** The real stt.v1 round-trip, closed over the invocation's language and optional LiveKit window bridge. */
+function transcribeFrom(inv: LaneInvocation, windowRequest?: TranscriptionWindowRequest): DiscordTranscribeFn {
   if (inv.transcribeEnabled === false || !inv.transcriptionServiceUrl) {
     return async () => ({ text: '', language: inv.language ?? 'en', duration: 0, segments: [] });
   }
@@ -62,24 +93,32 @@ function transcribeFrom(inv: LaneInvocation) {
     serviceUrl: inv.transcriptionServiceUrl,
     apiToken: inv.transcriptionServiceToken,
     model: inv.transcriptionModel ?? undefined,
+    ...(windowRequest ? { windowRequest } : {}),
   });
   const language = inv.language ?? undefined;
-  return (pcm: Float32Array, prompt?: string) => client.transcribe(pcm, language, prompt);
+  return (pcm: Float32Array, prompt?: string, timing?: TranscriptionTiming) =>
+    client.transcribe(pcm, language, prompt, timing);
 }
 
 /**
- * Build the lane. `feedAudio(channel, name, pcm, tsMs, participantId)` is the whole entry:
- * channel indices are allocated by the session and never reused within a run, so speaker
- * identity cannot leak between two people who joined at different times.
+ * Build the lane. `feedAudio(channel, name, pcm, tsMs, participantId)` is the entry:
+ * channel indices are pooled by the session and identity rides `name` + `participantId`,
+ * rotating turns cleanly without leaking attribution across speakers.
  */
 export function createDiscordLane(opts: DiscordLaneOptions): LanePort {
-  const transcribe = opts.transcribe ?? transcribeFrom(opts.invocation);
+  const rawTranscribe = opts.transcribe ?? transcribeFrom(opts.invocation, opts.stream?.requestWindow);
+  const transcribe = opts.wrapTranscribe ? opts.wrapTranscribe(rawTranscribe) : rawTranscribe;
   const sink = laneSinkAdapter(opts.transcripts);
   const onError = opts.onError ?? ((e: unknown) => console.error(`[discord] lane: ${String(e)}`));
   const lane: GmeetPipeline = createGmeetPipeline({
-    transcribe: (pcm, prompt) => transcribe(pcm, prompt) as never,
+    transcribe: (pcm, prompt, timing) => transcribe(pcm, prompt, timing) as never,
+    liveStream: opts.liveStream,
+    onStreamAudio: opts.stream ? opts.stream.feed.bind(opts.stream) : undefined,
+    onStreamClosed: opts.stream ? opts.stream.closeTurn.bind(opts.stream) : undefined,
+    onHypothesis: opts.onHypothesis,
+    onAsrDiagnostic: opts.onAsrDiagnostic,
     sink: sink as never,
-    config: opts.config ?? speakerConfigFromEnv(),
+    config: opts.config ?? speakerConfigFromEnv(opts.env),
     onError,
     unknownLabel: 'Speaker',
     // 1 s of per-channel silence ends a turn; Discord packets are continuous, so this is what
@@ -90,6 +129,19 @@ export function createDiscordLane(opts: DiscordLaneOptions): LanePort {
     feedAudio(channel, glowName, pcm, tsMs, participantId) {
       lane.feedAudio(channel, glowName, pcm, tsMs, participantId ?? null);
     },
-    async stop() { await lane.dispose(); },
+    requestEndpoint(channel, endMs) {
+      lane.requestEndpoint(channel, endMs);
+    },
+    discardBuffers() {
+      lane.discardBuffers?.();
+    },
+    async stop() {
+      try {
+        await lane.dispose();
+      } finally {
+        opts.liveStream?.close();
+        opts.stream?.close();
+      }
+    },
   };
 }

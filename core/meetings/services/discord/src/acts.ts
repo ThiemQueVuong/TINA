@@ -1,24 +1,29 @@
 /**
- * acts.v1 ingress for the connector: the control plane's `leave` command.
+ * acts.v1 ingress for the Discord connector: full control-plane command parity.
  *
- * meeting-api stops a bot the same way on every platform — publish `{"action":"leave"}` on
- * `bot_commands:meeting:{meetingId}` (acts.v1). Discord honours it here rather than inventing a
- * second control path, so a dashboard "remove bot" works unchanged. `DELETE /workloads/{id}` (the
- * reconciler's path) remains the other, confirmed teardown.
- *
- * One SUBSCRIBER connection per session: node-redis reserves a subscribed client for pub/sub, so
- * it must not share the transcript writer. Off-contract messages are dropped silently — acts.v1
- * defines unknown actions as ignorable, and a malformed control message must never end a meeting.
+ * Subscribes to `bot_commands:meeting:{meetingId}` (acts.v1) and dispatches validated acts
+ * (`leave`, `speak`, `speak_stop`, `speech_speak`, `speech_stop`, `chat_send`, `off_the_record`)
+ * to the session. Off-contract messages are dropped silently so a malformed control payload can
+ * never end a meeting.
  */
 import { createClient } from 'redis';
+import { actsChannel, parseAct, type Act } from './contracts.js';
 
-export const actsChannel = (meetingId: string | number): string => `bot_commands:meeting:${meetingId}`;
+export { actsChannel };
 
 /** The minimal subscriber surface; injected so this adapter is offline-testable. */
 export interface RedisSubscriber {
   subscribe(channel: string, listener: (message: string) => void): Promise<unknown>;
   unsubscribe?(channel: string): Promise<unknown>;
   quit?(): Promise<unknown>;
+}
+
+export interface DiscordActsOptions {
+  client: RedisSubscriber;
+  meetingId: string | number;
+  /** Called for every schema-valid `acts.v1` command. */
+  onAct: (act: Act) => void | Promise<void>;
+  log?: (message: string) => void;
 }
 
 export interface LeaveActsOptions {
@@ -35,8 +40,8 @@ export interface LeaveActsSubscription {
   close(): Promise<void>;
 }
 
-/** `leave` is the only act this increment honours. Everything else is logged and ignored. */
-export function createLeaveActs(opts: LeaveActsOptions): LeaveActsSubscription {
+/** Full acts.v1 subscription for a Discord session (leave, speak/speech, chat_send, off_the_record). */
+export function createDiscordActs(opts: DiscordActsOptions): LeaveActsSubscription {
   const channel = actsChannel(opts.meetingId);
   const log = opts.log ?? ((m: string) => console.log(`[discord] acts: ${m}`));
   let started = false;
@@ -47,22 +52,27 @@ export function createLeaveActs(opts: LeaveActsOptions): LeaveActsSubscription {
       if (started || closed) return;
       started = true;
       void Promise.resolve()
-        .then(() => opts.client.subscribe(channel, (message) => {
-          if (closed) return;
-          let decoded: unknown;
-          try {
-            decoded = JSON.parse(message);
-          } catch {
-            log(`dropped a non-JSON message on ${channel}`);
-            return;
-          }
-          const action = (decoded as { action?: unknown } | null)?.action;
-          if (action === 'leave') {
-            opts.onLeave('leave command from control plane');
-            return;
-          }
-          if (typeof action === 'string') log(`ignored '${action}' (not supported by the Discord connector)`);
-        }))
+        .then(() =>
+          opts.client.subscribe(channel, (message) => {
+            if (closed) return;
+            let decoded: unknown;
+            try {
+              decoded = JSON.parse(message);
+            } catch {
+              log(`dropped a non-JSON message on ${channel}`);
+              return;
+            }
+            const act = parseAct(decoded);
+            if (!act) {
+              const rawAction = (decoded as { action?: unknown } | null)?.action;
+              if (typeof rawAction === 'string') log(`ignored '${rawAction}' (invalid or unsupported act)`);
+              return;
+            }
+            void Promise.resolve(opts.onAct(act)).catch((e: unknown) => {
+              log(`handler for '${act.action}' failed: ${(e as Error)?.message ?? String(e)}`);
+            });
+          }),
+        )
         .catch((e: unknown) => {
           log(`subscribe to ${channel} failed: ${(e as Error)?.message ?? String(e)}`);
         });
@@ -85,6 +95,23 @@ export function createLeaveActs(opts: LeaveActsOptions): LeaveActsSubscription {
   };
 }
 
+/** Backward-compatible leave-only helper kept for existing unit tests and simple callers. */
+export function createLeaveActs(opts: LeaveActsOptions): LeaveActsSubscription {
+  const log = opts.log ?? ((m: string) => console.log(`[discord] acts: ${m}`));
+  return createDiscordActs({
+    client: opts.client,
+    meetingId: opts.meetingId,
+    log,
+    onAct: (act) => {
+      if (act.action === 'leave') {
+        opts.onLeave('leave command from control plane');
+        return;
+      }
+      log(`ignored '${act.action}' (not supported by leave-only handler)`);
+    },
+  });
+}
+
 /** Wrap a node-redis client for one session's acts subscription. Connects lazily on subscribe so
  *  an unreachable broker cannot block the join. */
 export function redisSubscriberFrom(redisUrl: string): RedisSubscriber {
@@ -95,7 +122,12 @@ export function redisSubscriberFrom(redisUrl: string): RedisSubscriber {
   let connecting: Promise<void> | undefined;
   const ensure = (): Promise<void> => {
     if (client.isOpen) return Promise.resolve();
-    connecting ??= client.connect().then(() => undefined).finally(() => { connecting = undefined; });
+    connecting ??= client
+      .connect()
+      .then(() => undefined)
+      .finally(() => {
+        connecting = undefined;
+      });
     return connecting;
   };
   return {

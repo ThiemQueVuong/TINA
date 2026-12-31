@@ -446,7 +446,7 @@ async def resolve_summon_bot_context(
 
     audio_bridge = False
     if (
-        platform in ("google_meet", "teams")
+        platform in ("google_meet", "teams", "discord")
         and transcribe_enabled
         and transcription_service_url
         and env_flag("TINA_LIVEKIT_AUDIO", False)
@@ -557,9 +557,12 @@ def build_meeting_bot_spec(
         transcription_model=transcription_model,
         voice_agent_enabled=voice_agent_enabled or None,
         recording_enabled=recording_enabled,
-        capture_modes=(["audio", "video"] if recording_enabled else None),
+        capture_modes=(
+            ["audio"] if (is_discord and recording_enabled)
+            else (["audio", "video"] if recording_enabled else None)
+        ),
         capture_signal_enabled=None if is_discord else capture_signal_enabled,
-        recording_upload_url=None if is_discord else f"{resolved_api_url}/internal/recordings/upload",
+        recording_upload_url=f"{resolved_api_url}/internal/recordings/upload",
         authenticated=True if authenticated else None,
         userdata_s3_path=userdata_s3_path,
         s3_endpoint=s3.get("s3_endpoint"),
@@ -592,7 +595,7 @@ def build_meeting_bot_spec(
             TINA_VOICE_TURN_CONTROL="1" if env_flag("TINA_VOICE_TURN_CONTROL", False) else "0",
             TINA_TTS_PREBUFFER_MS=os.environ.get("TINA_TTS_PREBUFFER_MS", "150"),
         )
-    elif not is_discord:
+    else:
         resolved_otr_secret = token_secret if token_secret is not None else os.environ.get("ADMIN_TOKEN", "")
         if resolved_otr_secret:
             from ..lifecycle.voice import voice_token
@@ -658,12 +661,10 @@ async def request_bot(
     """
     authority = authority or AllowAllServiceAuthority()
     # Discord is a voice connector, not a browser bot: no waiting room, no browser session, no
-    # capture tape. It keeps the same spawn contract — address derivation, dedup, quota, token,
-    # lifecycle — and differs only in which runtime profile serves the workload.
+    # capture tape. It keeps full feature parity with Google Meet and MS Teams (transcription,
+    # TinyASR/LiveKit bridge, WAV audio recording, Voice Assistant, TTS, OTR, avatars, chat)
+    # and differs only in which runtime profile serves the workload.
     is_discord = platform == "discord"
-    if is_discord:
-        # This connector is receive/transcribe-only; the browser bot owns TTS injection.
-        voice_agent_enabled = False
     if auto_retry_attempt is not None and (not continue_meeting or expected_meeting_id is None):
         raise ValueError("automatic retry requires the expected terminal meeting row")
     if auto_retry_attempt is not None:
@@ -704,7 +705,7 @@ async def request_bot(
         voice_agent_enabled = context_available and bool(os.getenv('TTS_SERVICE_URL', '').strip()) and pref is not False
     from ..lifecycle.voice import voice_pilot_rooms as _voice_pilot_rooms, voice_pilot_user_allowed
     voice_pilot_rooms = _voice_pilot_rooms()
-    _VOICE_CAPABLE_PLATFORMS = frozenset({"google_meet", "teams"})
+    _VOICE_CAPABLE_PLATFORMS = frozenset({"google_meet", "teams", "discord"})
     voice_assistant_capable = bool(
         voice_agent_enabled and platform in _VOICE_CAPABLE_PLATFORMS and env_flag("TINA_MEETING_VOICE", False)
         and voice_pilot_user_allowed(user_id)
@@ -715,13 +716,8 @@ async def request_bot(
     # Default ON: only an explicit false from identity stops the tape.
     capture_signal_enabled = _capture_signal_from_context(bot_context)
     if is_discord:
-        # Discord has no browser to tape and its connector MVP is transcript-only (no recording).
-        # A calendar/recording policy that asked for either is DOWNGRADED, not fatal: the meeting
-        # still joins and transcribes, which is the product it can actually deliver. The HTTP door
-        # refuses an explicit recording request up front (router), so this only catches inherited
-        # policy on the auto-join path.
+        # Discord has no browser DOM to tape; audio recording & Voice Assistant stay enabled.
         capture_signal_enabled = False
-        recording_enabled = False
     # THE NAME THIS PERSON'S BOT SHOWS UP AS — third reader of the same one hop. Precedence is
     # auto-join's, unchanged: an explicit name on THIS request, then this person's default from
     # identity, then the deployment's. An explicit name wins without identity being consulted

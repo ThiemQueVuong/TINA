@@ -52,7 +52,7 @@ const DEFAULT_PREFS: GuardPrefs = {
   decision_drift_enabled: true,
 };
 
-const VOICE_CAPABLE_PLATFORMS = new Set(["google_meet", "teams"]);
+const VOICE_CAPABLE_PLATFORMS = new Set(["google_meet", "teams", "discord"]);
 
 const ROOM_MODE_OPTIONS: ReadonlyArray<SelectListboxOption<"internal" | "external">> = [
   {

@@ -65,11 +65,18 @@ export function sessionSpecFromWorkload(spec: WorkloadSpec): SessionSpec {
   const maxActiveMs = spec.maxLifetimeSec !== undefined && spec.maxLifetimeSec > 0
     ? Math.round(spec.maxLifetimeSec * 1000)
     : undefined;
+  const workloadEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(spec.env)) {
+    if (key !== 'TINA_BOT_CONFIG' && typeof value === 'string') {
+      workloadEnv[key] = value;
+    }
+  }
   return {
     workloadId: spec.workloadId,
     invocation,
     guildId: target.guildId,
     channelId: target.channelId,
+    ...(Object.keys(workloadEnv).length ? { workloadEnv } : {}),
     ...(maxActiveMs !== undefined ? { maxActiveMs } : {}),
   };
 }

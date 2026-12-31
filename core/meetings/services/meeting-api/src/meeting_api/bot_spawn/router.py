@@ -120,14 +120,11 @@ def _resolve_transcribe_enabled(value: Optional[object]) -> bool:
 
 
 def _resolve_voice_agent_enabled(value: Optional[object], platform: str) -> Optional[bool]:
-    """Enable Speak for manually spawned browser bots only when server-side TTS is configured."""
+    """Enable Speak for manually spawned bots (Meet, Teams, Discord) when server-side TTS is configured."""
     if value is not None and not isinstance(value, bool):
         raise HTTPException(status_code=422, detail="voice_agent_enabled must be a boolean")
-    if platform == "discord":
-        if value is True:
-            raise HTTPException(status_code=422, detail="Speak is not supported for Discord bots")
-        return False
-    if value is None and platform in ('google_meet', 'teams'): return None  # Account preference is resolved with the existing spawn context.
+    if value is None and platform in ('google_meet', 'teams', 'discord'):
+        return None  # Account preference is resolved with the existing spawn context.
     enabled = value if isinstance(value, bool) else bool(os.getenv("TTS_SERVICE_URL", "").strip())
     if enabled and not os.getenv("TTS_SERVICE_URL", "").strip():
         raise HTTPException(status_code=503, detail="Speak requires server-side TTS_SERVICE_URL configuration")
@@ -509,20 +506,6 @@ def build_router(
         transcribe_enabled = _resolve_transcribe_enabled(body.get("transcribe_enabled"))
         recording_enabled = _resolve_recording_enabled(body.get("recording_enabled"))
         voice_agent_enabled = _resolve_voice_agent_enabled(body.get("voice_agent_enabled"), platform)
-        # Discord's connector joins voice and transcribes; it does NOT capture audio/video yet.
-        # An explicit request for recording is refused rather than silently dropped — a 201 that
-        # says "recording" and produces no artifact is the failure mode this guard exists for.
-        # (The resolved DEFAULT (RECORDING_ENABLED) is downgraded by request_bot instead, so a
-        # recording-by-default deployment can still spawn Discord bots.)
-        if platform == "discord" and recording_enabled and body.get("recording_enabled") is not None:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "recording_enabled is not supported for discord — the Discord connector "
-                    "joins the voice channel and produces a transcript; audio/video capture is "
-                    "not implemented yet"
-                ),
-            )
 
         # THE NAME THIS PERSON'S BOT SHOWS UP AS — an explicit name on THIS request, and nothing
         # else here. `request_bot` fills in this person's default from identity out of the bot

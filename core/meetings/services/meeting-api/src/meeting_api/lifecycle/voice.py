@@ -834,8 +834,8 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             shared=await meeting(shared_id,user)
             if (shared.get('data') or {}).get('artifact_deletion'):
                 raise HTTPException(409,'A selected meeting has deleted artifacts')
-        if body.noise_suppression and (row.get('platform') not in ('google_meet', 'teams') or not (row.get('data') or {}).get('voice_assistant_capable')):
-            raise HTTPException(409, 'Start a new voice-capable Google Meet or Microsoft Teams bot before testing noise suppression')
+        if body.noise_suppression and (row.get('platform') not in ('google_meet', 'teams', 'discord') or not (row.get('data') or {}).get('voice_assistant_capable')):
+            raise HTTPException(409, 'Start a new voice-capable Google Meet, Microsoft Teams, or Discord bot before testing noise suppression')
         if set(body.documents) & set(body.private_documents):
             raise HTTPException(422, 'A document cannot be both public and private')
         if body.enabled:
@@ -843,8 +843,8 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 raise HTTPException(503, 'The self-hosted LiveKit pilot is not configured')
             if row.get('status') not in {'requested', 'joining', 'awaiting_admission', 'active'}:
                 raise HTTPException(409, 'Start a new bot session before enabling voice')
-            if row.get('platform') not in ('google_meet', 'teams'):
-                raise HTTPException(422, 'Voice assistant currently supports Google Meet and Microsoft Teams')
+            if row.get('platform') not in ('google_meet', 'teams', 'discord'):
+                raise HTTPException(422, 'Voice assistant currently supports Google Meet, Microsoft Teams, and Discord')
             if not (row.get('data') or {}).get('voice_assistant_capable'):
                 raise HTTPException(409, 'Start a new voice-enabled bot before enabling the assistant')
             if (row.get('data') or {}).get('transcribe_enabled') is False:

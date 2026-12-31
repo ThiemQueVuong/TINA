@@ -366,6 +366,7 @@ describe("knowledgeFriendly helpers", () => {
 describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   beforeEach(() => {
     window.localStorage.removeItem("tina.knowledge.devView");
+    window.localStorage.setItem("tina.knowledge.layoutMode", "classic");
     window.history.replaceState({}, "", "/?nav=knowledge");
     mockStreamChatTurn.mockReset();
     mockFetchRoutes();
@@ -374,6 +375,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    window.localStorage.removeItem("tina.knowledge.layoutMode");
     sessionStorage.clear();
   });
 

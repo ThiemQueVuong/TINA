@@ -178,3 +178,40 @@ async def test_real_app_composes_collector_listing_with_lifecycle_sessions(monke
             r=await c.get('/bots/voice/services',headers={'X-User-Id':'8'})
             assert r.status_code==200 and r.json()['wake']['sessions']==[]
     finally:await redis.aclose()
+
+
+async def test_voice_services_reports_discord_platform_and_active_kws_session(monkeypatch):
+    from meeting_api import create_app
+    from meeting_api.collector.fakes import InMemoryTranscriptStore
+    from meeting_api.bot_spawn.fakes import InMemoryMeetingRepo
+    monkeypatch.delenv('TTS_SERVICE_URL', raising=False)
+    store = InMemoryTranscriptStore()
+    repo = InMemoryMeetingRepo()
+    redis = FakeRedis(decode_responses=True)
+    store.seed_meeting(
+        user_id=7,
+        platform='discord',
+        native_meeting_id='123456789012345678:987654321098765432',
+        meeting_id=21,
+    )
+    repo.sessions.append({'meeting_id': 21, 'session_uid': 'dc-sess-1'})
+    snapshot = {
+        'engine': 'livekit-wakeword',
+        'version': '2.1.1',
+        'mode': 'activation',
+        'device': 'cpu',
+        'status': 'ready',
+        'models': ['hey_tina', 'tina_oi'],
+        'observed_at_ms': int(time.time() * 1000),
+    }
+    await redis.set('meeting:voice:21:state', json.dumps({'session_uid': 'dc-sess-1', 'kws': snapshot}))
+    app = create_app(transcript_store=store, meeting_repo=repo, command_publisher=redis)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+            r = await c.get('/bots/voice/services', headers={'X-User-Id': '7'})
+            assert r.status_code == 200
+            wake = r.json()['wake']
+            assert 'discord' in wake['platforms']
+            assert wake['sessions'] == [{'meeting_id': 21, 'status': 'ready'}]
+    finally:
+        await redis.aclose()

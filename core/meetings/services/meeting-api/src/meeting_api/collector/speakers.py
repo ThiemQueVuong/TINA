@@ -37,6 +37,11 @@ def _now():
 
 
 _GOOGLE_AVATAR_HOST = re.compile(r"^lh\d+\.googleusercontent\.com$")
+_DISCORD_AVATAR_HOST = "cdn.discordapp.com"
+_DISCORD_AVATAR_PATH = re.compile(
+    r"^/(?:avatars/\d{15,21}/[A-Za-z0-9_-]{1,128}\.(?:webp|png|jpe?g)|guilds/\d{15,21}/users/\d{15,21}/avatars/[A-Za-z0-9_-]{1,128}\.(?:webp|png|jpe?g)|embed/avatars/[0-5]\.png)$",
+    re.IGNORECASE,
+)
 _STORED_AVATAR_PATH = re.compile(
     r"^/transcripts/by-id/[1-9]\d*/speakers/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/avatar(?:\?v=[0-9a-f]{8,16})?$",
     re.IGNORECASE,
@@ -72,10 +77,33 @@ def _valid_google_avatar_url(value: object) -> str | None:
     return value
 
 
+def _valid_discord_avatar_url(value: object) -> str | None:
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port is not None
+        or not parsed.hostname
+        or parsed.hostname.lower() != _DISCORD_AVATAR_HOST
+        or not _DISCORD_AVATAR_PATH.fullmatch(parsed.path)
+    ):
+        return None
+    return value
+
+
 def valid_avatar_url(value: object) -> str | None:
     google = _valid_google_avatar_url(value)
     if google:
         return google
+    discord = _valid_discord_avatar_url(value)
+    if discord:
+        return discord
     if isinstance(value, str) and len(value) <= 256 and _STORED_AVATAR_PATH.fullmatch(value):
         return value
     return None
@@ -271,7 +299,7 @@ def record_avatars(
     for pid, raw_url in avatars.items():
         if not isinstance(pid, str) or not pid or len(pid) > 512:
             continue
-        url = _valid_google_avatar_url(raw_url)
+        url = _valid_discord_avatar_url(raw_url) if platform == "discord" else _valid_google_avatar_url(raw_url)
         if not url:
             continue
         accepted += 1
@@ -347,11 +375,13 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
             continue
         participant = segment.get("participant_id")
         trusted_meet = meeting["platform"] == "google_meet" and segment.get("source") == "glow-bound" and isinstance(participant, str) and 0 < len(participant) <= 512
+        trusted_discord = meeting.get("platform") == "discord" and segment.get("source") == "glow-bound" and isinstance(participant, str) and 0 < len(participant) <= 512
         teams_csrc = _teams_csrc_key(segment) if meeting.get("platform") == "teams" and segment.get("source") in (None, "merged") else None
         trusted_teams = teams_csrc is not None
-        trusted = trusted_meet or trusted_teams
-        trusted_source = "meet_dom" if trusted_meet else "teams_csrc"
-        participant_key = "meet:" + participant if trusted_meet else None
+        trusted_participant = trusted_meet or trusted_discord
+        trusted = trusted_participant or trusted_teams
+        trusted_source = "meet_dom" if trusted_meet else ("discord_voice" if trusted_discord else "teams_csrc")
+        participant_key = ("meet:" + participant) if trusted_meet else (("discord:" + participant) if trusted_discord else None)
         source_key = teams_csrc if trusted_teams else str(segment.get("speaker_key") or str(sid).rsplit(":", 1)[0])
         binding = f'{segment.get("session_uid") or "legacy"}:{source_key}'
         speaker_id = registry["segments"].get(sid) or registry["bindings"].get(binding) or (registry["bindings"].get(participant_key) if participant_key else None)
@@ -359,8 +389,10 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
         raw_name = normalize(str(segment.get("raw_speaker", segment.get("speaker")) or ""))[:120]
         candidate = raw_name if raw_name and not re.fullmatch(r"(?i)(speaker(?: [a-z0-9]+)?|unknown(?: speaker)?|ch-\d+)", raw_name) else None
         entry = registry["speakers"].get(speaker_id)
-        avatar_from_map = (registry.get("avatars") or {}).get(participant) if trusted_meet else None
-        avatar_url = _valid_google_avatar_url(avatar_from_map) if avatar_from_map else None
+        avatar_from_map = (registry.get("avatars") or {}).get(participant) if trusted_participant else None
+        avatar_url = (
+            _valid_discord_avatar_url(avatar_from_map) if trusted_discord else _valid_google_avatar_url(avatar_from_map)
+        ) if avatar_from_map else None
         teams_blob_key: str | None = None
         if trusted_teams and candidate:
             nk = _normalize_name_key(candidate)
@@ -377,7 +409,7 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
                     teams_blob_key = nk
                     avatar_url = _stored_avatar_path(int(meeting["id"]), speaker_id, blobs[nk]["digest"])
         if entry is None:
-            entry = {"speaker_id": speaker_id, "candidate_name": candidate, "participant_id": participant if trusted_meet else None, "manual": False, "history": []}
+            entry = {"speaker_id": speaker_id, "candidate_name": candidate, "participant_id": participant if trusted_participant else None, "manual": False, "history": []}
             if teams_blob_key:
                 entry["avatar_blob_key"] = teams_blob_key
             if avatar_url:
@@ -386,11 +418,11 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
             registry["speakers"][speaker_id] = entry
             _event(data, meeting, entry)
             changed = True
-        elif trusted_meet and not entry["manual"] and (entry.get("participant_id") != participant or entry.get("candidate_name") != candidate) and len(entry["history"]) < 100:
+        elif trusted_participant and not entry["manual"] and (entry.get("participant_id") != participant or entry.get("candidate_name") != candidate) and len(entry["history"]) < 100:
             entry.update(participant_id=participant, candidate_name=candidate)
             if avatar_url:
                 entry["avatar_url"] = avatar_url
-            _record(entry, name=candidate, status="observed" if candidate else "unknown", source="meet_dom")
+            _record(entry, name=candidate, status="observed" if candidate else "unknown", source=trusted_source)
             _event(data, meeting, entry)
             changed = True
         elif (

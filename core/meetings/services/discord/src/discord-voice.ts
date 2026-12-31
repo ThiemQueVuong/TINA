@@ -19,17 +19,28 @@
  * always rides `participantId`, so a name miss degrades a label, never the identity.
  */
 import {
+  AudioPlayerStatus,
   EndBehaviorType,
+  NoSubscriberBehavior,
+  StreamType,
   VoiceConnectionStatus,
+  createAudioPlayer,
+  createAudioResource,
   entersState,
   joinVoiceChannel,
+  type AudioPlayer,
   type AudioReceiveStream,
+  type PlayerSubscription,
   type VoiceConnection,
 } from '@discordjs/voice';
-import type { Client, Guild, GuildMember, VoiceBasedChannel, VoiceState } from 'discord.js';
+import type { Client, Guild, GuildMember, Message, VoiceBasedChannel, VoiceState } from 'discord.js';
+import type { Readable } from 'node:stream';
 import OpusScript from 'opusscript';
 import { opusPacketDecoder, type OpusPacketDecoder } from './audio.js';
+import { validDiscordAvatarUrl } from './participant-avatars.js';
 import type {
+  VoiceAudioPlayback,
+  VoiceChatMessage,
   VoicePort,
   VoiceSessionHandle,
   VoiceState as TinaVoiceState,
@@ -65,6 +76,18 @@ function errorText(e: unknown): string {
 function displayNameFor(member: GuildMember | null | undefined, userId: string): string {
   if (!member) return userId;
   return member.displayName || member.user.globalName || member.user.username || userId;
+}
+
+function avatarUrlFor(member: GuildMember | null | undefined): string | undefined {
+  if (!member) return undefined;
+  try {
+    const raw = typeof member.displayAvatarURL === 'function'
+      ? member.displayAvatarURL({ extension: 'webp', size: 128 })
+      : member.user?.displayAvatarURL?.({ extension: 'webp', size: 128 });
+    return validDiscordAvatarUrl(raw);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Wrap a decoder so the session's audio port stays a plain `(userId, pcm, ts)` callback. */
@@ -106,9 +129,10 @@ export function createDiscordVoicePort(opts: DiscordVoicePortOptions): VoicePort
           // A group isolates the connection: two workloads never share one guild-level connection.
           group: target.group ?? target.guildId,
           adapterCreator: guild.voiceAdapterCreator,
-          // Receiving requires NOT being deafened; the bot never speaks in this increment.
+          // Receiving requires NOT being deafened; unmute when voice/TTS speaking is enabled
+          // (Discord transmits audio and lights the speaking ring only while AudioPlayer plays).
           selfDeaf: false,
-          selfMute: true,
+          selfMute: !target.allowSpeak,
           // Mandatory for Discord voice since 2026-03-01; explicit so a future refactor cannot
           // silently turn it off.
           daveEncryption: true,
@@ -177,12 +201,16 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
   private readonly log: (message: string) => void;
 
   private readonly audioHandlers: Array<(userId: string, pcm: Int16Array, tsMs: number) => void> = [];
-  private readonly joinHandlers: Array<(userId: string, displayName?: string) => void> = [];
+  private readonly joinHandlers: Array<(userId: string, displayName?: string, avatarUrl?: string) => void> = [];
   private readonly leaveHandlers: Array<(userId: string) => void> = [];
+  private readonly chatHandlers: Array<(message: VoiceChatMessage) => void> = [];
   private readonly stateHandlers: Array<(state: TinaVoiceState, reason?: string) => void> = [];
 
   private readonly roster = new Map<string, VoiceUser>();
   private readonly streams = new Map<string, { stream: AudioReceiveStream; free: () => void }>();
+  private player?: AudioPlayer;
+  private playerSubscription?: PlayerSubscription;
+  private activePlaybackFinish?: (outcome: 'completed' | 'stopped' | 'failed') => void;
   private lastState: TinaVoiceState = 'connecting';
   private lastReason?: string;
   private leaving = false;
@@ -190,6 +218,8 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
 
   private readonly onVoiceStateUpdateBound = (oldState: VoiceState, newState: VoiceState): void =>
     this.onVoiceStateUpdate(oldState, newState);
+  private readonly onMessageCreateBound = (message: Message): void =>
+    this.onMessageCreate(message);
 
   constructor(o: HandleOptions) {
     this.guildId = o.guild.id;
@@ -203,6 +233,7 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
 
     this.seedRoster();
     this.client.on('voiceStateUpdate', this.onVoiceStateUpdateBound);
+    this.client.on('messageCreate', this.onMessageCreateBound);
     this.wireConnectionState();
     this.wireSpeaking();
     // Pre-subscribe every present member so a person already talking when the bot joins is not
@@ -217,7 +248,12 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
     const add = (member: GuildMember | null | undefined): void => {
       if (!member || member.user.bot || seen.has(member.id)) return;
       seen.add(member.id);
-      this.roster.set(member.id, { userId: member.id, displayName: displayNameFor(member, member.id) });
+      const avatarUrl = avatarUrlFor(member);
+      this.roster.set(member.id, {
+        userId: member.id,
+        displayName: displayNameFor(member, member.id),
+        ...(avatarUrl ? { avatarUrl } : {}),
+      });
     };
     // channel.members is the primary cache; voiceStates covers a partially hydrated channel cache.
     for (const member of this.channel.members.values()) add(member);
@@ -240,10 +276,35 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
       const member = newState.member;
       if (member?.user.bot) return;
       const userId = newState.id;
-      const user: VoiceUser = { userId, displayName: displayNameFor(member, userId) };
+      const avatarUrl = avatarUrlFor(member);
+      const user: VoiceUser = {
+        userId,
+        displayName: displayNameFor(member, userId),
+        ...(avatarUrl ? { avatarUrl } : {}),
+      };
       this.roster.set(userId, user);
       this.subscribeUser(userId);
-      for (const handler of this.joinHandlers) handler(userId, user.displayName);
+      for (const handler of this.joinHandlers) handler(userId, user.displayName, user.avatarUrl);
+      return;
+    }
+    if (was && now) {
+      // Refresh display name / CDN avatar when a member's cache hydrates mid-channel (e.g. unmute).
+      const member = newState.member;
+      if (!member || member.user.bot) return;
+      const userId = newState.id;
+      const existing = this.roster.get(userId);
+      if (!existing) return;
+      const nextName = displayNameFor(member, userId);
+      const nextAvatar = avatarUrlFor(member);
+      if (nextName !== existing.displayName || (nextAvatar && nextAvatar !== existing.avatarUrl)) {
+        const updated: VoiceUser = {
+          userId,
+          displayName: nextName,
+          ...(nextAvatar ?? existing.avatarUrl ? { avatarUrl: nextAvatar ?? existing.avatarUrl } : {}),
+        };
+        this.roster.set(userId, updated);
+        for (const handler of this.joinHandlers) handler(userId, updated.displayName, updated.avatarUrl);
+      }
       return;
     }
     if (was && !now) {
@@ -252,6 +313,138 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
       this.roster.delete(newState.id);
       this.unsubscribeUser(newState.id);
       for (const handler of this.leaveHandlers) handler(newState.id);
+    }
+  }
+
+  // ── text-in-voice chat ────────────────────────────────────────────────────────────
+
+  private onMessageCreate(message: Message): void {
+    if (this.leaving) return;
+    if (message.guildId !== this.guildId || message.channelId !== this.channelId) return;
+    if (message.author?.bot || message.system) return;
+    const text = (message.content ?? '').trim();
+    if (!text) return;
+    const member = message.member ?? this.guild.members.cache.get(message.author.id);
+    const displayName = member
+      ? displayNameFor(member, message.author.id)
+      : message.author.globalName || message.author.username || message.author.id;
+    const avatarUrl = avatarUrlFor(member) ?? validDiscordAvatarUrl(
+      typeof message.author.displayAvatarURL === 'function'
+        ? message.author.displayAvatarURL({ extension: 'webp', size: 128 })
+        : undefined,
+    );
+    const chat: VoiceChatMessage = {
+      messageId: message.id,
+      userId: message.author.id,
+      displayName,
+      text,
+      timestampMs: Number.isFinite(message.createdTimestamp) ? message.createdTimestamp : Date.now(),
+      ...(avatarUrl ? { avatarUrl } : {}),
+    };
+    for (const handler of this.chatHandlers) handler(chat);
+  }
+
+  async sendChatMessage(text: string): Promise<void> {
+    if (this.leaving) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const sendable = this.channel as unknown as { isTextBased?: () => boolean; send?: (content: string) => Promise<unknown> };
+    if (typeof sendable.send !== 'function' || (typeof sendable.isTextBased === 'function' && !sendable.isTextBased())) {
+      throw new Error(`Discord voice channel ${this.channelId} does not support text messages`);
+    }
+    await sendable.send(trimmed.slice(0, 2000));
+  }
+
+  // ── outbound TTS Opus playback ────────────────────────────────────────────────────
+
+  private ensurePlayer(): AudioPlayer {
+    if (!this.player) {
+      this.player = createAudioPlayer({
+        behaviors: { noSubscriber: NoSubscriberBehavior.Stop },
+      });
+      this.playerSubscription = this.connection.subscribe(this.player);
+    }
+    return this.player;
+  }
+
+  playOpusStream(opusPackets: NodeJS.ReadableStream, onPlaying?: () => void): VoiceAudioPlayback {
+    if (this.leaving) {
+      return { done: Promise.resolve('stopped'), stop() {} };
+    }
+    this.stopPlayback();
+    const player = this.ensurePlayer();
+    const resource = createAudioResource(opusPackets as Readable, {
+      inputType: StreamType.Opus,
+    });
+
+    let settled = false;
+    let resolveDone!: (outcome: 'completed' | 'stopped' | 'failed') => void;
+    const done = new Promise<'completed' | 'stopped' | 'failed'>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const cleanup = (): void => {
+      player.off(AudioPlayerStatus.Playing, onPlay);
+      player.off(AudioPlayerStatus.Idle, onIdle);
+      player.off('error', onErr);
+      if (this.activePlaybackFinish === finish) {
+        this.activePlaybackFinish = undefined;
+      }
+    };
+
+    const finish = (outcome: 'completed' | 'stopped' | 'failed'): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveDone(outcome);
+    };
+
+    let sawPlaying = false;
+    const onPlay = (): void => {
+      if (settled || sawPlaying) return;
+      sawPlaying = true;
+      try {
+        onPlaying?.();
+      } catch {
+        /* listener errors never break audio player */
+      }
+    };
+    const onIdle = (): void => {
+      finish(sawPlaying ? 'completed' : 'failed');
+    };
+    const onErr = (err: Error): void => {
+      this.log(`audio player error: ${errorText(err)}`);
+      finish('failed');
+    };
+
+    this.activePlaybackFinish = finish;
+    player.on(AudioPlayerStatus.Playing, onPlay);
+    player.once(AudioPlayerStatus.Idle, onIdle);
+    player.once('error', onErr);
+    player.play(resource);
+
+    return {
+      done,
+      stop: () => {
+        if (settled) return;
+        finish('stopped');
+        try {
+          player.stop(true);
+        } catch {
+          /* ignore */
+        }
+      },
+    };
+  }
+
+  stopPlayback(): void {
+    const finish = this.activePlaybackFinish;
+    this.activePlaybackFinish = undefined;
+    finish?.('stopped');
+    try {
+      this.player?.stop(true);
+    } catch {
+      /* ignore */
     }
   }
 
@@ -265,9 +458,14 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
       if (!this.roster.has(userId)) {
         const member = this.guild.members.cache.get(userId);
         if (member?.user.bot) return;
-        const user: VoiceUser = { userId, displayName: displayNameFor(member, userId) };
+        const avatarUrl = avatarUrlFor(member);
+        const user: VoiceUser = {
+          userId,
+          displayName: displayNameFor(member, userId),
+          ...(avatarUrl ? { avatarUrl } : {}),
+        };
         this.roster.set(userId, user);
-        for (const handler of this.joinHandlers) handler(userId, user.displayName);
+        for (const handler of this.joinHandlers) handler(userId, user.displayName, user.avatarUrl);
       }
       this.subscribeUser(userId);
     });
@@ -393,7 +591,7 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
     this.audioHandlers.push(handler);
   }
 
-  onUserJoin(handler: (userId: string, displayName?: string) => void): void {
+  onUserJoin(handler: (userId: string, displayName?: string, avatarUrl?: string) => void): void {
     this.joinHandlers.push(handler);
   }
 
@@ -401,16 +599,30 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
     this.leaveHandlers.push(handler);
   }
 
+  onChatMessage(handler: (message: VoiceChatMessage) => void): void {
+    this.chatHandlers.push(handler);
+  }
+
   async leave(): Promise<void> {
     if (this.left) return;
     this.left = true;
     this.leaving = true;
+    this.stopPlayback();
+    try {
+      this.playerSubscription?.unsubscribe();
+    } catch {
+      /* ignore */
+    }
+    this.playerSubscription = undefined;
+    this.player = undefined;
     this.audioHandlers.length = 0;
     this.joinHandlers.length = 0;
     this.leaveHandlers.length = 0;
+    this.chatHandlers.length = 0;
     this.stateHandlers.length = 0;
     try {
       this.client.off('voiceStateUpdate', this.onVoiceStateUpdateBound);
+      this.client.off('messageCreate', this.onMessageCreateBound);
     } catch {
       /* listener already gone */
     }

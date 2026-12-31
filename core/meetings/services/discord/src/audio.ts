@@ -173,3 +173,102 @@ export function opusPacketDecoder(decoder: OpusDecoderLike): OpusPacketDecoder {
     return out;
   };
 }
+
+// ── Outbound TTS conditioning: 24 kHz mono s16le → 48 kHz stereo s16le → 20 ms Opus frames ─────
+
+/** Discord voice transmit expects 48 kHz stereo 20 ms Opus packets (960 frames × 2 ch × 2 B = 3840 B). */
+export const DISCORD_OPUS_FRAME_SAMPLES = 960;
+export const DISCORD_OPUS_FRAME_BYTES = DISCORD_OPUS_FRAME_SAMPLES * 2 * 2;
+
+/**
+ * Streaming 24 kHz mono s16le (TINA TTS service wire format) → 48 kHz stereo s16le (Discord).
+ *
+ * Exact 2:1 upsample with linear interpolation between consecutive 24 kHz samples (no staircase
+ * clicks at chunk boundaries) and mono→stereo duplication. Handles arbitrary odd-byte chunk
+ * boundaries from HTTP responses safely.
+ */
+export class Pcm24kMonoTo48kStereo {
+  private pendingByte: number | null = null;
+  private prevSample = 0;
+  private hasPrev = false;
+
+  push(chunk: Uint8Array): Buffer {
+    if (chunk.length === 0) return Buffer.alloc(0);
+    let data = chunk;
+    if (this.pendingByte !== null) {
+      const merged = Buffer.allocUnsafe(chunk.length + 1);
+      merged[0] = this.pendingByte;
+      merged.set(chunk, 1);
+      this.pendingByte = null;
+      data = merged;
+    }
+    if (data.length % 2 === 1) {
+      this.pendingByte = data[data.length - 1];
+      data = data.subarray(0, data.length - 1);
+    }
+    const sampleCount = data.length >> 1;
+    if (sampleCount === 0) return Buffer.alloc(0);
+
+    // Each 24 kHz mono sample produces 2 stereo frames = 4 int16 values = 8 bytes at 48 kHz stereo.
+    const out = Buffer.allocUnsafe(sampleCount * 8);
+    let offset = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      const cur = ((data[2 * i] | (data[2 * i + 1] << 8)) << 16) >> 16;
+      const mid = this.hasPrev ? Math.round((this.prevSample + cur) / 2) : cur;
+      this.prevSample = cur;
+      this.hasPrev = true;
+      // Frame 0: interpolated midpoint (L, R)
+      out.writeInt16LE(mid, offset);
+      out.writeInt16LE(mid, offset + 2);
+      // Frame 1: exact current sample (L, R)
+      out.writeInt16LE(cur, offset + 4);
+      out.writeInt16LE(cur, offset + 6);
+      offset += 8;
+    }
+    return out;
+  }
+
+  reset(): void {
+    this.pendingByte = null;
+    this.prevSample = 0;
+    this.hasPrev = false;
+  }
+}
+
+export interface OpusEncoderLike {
+  encode(pcm: Buffer, frameSize: number): Buffer;
+  delete?(): void;
+}
+
+/**
+ * Slices arbitrary 48 kHz stereo s16le PCM buffers into exact 20 ms (3840-byte) frames and encodes
+ * each frame into an Opus packet suitable for `@discordjs/voice` `StreamType.Opus`.
+ */
+export class Pcm48kStereoToOpusFrames {
+  private remainder: Buffer = Buffer.alloc(0);
+
+  constructor(private readonly encoder: OpusEncoderLike) {}
+
+  push(pcm48kStereo: Buffer): Buffer[] {
+    if (pcm48kStereo.length === 0) return [];
+    const buf = this.remainder.length > 0 ? Buffer.concat([this.remainder, pcm48kStereo]) : pcm48kStereo;
+    const packets: Buffer[] = [];
+    let offset = 0;
+    while (offset + DISCORD_OPUS_FRAME_BYTES <= buf.length) {
+      const frame = buf.subarray(offset, offset + DISCORD_OPUS_FRAME_BYTES);
+      packets.push(this.encoder.encode(frame, DISCORD_OPUS_FRAME_SAMPLES));
+      offset += DISCORD_OPUS_FRAME_BYTES;
+    }
+    this.remainder = offset < buf.length ? Buffer.from(buf.subarray(offset)) : Buffer.alloc(0);
+    return packets;
+  }
+
+  /** Zero-pad any partial final frame (< 20 ms) and encode it so the utterance tail is not clipped. */
+  flush(): Buffer[] {
+    if (this.remainder.length === 0) return [];
+    const padded = Buffer.alloc(DISCORD_OPUS_FRAME_BYTES);
+    this.remainder.copy(padded, 0);
+    this.remainder = Buffer.alloc(0);
+    return [this.encoder.encode(padded, DISCORD_OPUS_FRAME_SAMPLES)];
+  }
+}

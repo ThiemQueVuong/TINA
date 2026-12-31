@@ -18,6 +18,9 @@ const UNVERIFIED_RE = /\(\s*unverified\s*\)/i;
 const ROLE_SUFFIX_RE =
   /\s*\((?:guest|external|organizer|presenter|host|you|ban|khach)\)\s*$/i;
 const GOOGLE_AVATAR_HOST_RE = /^lh\d+\.googleusercontent\.com$/;
+const DISCORD_AVATAR_HOST = "cdn.discordapp.com";
+const DISCORD_AVATAR_PATH_RE =
+  /^\/(?:avatars\/\d{15,21}\/[A-Za-z0-9_-]{1,128}\.(?:webp|png|jpe?g)|guilds\/\d{15,21}\/users\/\d{15,21}\/avatars\/[A-Za-z0-9_-]{1,128}\.(?:webp|png|jpe?g)|embed\/avatars\/[0-5]\.png)$/i;
 const STORED_SPEAKER_AVATAR_PATH_RE =
   /^\/(?:api\/)?transcripts\/by-id\/[1-9]\d*\/speakers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/avatar(?:\?v=[0-9a-f]{8,16})?$/i;
 
@@ -41,11 +44,34 @@ export function validGoogleAvatarUrl(value: unknown): string | null {
   return null;
 }
 
-/** Validate any speaker avatar URL: either a public Google avatar URL or an authenticated
+/** Strictly validate a captured Discord CDN participant avatar URL. */
+export function validDiscordAvatarUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value.length > 2048) return null;
+  try {
+    const parsed = new URL(value);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      parsed.hostname.toLowerCase() === DISCORD_AVATAR_HOST &&
+      DISCORD_AVATAR_PATH_RE.test(parsed.pathname)
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Validate any speaker avatar URL: public Google/Discord CDN avatar URL or an authenticated
  *  meeting-local speaker avatar path served by meeting-api (normalized under `/api/`). */
 export function validSpeakerAvatarUrl(value: unknown): string | null {
   const google = validGoogleAvatarUrl(value);
   if (google) return google;
+  const discord = validDiscordAvatarUrl(value);
+  if (discord) return discord;
   if (typeof value !== "string" || !value || value.length > 256) return null;
   if (!STORED_SPEAKER_AVATAR_PATH_RE.test(value)) return null;
   return value.startsWith("/api/") ? value : `/api${value}`;

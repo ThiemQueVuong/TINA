@@ -789,6 +789,9 @@ function sanitizeCandidates(raw: unknown, limit = 12): UiMeetingActionCandidate[
 }
 
 const GOOGLE_AVATAR_HOST_RE = /^lh\d+\.googleusercontent\.com$/;
+const DISCORD_AVATAR_HOST = "cdn.discordapp.com";
+const DISCORD_AVATAR_PATH_RE =
+  /^\/(?:avatars\/\d{15,21}\/[A-Za-z0-9_-]{1,128}\.(?:webp|png|jpe?g)|guilds\/\d{15,21}\/users\/\d{15,21}\/avatars\/[A-Za-z0-9_-]{1,128}\.(?:webp|png|jpe?g)|embed\/avatars\/[0-5]\.png)$/i;
 const STORED_SPEAKER_AVATAR_PATH_RE =
   /^\/(?:api\/)?transcripts\/by-id\/[1-9]\d*\/speakers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/avatar(?:\?v=[0-9a-f]{8,16})?$/i;
 const UNVERIFIED_SPEAKER_RE = /\(\s*unverified\s*\)/i;
@@ -804,12 +807,13 @@ function cleanSpeakerAvatarUrl(value: unknown, speaker?: string): string | undef
   }
   try {
     const parsed = new URL(value);
+    const host = parsed.hostname.toLowerCase();
     if (
       parsed.protocol === "https:" &&
       !parsed.username &&
       !parsed.password &&
       !parsed.port &&
-      GOOGLE_AVATAR_HOST_RE.test(parsed.hostname.toLowerCase())
+      (GOOGLE_AVATAR_HOST_RE.test(host) || (host === DISCORD_AVATAR_HOST && DISCORD_AVATAR_PATH_RE.test(parsed.pathname)))
     ) {
       return parsed.href;
     }
