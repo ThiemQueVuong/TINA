@@ -68,6 +68,10 @@ export interface DiscordVoicePortOptions {
 }
 
 const SPEAKING_GAP_RESET_MS = 1000;
+/** Re-anchor the synthetic per-user cursor forward when Discord DTX sub-1s pauses cause it to
+ *  lag wall clock, preventing multi-second capture/KWS age drift and backwards jumps after
+ *  session comfort-silence frames. */
+const DRIFT_REANCHOR_MS = 120;
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -207,6 +211,7 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
   private readonly stateHandlers: Array<(state: TinaVoiceState, reason?: string) => void> = [];
 
   private readonly roster = new Map<string, VoiceUser>();
+  private readonly hydrating = new Set<string>();
   private readonly streams = new Map<string, { stream: AudioReceiveStream; free: () => void }>();
   private player?: AudioPlayer;
   private playerSubscription?: PlayerSubscription;
@@ -258,8 +263,47 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
     // channel.members is the primary cache; voiceStates covers a partially hydrated channel cache.
     for (const member of this.channel.members.values()) add(member);
     for (const state of this.guild.voiceStates.cache.values()) {
-      if (state.channelId === this.channelId) add(state.member);
+      if (state.channelId !== this.channelId) continue;
+      if (state.member) {
+        add(state.member);
+      } else if (state.id && state.id !== this.client.user?.id && !seen.has(state.id)) {
+        this.hydrateMember(state.id, true);
+      }
     }
+  }
+
+  /** Asynchronously resolve display name & CDN avatar when guild.members.cache missed a user. */
+  private hydrateMember(userId: string, addIfAbsent = false): void {
+    if (this.leaving || this.hydrating.has(userId)) return;
+    if (typeof this.guild.members?.fetch !== 'function') return;
+    this.hydrating.add(userId);
+    void Promise.resolve(this.guild.members.fetch(userId))
+      .then((member: GuildMember | null | undefined) => {
+        this.hydrating.delete(userId);
+        if (this.leaving || !member || member.user?.bot) return;
+        const existing = this.roster.get(userId);
+        if (!existing && !addIfAbsent) return;
+        if (!existing && addIfAbsent) {
+          const voiceState = this.guild.voiceStates?.cache?.get(userId);
+          if (voiceState && voiceState.channelId !== this.channelId) return;
+        }
+        const nextName = displayNameFor(member, userId);
+        const nextAvatar = avatarUrlFor(member);
+        if (existing && nextName === existing.displayName && (!nextAvatar || nextAvatar === existing.avatarUrl)) {
+          return;
+        }
+        const updated: VoiceUser = {
+          userId,
+          displayName: nextName,
+          ...(nextAvatar ?? existing?.avatarUrl ? { avatarUrl: nextAvatar ?? existing?.avatarUrl } : {}),
+        };
+        this.roster.set(userId, updated);
+        this.subscribeUser(userId);
+        for (const handler of this.joinHandlers) handler(userId, updated.displayName, updated.avatarUrl);
+      })
+      .catch(() => {
+        this.hydrating.delete(userId);
+      });
   }
 
   presentUsers(): VoiceUser[] {
@@ -285,6 +329,7 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
       this.roster.set(userId, user);
       this.subscribeUser(userId);
       for (const handler of this.joinHandlers) handler(userId, user.displayName, user.avatarUrl);
+      if (!member) this.hydrateMember(userId);
       return;
     }
     if (was && now) {
@@ -466,6 +511,7 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
         };
         this.roster.set(userId, user);
         for (const handler of this.joinHandlers) handler(userId, user.displayName, user.avatarUrl);
+        if (!member) this.hydrateMember(userId);
       }
       this.subscribeUser(userId);
     });
@@ -489,13 +535,25 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
     let nextTsMs = 0;
     let lastArrivalMs = 0;
     let closed = false;
+    let freed = false;
+    const freeDecoder = (): void => {
+      if (freed) return;
+      freed = true;
+      decoder.free();
+    };
 
     const onData = (packet: Buffer): void => {
       if (this.leaving || closed) return;
       const arrival = Date.now();
-      // A burst after a pause is a new turn on the lane's clock. Re-anchor so absolute times do
-      // not drift by the length of the silence.
-      if (nextTsMs === 0 || arrival - lastArrivalMs >= SPEAKING_GAP_RESET_MS) nextTsMs = arrival;
+      // Re-anchor forward on long gaps OR when sub-1s Discord DTX pauses cause the synthetic
+      // cursor to lag wall clock, while never allowing timestamps to step backwards.
+      if (
+        nextTsMs === 0 ||
+        arrival - lastArrivalMs >= SPEAKING_GAP_RESET_MS ||
+        arrival - nextTsMs >= DRIFT_REANCHOR_MS
+      ) {
+        nextTsMs = Math.max(nextTsMs, arrival);
+      }
       lastArrivalMs = arrival;
 
       let pcm: Int16Array;
@@ -520,7 +578,7 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
       closed = true;
       stream.off('data', onData);
       stream.off('error', onError);
-      decoder.free();
+      freeDecoder();
       const current = this.streams.get(userId);
       if (current?.stream === stream) this.streams.delete(userId);
     };
@@ -528,7 +586,14 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
     stream.on('data', onData);
     stream.on('error', onError);
     stream.on('close', onClose);
-    this.streams.set(userId, { stream, free: () => stream.destroy() });
+    this.streams.set(userId, {
+      stream,
+      free: () => {
+        closed = true;
+        stream.destroy();
+        freeDecoder();
+      },
+    });
   }
 
   private unsubscribeUser(userId: string): void {
@@ -633,5 +698,6 @@ class DiscordVoiceHandle implements VoiceSessionHandle {
       this.log(`connection.destroy failed: ${errorText(e)}`);
     }
     this.roster.clear();
+    this.hydrating.clear();
   }
 }
