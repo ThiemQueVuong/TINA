@@ -11,6 +11,7 @@ import { meetingsOnly } from "../app/mode";
 import { AgentWindow, Conversation, opIcon, type Turn, type Op } from "../workbench/agent-window";
 import { buildApprovalResponseBody, type ToolApprovalDecision } from "../workbench/toolApproval";
 import { Icon } from "../ui-kit";
+import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { sessionTitle, type SessionSummary } from "./sessions";
 import { listSessions } from "./sessionsApi";
@@ -1164,12 +1165,28 @@ export function Chat({ params = {}, variant = "rail" }: ChatProps) {
           {skills.map((c) => <div key={c.id} onMouseDown={() => setValue(c.skill! + " ")} style={{ display: "flex", gap: 10, padding: "9px 12px", cursor: "pointer", fontSize: 13 }}><code style={{ fontFamily: "var(--mono)", color: "var(--accent)", minWidth: 88 }}>{c.skill}</code><span style={{ color: "var(--t3)", fontSize: 12 }}>{c.title}</span></div>)}
         </div>
       )}
-      <div
-        className="composer-box"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={onDrop}
-        style={{ border: "1px solid var(--line2)", borderRadius: 12, background: "var(--panel)", padding: "9px 12px", display: "flex", flexDirection: "column", gap: 7 }}
+      <AgentComposerBeam
+        borderRadius={12}
+        mode={
+          turns.some(
+            (t) =>
+              t.role === "agent" &&
+              t.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+          )
+            ? "approval"
+            : busy
+              ? "busy"
+              : uploading || mic !== "idle"
+                ? "input"
+                : "idle"
+        }
       >
+        <div
+          className="composer-box"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={onDrop}
+          style={{ border: "1px solid var(--line2)", borderRadius: 12, background: "var(--panel)", padding: "9px 12px", display: "flex", flexDirection: "column", gap: 7 }}
+        >
         {isVoiceHandoff && <div title="Voice context is rechecked on Send and expires after 15 minutes." style={{fontSize:"var(--ui-type-meta)",color:'var(--t3)'}}>Voice handoff: private chat</div>}
         {!isVoiceHandoff && (contextRef || ambientEligible || includeSchedule === true || (bundleFocus && (bundleFocus.kind === "workspace" || bundleFocus.kind === "today"))) && (
           <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
@@ -1286,7 +1303,8 @@ export function Chat({ params = {}, variant = "rail" }: ChatProps) {
             ? <button aria-label="Stop" title="Stop" onClick={stop} style={{ background: "var(--panel2)", color: "var(--t1)", border: "1px solid var(--line2)", width: 30, height: 30, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flex: "none" }}><span style={{ width: 10, height: 10, background: "var(--t1)", borderRadius: 2, display: "block" }} /></button>
             : <button aria-label="Send" disabled={uploading || mic === "stt"} onClick={() => void onSubmit()} style={{ background: "var(--accent)", color: "var(--on-accent)", border: "none", width: 30, height: 30, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", cursor: uploading || mic === "stt" ? "default" : "pointer", flex: "none", opacity: uploading || mic === "stt" ? 0.7 : 1 }}><Icon name="send" size={16} /></button>}
         </div>
-      </div>
+        </div>
+      </AgentComposerBeam>
     </>
   );
 

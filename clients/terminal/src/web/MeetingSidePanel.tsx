@@ -8,11 +8,13 @@
  *     (matching TINA Chrome Extension), with search, speaker/Smart Search/topic/TINA filters,
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Bot } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebAvatar, resolveSpeakerAvatarImage, validSpeakerAvatarUrl } from "./Avatar";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
+import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
@@ -2032,11 +2034,7 @@ export function MeetingSidePanel({
             {
               id: "ask" as const,
               label: "Ask Tina",
-              icon: (
-                <span className={styles.tinaOrb} aria-hidden="true">
-                  <WebIcon name="sparkleSmall" size={13} />
-                </span>
-              ),
+              icon: <Bot size={14} strokeWidth={1.9} aria-hidden="true" />,
             },
           ]
         : []),
@@ -2184,7 +2182,7 @@ export function MeetingSidePanel({
                   <div className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                     <div className={styles.bubbleHead}>
                       <span className={styles.tinaOrb} aria-hidden="true">
-                        <WebIcon name="tinaAsk" size={10} />
+                        <Bot size={14} strokeWidth={1.9} />
                       </span>
                       <span>Tina AI (Wiki Citation)</span>
                     </div>
@@ -2704,7 +2702,21 @@ export function MeetingSidePanel({
                   />
                 )}
 
-                <form className={styles.composer} onSubmit={handleSubmit}>
+                <AgentComposerBeam
+                  borderRadius={16}
+                  mode={
+                    messages.some(
+                      (m) =>
+                        m.role === "agent" &&
+                        m.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                    )
+                      ? "approval"
+                      : busy
+                        ? "busy"
+                        : "idle"
+                  }
+                >
+                  <form className={styles.composer} onSubmit={handleSubmit}>
                   <LucianMentionPopover
                     open={pickers.mentionOpen}
                     listboxId={pickers.mentionListboxId}
@@ -2837,7 +2849,8 @@ export function MeetingSidePanel({
                       </button>
                     )}
                   </div>
-                </form>
+                  </form>
+                </AgentComposerBeam>
               </div>
             </>
           );

@@ -14,6 +14,7 @@ import {
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
+import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { WebIcon } from "./Icons";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -615,7 +616,22 @@ export function BriefAssistantRail({
             onSelect={(promptText) => void onSubmitReply(promptText, { displayText: promptText })}
           />
         )}
-        <form className={styles.composer} onSubmit={handleChatSubmit}>
+        <AgentComposerBeam
+          borderRadius={16}
+          active={!readOnly}
+          mode={
+            messages.some(
+              (m) =>
+                m.role === "agent" &&
+                m.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+            )
+              ? "approval"
+              : chatBusy
+                ? "busy"
+                : "idle"
+          }
+        >
+          <form className={styles.composer} onSubmit={handleChatSubmit}>
           <LucianMentionPopover
             open={pickers.mentionOpen}
             listboxId={pickers.mentionListboxId}
@@ -737,7 +753,8 @@ export function BriefAssistantRail({
               </button>
             )}
           </div>
-        </form>
+          </form>
+        </AgentComposerBeam>
       </div>
     </aside>
   );

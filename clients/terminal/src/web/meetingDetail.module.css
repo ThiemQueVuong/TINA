@@ -32,11 +32,11 @@
   --mt-danger-hover: color-mix(in oklch, var(--tw-danger) 24%, var(--tw-card));
   --mt-prose-panel: color-mix(in oklch, var(--tw-text) 3%, transparent);
   --mt-prose-panel-2: color-mix(in oklch, var(--tw-text) 6%, transparent);
-  --mt-scrim: rgba(7, 13, 12, 0.72);
-  --mt-shadow-elev: 0 8px 24px rgba(7, 13, 12, 0.44);
-  --mt-shadow-focus: 0 10px 28px rgba(7, 13, 12, 0.52);
-  --mt-shadow-accent: 0 2px 8px rgba(7, 13, 12, 0.36);
-  --mt-shadow-dialog: 0 20px 60px rgba(7, 13, 12, 0.64);
+  --mt-scrim: rgba(10, 10, 9, 0.72);
+  --mt-shadow-elev: 0 8px 24px rgba(10, 10, 9, 0.44);
+  --mt-shadow-focus: 0 10px 28px rgba(10, 10, 9, 0.52);
+  --mt-shadow-accent: 0 2px 8px rgba(10, 10, 9, 0.36);
+  --mt-shadow-dialog: 0 20px 60px rgba(10, 10, 9, 0.64);
   --mt-blue: var(--blue);
   --mt-focus: var(--focus);
   --mt-r-sm: var(--radius-small);
@@ -3555,7 +3555,7 @@
   padding: var(--space-3) var(--space-3) var(--space-2);
   border: var(--mt-hairline) solid var(--mt-line);
   border-radius: 16px;
-  background: var(--mt-chrome);
+  background: var(--mt-surface);
   box-shadow: var(--mt-shadow-elev);
   transition: border-color var(--mt-dur) ease-out, box-shadow var(--mt-dur) ease-out;
 }

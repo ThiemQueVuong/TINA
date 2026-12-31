@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { WebIcon } from "./Icons";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 import { usePublishTinaUiState } from "./TinaCopilotProvider";
 import { KnowledgeCopilotDrawer } from "./KnowledgeCopilotDrawer";
@@ -3336,7 +3337,7 @@ export function KnowledgeView({
               onClick={() => setCopilotOpen((v) => !v)}
               data-testid="okf-toolbar-ask-tina"
             >
-              <WebIcon name="tinaAsk" size={13} />
+              <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
               <span>Ask Tina</span>
             </button>
           }
@@ -4092,7 +4093,7 @@ export function KnowledgeView({
               data-u437-tip={copilotOpen ? "Hide Ask Tina" : "Ask Tina about this space"}
               onClick={() => setCopilotOpen((v) => !v)}
             >
-              <WebIcon name="tinaAsk" size={14} />
+              <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
               <span>Ask Tina</span>
             </button>
 
@@ -4485,7 +4486,7 @@ export function KnowledgeView({
                               setCopilotOpen(true);
                             }}
                           >
-                            <WebIcon name="tinaAsk" size={14} />
+                            <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
                             <span>Ask Tina to summarize this file</span>
                           </button>
                         </div>

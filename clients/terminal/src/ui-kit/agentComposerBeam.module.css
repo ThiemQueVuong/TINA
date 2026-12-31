@@ -1,0 +1,14 @@
+.beam {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Suppress Lucian #452's built-in spinning border so BorderBeam is the single source of truth. */
+.beam :global(.u452-glow) {
+  display: none;
+}
+
+/* While a state beam is actively glowing, keep the inner composer border neutral so edges don't double up. */
+.beam[data-active] > :global(.u452-box):focus-within {
+  box-shadow: 0 0 0 1px var(--ux-line-2, var(--tw-line-strong, transparent)), 0 18px 38px -22px var(--ux-shadow-strong, transparent), 0 2px 6px -3px var(--ux-shadow, transparent);
+}

@@ -33,6 +33,7 @@ import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
+import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { AskGrainBackdrop } from "./AskGrainBackdrop";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
@@ -3584,10 +3585,15 @@ export function AskTinaView({
               pendingDequeueRef.current = false;
             }}
           />
-          <LucianPromptBox
-            busy={busy}
-            className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""} ${dictating ? "is-dictating" : ""}`}
-            onSubmit={onSubmit}
+          <AgentComposerBeam
+            borderRadius={24}
+            mode={hasPendingApproval ? "approval" : busy ? "busy" : uploading || dictating ? "input" : "idle"}
+            className="tina-web-ask-beam"
+          >
+            <LucianPromptBox
+              busy={busy}
+              className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""} ${dictating ? "is-dictating" : ""}`}
+              onSubmit={onSubmit}
             onDragOver={(e) => {
               e.preventDefault();
               if (!dragOver) setDragOver(true);
@@ -3914,7 +3920,8 @@ export function AskTinaView({
                 />
               </div>
             </div>
-          </LucianPromptBox>
+            </LucianPromptBox>
+          </AgentComposerBeam>
         </div>
 
         {emptyConversation && !homePanel && (

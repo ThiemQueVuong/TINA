@@ -5,22 +5,22 @@
 .tina-login-shell,
 :root[data-theme="dark"] .ux {
   color-scheme: dark;
-  --ux-page: var(--tw-bg, #0d0e11);
-  --ux-surface: var(--tw-card, #131518);
-  --ux-surface-2: var(--tw-chrome, #1a1d21);
-  --ux-surface-3: var(--tw-raised, #25292e);
-  --ux-ink: var(--tw-text, #f5f7f6);
-  --ux-ink-2: var(--tw-text-2, #cfd6d3);
-  --ux-ink-3: var(--tw-text-3, #929e99);
-  --ux-line: rgba(255, 255, 255, 0.08);
-  --ux-line-2: rgba(255, 255, 255, 0.16);
-  --ux-accent: var(--tw-mint, #91d7be);
+  --ux-page: var(--tw-bg, #141413);
+  --ux-surface: var(--tw-lane, #1f1f1c);
+  --ux-surface-2: var(--tw-card, #262624);
+  --ux-surface-3: var(--tw-raised, #30302e);
+  --ux-ink: var(--tw-text, #f0eee6);
+  --ux-ink-2: var(--tw-text-2, #d4d0c5);
+  --ux-ink-3: var(--tw-text-3, #b2ada0);
+  --ux-line: rgba(240, 238, 230, 0.08);
+  --ux-line-2: rgba(240, 238, 230, 0.15);
+  --ux-accent: var(--tw-mint, #8cd8bd);
   --ux-accent-2: #5fb8a0;
-  --ux-accent-soft: rgba(145, 215, 190, 0.16);
+  --ux-accent-soft: rgba(140, 216, 189, 0.16);
   --ux-accent-ink: #081c18;
-  --ux-mint: #7ee8c0;
-  --ux-warn: #ffb26b;
-  --ux-danger: var(--tw-danger, #f08d90);
+  --ux-mint: #8cd8bd;
+  --ux-warn: var(--tw-warn, #e5b869);
+  --ux-danger: var(--tw-danger, #e07b72);
   --ux-danger-solid: #b4232c;
   --ux-danger-solid-hover: #9a1b24;
   --ux-danger-solid-ink: #fdf7f7;
@@ -31,7 +31,7 @@
   --ux-glass-line: rgba(255, 255, 255, 0.18);
   --ux-shadow: rgba(0, 0, 0, 0.45);
   --ux-shadow-strong: rgba(0, 0, 0, 0.72);
-  --ux-grad: linear-gradient(120deg, #91d7be, #48c9a8 55%, #b5e8d1);
+  --ux-grad: linear-gradient(120deg, #8cd8bd, #48c9a8 55%, #b0e8d4);
   --ux-ease: cubic-bezier(.2, .8, .2, 1);
   --ux-spring: cubic-bezier(.34, 1.45, .64, 1);
 }

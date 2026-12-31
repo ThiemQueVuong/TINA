@@ -19,6 +19,7 @@ import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { MeetingsCalendarView } from "./MeetingsCalendarView";
 import { WebIcon } from "./Icons";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
@@ -1142,7 +1143,7 @@ export function MeetingsView({
                                   onAskMeeting(m);
                                 }}
                               >
-                                <WebIcon name="tinaAsk" size={14} />
+                                <TinaPetAvatar size={15} state="idle" animated={false} interactive={false} />
                                 <span>Ask TINA about this meeting</span>
                               </button>
                             )}

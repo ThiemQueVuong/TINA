@@ -195,6 +195,7 @@ async function copyPlainText(text: string): Promise<boolean> {
 
 export function createMeetAsk(options: MeetAskOptions = {}) {
   const form = document.getElementById('askForm') as HTMLFormElement;
+  const askBeam = document.getElementById('askBeam');
   const question = document.getElementById('askQuestion') as HTMLTextAreaElement;
   const composer = question.parentElement!;
   const send = document.getElementById('askSend') as HTMLButtonElement;
@@ -218,7 +219,34 @@ export function createMeetAsk(options: MeetAskOptions = {}) {
   let lastSourceRefreshAt = 0;
   let refreshingSources = false;
   let drawerSeq = 0;
+  let beamFadeTimer: ReturnType<typeof setTimeout> | undefined;
   const SOURCE_REFRESH_COOLDOWN_MS = 4000;
+
+  function syncBeam(active: boolean) {
+    if (!askBeam) return;
+    if (beamFadeTimer) {
+      clearTimeout(beamFadeTimer);
+      beamFadeTimer = undefined;
+    }
+    if (active) {
+      askBeam.removeAttribute?.('data-fading');
+      askBeam.setAttribute?.('data-active', '');
+      askBeam.dataset.beamMode = 'busy';
+      return;
+    }
+    const wasActive = askBeam.hasAttribute?.('data-active') ?? Boolean(askBeam.dataset.beamMode === 'busy');
+    askBeam.removeAttribute?.('data-active');
+    askBeam.dataset.beamMode = 'idle';
+    if (wasActive && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      askBeam.setAttribute?.('data-fading', '');
+      beamFadeTimer = setTimeout(() => {
+        askBeam.removeAttribute?.('data-fading');
+        beamFadeTimer = undefined;
+      }, 520);
+    } else {
+      askBeam.removeAttribute?.('data-fading');
+    }
+  }
 
   function resizeQuestion() {
     const fallbackMax = typeof window !== 'undefined' && window.innerHeight <= 360 ? 56 : 96;
@@ -260,6 +288,9 @@ export function createMeetAsk(options: MeetAskOptions = {}) {
     const canStop = !!activeAskAbort && busy;
     const wasDisabled = send.disabled;
     question.disabled = !ready;
+    if (askBeam) {
+      askBeam.dataset.ready = ready ? 'true' : 'false';
+    }
     if (canStop) {
       send.type = 'button';
       send.dataset.mode = 'stop';
@@ -339,6 +370,7 @@ export function createMeetAsk(options: MeetAskOptions = {}) {
       ? AbortSignal.any([room.lifetime.signal, reqAbort.signal])
       : room.lifetime.signal;
     form.classList.toggle('is-gen', !!opts?.pending);
+    syncBeam(!!opts?.pending);
     reload.hidden = true;
     syncForm();
     showStatus(message, false, !!opts?.pending);
@@ -365,6 +397,7 @@ export function createMeetAsk(options: MeetAskOptions = {}) {
       if (context === room) {
         busy = false;
         form.classList.remove('is-gen');
+        syncBeam(false);
         syncForm();
       }
     }
@@ -756,6 +789,7 @@ export function createMeetAsk(options: MeetAskOptions = {}) {
     context = null;
     busy = false;
     form.classList.remove('is-gen');
+    syncBeam(false);
     composer.querySelector('.u452-fly')?.remove();
     question.value = '';
     resizeQuestion();

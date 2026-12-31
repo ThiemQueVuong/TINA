@@ -189,8 +189,8 @@
 
 .inlineReader {
   border-top: 1px solid var(--tw-line-soft);
-  background: var(--tw-bg, #0d0e11);
-  --scroll-fade-surface: var(--tw-bg, #0d0e11);
+  background: var(--tw-bg, #141413);
+  --scroll-fade-surface: var(--tw-bg, #141413);
 }
 
 .inlineReaderStatus,

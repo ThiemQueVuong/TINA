@@ -118,7 +118,7 @@
 
 .sidebarSectionLabel {
   padding: 0 8px 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-text-4);
   user-select: none;
@@ -178,13 +178,13 @@
 
 .navRowCount {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--tw-text-4);
 }
 
 .navRowCountAttention {
-  color: var(--tw-danger);
+  color: var(--tw-warn, var(--tw-danger));
   font-weight: 600;
 }
 
@@ -455,7 +455,7 @@
 }
 
 .viewTabCount {
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--tw-text-4);
   font-weight: 450;
@@ -527,7 +527,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 0 2px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-text-3);
 }
@@ -711,7 +711,7 @@
 
 .popoverHeader {
   padding: 4px 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-text-4);
   display: flex;
@@ -723,7 +723,7 @@
   border: 0;
   background: transparent;
   color: var(--tw-mint);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   padding: 0 2px;
 }
@@ -1127,13 +1127,13 @@
 
 .openRowBtn {
   flex: 0 0 auto;
-  height: 22px;
+  height: 24px;
   padding: 0 7px;
   border-radius: 5px;
   border: 1px solid var(--tw-line-strong);
   background: var(--tw-chrome);
   color: var(--tw-text-2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   opacity: 0;
@@ -1190,11 +1190,19 @@
   background: var(--tw-mint);
 }
 
+.dotDraft {
+  background: var(--tw-warn, #e5b869);
+}
+
 .dotMachine {
   background: var(--tw-text-3);
 }
 
 .dotUnverified {
+  background: var(--tw-info, #86b5e0);
+}
+
+.dotDeprecated {
   border: 1.5px solid var(--tw-text-4);
   background: transparent;
 }
@@ -1220,9 +1228,9 @@
   padding: 1px 6px;
   border-radius: 4px;
   border: 1px solid var(--tw-line);
-  background: var(--tw-card);
+  background: var(--tw-raised);
   color: var(--tw-text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1251,7 +1259,7 @@
   padding: 10px;
   border-radius: 10px;
   border: 1px solid var(--tw-line-soft);
-  background: var(--tw-chrome);
+  background: var(--tw-lane, var(--tw-chrome));
   transition: border-color 120ms ease, background 120ms ease;
 }
 
@@ -1273,14 +1281,14 @@
 }
 
 .boardColDropHint {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-mint);
   padding: 0 2px;
 }
 
 .boardColDropHintMuted {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--tw-text-4);
   padding: 0 2px;
 }
@@ -1303,7 +1311,7 @@
 }
 
 .boardColCount {
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--tw-text-4);
 }
@@ -1316,9 +1324,11 @@
 }
 
 .boardCard {
+  position: relative;
   border-radius: 8px;
   border: 1px solid var(--tw-line);
-  background: var(--tw-bg);
+  background: var(--tw-card);
+  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--tw-text) 4%, transparent);
   display: flex;
   flex-direction: column;
   transition: border-color 110ms ease, background 110ms ease, opacity 110ms ease;
@@ -1340,7 +1350,7 @@
 
 .boardCard:hover {
   border-color: var(--tw-line-strong);
-  background: color-mix(in oklch, var(--tw-text) 3%, var(--tw-bg));
+  background: color-mix(in oklch, var(--tw-text) 3.5%, var(--tw-card));
 }
 
 .boardCardActive {
@@ -1370,7 +1380,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--tw-text-4);
 }
 
@@ -1394,7 +1404,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--tw-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1406,6 +1416,89 @@
   gap: 8px;
   padding: 6px 11px 9px;
   border-top: 1px solid var(--tw-line-soft);
+}
+
+.boardCardStatusDanger {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-danger);
+}
+
+.boardCardStatusWarn {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-warn, #e5b869);
+}
+
+.boardCardVerifyFloat {
+  position: absolute;
+  right: 8px;
+  bottom: 7px;
+  display: inline-flex;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.boardCard:hover .boardCardVerifyFloat,
+.boardCard:focus-within .boardCardVerifyFloat,
+.boardCardVerifyFloat[data-verifying="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.boardCardVerifyBtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: -8px 0 12px color-mix(in oklch, var(--tw-card) 92%, transparent);
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.boardCardVerifyBtn:hover:not(:disabled) {
+  background: var(--tw-raised);
+  border-color: var(--tw-mint);
+  color: var(--tw-text);
+}
+
+.boardCardVerifyBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
+}
+
+.boardCardVerifyBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+@media (hover: none) {
+  .boardCardVerifyFloat {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+:global(html[data-theme="light"]) .boardCardVerifyBtn {
+  background: #ffffff;
+  border-color: #c2ceca;
+  color: #36423d;
+  box-shadow: -8px 0 12px rgba(255, 255, 255, 0.94);
+}
+
+:global(html[data-theme="light"]) .boardCardVerifyBtn:hover:not(:disabled) {
+  background: #eef2f0;
+  border-color: #146353;
+  color: #111815;
 }
 
 .boardEmptyCol {
@@ -1645,7 +1738,7 @@
 }
 
 .drawerStepCounter {
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--tw-text-4);
   padding: 0 3px;
@@ -1739,19 +1832,19 @@
   padding: 7px 13px;
   border-bottom: 1px solid var(--tw-line-soft);
   background: color-mix(in oklch, var(--tw-chrome) 65%, var(--tw-card));
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-text-3);
 }
 
 .propSaveState {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-mint);
 }
 
 .propSaveError {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--tw-danger);
 }
@@ -1854,7 +1947,7 @@
   border: 1px solid var(--tw-line);
   background: transparent;
   color: var(--tw-text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -1893,13 +1986,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
+  height: 23px;
   padding: 0 6px;
   border-radius: 5px;
   border: 1px solid var(--tw-line);
   background: var(--tw-chrome);
   color: var(--tw-text-2);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .propTagRemove {
@@ -1921,13 +2014,13 @@
 }
 
 .propTagAddBtn {
-  height: 22px;
+  height: 23px;
   padding: 0 7px;
   border-radius: 5px;
   border: 1px dashed var(--tw-line-strong);
   background: transparent;
   color: var(--tw-text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -1941,13 +2034,13 @@
 
 .propTagInput {
   width: 116px;
-  height: 23px;
+  height: 24px;
   padding: 0 7px;
   border-radius: 5px;
   border: 1px solid var(--tw-mint);
   background: var(--tw-bg);
   color: var(--tw-text);
-  font-size: 11.5px;
+  font-size: 12px;
   outline: none;
 }
 
@@ -2016,7 +2109,7 @@
 
 .relationBadge {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--tw-text-3);
   padding: 1px 7px;
   border-radius: 5px;
@@ -2102,7 +2195,7 @@
 }
 
 .sourceMeta {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--tw-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -2195,7 +2288,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--tw-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -2366,6 +2459,8 @@
   .openRowBtn,
   .boardCol,
   .boardCard,
+  .boardCardVerifyFloat,
+  .boardCardVerifyBtn,
   .boardQuickAddBtn,
   .memoryTopicBtn,
   .propTriggerBtn,

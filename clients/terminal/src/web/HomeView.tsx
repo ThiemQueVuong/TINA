@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { MeetingPlatformIcon, resolvePlatformVisual } from "./MeetingPlatformIcon";
 import { buildMentionCatalog } from "./chatComposerUtils";
 import { LucianMentionPopover, LucianMentionTriggerButton, type MentionTarget } from "./lucian/LucianMentionPicker";
@@ -17,11 +18,11 @@ import { LucianEmptyState } from "./lucian/LucianEmptyState";
 import { LucianGlidingTooltipGroup, type GlidingTipContent } from "./lucian/LucianGlidingTooltip";
 import {
   LucianPromptChips,
-  LucianPromptGlowFrame,
   LucianRotatingPlaceholder,
   useLucianChipTyper,
   type PromptSuggestionChip,
 } from "./lucian/LucianPromptRotator";
+import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
 import type { WebNavView } from "./Sidebar";
 import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
@@ -783,7 +784,7 @@ export function HomeView({
         <div className="tina-web-composer-wrap">
           {resumeChat && (
             <button type="button" className="tina-web-home-resume-ask" onClick={() => onSubmitPrompt()} disabled={micBusy}>
-              <WebIcon name="tinaAsk" size={15} /> Resume chat
+              <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} /> Resume chat
             </button>
           )}
           <div className="u233-wrap">
@@ -793,7 +794,12 @@ export function HomeView({
               disabled={micBusy}
               onSelect={handleSelectPromptChip}
             />
-            <LucianPromptGlowFrame>
+            <AgentComposerBeam
+              borderRadius={14}
+              mode={micBusy ? "input" : "idle"}
+              className="tina-web-home-composer-beam"
+              data-testid="lucian-prompt-glow-frame"
+            >
               <LucianPromptBox
                 className="tina-web-composer"
                 busy={false}
@@ -907,7 +913,7 @@ export function HomeView({
                   />
                 </LucianGlidingTooltipGroup>
               </LucianPromptBox>
-            </LucianPromptGlowFrame>
+            </AgentComposerBeam>
           </div>
           {promptError && <p id={promptErrorId} className="tina-web-composer-feedback" role="alert">{promptError}</p>}
           {micError && <p id={micErrorId} className="tina-web-composer-feedback" role="alert">{micError}</p>}

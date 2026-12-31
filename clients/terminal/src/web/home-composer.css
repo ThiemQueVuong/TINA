@@ -31,6 +31,10 @@
   border: 0;
 }
 
+.tina-web .tina-web-home-composer-beam > .tina-web-composer.u452 {
+  width: 100%;
+}
+
 .tina-web .tina-web-composer.u452:focus-within {
   border-color: var(--ux-accent);
 }

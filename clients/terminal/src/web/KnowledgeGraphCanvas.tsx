@@ -17,6 +17,7 @@ import {
   type WheelEvent,
 } from "react";
 import { WebIcon } from "./Icons";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { LucianCheckbox } from "./lucian/LucianFormControls";
 import { friendlyEntityLaneLabel, friendlyEntityType } from "./knowledgeFriendly";
 import {
@@ -1661,7 +1662,7 @@ export function KnowledgeGraphCanvas({
                       )
                     }
                   >
-                    <WebIcon name="tinaAsk" size={14} />
+                    <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
                     <span>Ask Tina</span>
                   </button>
                 </div>

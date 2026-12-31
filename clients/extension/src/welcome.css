@@ -29,7 +29,18 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ux-surface-3: color-mix(in srgb, var(--subtle) 72%, var(--line));
+  --canvas: #141413;
+  --surface: #262624;
+  --subtle: #30302e;
+  --ink: #f0eee6;
+  --muted: #b2ada0;
+  --brand: #8cd8bd;
+  --brand-hover: #b0e8d4;
+  --on-brand: #081c18;
+  --line: #333330;
+  --control-line: #716d63;
+  --focus: #8cd8bd;
+  --ux-surface-3: #30302e;
   --workspace-paper: var(--canvas);
   --workspace-ink: var(--ink);
   --workspace-line: var(--line);

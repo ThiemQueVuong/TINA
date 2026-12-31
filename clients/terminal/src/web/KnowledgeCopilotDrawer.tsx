@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { WebIcon, type WebIconName } from "./Icons";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
+import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
 import { ArtifactCard, ArtifactPane, extractMessageArtifact, type AskArtifact } from "./ArtifactPreview";
 import { ExecutionPlanCard, deriveExecutionPlan } from "./ExecutionPlanCard";
@@ -1396,12 +1397,7 @@ export function KnowledgeCopilotDrawer({
           <div className={styles.copilotHeadingMeta}>
             <div className={styles.copilotTitleRow}>
               <span className={styles.copilotTitle}>Ask Tina</span>
-              {busy ? (
-                <span className={styles.copilotLiveBadge}>
-                  <span className={styles.copilotLiveDot} aria-hidden="true" />
-                  Live
-                </span>
-              ) : isReadOnly ? (
+              {isReadOnly ? (
                 <span className={styles.copilotReadonlyPill}>View-only</span>
               ) : null}
             </div>
@@ -1851,7 +1847,21 @@ export function KnowledgeCopilotDrawer({
           />
         )}
 
-        <form className={styles.copilotComposer} onSubmit={handleSubmit}>
+        <AgentComposerBeam
+          borderRadius={14}
+          mode={
+            messages.some(
+              (m) =>
+                m.role === "agent" &&
+                m.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+            )
+              ? "approval"
+              : busy
+                ? "busy"
+                : "idle"
+          }
+        >
+          <form className={styles.copilotComposer} onSubmit={handleSubmit}>
           <LucianMentionPopover
             open={pickers.mentionOpen}
             listboxId={pickers.mentionListboxId}
@@ -1986,7 +1996,8 @@ export function KnowledgeCopilotDrawer({
               )}
             </div>
           </div>
-        </form>
+          </form>
+        </AgentComposerBeam>
       </div>
       {activeCopilotArtifact && (
         <ArtifactPane

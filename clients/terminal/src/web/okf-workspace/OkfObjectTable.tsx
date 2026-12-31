@@ -94,7 +94,7 @@ function renderLifecycleCell(rec: OkfRecord) {
   if (rec.lifecycleStatus === "deprecated") {
     return (
       <span className={`${styles.statusToken} ${styles.tdMuted}`}>
-        <span className={`${styles.dot} ${styles.dotUnverified}`} aria-hidden="true" />
+        <span className={`${styles.dot} ${styles.dotDeprecated}`} aria-hidden="true" />
         <span>Deprecated</span>
       </span>
     );
@@ -102,7 +102,7 @@ function renderLifecycleCell(rec: OkfRecord) {
   if (rec.lifecycleStatus === "draft") {
     return (
       <span className={styles.statusToken}>
-        <span className={`${styles.dot} ${styles.dotUnverified}`} aria-hidden="true" />
+        <span className={`${styles.dot} ${styles.dotDraft}`} aria-hidden="true" />
         <span>Draft</span>
       </span>
     );

@@ -14,6 +14,7 @@ import {
 } from "../knowledgeFriendly";
 import { MdxDoc } from "../../ui-kit/MdxDoc";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
+import { TinaPetAvatar } from "../../ui-kit/TinaPetAvatar";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../../ui-kit/docLinks";
 import {
   extractOutgoingRelations,
@@ -524,7 +525,7 @@ export function OkfRecordDrawer({
               title="Ask Tina about this page"
               data-testid="okf-drawer-ask"
             >
-              <WebIcon name="tinaAsk" size={13} />
+              <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
               <span>Ask Tina</span>
             </button>
           )}

@@ -56,6 +56,38 @@ import {
 } from "./liveMeetingStateApi";
 
 const agendaStatuses = ["pending", "in_progress", "completed", "deferred", "uncertain"];
+
+function SummaryIcon({
+  size = 14,
+  strokeWidth = 1.9,
+  className,
+}: {
+  size?: number;
+  strokeWidth?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className ? `lucide lucide-summary ${className}` : "lucide lucide-summary"}
+      aria-hidden="true"
+    >
+      <path d="M15 4H7" />
+      <path d="m18 16 3 3-3 3" />
+      <path d="M3 4v13a2 2 0 0 0 2 2h16" />
+      <path d="M7 14h7" />
+      <path d="M7 9h12" />
+    </svg>
+  );
+}
 const AGENDA_STATUS_OPTIONS: ReadonlyArray<SelectOption> = agendaStatuses.map((status) => ({
   value: status,
   label: status.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()),
@@ -2223,7 +2255,7 @@ export function LiveAssistRunningView({
                     aria-hidden="true"
                     className={`${styles.agendaChevron} ${summaryOpen ? styles.agendaChevronOpen : ""}`}
                   />
-                  <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" className={styles.summaryIcon} />
+                  <SummaryIcon size={14} strokeWidth={1.9} className={styles.summaryIcon} />
                   <span className={styles.summaryTitle}>
                     {activeSummarySlot === "current"
                       ? copy.currentDiscussion

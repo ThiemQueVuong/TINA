@@ -34,10 +34,14 @@ export interface OkfObjectBoardProps {
 
 function columnDotClass(id: OkfBoardColumnId): string {
   switch (id) {
+    case "draft":
+      return styles.dotDraft;
     case "human-reviewed":
       return styles.dotVerified;
     case "contested":
       return styles.dotDanger;
+    case "deprecated":
+      return styles.dotDeprecated;
     default:
       return styles.dotUnverified;
   }
@@ -324,16 +328,22 @@ export function OkfObjectBoard({
                                         ? `Updated ${rec.updatedAt.slice(0, 10)}`
                                         : rec.folder}
                                 </span>
-                                <span>
-                                  {rec.sourcesCount} {rec.sourcesCount === 1 ? "source" : "sources"}
-                                </span>
+                                {rec.sourcesCount > 0 && (
+                                  <span>
+                                    {rec.sourcesCount} {rec.sourcesCount === 1 ? "source" : "sources"}
+                                  </span>
+                                )}
                               </div>
                             </button>
 
-                            {canQuickVerify && (
+                            {canQuickVerify && (rec.contested || rec.stale) ? (
                               <div className={styles.boardCardActions}>
-                                <span className={styles.tdMuted} style={{ fontSize: "11.5px" }}>
-                                  {rec.contested ? "Contested" : rec.stale ? "Overdue" : "Needs review"}
+                                <span
+                                  className={
+                                    rec.contested ? styles.boardCardStatusDanger : styles.boardCardStatusWarn
+                                  }
+                                >
+                                  {rec.contested ? "Contested" : "Overdue"}
                                 </span>
                                 <button
                                   type="button"
@@ -346,7 +356,23 @@ export function OkfObjectBoard({
                                   <span>{isVerifying ? "Verifying…" : "Verify"}</span>
                                 </button>
                               </div>
-                            )}
+                            ) : canQuickVerify ? (
+                              <div
+                                className={styles.boardCardVerifyFloat}
+                                data-verifying={isVerifying ? "true" : undefined}
+                              >
+                                <button
+                                  type="button"
+                                  className={styles.boardCardVerifyBtn}
+                                  disabled={isVerifying}
+                                  onClick={() => onQuickVerify?.(rec.path)}
+                                  data-testid={`okf-board-verify-${rec.path}`}
+                                >
+                                  <WebIcon name="check" size={12} />
+                                  <span>{isVerifying ? "Verifying…" : "Verify"}</span>
+                                </button>
+                              </div>
+                            ) : null}
                           </article>
                         );
                       })
