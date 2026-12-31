@@ -1450,6 +1450,23 @@
   border-bottom: 1px solid color-mix(in srgb, var(--tw-line-soft) 72%, transparent);
 }
 
+.tina-web-topbar[data-has-live="true"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.tina-web-topbar-center {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+}
+
 .tina-web-breadcrumb {
   display: inline-flex;
   align-items: center;
@@ -1611,16 +1628,31 @@
 
 .tina-web-topbar-right {
   position: relative;
+  min-width: 0;
+  justify-self: end;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
 }
 
+@container tina-topbar (max-width: 760px) {
+  .tina-web-topbar-center .u459-cp-title,
+  .tina-web-topbar-center .u459-cp-sep {
+    display: none;
+  }
+}
+
 @container tina-topbar (max-width: 520px) {
+  .tina-web-topbar[data-has-live="true"] {
+    gap: 8px;
+    padding-inline: 12px;
+  }
   .tina-web-topbar-right { gap: 8px; }
-  .tina-web-topbar-right > .u459 { --u459-compact-width: 104px; }
-  .tina-web-topbar-right .u459-eq { display: none; }
+  .tina-web-topbar-center .u459-eq,
+  .tina-web-topbar-center .u459-chev {
+    display: none;
+  }
 }
 
 @container tina-topbar (max-width: 400px) {
