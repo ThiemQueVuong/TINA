@@ -485,9 +485,10 @@ class BootstrapTest(unittest.TestCase):
             values = dict(line.split("=", 1) for line in new.read_text().splitlines()
                           if "=" in line and not line.startswith("#"))
             self.assertEqual(values["TINA_MEETING_VOICE"], "1")
-            self.assertIn("asr", values["COMPOSE_PROFILES"].split(","))
-            self.assertEqual(values["TRANSCRIPTION_SERVICE_URL"], "http://gipformer:8000")
-            self.assertEqual(len(values["TRANSCRIPTION_SERVICE_TOKEN"]), 64)
+            self.assertIn("tinyasr", values["COMPOSE_PROFILES"].split(","))
+            self.assertEqual(values["TINA_TINYASR_URL"], "http://tinyasr:8000")
+            self.assertEqual(len(values["TINA_TINYASR_TOKEN"]), 64)
+            self.assertEqual(values.get("TRANSCRIPTION_SERVICE_URL", ""), "")
             self.assertTrue(old.read_bytes() == old_bytes)
 
     def test_fresh_secrets_are_private_unique_and_idempotent(self):

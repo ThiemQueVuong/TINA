@@ -14,6 +14,7 @@ from asr_control import (
     Controller,
     _MAX_JSON_BYTES,
     handler,
+    normalize_asr_base_url,
     open_asr_request,
     request_json,
     validate_asr_url,
@@ -64,7 +65,7 @@ class RemoteWorkers:
         url, token = settings.get(backend + "_url"), settings.get(backend + "_token")
         if not url or not token:
             raise ControlError(422, "Configure the ASR worker URL and token in Global defaults")
-        return _reject_metadata_url(url), token
+        return _reject_metadata_url(normalize_asr_base_url(url)), token
 
     def status(self, backend):
         default_device = DEFAULT_DEVICES.get(backend, "cpu")

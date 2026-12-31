@@ -11,8 +11,8 @@ env_file="${1:-$here/.env}"
 if [ ! -f "$env_file" ]; then
   if [ "${2:-}" = "--voice-release" ]; then
     sed -e 's/^TINA_MEETING_VOICE=0$/TINA_MEETING_VOICE=1/' \
-        -e 's/^COMPOSE_PROFILES=$/COMPOSE_PROFILES=asr/' \
-        -e 's|^TRANSCRIPTION_SERVICE_URL=$|TRANSCRIPTION_SERVICE_URL=http://gipformer:8000|' \
+        -e 's/^COMPOSE_PROFILES=$/COMPOSE_PROFILES=tinyasr/' \
+        -e 's|^TINA_TINYASR_URL=$|TINA_TINYASR_URL=http://tinyasr:8000|' \
         "$here/.env.example" > "$env_file"
   else
     cp "$here/.env.example" "$env_file"
@@ -67,8 +67,8 @@ case "$admin" in
 esac
 mint() { openssl rand -hex 32; }
 keys=(ADMIN_TOKEN INTERNAL_API_SECRET TINA_FLOWS_API_KEY TINA_FLOWS_TIMELINE_KEY NEXTAUTH_SECRET)
-if [ "${2:-}" = "--voice-release" ] && grep -qx 'TRANSCRIPTION_SERVICE_URL=http://gipformer:8000' "$check_file"; then
-  keys+=(TRANSCRIPTION_SERVICE_TOKEN)
+if [ "${2:-}" = "--voice-release" ] && grep -qx 'TINA_TINYASR_URL=http://tinyasr:8000' "$check_file"; then
+  keys+=(TINA_TINYASR_TOKEN)
 fi
 for key in "${keys[@]}"; do
   if grep -qE "^${key}=[[:space:]]*(\"\"|'')?[[:space:]]*$" "$check_file"; then

@@ -112,4 +112,66 @@ describe("compact transcription picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(radio));
     expect(radio.getAttribute("aria-describedby")).toBe("asr-tinyasr-detail asr-tinyasr-state");
   });
+  it("re-activates paused radio via Space/Enter and restarts stopped worker on click even when enabled", async () => {
+    vi.mocked(api.getAsrRuntime).mockResolvedValue(state("tinyasr", false));
+    const panel = await transcription();
+    const radio = panel.getByRole("radio", { name: "TinyASR · Streaming CPU" });
+    fireEvent.keyDown(radio, { key: " " });
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 4));
+    cleanup();
+
+    vi.clearAllMocks();
+    vi.mocked(api.getTranscriptionPrefs).mockResolvedValue(saved());
+    vi.mocked(api.getAsrRuntime).mockResolvedValue({
+      ...state("tinyasr", true),
+      workers: { tinyasr: { running: false, ready: false, device: "cpu" } },
+    });
+    vi.mocked(api.setAsrRuntime).mockResolvedValue(state("tinyasr", true));
+    const panel2 = await transcription();
+    const radio2 = panel2.getByRole("radio", { name: "TinyASR · Streaming CPU" });
+    fireEvent.click(radio2);
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 4));
+    cleanup();
+
+    vi.clearAllMocks();
+    vi.mocked(api.getTranscriptionPrefs).mockResolvedValue(saved());
+    vi.mocked(api.getAsrRuntime).mockResolvedValue({
+      ...state("tinyasr", true),
+      workers: { tinyasr: { running: false, ready: false, device: "cpu" } },
+    });
+    vi.mocked(api.setAsrRuntime).mockResolvedValue(state("tinyasr", true));
+    const panel3 = await transcription();
+    const radio3 = panel3.getByRole("radio", { name: "TinyASR · Streaming CPU" });
+    fireEvent.keyDown(radio3, { key: "Enter" });
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 4));
+  });
+  it("lets a paused account on a non-TinyASR deployment resume transcription", async () => {
+    vi.mocked(api.getAsrRuntime).mockResolvedValue({
+      instance: "fixture",
+      account: { backend: null, enabled: false, revision: 6 },
+      counts: {},
+      workers: {},
+      operation: null,
+    });
+    vi.mocked(api.getTranscriptionPrefs).mockResolvedValue({
+      backend: "default",
+      runtime_enabled: false,
+      available_backends: ["default", "custom"],
+      effective: { backend: "deployment", label: "Deployment endpoint", model: null, source: "environment" },
+    });
+    vi.mocked(api.setTranscriptionPrefs).mockResolvedValue({
+      backend: "default",
+      runtime_enabled: true,
+      available_backends: ["default", "custom"],
+      effective: { backend: "deployment", label: "Deployment endpoint", model: null, source: "environment" },
+    });
+    render(<ModelsSection />);
+    fireEvent.click(screen.getByRole("tab", { name: "Transcription" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "Transcription" }));
+    const sw = (await panel.findByRole("switch", { name: "Transcription for my account" })) as HTMLButtonElement;
+    expect(sw.disabled).toBe(false);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    await waitFor(() => expect(api.setTranscriptionPrefs).toHaveBeenCalledWith({ runtime_enabled: "true" }));
+  });
 });

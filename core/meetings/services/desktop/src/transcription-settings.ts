@@ -17,10 +17,28 @@ export class TranscriptionSettingsError extends Error {
   constructor(message: string, public status = 503) { super(message); }
 }
 
+function rewriteLocalDockerHost(raw: string): string {
+  if (!raw) return raw;
+  let url: URL;
+  try { url = new URL(raw); } catch { return raw; }
+  if (url.hostname === 'host.docker.internal') {
+    url.hostname = '127.0.0.1';
+  } else if (url.hostname === 'tinyasr' && (url.port === '8000' || url.port === '')) {
+    const hostPort = process.env.TINYASR_HOST_PORT?.trim();
+    url.hostname = '127.0.0.1';
+    url.port = hostPort && /^\d+$/.test(hostPort) ? hostPort : '18008';
+  }
+  return url.toString().replace(/\/+$/, '');
+}
+
 export function transcriptionResolver(defaults: { url: string; token: string; model: string }, identity?: IdentitySettings) {
-  const fallback = (): TranscriptionConfig => ({ ...defaults, summary: {
-    backend: 'deployment', label: 'Deployment endpoint', model: defaults.model, source: 'environment',
-  } });
+  const fallback = (): TranscriptionConfig => ({
+    ...defaults,
+    url: rewriteLocalDockerHost(defaults.url),
+    summary: {
+      backend: 'deployment', label: 'Deployment endpoint', model: defaults.model, source: 'environment',
+    },
+  });
   return async (apiKey = ''): Promise<TranscriptionConfig> => {
     if (!identity) return fallback();
     if (!identity.url || !identity.secret) throw new TranscriptionSettingsError('TINA identity URL and internal secret are required');
@@ -53,13 +71,7 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
       throw new TranscriptionSettingsError('Invalid transcription endpoint');
     }
     // Settings are shared with Docker bots; the native Desktop reaches the same host over loopback.
-    if (url.hostname === 'host.docker.internal') {
-      url.hostname = '127.0.0.1';
-    } else if (url.hostname === 'tinyasr' && (url.port === '8000' || url.port === '')) {
-      const hostPort = process.env.TINYASR_HOST_PORT?.trim();
-      url.hostname = '127.0.0.1';
-      url.port = hostPort && /^\d+$/.test(hostPort) ? hostPort : '18008';
-    }
+    const resolvedUrl = rewriteLocalDockerHost(url.toString());
     const summary = config.summary;
     if (!summary || !['user', 'platform', 'environment'].includes(summary.source)
         || typeof summary.label !== 'string' || summary.label.length > 180) {
@@ -67,7 +79,7 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
     }
     const model = typeof config.model === 'string' && config.model ? config.model : 'whisper-1';
     return {
-      url: url.toString().replace(/\/+$/, ''), token: config.token || '', model,
+      url: resolvedUrl, token: config.token || '', model,
       summary: { backend: config.backend, label: summary.label, model, source: summary.source },
     };
   };

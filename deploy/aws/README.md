@@ -104,9 +104,12 @@ Build the self-contained model-baked ARM64 image with [tinyasr.Dockerfile](tinya
 It compiles `libtinyasr.so` from the pinned Apache-2.0 source and bakes the SHA-256
 verified Vietnamese/English/Silero-VAD/TinyLID models (~77 MB) directly into the
 image so ECS tasks start offline without downloads. Keep the resulting image in a
-private ECR repository.
+private ECR repository. Pre-create `tina-staging/tinyasr` in ECR before running
+`.github/workflows/aws-ecr-publish.yml` (neither `foundation.yml` nor
+`staging-github-ecr.yml` provisions it automatically):
 
 ```sh
+aws ecr create-repository --repository-name tina-staging/tinyasr
 docker build --platform linux/arm64 \
   -t tina/v012-tinyasr:staging-cpu-models -f deploy/aws/tinyasr.Dockerfile .
 ```

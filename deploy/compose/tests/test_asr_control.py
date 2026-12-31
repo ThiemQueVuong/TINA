@@ -283,3 +283,71 @@ class ControlTests(unittest.TestCase):
             st_recent = workers.status("tinyasr")
         self.assertTrue(st_recent["ready"])
         self.assertLess(st_recent["idle_seconds"], 10)
+
+    def test_url_suffix_normalization_tinyasr_host_rewrite_and_unconfigured_fail_fast(self):
+        self.assertEqual(
+            control.normalize_asr_base_url("http://tinyasr.tina-staging.local:8000/v1/audio/transcriptions/"),
+            "http://tinyasr.tina-staging.local:8000",
+        )
+        self.assertEqual(
+            control.normalize_asr_base_url("https://asr.example.test:18008/v1"),
+            "https://asr.example.test:18008",
+        )
+        self.assertEqual(
+            control._host_url(
+                control.normalize_asr_base_url("http://tinyasr:8000/v1/audio/transcriptions"),
+                tinyasr_host_port="19008",
+            ),
+            "http://127.0.0.1:19008",
+        )
+        selected_suffix = SimpleNamespace(
+            services={"admin-api": {"environment": {"TINA_TINYASR_URL": "http://tinyasr:8000/v1/audio/transcriptions"}}},
+            endpoint=lambda *_: "",
+            env={"TINYASR_HOST_PORT": "19008"},
+        )
+        self.assertEqual(control.Workers(selected_suffix).endpoint("tinyasr"), "http://127.0.0.1:19008")
+        self.assertEqual(
+            control._host_url("http://tinyasr", tinyasr_host_port="18008"),
+            "http://127.0.0.1:18008",
+        )
+        # Unconfigured tinyasr fails fast with 422 instead of waiting 15s for readiness.
+        selected_empty = SimpleNamespace(
+            services={"admin-api": {"environment": {}}},
+            endpoint=lambda *_: "",
+            env={},
+        )
+        with self.assertRaises(control.ControlError) as ctx:
+            control.Workers(selected_empty).start("tinyasr")
+        self.assertEqual(ctx.exception.status, 422)
+
+        class _UnconfiguredIdentity(Identity):
+            def read(self, user_id=None):
+                return {"account": {"backend": None, "enabled": True, "revision": 0}, "counts": {}}
+
+        with tempfile.TemporaryDirectory() as d:
+            ctrl = control.Controller(_UnconfiguredIdentity(), Workers(), Path(d) / "state.json", "fixture", grace=0)
+            st = ctrl.status("1")
+            self.assertEqual(st["counts"], {})
+            self.assertEqual(st["workers"], {})
+            with self.assertRaises(control.ControlError) as sel_ctx:
+                ctrl.select("1", "tinyasr", True, 0)
+            self.assertEqual(sel_ctx.exception.status, 422)
+
+        # AWS controller strips /v1/audio/transcriptions and /v1 before probing /status and /v1/audio/transcriptions.
+        root = Path(__file__).resolve().parents[3]
+        import sys
+        added_paths = [str(BIN), str(root / "deploy/contracts/config.v1")]
+        with patch.dict(os.environ, {"TINA_INTERNAL_API_SECRET": "aws-test-secret"}), \
+             patch.object(sys, "path", added_paths + sys.path):
+            aws_spec = importlib.util.spec_from_file_location("aws_asr_controller", root / "deploy/aws/asr-controller.py")
+            aws_ctrl = importlib.util.module_from_spec(aws_spec)
+            aws_spec.loader.exec_module(aws_ctrl)
+        with patch.object(aws_ctrl, "request_json", return_value={
+            "value": {
+                "tinyasr_url": "http://tinyasr.tina-staging.local:8000/v1/audio/transcriptions",
+                "tinyasr_token": "tok-aws",
+            }
+        }):
+            url, token = aws_ctrl.RemoteWorkers().configuration("tinyasr")
+        self.assertEqual(url, "http://tinyasr.tina-staging.local:8000")
+        self.assertEqual(token, "tok-aws")

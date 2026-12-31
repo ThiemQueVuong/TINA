@@ -413,7 +413,7 @@ def test_deployment_tinyasr_token_never_persists_in_settings(client, monkeypatch
     payload = {"tinyasr_url": "https://asr.example.test", "default_backend": "tinyasr"}
     r = client.put("/internal/settings/transcription", headers=_internal(), json=payload)
     assert r.status_code == 200
-    assert r.json()["value"] == payload
+    assert r.json()["value"] == {**payload, "tinyasr_token": "dotenvx-injected-secret"}
     assert client.get("/internal/settings/transcription", headers=_internal()).json()["configured"] is True
     assert client.put("/internal/settings/transcription", headers=_internal(),
                       json={"tinyasr_token": "must-not-store"}).status_code == 422
@@ -565,11 +565,20 @@ def test_env_managed_asr_url_guard_rejects_clear_mismatch_metadata_and_does_not_
     # Mismatched URL -> 422
     assert client.put("/internal/settings/transcription", headers=h,
                       json={"tinyasr_url": "https://attacker.example.test"}).status_code == 422
-    # Echoing the normalized env-managed URL succeeds but must NOT persist tinyasr_url into Postgres.
+    # Echoing the normalized env-managed URL succeeds, returns the effective env URL (matching GET
+    # so Terminal does not blank the input after Save), and must NOT persist tinyasr_url into Postgres.
     ok = client.put("/internal/settings/transcription", headers=h,
                     json={"tinyasr_url": "HTTP://HOST.DOCKER.INTERNAL:18008", "default_backend": "tinyasr"})
     assert ok.status_code == 200, ok.text
-    assert "tinyasr_url" not in ok.json()["value"]
+    assert ok.json()["value"]["tinyasr_url"] == "http://host.docker.internal:18008/"
+    from sqlalchemy import text
+    engine = create_engine(app_db._engine.url.set(drivername="postgresql+psycopg"))
+    try:
+        with engine.connect() as db:
+            stored = db.execute(text("SELECT value FROM platform_settings WHERE key = 'transcription'")).scalar_one()
+            assert "tinyasr_url" not in stored
+    finally:
+        engine.dispose()
 
     # Metadata / link-local / userinfo / query URLs are rejected on non-env-managed ASR URL fields too.
     for bad in (
@@ -610,4 +619,13 @@ def test_env_injected_tinyasr_auto_defaults_and_resolves_bot_context(client, mon
     bot_ctx = client.get(f"/internal/users/{uid}/bot-context", headers=h).json()
     assert bot_ctx["transcription"]["backend"] == "tinyasr"
     assert bot_ctx["transcription"]["model"] == "TelegramMessenger/TinyASR"
+
+
+def test_unconfigured_tinyasr_omitted_from_runtime_counts(client):
+    h = _internal()
+    uid, _tok = _user_token(client, email="no-tinyasr@example.test")
+    runtime = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
+    assert runtime["counts"] == {}
+    assert runtime["account"]["backend"] is None
+    assert runtime["account"]["enabled"] is True
 

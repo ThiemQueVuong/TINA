@@ -10,7 +10,7 @@ const MODELS: Array<{ id: Backend; name: string; detail: string }> = [
   { id: "tinyasr", name: "TinyASR · Streaming CPU", detail: "True WS streaming · VI + EN · Silero VAD" },
 ];
 
-export function TranscriptionPicker({ runtime, available, busy, target, error, unavailable, onChange }: {
+export function TranscriptionPicker({ runtime, available, busy, target, error, unavailable, onChange, onResumeOther }: {
   runtime: AsrRuntime | null;
   available: string[];
   busy: boolean;
@@ -18,6 +18,7 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
   error: string;
   unavailable: boolean;
   onChange: (backend: Backend, enabled: boolean) => void;
+  onResumeOther?: () => void;
 }) {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<ConfigTestResult | null>(null);
@@ -25,6 +26,7 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
   const focusAfterUpdate = useRef<HTMLElement | null>(null);
   const selected = runtime?.account.backend === "tinyasr" ? "tinyasr" : null;
   const enabled = !!runtime?.account.enabled && !!selected;
+  const pausedOther = runtime !== null && !selected && !runtime.account.enabled;
   const updating = busy || !!runtime?.operation;
   useEffect(() => {
     if (!updating && focusAfterUpdate.current) {
@@ -45,11 +47,15 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
     <div className={styles.header}>
       <div><h2>Speech to text</h2><p>Choose a model for your next session.</p></div>
       <div className={styles.power}>
-        <span aria-live="polite">{updating ? "Updating…" : !runtime ? "Loading…" : !selected ? "Other provider" : enabled ? "On" : "Off"}</span>
-        {(!runtime || selected) && <button type="button" role="switch" aria-label="Transcription for my account" aria-checked={enabled}
-          title={selected ? "Enable or pause transcription for your account" : "Choose a model to enable transcription"}
-          disabled={!selected || updating || testing || unavailable} className={styles.toggle}
-          onClick={event => { focusAfterUpdate.current = event.currentTarget; if (selected) onChange(selected, !enabled); }}><span /></button>}
+        <span aria-live="polite">{updating ? "Updating…" : !runtime ? "Loading…" : pausedOther ? "Off" : !selected ? "Other provider" : enabled ? "On" : "Off"}</span>
+        {(!runtime || selected || pausedOther) && <button type="button" role="switch" aria-label="Transcription for my account" aria-checked={enabled}
+          title={pausedOther ? "Resume transcription for your account" : selected ? "Enable or pause transcription for your account" : "Choose a model to enable transcription"}
+          disabled={pausedOther ? (updating || testing || !onResumeOther) : (!selected || updating || testing || unavailable)} className={styles.toggle}
+          onClick={event => {
+            focusAfterUpdate.current = event.currentTarget;
+            if (pausedOther && onResumeOther) onResumeOther();
+            else if (selected) onChange(selected, !enabled);
+          }}><span /></button>}
       </div>
     </div>
     <fieldset className={styles.models} disabled={!runtime || unavailable || updating || testing} aria-busy={updating}>
@@ -61,11 +67,19 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
         const pending = updating && (target || runtime?.operation?.backend) === id;
         const state = !configured ? "Not configured" : pending ? "Updating…" : !worker ? "Loading…"
           : worker.draining ? "Stopping…" : worker.running ? worker.ready ? "Running" : "Starting…" : "Stopped";
+        const canReactivate = active && configured && (!enabled || !worker?.running);
         return <label key={id} className={styles.model} data-selected={active} data-available={configured}>
           <input type="radio" name="transcription-model" value={id} aria-label={name} checked={active}
             aria-describedby={`asr-${id}-detail asr-${id}-state`}
             disabled={!configured} onChange={event => { focusAfterUpdate.current = event.currentTarget; onChange(id, true); }}
-            onClick={event => { if (active && !enabled) { focusAfterUpdate.current = event.currentTarget; onChange(id, true); } }} />
+            onClick={event => { if (canReactivate) { focusAfterUpdate.current = event.currentTarget; onChange(id, true); } }}
+            onKeyDown={event => {
+              if (canReactivate && (event.key === " " || event.key === "Enter")) {
+                event.preventDefault();
+                focusAfterUpdate.current = event.currentTarget;
+                onChange(id, true);
+              }
+            }} />
           <span className={styles.selection} aria-hidden="true">{active && <Icon name="check" size={12} />}</span>
           <span className={styles.description}>
             <span className={styles.modelName}>{name}{active && <span className={styles.selected}>Selected</span>}</span>
@@ -80,7 +94,7 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
       <button type="button" className={styles.test} disabled={!enabled || !runtime?.workers[selected!]?.ready || updating || testing || unavailable}
         onClick={() => void test()}><Icon name="refresh" size={13} />{testing ? "Testing…" : "Test connection"}</button>
     </div>
-    {(!enabled && runtime && selected) && <p className={styles.note}>Paused for your account. Existing sessions can finish.</p>}
+    {(!enabled && runtime && (selected || pausedOther)) && <p className={styles.note}>Paused for your account. Existing sessions can finish.</p>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {runtime?.last_error && <p role="alert" className={styles.error}>{runtime.last_error}</p>}
     {testError && <p role="alert" className={styles.error}>{testError}</p>}

@@ -69,6 +69,17 @@ export function LucianRadioCards<T extends string>({
                   onClick={() => {
                     if (allowReselect && selected && !(disabled || option.disabled)) onChange(option.value);
                   }}
+                  onKeyDown={(event) => {
+                    if (
+                      allowReselect &&
+                      selected &&
+                      !(disabled || option.disabled) &&
+                      (event.key === " " || event.key === "Enter")
+                    ) {
+                      event.preventDefault();
+                      onChange(option.value);
+                    }
+                  }}
                   onChange={() => onChange(option.value)} />
                 <span className="u443-mk" aria-hidden="true">{option.icon}</span>
                 <span className="u443-nm">

@@ -50,7 +50,7 @@ ids, set the exact served name.
 
 ## External and local transcription backends
 
-Administrators can configure platform transcription backends in two ways:
+Administrators can configure platform transcription backends in three ways:
 
 * **TinyASR** (default managed CPU-only streaming backend): set `TINA_TINYASR_URL` / `TINA_TINYASR_TOKEN` in the deployment `.env` (encrypted with dotenvx), or save them under **Settings → Team → Global Defaults → Global Transcription Backend** when deployment env vars are not locked.
 * **External OpenAI-compatible GPU endpoints** (Faster-Whisper CUDA via `deploy/transcription/docker-compose.yml`, Apple MLX via `core/meetings/services/transcription_mlx`, Groq, or OpenAI): set `TRANSCRIPTION_SERVICE_URL` / `TRANSCRIPTION_SERVICE_TOKEN`, or configure the Deployment / Custom endpoint in `/terminal` Settings.

@@ -8,7 +8,7 @@ The standalone TINA and ê TINA models/checkpoints were removed. Participants ne
 ## Deployment
 
 The main stack needs its normal private `.env.keys`, a healthy configured ASR worker
-or VieGem + KenLM + FSMN-VAD endpoint, and working Agent model credentials. Neither backend or
+or managed TinyASR streaming CPU endpoint, and working Agent model credentials. Neither backend or
 its decoder/VAD is replaced. Voice observes the original ASR response before LocalAgreement;
 it does not issue a second STT request or change transcript text/confirmation.
 
@@ -28,8 +28,8 @@ never loads them. VieNeu-TTS model/codec assets (~566 MB) remain in a separate s
 A separate LiveKit ONNX child loads the two checksum-pinned models from the same read-only cache.
 See [wake-word setup](../deploy/wakeword/README.md). Missing KWS assets or worker failure disable
 voice activation while transcript ASR continues. Only verified VAD/KWS/service readiness announces LISTENING.
-Linux Docker and Apple Silicon Docker use CPU Silero/TTS; VieGem's existing native MPS or Docker
-CUDA selection remains independent. This deployment slice covers Google Meet/Docker, not K8s/Lite.
+Linux Docker and Apple Silicon Docker use CPU Silero/TTS alongside managed TinyASR CPU streaming
+or any configured external STT endpoint. This deployment slice covers Google Meet/Docker, not K8s/Lite.
 
 ## Use
 
@@ -323,8 +323,8 @@ policy stops its current voice turn. Web support was checked with the configured
 model, `gpt-6-luna`; other adapters/accounts may report unavailable.
 
 Terminal and the rebuilt Extension show public citation links separately from the spoken text.
-Reload the unpacked Extension after rebuilding it. These changes preserve VieGem + KenLM + FSMN-VAD,
-VieGem + KenLM + FSMN-VAD, the two LiveKit wake-word models, VieNeu-TTS, and canonical transcript history.
+Reload the unpacked Extension after rebuilding it. These changes preserve managed TinyASR streaming,
+the two LiveKit wake-word models, VieNeu-TTS, and canonical transcript history.
 See `core/agent/eval/voice/README.md` for the 30-question synthetic check; it is not a real meeting
 quality benchmark or an end-to-end latency measurement.
 

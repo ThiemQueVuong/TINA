@@ -288,4 +288,150 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
       }),
     );
   });
+
+  it("re-activates checked TinyASR radio via Space and Enter keys", async () => {
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("tinyasr", false));
+    vi.mocked(settingsApi.setAsrRuntime).mockResolvedValue(runtimeFixture("tinyasr", true));
+
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+    const radio = (await screen.findByRole("radio", { name: "TinyASR (Streaming CPU)" })) as HTMLInputElement;
+    await waitFor(() => expect(radio.checked).toBe(true));
+
+    fireEvent.keyDown(radio, { key: " " });
+    await waitFor(() => expect(settingsApi.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 2));
+    cleanup();
+
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getModelPrefs).mockResolvedValue({});
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "tinyasr",
+      default_backend: "tinyasr",
+      available_backends: ["default", "custom", "tinyasr"],
+      effective: { backend: "tinyasr", label: "TinyASR · Streaming CPU", model: "TelegramMessenger/TinyASR", source: "user" },
+    });
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue({
+      ...runtimeFixture("tinyasr", true),
+      workers: { tinyasr: { running: false, ready: false, device: "cpu", draining: false } },
+    });
+    vi.mocked(settingsApi.setAsrRuntime).mockResolvedValue(runtimeFixture("tinyasr", true));
+
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+    const stopped = (await screen.findByRole("radio", { name: "TinyASR (Streaming CPU)" })) as HTMLInputElement;
+    await waitFor(() => expect(stopped.checked).toBe(true));
+
+    fireEvent.keyDown(stopped, { key: "Enter" });
+    await waitFor(() => expect(settingsApi.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 2));
+  });
+
+  it("trusts polled runtime.account.backend=null over stale prefs and lets paused non-TinyASR accounts resume", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("tinyasr", true));
+      render(<WebModelsPanel scopeMode="personal" />);
+      fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      const radio = screen.getByRole("radio", { name: "TinyASR (Streaming CPU)" }) as HTMLInputElement;
+      expect(radio.checked).toBe(true);
+
+      // Next poll reports backend=null (changed in another tab or admin changed default_backend).
+      vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue({
+        instance: "test-instance",
+        account: { backend: null, enabled: true, revision: 3 },
+        counts: { tinyasr: 0 },
+        workers: { tinyasr: { running: false, ready: false, device: "cpu", draining: false } },
+        operation: null,
+        last_error: null,
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      expect(radio.checked).toBe(false);
+      expect(screen.getByText("Other provider")).toBeTruthy();
+      const sw = screen.getByRole("switch", { name: "Transcription for my account" }) as HTMLButtonElement;
+      expect(sw.disabled).toBe(true);
+      expect(sw.getAttribute("aria-checked")).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
+    cleanup();
+
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getModelPrefs).mockResolvedValue({});
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "default",
+      runtime_enabled: false,
+      default_backend: "deployment",
+      available_backends: ["default", "custom"],
+      effective: { backend: "deployment", label: "Deployment endpoint", model: null, source: "environment" },
+    });
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue({
+      instance: "test-instance",
+      account: { backend: null, enabled: false, revision: 5 },
+      counts: {},
+      workers: {},
+      operation: null,
+      last_error: null,
+    });
+    vi.mocked(settingsApi.setTranscriptionPrefs).mockResolvedValue({
+      backend: "default",
+      runtime_enabled: true,
+      default_backend: "deployment",
+      available_backends: ["default", "custom"],
+      effective: { backend: "deployment", label: "Deployment endpoint", model: null, source: "environment" },
+    });
+
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+    const resumeSwitch = (await screen.findByRole("switch", { name: "Transcription for my account" })) as HTMLButtonElement;
+    await waitFor(() => expect(resumeSwitch.disabled).toBe(false));
+    expect(resumeSwitch.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(resumeSwitch);
+    await waitFor(() => expect(settingsApi.setTranscriptionPrefs).toHaveBeenCalledWith({ runtime_enabled: "true" }));
+  });
+
+  it("renders URL inputs for deployment/funasr/sherpa and preserves env-managed tinyasr_url after Save", async () => {
+    vi.mocked(settingsApi.getGlobalSetting).mockResolvedValue({
+      default_backend: "deployment",
+      tinyasr_url: "http://tinyasr:8000",
+    });
+    vi.mocked(settingsApi.setGlobalSetting).mockImplementation(async (_key, update) => ({
+      default_backend: update.default_backend ?? "deployment",
+      funasr_url: update.funasr_url ?? "",
+      sherpa_url: update.sherpa_url ?? "",
+      url: update.url ?? "",
+      tinyasr_url: "http://tinyasr:8000",
+    }));
+
+    render(<WebModelsPanel scopeMode="global" />);
+    const select = (await screen.findByLabelText("Default backend")) as HTMLSelectElement;
+    expect(screen.getByLabelText("Deployment endpoint URL")).toBeTruthy();
+    expect(screen.getByLabelText("Deployment token")).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: "funasr" } });
+    fireEvent.change(screen.getByLabelText("FunASR endpoint URL"), {
+      target: { value: "http://host.docker.internal:18000" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save global transcription" }));
+
+    await waitFor(() =>
+      expect(settingsApi.setGlobalSetting).toHaveBeenCalledWith("transcription", {
+        default_backend: "funasr",
+        funasr_url: "http://host.docker.internal:18000",
+      }),
+    );
+    expect((screen.getByLabelText("TinyASR · Streaming CPU endpoint") as HTMLInputElement).value).toBe("http://tinyasr:8000");
+
+    fireEvent.change(select, { target: { value: "sherpa" } });
+    fireEvent.change(screen.getByLabelText("Sherpa endpoint URL"), {
+      target: { value: "http://host.docker.internal:18001" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save global transcription" }));
+
+    await waitFor(() =>
+      expect(settingsApi.setGlobalSetting).toHaveBeenCalledWith("transcription", {
+        default_backend: "sherpa",
+        sherpa_url: "http://host.docker.internal:18001",
+      }),
+    );
+  });
 });

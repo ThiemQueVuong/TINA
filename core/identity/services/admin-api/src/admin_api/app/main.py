@@ -1809,7 +1809,9 @@ def create_app() -> FastAPI:
         """Only aggregate resource demand crosses to the host controller; no user list or credentials."""
         _check_internal_no_dev_bypass(request)
         platform = await _platform_setting("transcription", db)
-        counts: dict[str, int] = {"tinyasr": 0}
+        counts: dict[str, int] = {}
+        if platform.get("tinyasr_url") and platform.get("tinyasr_token"):
+            counts["tinyasr"] = 0
         account = None
         users = (await db.execute(select(
             User.id.label("user_id"),
@@ -1935,9 +1937,7 @@ def create_app() -> FastAPI:
             row.value = merged
         db.add(row)
         await db.commit()
-        if key == "transcription":
-            merged = _without_retired_transcription(merged)
-        return {"key": key, "value": merged}
+        return {"key": key, "value": await _platform_setting(key, db)}
 
     # --- internal tier: the dispatch-time model config — agent-api resolves the subject's
     #     effective model setup (user pref > platform setting) in ONE call. Secrets (api_key)

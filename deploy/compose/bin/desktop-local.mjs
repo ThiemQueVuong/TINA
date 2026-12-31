@@ -49,6 +49,11 @@ if (txUrl) {
     process.env.VIEGEM_CUDA_HOST_PORT || env.VIEGEM_CUDA_HOST_PORT || '18006',
   ]);
   if (endpoint.hostname === 'host.docker.internal') endpoint.hostname = '127.0.0.1';
+  else if (endpoint.hostname === 'tinyasr' && (endpoint.port === '8000' || endpoint.port === '')) {
+    const tinyPort = (process.env.TINYASR_HOST_PORT || env.TINYASR_HOST_PORT || '18008').trim();
+    endpoint.hostname = '127.0.0.1';
+    endpoint.port = /^\d+$/.test(tinyPort) ? tinyPort : '18008';
+  }
   const retired = ['gipformer', 'viegem', 'viegem-cuda'].includes(endpoint.hostname) ||
     (['127.0.0.1', 'localhost'].includes(endpoint.hostname) && legacyPorts.has(endpoint.port));
   txUrl = retired ? '' : endpoint.toString().replace(/\/+$/, '');

@@ -1362,8 +1362,8 @@ function resolveManagedBackend(
   prefs: TranscriptionPrefs | null,
   runtime: AsrRuntime | null,
 ): ManagedAsrBackend | null {
-  if (runtime?.account.backend === "tinyasr") {
-    return "tinyasr";
+  if (runtime !== null) {
+    return runtime.account.backend === "tinyasr" ? "tinyasr" : null;
   }
   if (prefs?.backend === "tinyasr") return "tinyasr";
   if (prefs?.backend && prefs.backend !== "default") {
@@ -1487,6 +1487,7 @@ function PersonalTranscriptionSection({
   const effectiveAvailable = prefs?.available_backends ?? availableBackends;
   const tinyasrConfigured = effectiveAvailable.includes("tinyasr");
   const enabled = runtime ? runtime.account.enabled : prefs?.runtime_enabled !== false;
+  const pausedOtherProvider = activeBackend === null && !enabled && (runtime !== null || prefs !== null);
   const updating = runtimeBusy || !!runtime?.operation;
   const pendingBackend = runtimeTarget ?? (runtime?.operation?.backend as ManagedAsrBackend | undefined) ?? null;
 
@@ -1494,6 +1495,44 @@ function PersonalTranscriptionSection({
     setTestResult(null);
     setTestError(null);
   }, [activeBackend, enabled]);
+
+  const resumeOtherProvider = async () => {
+    if (updating) return;
+    runtimeBusyRef.current = true;
+    refreshSeqRef.current += 1;
+    setRuntimeBusy(true);
+    setRuntimeError("");
+    setSavedNote(false);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      const saved = await setTranscriptionPrefs({ runtime_enabled: "true" });
+      if (!mountedRef.current) return;
+      setPrefs(saved);
+      try {
+        const nextRuntime = await getAsrRuntime();
+        if (mountedRef.current) {
+          hasRuntimeRef.current = true;
+          consecutivePollErrorsRef.current = 0;
+          setRuntime(nextRuntime);
+          setRuntimeFetchError("");
+        }
+      } catch {
+        // Non-TinyASR deployments may not have an active ASR controller.
+      }
+      if (!mountedRef.current) return;
+      setSavedNote(true);
+      onUpdated();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setRuntimeError(presentError(err).headline);
+    } finally {
+      runtimeBusyRef.current = false;
+      if (mountedRef.current) {
+        setRuntimeBusy(false);
+      }
+    }
+  };
 
   const applySelection = async (backend: ManagedAsrBackend, nextEnabled: boolean) => {
     if (updating) return;
@@ -1606,21 +1645,35 @@ function PersonalTranscriptionSection({
                 ? "Updating…"
                 : !runtime && !prefs
                   ? "Loading…"
-                  : activeBackend === null
-                    ? "Other provider"
-                    : enabled
-                      ? "On"
-                      : "Off"}
+                  : pausedOtherProvider
+                    ? "Off"
+                    : activeBackend === null
+                      ? "Other provider"
+                      : enabled
+                        ? "On"
+                        : "Off"}
             </span>
             <button
               type="button"
               role="switch"
               aria-label="Transcription for my account"
-              aria-checked={enabled}
-              title="Enable or pause transcription for your account"
-              disabled={!runtime || activeBackend === null || updating || testing || !!runtimeFetchError}
+              aria-checked={activeBackend !== null && enabled}
+              title={
+                pausedOtherProvider
+                  ? "Resume transcription for your account"
+                  : "Enable or pause transcription for your account"
+              }
+              disabled={
+                pausedOtherProvider
+                  ? updating || testing
+                  : !runtime || activeBackend === null || updating || testing || !!runtimeFetchError
+              }
               className={styles.sttToggle}
               onClick={() => {
+                if (pausedOtherProvider) {
+                  void resumeOtherProvider();
+                  return;
+                }
                 if (activeBackend === null) return;
                 void applySelection(activeBackend, !enabled);
               }}
@@ -1648,9 +1701,11 @@ function PersonalTranscriptionSection({
               ? "Updating TinyASR streaming worker…"
               : !enabled
                 ? "Paused for your account. Existing sessions can finish."
-                : sharedWorker
-                  ? "A shared worker stays on while another account needs it."
-                  : "Unused workers stop automatically."}
+                : activeBackend === null
+                  ? "Using another transcription provider configured for this deployment."
+                  : sharedWorker
+                    ? "A shared worker stays on while another account needs it."
+                    : "Unused workers stop automatically."}
           </p>
 
           <div className={styles.footerGroup}>
@@ -1729,8 +1784,12 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
 
   const KEYS = [
     "default_backend",
+    "url",
+    "token",
     "tinyasr_url",
     "tinyasr_token",
+    "funasr_url",
+    "sherpa_url",
   ];
 
   useEffect(() => {
@@ -1821,6 +1880,66 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
             <option value="sherpa">Sherpa · Qwen INT8 + Silero</option>
           </select>
         </div>
+
+        {values.default_backend === "deployment" && (
+          <>
+            <div className={styles.field}>
+              <label className={styles.fieldLabel} htmlFor="tina-global-deployment-url">
+                Deployment endpoint URL
+              </label>
+              <input
+                id="tina-global-deployment-url"
+                className={styles.input}
+                value={values.url ?? ""}
+                placeholder="existing TRANSCRIPTION_SERVICE_URL"
+                onChange={(e) => setField("url", e.target.value)}
+              />
+            </div>
+            <div className={styles.field}>
+              <label className={styles.fieldLabel} htmlFor="tina-global-deployment-token">
+                Deployment token
+              </label>
+              <input
+                id="tina-global-deployment-token"
+                type="password"
+                className={styles.input}
+                value={values.token ?? ""}
+                placeholder="Unchanged unless typed"
+                onChange={(e) => setField("token", e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        {values.default_backend === "funasr" && (
+          <div className={`${styles.field} ${styles.fieldFull}`}>
+            <label className={styles.fieldLabel} htmlFor="tina-global-funasr-url">
+              FunASR endpoint URL
+            </label>
+            <input
+              id="tina-global-funasr-url"
+              className={styles.input}
+              value={values.funasr_url ?? ""}
+              placeholder="http://host.docker.internal:18000"
+              onChange={(e) => setField("funasr_url", e.target.value)}
+            />
+          </div>
+        )}
+
+        {values.default_backend === "sherpa" && (
+          <div className={`${styles.field} ${styles.fieldFull}`}>
+            <label className={styles.fieldLabel} htmlFor="tina-global-sherpa-url">
+              Sherpa endpoint URL
+            </label>
+            <input
+              id="tina-global-sherpa-url"
+              className={styles.input}
+              value={values.sherpa_url ?? ""}
+              placeholder="http://host.docker.internal:18001"
+              onChange={(e) => setField("sherpa_url", e.target.value)}
+            />
+          </div>
+        )}
 
         <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="tina-global-tinyasr-url">

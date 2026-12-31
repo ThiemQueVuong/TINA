@@ -112,7 +112,7 @@ cookies or GitHub tokens are imported. See [Agent Reach](../agent-reach/README.m
 
 On a fresh clone, install the normal prerequisites and place the shared release
 `.env.keys` at the repository root. Plain `make all` seeds the local config with
-meeting voice and CPU Gipformer. It downloads and verifies the encrypted Enhanced
+meeting voice and managed CPU TinyASR. It downloads and verifies the encrypted Enhanced
 bundle from GitHub, unlocks it with that same key, and populates the model volume.
 Existing env files are preserved. The verified volume is reused on subsequent runs.
 

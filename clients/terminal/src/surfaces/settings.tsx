@@ -443,6 +443,22 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     } catch (error) { setRuntimeError(presentError(error).headline); throw error; }
     finally { setRuntimeBusy(false); setRuntimeTarget(null); }
   };
+  const resumeOtherTranscription = async () => {
+    setRuntimeBusy(true); setRuntimeError("");
+    try {
+      const prefs = await setTranscriptionPrefs({ runtime_enabled: "true" });
+      setEffectiveTranscription(transcriptionDisplay(prefs));
+      try {
+        const nextRuntime = await getAsrRuntime();
+        setRuntime(nextRuntime);
+        setRuntimeFetchError("");
+      } catch {
+        // Non-TinyASR deployments may not run an ASR controller.
+      }
+      setRuntimeVersion(value => value + 1);
+    } catch (error) { setRuntimeError(presentError(error).headline); }
+    finally { setRuntimeBusy(false); }
+  };
   useEffect(() => {
     let on = true;
     // Admin probe: the global card renders only when /api/admin/settings answers (404 = not admin).
@@ -581,7 +597,8 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
         <TranscriptionPicker runtime={runtime} available={availableTranscriptionBackends} busy={runtimeBusy}
           target={runtimeTarget} error={runtimeError || runtimeFetchError} unavailable={!!runtimeFetchError}
           onChange={(backend, enabled) => void changeRuntime(backend, enabled)
-            .then(() => setRuntimeVersion(value => value + 1)).catch(() => undefined)} />
+            .then(() => setRuntimeVersion(value => value + 1)).catch(() => undefined)}
+          onResumeOther={() => void resumeOtherTranscription()} />
         <details className={transcriptionStyles.advanced} onToggle={event => setOtherProvidersOpen(event.currentTarget.open)}>
           <summary><Icon name="chevR" size={13} />Other providers</summary>
           {otherProvidersOpen && <ConfigForm key={runtimeVersion} fields={transcriptionFields} load={async () => {
@@ -613,7 +630,9 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
             const prefs = await getTranscriptionPrefs();
             setAvailableTranscriptionBackends(prefs.available_backends ?? ["default", "custom"]);
             setEffectiveTranscription(prefs.effective ?? null);
-            return saved;
+            const rawDefault = saved.default_backend;
+            const normalizedDefault = !rawDefault || RETIRED_TRANSCRIPTION_BACKENDS.has(rawDefault) ? "deployment" : rawDefault;
+            return { ...saved, default_backend: normalizedDefault };
           }} savedNote="Saved — applies to new sessions following platform defaults"
           note="Shared default for meeting bots, Desktop extension capture and TINA Capture. Personal preferences take priority. Running sessions keep their backend. Saving selects an endpoint; it does not start its ASR service." />
       </div>}

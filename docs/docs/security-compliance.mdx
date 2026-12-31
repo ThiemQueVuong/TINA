@@ -16,9 +16,9 @@ transit a vendor's infrastructure. This page collects what a security review ask
   offenders, and static IP allow/deny — behind a `GUARD_ENABLED` kill switch, **on by default on
   every self-hosted path** (compose and Helm both ship it enabled; set `GUARD_ENABLED=false`
   or `gateway.guard.enabled=false` to opt out). See [Configuration → Gateway edge protection](/configuration#gateway-edge-protection).
-- **Self-hosted STT, no egress.** Pair the stack with the
-  [self-hosted transcription unit](/deployment#transcription-the-separate-gpu-unit) — bundled
-  GPU or CPU — and your own LLM endpoint, and the audio path never calls out: ✅ **Docker
+- **Self-hosted STT, no egress.** Pair the stack with a
+  [self-hosted transcription backend](/deployment#transcription-backends) — managed
+  TinyASR CPU streaming or the separate Faster-Whisper unit — and your own LLM endpoint, and the audio path never calls out: ✅ **Docker
   Compose · Lite**, 🟡 **Kubernetes**, where the chart does not yet expose
   `TRANSCRIPTION_MODEL` as a value and you set it on the meeting-api and terminal Deployments
   via `extraEnv`, which the chart's own

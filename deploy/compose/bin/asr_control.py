@@ -182,10 +182,24 @@ def open_asr_request(req, *, timeout=8, allow_loopback=True, blocked_hosts=()):
     return _asr_opener(allow_loopback=allow_loopback).open(req, timeout=timeout)
 
 
-def _host_url(raw):
+def normalize_asr_base_url(raw):
     url = (raw or "").strip().rstrip("/")
     if not url:
         return ""
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    for suffix in ("/v1/audio/transcriptions", "/v1"):
+        if path.endswith(suffix):
+            path = path[:-len(suffix)]
+            break
+    return parts._replace(path=path).geturl().rstrip("/")
+
+
+def _host_url(raw, *, tinyasr_host_port=None):
+    url = (raw or "").strip().rstrip("/")
+    if not url:
+        return ""
+    url = validate_asr_url(url, allow_loopback=True)
     parts = urlsplit(url)
     try:
         port_num = parts.port
@@ -194,6 +208,10 @@ def _host_url(raw):
     if parts.hostname == "host.docker.internal":
         port = f":{port_num}" if port_num is not None else ""
         url = parts._replace(netloc=f"127.0.0.1{port}").geturl()
+    elif parts.hostname == "tinyasr" and port_num in (None, 8000):
+        raw_port = str(tinyasr_host_port or os.environ.get("TINYASR_HOST_PORT") or "18008").strip()
+        host_port = raw_port if raw_port.isdigit() and 1 <= int(raw_port) <= 65535 else "18008"
+        url = parts._replace(netloc=f"127.0.0.1:{host_port}").geturl()
     return validate_asr_url(url, allow_loopback=True)
 
 
@@ -261,10 +279,15 @@ class Workers:
         if service and service in self.selected.services:
             return self.selected.endpoint(service, 8000)
         if backend == "tinyasr":
+            selected_env = getattr(self.selected, "env", None) or {}
+            tinyasr_host_port = selected_env.get("TINYASR_HOST_PORT")
             env_url = self.identity_env.get("TINA_TINYASR_URL", "")
             if env_url:
-                return _host_url(env_url)
-            return _host_url(self._remote_settings().get("tinyasr_url", ""))
+                return _host_url(normalize_asr_base_url(env_url), tinyasr_host_port=tinyasr_host_port)
+            return _host_url(
+                normalize_asr_base_url(self._remote_settings().get("tinyasr_url", "")),
+                tinyasr_host_port=tinyasr_host_port,
+            )
         return self.selected.endpoint(backend, 8000)
 
     def credential(self, backend="tinyasr"):
@@ -346,6 +369,9 @@ class Workers:
                 raise ControlError(409, "The ASR worker belongs to another checkout; it was not changed")
 
     def start(self, backend):
+        probe_base = self.endpoint(backend)
+        if not probe_base:
+            raise ControlError(422, "Selected ASR backend is not configured on this deployment")
         from stack import ROOT
         local = self._has_local_service(backend)
         if not self.status(backend)["running"] and local:
@@ -356,7 +382,7 @@ class Workers:
         entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
         module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
         kind, body = module.audio_probe_body(TINYASR_MODEL)
-        probe_url = self.endpoint(backend) + "/v1/audio/transcriptions"
+        probe_url = probe_base + "/v1/audio/transcriptions"
         probe_token = self.credential(backend)
         while time.monotonic() < deadline:
             if self.status(backend)["running"]:
@@ -438,8 +464,7 @@ class Controller:
         self.last_error = None
 
     def _backends(self, counts):
-        active = tuple(name for name in ALL_BACKENDS if name in counts)
-        return active or BACKENDS
+        return tuple(name for name in ALL_BACKENDS if name in counts)
 
     def persist(self, counts):
         self.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -493,8 +493,8 @@ run or verified as a Kubernetes deployment.
 ## No-egress clusters
 
 Everything the chart deploys uses images you build and preload into the cluster; pair it
-with the [self-hosted transcription unit](/deployment#transcription-the-separate-gpu-unit) — bundled
-GPU or CPU — and your own LLM endpoint ([Configuration](/configuration)) so the audio path never
+with a [self-hosted transcription backend](/deployment#transcription-backends) — managed
+TinyASR CPU streaming or the separate Faster-Whisper unit — and your own LLM endpoint ([Configuration](/configuration)) so the audio path never
 calls out. See [Security & compliance](/security-compliance).
 
 **One gap on this path, and it is this chart's:** `TRANSCRIPTION_MODEL` is **not values-plumbed**

@@ -109,6 +109,17 @@ try {
   assert.equal((await (await fetch(`${base}/health`)).json() as any).checks.stt_url, null);
   selected = { backend: 'sherpa', url: 'http://host.docker.internal:18001' };
   assert.equal((await resolve()).url, 'http://127.0.0.1:18001');
+  const prevPort = process.env.TINYASR_HOST_PORT;
+  process.env.TINYASR_HOST_PORT = '19008';
+  try {
+    const fallbackTiny = transcriptionResolver({ url: 'http://tinyasr:8000', token: '', model: 'env-model' });
+    assert.equal((await fallbackTiny()).url, 'http://127.0.0.1:19008');
+    const fallbackHost = transcriptionResolver({ url: 'http://host.docker.internal:18008', token: '', model: 'env-model' });
+    assert.equal((await fallbackHost()).url, 'http://127.0.0.1:18008');
+  } finally {
+    if (prevPort === undefined) delete process.env.TINYASR_HOST_PORT;
+    else process.env.TINYASR_HOST_PORT = prevPort;
+  }
   console.log('PASS: central ASR selection, personal/global identity, pinned audio routing, safe metadata, and fail-closed lookup');
 } finally {
   for (const ws of sockets) ws.terminate();

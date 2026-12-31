@@ -86,7 +86,12 @@ export async function getTranscriptionPrefs(): Promise<TranscriptionPrefs> {
   return jsonOrThrow(await fetch("/api/user/transcription", { cache: "no-store" }));
 }
 
-export async function setTranscriptionPrefs(update: { backend?: string; url?: string; token?: string }): Promise<TranscriptionPrefs> {
+export async function setTranscriptionPrefs(update: {
+  backend?: string;
+  url?: string;
+  token?: string;
+  runtime_enabled?: "true" | "false";
+}): Promise<TranscriptionPrefs> {
   return jsonOrThrow(await fetch("/api/user/transcription", {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(update),
   }));
