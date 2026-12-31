@@ -1,6 +1,7 @@
 /** knowledgeFriendly — Human-first presentation, categorization, Vietnamese-safe slugging,
  *  and lossless YAML frontmatter helpers for the Notion-style Knowledge Hub. */
 import type { WebIconName } from "./Icons";
+import { formatWorkspaceDisplay } from "./workspaceIcons";
 import {
   formatYamlScalar,
   isYamlMap,
@@ -360,8 +361,8 @@ export function friendlyWorkspaceLabel(
     if (!lower || lower === "personal" || lower === "seed") return "My Space";
     return name;
   }
-  if (kind === "shared" && /^[a-z0-9_-]+$/.test(name)) {
-    return humanizeSlug(name);
+  if (kind === "shared" && /^[a-z0-9_-]+$/i.test(name)) {
+    return formatWorkspaceDisplay(name);
   }
   return name || "Untitled Space";
 }

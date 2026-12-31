@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { WebIcon } from "./Icons";
+import { resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 import { usePublishTinaUiState } from "./TinaCopilotProvider";
@@ -912,14 +913,26 @@ export function KnowledgeView({
       });
     }
 
+    const sharedLabelCounts = new Map<string, number>();
+    for (const mem of memberships) {
+      const base = friendlyWorkspaceLabel(mem.workspace_id, "shared");
+      sharedLabelCounts.set(base, (sharedLabelCounts.get(base) ?? 0) + 1);
+    }
+
     for (const mem of memberships) {
       const isMounted = activeSet.some((m) => m.role === "shared" && m.slug === mem.workspace_id);
+      const baseName = friendlyWorkspaceLabel(mem.workspace_id, "shared");
+      const hashMatch = /-([0-9a-f]{6,8})$/i.exec(mem.workspace_id);
+      const displayName =
+        (sharedLabelCounts.get(baseName) ?? 0) > 1 && hashMatch?.[1]
+          ? `${baseName} (${hashMatch[1].slice(0, 6)})`
+          : baseName;
       entries.push({
         id: `shared:${mem.workspace_id}`,
         slug: mem.workspace_id,
         slotSlug: mem.workspace_id,
         rawName: mem.workspace_id,
-        name: friendlyWorkspaceLabel(mem.workspace_id, "shared"),
+        name: displayName,
         kind: "shared",
         role: mem.role,
         roleLabel: friendlyRoleLabel(mem.role, "shared"),
@@ -2996,15 +3009,25 @@ export function KnowledgeView({
       setMobileRailOpen(false);
     };
 
+    const renderSpaceIcon = (ws: WorkspaceEntry) => {
+      if (ws.kind === "global") return <WebIcon name="bookOpen" size={14} />;
+      if (ws.kind === "personal" || ws.kind === "extra") return <WebIcon name="layers" size={14} />;
+      const WsIcon = resolveWorkspaceIcon(ws.name);
+      return <WsIcon size={14} strokeWidth={1.7} aria-hidden="true" />;
+    };
+
     const sections: SpaceSwitcherSection[] = [
       {
         id: "private",
         title: "Private",
+        filterable: true,
         items: privateSpaces.map((ws) => ({
           id: ws.id,
           label: ws.name,
+          title: ws.mounted ? ws.name : `${ws.name} (Paused)`,
           active: ws.id === activeWs?.id,
-          dotKind: ws.mounted ? "mounted" : "paused",
+          iconNode: renderSpaceIcon(ws),
+          tag: ws.mounted ? undefined : "Paused",
           onSelect: () => selectSpace(ws.id),
         })),
       },
@@ -3013,14 +3036,16 @@ export function KnowledgeView({
     if (teamSpaces.length > 0) {
       sections.push({
         id: "team",
-        title: "Team Spaces",
+        title: "Team spaces",
+        filterable: true,
         items: teamSpaces.map((ws) => ({
           id: ws.id,
           label: ws.name,
+          title: ws.mounted ? `${ws.name} · ${ws.roleLabel}` : `${ws.name} · ${ws.roleLabel} (Paused)`,
           active: ws.id === activeWs?.id,
-          dotKind: ws.mounted ? "mounted" : "paused",
-          tag: ws.roleLabel,
-          tagTone: "shared",
+          iconNode: renderSpaceIcon(ws),
+          tag: ws.mounted ? ws.roleLabel : "Paused",
+          tagTone: ws.mounted ? "shared" : "default",
           onSelect: () => selectSpace(ws.id),
         })),
       });
@@ -3030,12 +3055,14 @@ export function KnowledgeView({
       sections.push({
         id: "library",
         title: "Library",
+        filterable: true,
         items: [
           {
             id: globalSpace.id,
             label: globalSpace.name,
+            title: `${globalSpace.name} · View only`,
             active: globalSpace.id === activeWs?.id,
-            dotKind: "global",
+            iconNode: renderSpaceIcon(globalSpace),
             tag: "View only",
             tagTone: "global",
             onSelect: () => selectSpace(globalSpace.id),
@@ -4403,16 +4430,16 @@ export function KnowledgeView({
               activeKind={activeWs.kind || "personal"}
               activeId={activeWs.id || "personal"}
               triggerIcon={
-                <WebIcon
-                  name={
-                    activeWs.kind === "global"
-                      ? "bookOpen"
-                      : activeWs.kind === "shared"
-                        ? "users"
-                        : "layers"
-                  }
-                  size={14}
-                />
+                activeWs.kind === "global" ? (
+                  <WebIcon name="bookOpen" size={14} />
+                ) : activeWs.kind === "shared" ? (
+                  (() => {
+                    const ActiveWsIcon = resolveWorkspaceIcon(activeWs.name);
+                    return <ActiveWsIcon size={14} strokeWidth={1.7} aria-hidden="true" />;
+                  })()
+                ) : (
+                  <WebIcon name="layers" size={14} />
+                )
               }
               sections={spaceSwitcherSections}
             />
@@ -4934,16 +4961,16 @@ export function KnowledgeView({
             activeKind={activeWs?.kind || "personal"}
             activeId={activeWs?.id || "personal"}
             triggerIcon={
-              <WebIcon
-                name={
-                  activeWs?.kind === "global"
-                    ? "bookOpen"
-                    : activeWs?.kind === "shared"
-                      ? "users"
-                      : "layers"
-                }
-                size={14}
-              />
+              activeWs?.kind === "global" ? (
+                <WebIcon name="bookOpen" size={14} />
+              ) : activeWs?.kind === "shared" ? (
+                (() => {
+                  const ActiveWsIcon = resolveWorkspaceIcon(activeWs.name);
+                  return <ActiveWsIcon size={14} strokeWidth={1.7} aria-hidden="true" />;
+                })()
+              ) : (
+                <WebIcon name="layers" size={14} />
+              )
             }
             sections={spaceSwitcherSections}
           />

@@ -1,9 +1,11 @@
 "use client";
 // Lucian UX/UI Prompt #037 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#037
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { WebIcon, type WebIconName } from "../Icons";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-037.css";
+
+const FILTER_SPACE_THRESHOLD = 6;
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
@@ -13,9 +15,11 @@ function prefersReducedMotion(): boolean {
 export interface SpaceSwitcherEntry {
   id: string;
   label: string;
+  title?: string;
   active?: boolean;
   dotKind?: "mounted" | "paused" | "global";
   icon?: WebIconName;
+  iconNode?: ReactNode;
   tag?: string;
   tagTone?: "default" | "shared" | "global";
   tone?: "default" | "muted" | "accent" | "danger";
@@ -26,6 +30,7 @@ export interface SpaceSwitcherSection {
   id: string;
   title?: string;
   dividerBefore?: boolean;
+  filterable?: boolean;
   items: ReadonlyArray<SpaceSwitcherEntry>;
 }
 
@@ -55,18 +60,55 @@ export function LucianSpaceSwitcher({
   const rootRef = useRef<HTMLDivElement>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const badgeRef = useRef<HTMLSpanElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
   const prevActiveIdRef = useRef<string>(activeId);
   const focusTimerRef = useRef<number>(0);
+  const openedViaKeyRef = useRef(false);
+  const [query, setQuery] = useState("");
 
-  // #037 playful badge bounce whenever the active space changes
+  const totalSpaceCount = useMemo(
+    () => sections.reduce((sum, s) => (s.filterable ? sum + s.items.length : sum), 0),
+    [sections],
+  );
+  const showFilter = totalSpaceCount >= FILTER_SPACE_THRESHOLD;
+  const normalizedQuery = showFilter ? query.trim().toLowerCase() : "";
+
+  const filteredSections = useMemo(() => {
+    if (!normalizedQuery) return sections;
+    return sections.map((section) => {
+      if (!section.filterable) return section;
+      return {
+        ...section,
+        items: section.items.filter((item) => {
+          const hay = [item.label, item.title, item.tag].filter(Boolean).join(" ").toLowerCase();
+          return hay.includes(normalizedQuery);
+        }),
+      };
+    });
+  }, [sections, normalizedQuery]);
+
+  const matchedSpaceCount = useMemo(
+    () => filteredSections.reduce((sum, s) => (s.filterable ? sum + s.items.length : sum), 0),
+    [filteredSections],
+  );
+
+  const firstMatchedSpace = useMemo(() => {
+    if (!normalizedQuery) return null;
+    for (const section of filteredSections) {
+      if (section.filterable && section.items.length > 0) return section.items[0];
+    }
+    return null;
+  }, [filteredSections, normalizedQuery]);
+
+  // Subtle badge feedback whenever the active space changes
   useEffect(() => {
     if (prevActiveIdRef.current !== activeId) {
       prevActiveIdRef.current = activeId;
       const badge = badgeRef.current;
       if (badge?.animate && !prefersReducedMotion()) {
         const anim = badge.animate(
-          [{ transform: "scale(.6) rotate(-20deg)" }, { transform: "none" }],
-          { duration: 450, easing: "cubic-bezier(.34, 1.45, .64, 1)" },
+          [{ transform: "scale(0.92)", opacity: 0.72 }, { transform: "none", opacity: 1 }],
+          { duration: 160, easing: "ease" },
         );
         return () => anim.cancel();
       }
@@ -79,19 +121,33 @@ export function LucianSpaceSwitcher({
     };
   }, []);
 
-  // Clear gliding highlight and pending focus timer when menu closes
+  // Reset filter, gliding highlight, and pending focus timer when menu closes; focus filter when opened by click
   useEffect(() => {
-    if (open) return;
-    if (focusTimerRef.current) {
-      window.clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = 0;
+    if (!open) {
+      openedViaKeyRef.current = false;
+      setQuery("");
+      if (focusTimerRef.current) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = 0;
+      }
+      const root = rootRef.current;
+      if (!root) return;
+      root.querySelectorAll<HTMLElement>(".u037-list.is-hl").forEach((l) => l.classList.remove("is-hl"));
+      return;
     }
+    if (showFilter && !openedViaKeyRef.current) {
+      filterInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, showFilter]);
+
+  // Clear highlight bar when filter query changes so it never sits at a stale offset
+  useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     root.querySelectorAll<HTMLElement>(".u037-list.is-hl").forEach((l) => l.classList.remove("is-hl"));
-  }, [open]);
+  }, [normalizedQuery]);
 
-  // Escape, ArrowUp/ArrowDown, and Home/End roving focus across menu items
+  // Escape, Enter (in filter), ArrowUp/ArrowDown, and Home/End roving focus across menu items
   useEffect(() => {
     if (!open) return;
     const root = rootRef.current;
@@ -105,6 +161,18 @@ export function LucianSpaceSwitcher({
         chipRef.current?.focus({ preventScroll: true });
         return;
       }
+
+      const inFilterInput =
+        filterInputRef.current !== null && document.activeElement === filterInputRef.current;
+      if (inFilterInput) {
+        if (e.key === "Home" || e.key === "End") return;
+        if (e.key === "Enter" && firstMatchedSpace) {
+          e.preventDefault();
+          firstMatchedSpace.onSelect();
+          return;
+        }
+      }
+
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
         const items = Array.from(root.querySelectorAll<HTMLButtonElement>(".u037-it"));
         if (items.length === 0) return;
@@ -126,7 +194,7 @@ export function LucianSpaceSwitcher({
 
     root.addEventListener("keydown", onKeyDown);
     return () => root.removeEventListener("keydown", onKeyDown);
-  }, [onOpenChange, open]);
+  }, [firstMatchedSpace, onOpenChange, open]);
 
   const scheduleFocusItem = (which: "first" | "last") => {
     if (focusTimerRef.current) window.clearTimeout(focusTimerRef.current);
@@ -162,8 +230,6 @@ export function LucianSpaceSwitcher({
     root.querySelectorAll<HTMLElement>(".u037-list.is-hl").forEach((l) => l.classList.remove("is-hl"));
   };
 
-  let staggerIdx = 0;
-
   return (
     <div
       ref={rootRef}
@@ -178,10 +244,15 @@ export function LucianSpaceSwitcher({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Switch space, current space ${activeName}`}
-        onClick={() => onOpenChange(!open)}
+        title={activeMeta ? `${activeName} · ${activeMeta}` : activeName}
+        onClick={() => {
+          openedViaKeyRef.current = false;
+          onOpenChange(!open);
+        }}
         onKeyDown={(e) => {
           if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !open) {
             e.preventDefault();
+            openedViaKeyRef.current = true;
             onOpenChange(true);
             scheduleFocusItem(e.key === "ArrowUp" ? "last" : "first");
           }
@@ -202,7 +273,9 @@ export function LucianSpaceSwitcher({
         </span>
         <span className="u037-chip-text">
           <b>{activeName}</b>
-          <small>{activeMeta}</small>
+          {activeKind === "global" && activeMeta ? (
+            <span className="u037-chip-meta">{activeMeta}</span>
+          ) : null}
         </span>
         <svg className="u037-car" viewBox="0 0 20 20" aria-hidden="true">
           <path d="M6 8l4 4 4-4" />
@@ -217,8 +290,46 @@ export function LucianSpaceSwitcher({
         inert={!open || undefined}
         onPointerLeave={clearHighlights}
       >
+        {showFilter && (
+          <div className="u037-filter">
+            <span className="u037-filter-ic" aria-hidden="true">
+              <WebIcon name="search" size={14} />
+            </span>
+            <input
+              ref={filterInputRef}
+              type="text"
+              className="u037-filter-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter spaces…"
+              aria-label="Filter spaces"
+              autoComplete="off"
+              spellCheck={false}
+              tabIndex={open ? 0 : -1}
+            />
+            {query.length > 0 && (
+              <button
+                type="button"
+                className="u037-filter-clear"
+                aria-label="Clear filter"
+                tabIndex={open ? 0 : -1}
+                onClick={() => {
+                  setQuery("");
+                  filterInputRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                <WebIcon name="close" size={12} />
+              </button>
+            )}
+          </div>
+        )}
         <ScrollArea className="u037-menu-scroll" contentClassName="u037-menu-content">
-        {sections.map((section) => {
+        {normalizedQuery && matchedSpaceCount === 0 && (
+          <p className="u037-empty" role="status">
+            No spaces match &ldquo;{query.trim()}&rdquo;
+          </p>
+        )}
+        {filteredSections.map((section) => {
           if (section.items.length === 0) return null;
           return (
             <div key={section.id}>
@@ -226,16 +337,14 @@ export function LucianSpaceSwitcher({
               {section.title && <p className="u037-sec">{section.title}</p>}
               <ul className="u037-list">
                 <li className="u037-hl" role="presentation" aria-hidden="true" />
-                {section.items.map((item) => {
-                  const idx = Math.min(10, staggerIdx++);
-                  return (
+                {section.items.map((item) => (
                     <li key={item.id} role="none">
                       <button
                         type="button"
                         role="menuitem"
                         tabIndex={open ? 0 : -1}
+                        title={item.title}
                         aria-current={item.active ? "true" : undefined}
-                        style={{ "--i": idx } as React.CSSProperties}
                         className={[
                           "u037-it",
                           item.tone === "muted" && "is-muted",
@@ -250,19 +359,25 @@ export function LucianSpaceSwitcher({
                         onFocus={(e) => highlightItem(e.currentTarget)}
                         onClick={() => item.onSelect()}
                       >
-                        {item.dotKind && (
+                        {item.iconNode ? (
+                          <span className="u037-ic" aria-hidden="true">{item.iconNode}</span>
+                        ) : item.icon ? (
+                          <span className="u037-ic" aria-hidden="true">
+                            <WebIcon name={item.icon} size={14} />
+                          </span>
+                        ) : item.dotKind ? (
                           <span
                             className={[
                               "u037-dot",
                               item.dotKind === "mounted" && "is-mounted",
+                              item.dotKind === "paused" && "is-paused",
                               item.dotKind === "global" && "is-global",
                             ]
                               .filter(Boolean)
                               .join(" ")}
                             aria-hidden="true"
                           />
-                        )}
-                        {item.icon && <WebIcon name={item.icon} size={13} />}
+                        ) : null}
                         <span className="u037-name">{item.label}</span>
                         {item.tag && (
                           <span
@@ -284,8 +399,7 @@ export function LucianSpaceSwitcher({
                         )}
                       </button>
                     </li>
-                  );
-                })}
+                ))}
               </ul>
             </div>
           );
