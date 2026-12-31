@@ -202,15 +202,43 @@ function acousticFixture(answer?: () => Promise<{text: string; clarification?: b
   return {...f, ready, wake, wakeFor, fail: () => fail(), kws: emit, messages};
 }
 
-for (const model of ['hey_tina','tina_oi']) for (const score of [.299,.3,.378,.45])
-test(`KWS ${model} accepts the runtime 0.3 threshold (${score})`,async()=>{
+for (const model of ['hey_tina','tina_oi']) for (const score of [.305,.349,.35,.378,.45])
+test(`KWS ${model} accepts the runtime 0.35 threshold (${score})`,async()=>{
   const f=acousticFixture();
   try {
     await f.voice.start();f.emit({event:'state',state:'LISTENING'});f.ready();
     const start=Date.now()+1;await tick(5);f.wake(start,{model,score});
-    assert.equal(f.states.at(-1),score>=.3?'CAPTURING':'LISTENING');
+    assert.equal(f.states.at(-1),score>=.35?'CAPTURING':'LISTENING');
     assert.deepEqual(f.questions,[]);
   } finally {await f.voice.stop();}
+});
+
+test('KWS_WAKE_THRESHOLD env overrides controller threshold and rejects invalid values safely', async () => {
+  const prev = process.env.KWS_WAKE_THRESHOLD;
+  try {
+    process.env.KWS_WAKE_THRESHOLD = '0.40';
+    const f1 = acousticFixture();
+    try {
+      await f1.voice.start(); f1.emit({event:'state',state:'LISTENING'}); f1.ready();
+      const start = Date.now()+1; await tick(5); f1.wake(start, {model:'tina_oi', score: 0.39});
+      assert.equal(f1.states.at(-1), 'LISTENING');
+      f1.wake(start+100, {model:'tina_oi', score: 0.40});
+      assert.equal(f1.states.at(-1), 'CAPTURING');
+    } finally { await f1.voice.stop(); }
+
+    process.env.KWS_WAKE_THRESHOLD = 'not-a-number';
+    const f2 = acousticFixture();
+    try {
+      await f2.voice.start(); f2.emit({event:'state',state:'LISTENING'}); f2.ready();
+      const start = Date.now()+1; await tick(5); f2.wake(start, {model:'tina_oi', score: 0.349});
+      assert.equal(f2.states.at(-1), 'LISTENING');
+      f2.wake(start+100, {model:'tina_oi', score: 0.35});
+      assert.equal(f2.states.at(-1), 'CAPTURING');
+    } finally { await f2.voice.stop(); }
+  } finally {
+    if (prev === undefined) delete process.env.KWS_WAKE_THRESHOLD;
+    else process.env.KWS_WAKE_THRESHOLD = prev;
+  }
 });
 
 for (const replay of [false, true]) for (const question of ['', 'ai phụ trách demo?'])

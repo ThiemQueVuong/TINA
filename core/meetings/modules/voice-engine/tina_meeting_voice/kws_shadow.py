@@ -8,8 +8,21 @@ from pathlib import Path
 
 import numpy as np
 
-KWS_WAKE_THRESHOLD = 0.3
+KWS_WAKE_THRESHOLD = 0.35
+_MIN_WAKE_THRESHOLD = 0.1
+_MAX_WAKE_THRESHOLD = 0.99
 _DEFAULT_MAX_SAMPLE_JUMP = 512  # 32ms @ 16kHz (tolerates up to 4 dropped AudioWorklet quanta)
+
+
+def _kws_wake_threshold() -> float:
+    raw = os.environ.get('KWS_WAKE_THRESHOLD', '')
+    try:
+        val = float(raw) if raw.strip() else KWS_WAKE_THRESHOLD
+    except ValueError:
+        return KWS_WAKE_THRESHOLD
+    if not math.isfinite(val):
+        return KWS_WAKE_THRESHOLD
+    return max(_MIN_WAKE_THRESHOLD, min(_MAX_WAKE_THRESHOLD, val))
 
 
 def _max_sample_jump_samples() -> int:
@@ -57,6 +70,7 @@ class KwsMonitor:
         self.state = 'LISTENING'
         self.closed = False
         self._max_sample_jump = _max_sample_jump_samples()
+        self._wake_threshold = _kws_wake_threshold()
         self.factory = load_stream_factory(directory)
         # Warm and validate all models before readiness; reuse the first stream set.
         self.spare = self.factory()
@@ -126,7 +140,7 @@ class KwsMonitor:
             health['peaks'][name] = max(health['peaks'].get(name, 0), score)
             if not math.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError('Invalid shadow score')
-            if (score >= KWS_WAKE_THRESHOLD
+            if (score >= self._wake_threshold
                     and started - row.get('last_any_wake', -math.inf) >= 1.5):
                 row['last_any_wake'] = started
                 self.emit({'event': 'kws', 'status': 'wake', 'model': name, 'channel': channel,

@@ -124,6 +124,9 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
   if (env.KWS_MAX_SAMPLE_JUMP_SAMPLES !== undefined && env.KWS_MAX_SAMPLE_JUMP_SAMPLES.trim() !== '') {
     childEnv.KWS_MAX_SAMPLE_JUMP_SAMPLES = env.KWS_MAX_SAMPLE_JUMP_SAMPLES.trim();
   }
+  if (env.KWS_WAKE_THRESHOLD !== undefined && env.KWS_WAKE_THRESHOLD.trim() !== '') {
+    childEnv.KWS_WAKE_THRESHOLD = String(resolveKwsWakeThreshold(env));
+  }
   const child: ChildProcessWithoutNullStreams = spawn(env.TINA_VOICE_PYTHON || '/opt/tina-voice/bin/python',
     args,
     { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv });
@@ -215,7 +218,17 @@ export const nativeCombinedVoiceWorker: WorkerFactory = (event, failed) => nativ
 export const nativeKwsWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'kws');
 export const nativeTurnWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'turn');
 const KWS_MODELS = ['hey_tina', 'tina_oi'];
-const KWS_WAKE_THRESHOLD = 0.3;
+const KWS_WAKE_THRESHOLD = 0.35;
+const MIN_KWS_WAKE_THRESHOLD = 0.1;
+const MAX_KWS_WAKE_THRESHOLD = 0.99;
+
+export function resolveKwsWakeThreshold(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.KWS_WAKE_THRESHOLD?.trim();
+  if (!raw) return KWS_WAKE_THRESHOLD;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return KWS_WAKE_THRESHOLD;
+  return Math.max(MIN_KWS_WAKE_THRESHOLD, Math.min(MAX_KWS_WAKE_THRESHOLD, parsed));
+}
 
 export async function voiceAsrReady(inv: Invocation, fetchImpl = globalThis.fetch): Promise<boolean> {
   if (!inv.transcriptionServiceUrl || inv.transcribeEnabled === false) return false;
@@ -414,6 +427,7 @@ export class MeetingVoice {
 
   private readonly kwsEnabled: boolean;
   private readonly kwsCombined: boolean;
+  private readonly kwsWakeThreshold = resolveKwsWakeThreshold();
   private readonly turnControl: boolean;
 
   constructor(private api: VoiceApi, private speak: SpeakController,
@@ -506,7 +520,7 @@ export class MeetingVoice {
     if (event.status !== 'wake' || this.state !== 'LISTENING' || this.kwsStatus !== 'ready' || this.trigger.pending
         || !KWS_MODELS.includes(event.model as string)
         || !Number.isInteger(event.channel) || (event.channel as number) < 0 || (event.channel as number) >= 65536
-        || typeof event.score !== 'number' || !Number.isFinite(event.score) || event.score < KWS_WAKE_THRESHOLD || event.score > 1
+        || typeof event.score !== 'number' || !Number.isFinite(event.score) || event.score < this.kwsWakeThreshold || event.score > 1
         || typeof event.source_frame_end_ms !== 'number' || !Number.isFinite(event.source_frame_end_ms)
         || event.source_frame_end_ms > Date.now() + 1000
         || Date.now() - event.source_frame_end_ms > 5000

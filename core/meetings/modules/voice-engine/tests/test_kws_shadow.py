@@ -158,12 +158,30 @@ def test_wake_keeps_only_recent_continuous_transport_identity(monkeypatch):
     assert [e for e in events if e['status'] == 'wake'][-1]['participant'] is None
 
 
-@pytest.mark.parametrize('score,expected',[(.299,False),(.3,True),(.378,True),(.4,True),(.5,True)])
-def test_activation_threshold_is_point_three(monkeypatch,score,expected):
+@pytest.mark.parametrize('score,expected',[(.305,False),(.349,False),(.35,True),(.378,True),(.4,True),(.5,True)])
+def test_activation_threshold_is_point_three_five(monkeypatch,score,expected):
     engine,streams,events,_=fixture(monkeypatch)
     streams[0].score=score
     engine.feed(1,'caller',np.zeros(1280),1000,0)
     assert any(e['status']=='wake' for e in events) is expected
+    engine.close()
+
+
+@pytest.mark.parametrize('raw,score,expected',[
+    ('0.40', 0.39, False),
+    ('0.40', 0.40, True),
+    ('0.01', 0.09, False),
+    ('0.01', 0.10, True),
+    ('invalid', 0.349, False),
+    ('invalid', 0.35, True),
+    ('nan', 0.35, True),
+])
+def test_activation_threshold_env_override_and_bounds(monkeypatch, raw, score, expected):
+    monkeypatch.setenv('KWS_WAKE_THRESHOLD', raw)
+    engine, streams, events, _ = fixture(monkeypatch)
+    streams[0].score = score
+    engine.feed(1, 'caller', np.zeros(1280), 1000, 0)
+    assert any(e['status'] == 'wake' for e in events) is expected
     engine.close()
 
 
@@ -183,7 +201,7 @@ def test_cross_model_refractory_and_minor_render_quantum_jitter(monkeypatch):
     engine.feed(1, 'caller', np.zeros(1024), 1000, 0)
     engine.feed(1, 'caller', np.zeros(1024), 1064, 1024 + 256)
     assert len(streams_by_model) == 1
-    # Both models fire >= 0.3 on the same utterance: shared cross-model refractory emits only 1 wake.
+    # Both models fire >= 0.35 on the same utterance: shared cross-model refractory emits only 1 wake.
     streams_by_model[0]['hey_tina'].score = 0.8
     streams_by_model[0]['tina_oi'].score = 0.7
     engine.feed(1, 'caller', np.zeros(1280), 1128, 2048 + 256)

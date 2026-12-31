@@ -15,8 +15,9 @@ Uncertain boundaries or multiple possible calls take the name acknowledgment pat
 caller; they never dispatch old speech as a request. Original ASR text, source timing, caller ownership
 and the requirement for acoustic confirmation stay unchanged.
 
-The runtime KWS threshold is 0.4 for both `hey_tina` and `tina_oi`, checked in the native worker
-and bot controller. Their per-model 1.5-second detection cooldown remains in place.
+The runtime KWS threshold is 0.35 (overridable via `KWS_WAKE_THRESHOLD`) for both `hey_tina` and
+`tina_oi`, checked in the native worker and bot controller. Their per-model 1.5-second detection
+cooldown remains in place.
 
 After native KWS verifies a call, question assembly removes observed STT spellings of the
 vocative, including `KINA ƠI`, `PINA ƠI`, `khi na ơi` and `kỳ na ơi`. Cleanup preserves the raw transcript and keeps
