@@ -269,7 +269,7 @@ export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', re
   return <>{!repliesOnly && <details onToggle={event => setOpen(event.currentTarget.open)} style={{ margin: '0 24px 10px', padding: '9px 12px', border: '1px solid var(--line2)', borderRadius: 8 }}>
     <summary style={{ cursor: 'pointer', fontSize: 13 }}>Voice assistant · {summary}{otr.active ? ' · Off-the-Record' : ''}</summary>
     <div style={{ display: 'grid', gridTemplateColumns:'minmax(0, 1fr)', minWidth:0, gap: 10, paddingTop: 12, maxWidth: 600, fontSize: 13 }}>
-      <p style={{ margin: 0, color: 'var(--t3)', lineHeight: 1.5 }}>Tên gọi có sẵn: TINA, TINA ơi, tin ơi, ti na ơi, tiên na ơi, tinh anh ơi, tin anh ơi — ở đầu câu, không phân biệt hoa/thường. Meeting Google Meet và Microsoft Teams mới mặc định bật Voice assistant và lọc tạp âm, dùng transcript của chính meeting; bạn có thể tắt hoặc đổi nguồn bên dưới.</p>
+      <p style={{ margin: 0, color: 'var(--t3)', lineHeight: 1.5 }}>Tên gọi có sẵn: TINA, TINA ơi, tin ơi, ti na ơi, tiên na ơi, tinh anh ơi, tin anh ơi — ở đầu câu, không phân biệt hoa/thường. Meeting Google Meet, Microsoft Teams và Discord mới mặc định bật Voice assistant và lọc tạp âm, dùng transcript của chính meeting; bạn có thể tắt hoặc đổi nguồn bên dưới.</p>
       <details style={{minWidth:0}}>
         <summary style={{cursor:'pointer'}}>Audio theo kênh{audio ? ` · ${audio.channels.length}` : ''}</summary>
         {!audio?.channels.length ? <p role="status" style={{color:'var(--t3)'}}>Chưa có số đo audio mới. Cần bot mới có hỗ trợ chẩn đoán.</p> : <>

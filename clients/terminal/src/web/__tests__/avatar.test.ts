@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveSpeakerAvatarImage,
   resolveUserAvatarImage,
+  validDiscordAvatarUrl,
   validGoogleAvatarUrl,
   validSpeakerAvatarUrl,
 } from "../Avatar";
@@ -99,6 +100,18 @@ describe("resolveSpeakerAvatarImage", () => {
     expect(validSpeakerAvatarUrl("/transcripts/by-id/122/speakers/../evil/avatar")).toBeNull();
     expect(validSpeakerAvatarUrl("/transcripts/by-id/122/speakers/not-a-uuid/avatar")).toBeNull();
     expect(validSpeakerAvatarUrl("/api/admin/users")).toBeNull();
+  });
+
+  it("validates captured Discord CDN participant avatars and blocks untrusted hosts or paths", () => {
+    const discordAvatar = "https://cdn.discordapp.com/avatars/123456789012345678/a_deadbeef1234.webp?size=128";
+    const discordEmbed = "https://cdn.discordapp.com/embed/avatars/2.png";
+    expect(validDiscordAvatarUrl(discordAvatar)).toBe(discordAvatar);
+    expect(validSpeakerAvatarUrl(discordAvatar)).toBe(discordAvatar);
+    expect(validSpeakerAvatarUrl(discordEmbed)).toBe(discordEmbed);
+    expect(resolveSpeakerAvatarImage(discordAvatar, "Minh Anh", currentUser)).toBe(discordAvatar);
+    expect(validDiscordAvatarUrl("https://cdn.discordapp.com/attachments/1/2/file.png")).toBeNull();
+    expect(validDiscordAvatarUrl("http://cdn.discordapp.com/embed/avatars/2.png")).toBeNull();
+    expect(validDiscordAvatarUrl("https://evil.example/avatars/123456789012345678/a.webp")).toBeNull();
   });
 
   it("rejects untrusted URLs, unknown speakers, and unverified labels", () => {

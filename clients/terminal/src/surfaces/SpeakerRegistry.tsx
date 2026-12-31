@@ -91,14 +91,14 @@ export function SpeakerRegistry({meetingId,openRef,hideTrigger=false}:{meetingId
     </select></label>}
     {speaker && <>
       <h3>Speaker name</h3>
-      <p role="status">{speaker.status === "confirmed" ? "Confirmed by you" : speaker.status === "observed" ? (speaker.source === "teams_csrc" ? "Observed in Microsoft Teams" : "Observed in Google Meet") : "Identity unknown"} · revision {speaker.revision}</p>
+      <p role="status">{speaker.status === "confirmed" ? "Confirmed by you" : speaker.status === "observed" ? (speaker.source === "teams_csrc" ? "Observed in Microsoft Teams" : speaker.source === "discord_voice" ? "Observed in Discord" : "Observed in Google Meet") : "Identity unknown"} · revision {speaker.revision}</p>
       {speaker.candidate_name && <p>Observed label: {speaker.candidate_name}</p>}
       <label>Name<input aria-label="Speaker name" value={name} maxLength={120} disabled={busy} onChange={e => setName(e.target.value)} /></label>
       <div className={styles.actions}>
         <button className={styles.primary} disabled={busy || !name.trim()} onClick={() => void save(name.trim())}>Confirm / save name</button>
         <button disabled={busy || (speaker.status === "unknown" && speaker.source === "manual")} onClick={() => void save(null)}>Use unknown</button>
       </div>
-      <details><summary>Assignment history ({speaker.history.length})</summary>{speaker.history.map(h => <p key={h.revision}>{h.revision} · {h.name || "Unknown speaker"} · {h.source === "manual" ? "User assignment" : h.source === "meet_dom" ? "Google Meet metadata" : h.source === "teams_csrc" ? "Microsoft Teams audio" : h.source === "diarization" ? "Recording voice grouping" : "Unattributed audio"}<br /><time dateTime={h.at}>{new Date(h.at).toLocaleString()}</time></p>)}</details>
+      <details><summary>Assignment history ({speaker.history.length})</summary>{speaker.history.map(h => <p key={h.revision}>{h.revision} · {h.name || "Unknown speaker"} · {h.source === "manual" ? "User assignment" : h.source === "meet_dom" ? "Google Meet metadata" : h.source === "teams_csrc" ? "Microsoft Teams audio" : h.source === "discord_voice" ? "Discord voice identity" : h.source === "diarization" ? "Recording voice grouping" : "Unattributed audio"}<br /><time dateTime={h.at}>{new Date(h.at).toLocaleString()}</time></p>)}</details>
     </>}
     <section aria-label="Recording speaker analysis" className={styles.card}>
       <h3>Recording analysis</h3>

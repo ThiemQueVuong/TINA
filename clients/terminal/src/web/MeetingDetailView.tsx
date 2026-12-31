@@ -1371,7 +1371,7 @@ export function MeetingDetailView({
   // coalesce while a request is in flight, and polling pauses while the tab is hidden so live
   // meetings never fork multiple 3s loops or trip edge/gateway rate limits.
   const normalizedPlatform = m?.platform ? platformApiSlug(m.platform, "") : "";
-  const voiceCapablePlatform = normalizedPlatform === "google_meet" || normalizedPlatform === "teams";
+  const voiceCapablePlatform = normalizedPlatform === "google_meet" || normalizedPlatform === "teams" || normalizedPlatform === "discord";
   useEffect(() => {
     if (!resolvedId || !/^[1-9]\d*$/.test(resolvedId)) return;
     if (isLive && !normalizedPlatform) return;

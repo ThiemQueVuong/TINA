@@ -4,7 +4,7 @@ import {SettingsDialog} from '../settings';
 import {VoiceSettings} from '../voiceSettings';
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
 const services={wake:{method:'livekit_wakeword',engine:'LiveKit WakeWord',version:'2.1.1',device:'cpu',status:'no_active_bot',
-  sessions:[] as Array<{meeting_id:number;status:string}>,names:['TINA ơi','hey TINA'],platforms:['google_meet','teams']},voice_pipeline_configured:true,default_prepare_new_bots:true,
+  sessions:[] as Array<{meeting_id:number;status:string}>,names:['TINA ơi','hey TINA'],platforms:['google_meet','teams','discord']},voice_pipeline_configured:true,default_prepare_new_bots:true,
   new_meeting_policy:{enabled:true,include_transcript:true,documents:[],revision:0,wake_variants:[],noise_suppression:true,
     include_workspace_wiki:true,allow_general_knowledge:true,allow_web_search:true,engine:'livekit'},
   noise_filter:{id:'dtln',label:'DTLN',device:'cpu',ready:true},

@@ -173,6 +173,7 @@ function formatPlatformLabel(platform?: string): string {
   if (p === "google_meet" || p === "meet") return "Google Meet";
   if (p === "zoom") return "Zoom";
   if (p === "teams" || p === "ms_teams" || p === "microsoft_teams") return "Teams";
+  if (p === "discord") return "Discord";
   return p.replace(/_/g, " ");
 }
 
