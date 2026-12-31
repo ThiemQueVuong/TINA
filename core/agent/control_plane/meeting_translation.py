@@ -8,6 +8,7 @@ GET never invokes inference.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 import json
@@ -768,6 +769,9 @@ def register(
     # Outside workspace Git trees; persisted by the existing agent workspace volume.
     store = TranslationStore(root / '.meeting-translations' / 'translations.sqlite3')
     clean_store = TranslationStore(root / '.meeting-translations' / 'clean-vi.sqlite3', service_store=store)
+    _fetch_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix='tina-trans-load')
+    _known_live_lock = threading.Lock()
+    _known_live_meetings: set[int] = set()
 
     def _resolve_lang(raw: str | None) -> str:
         lang = (raw or 'en').strip().lower()
@@ -820,8 +824,28 @@ def register(
         if meeting_id < 1:
             raise HTTPException(422, 'Invalid meeting')
         subject = subject_of(request)
-        canonical = meeting_get(meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}/canonical')
-        meeting = meeting_get(meeting_api_url, subject, meeting_id, f'/meetings/{meeting_id}')
+        with _known_live_lock:
+            speculate_live = include_partials and meeting_id in _known_live_meetings
+        if meeting_api_url:
+            f_canonical = _fetch_pool.submit(
+                meeting_get, meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}/canonical',
+            )
+            f_meeting = _fetch_pool.submit(
+                meeting_get, meeting_api_url, subject, meeting_id, f'/meetings/{meeting_id}',
+            )
+            f_live = (
+                _fetch_pool.submit(
+                    meeting_get, meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}',
+                )
+                if speculate_live
+                else None
+            )
+            canonical = f_canonical.result()
+            meeting = f_meeting.result()
+        else:
+            canonical = meeting_get(meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}/canonical')
+            meeting = meeting_get(meeting_api_url, subject, meeting_id, f'/meetings/{meeting_id}')
+            f_live = None
         segments = [row for row in canonical.get('segments', [])
                     if row.get('segment_id') and row.get('completed') is not False and row.get('text', '').strip()]
         # The canonical contract bounds the archive; reject unsupported inputs before inference.
@@ -829,16 +853,29 @@ def register(
             raise HTTPException(413, 'Transcript exceeds translation limits')
         segments.sort(key=lambda row: row.get('start_ms', 0))
         live = meeting.get('status') not in {'completed', 'stopped', 'failed', 'past', 'cancelled'}
+        with _known_live_lock:
+            if live:
+                if len(_known_live_meetings) > 512:
+                    _known_live_meetings.clear()
+                _known_live_meetings.add(meeting_id)
+            else:
+                _known_live_meetings.discard(meeting_id)
         (target_store or store).observe(subject, meeting_id, segments)
         live_partials = []
         if live and include_partials:
             canonical_ids = {row['segment_id'] for row in segments}
             try:
-                live_doc = meeting_get(meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}')
+                live_doc = (
+                    f_live.result()
+                    if f_live is not None
+                    else meeting_get(meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}')
+                )
             except Exception:  # noqa: BLE001 — partial ASR lookup must never block canonical translation
                 live_doc = None
             if isinstance(live_doc, dict):
                 live_partials = _live_partial_groups(live_doc.get('segments', []), canonical_ids)
+        elif f_live is not None:
+            f_live.cancel()
         meeting_ctx = None
         if include_context:
             user_terms, _ = store.get_glossary(subject)

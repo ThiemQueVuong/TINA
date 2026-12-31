@@ -19,6 +19,8 @@ fakes.
 
 - **Completions**: `openai_compat.py` (DEFAULT — OpenRouter, Ollama, vLLM, LM Studio, Groq,
   DeepSeek, Gemini OpenAI-compat endpoints speaking `POST {base}/chat/completions`) ·
+  `gemini_api.py` (native Google Gemini v1beta `:generateContent` fast path with explicit
+  zero-thinking budgets for sub-second live translation) ·
   `openai_responses.py` (OpenAI Responses API, including ChatGPT plan access tokens) ·
   `anthropic_api.py` (the Messages dialect — `api.anthropic.com`, Bedrock Anthropic invoke,
   LiteLLM proxies, DeepSeek/GLM Anthropic-compatible endpoints) · `bedrock_converse.py` (AWS

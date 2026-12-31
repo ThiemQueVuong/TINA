@@ -1432,6 +1432,7 @@ def _direct_translate_completion(
     """
     from llm.anthropic_api import AnthropicCompletion
     from llm.errors import completion_failure_code, http_status_code
+    from llm.gemini_api import GeminiCompletion, is_gemini_api_host
     from llm.openai_compat import OpenAICompatCompletion
     from llm.openai_responses import OpenAIResponsesCompletion
     from shared.llm_priority_gate import PRIORITY_TRANSLATE, default_provider_gate, scope_for_url
@@ -1507,6 +1508,7 @@ def _direct_translate_completion(
         base_url = (env.get("TINA_LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "").strip()
         api_key = (
             env.get("TINA_LLM_API_KEY")
+            or env.get("GEMINI_API_KEY")
             or env.get("ANTHROPIC_AUTH_TOKEN")
             or env.get("ANTHROPIC_API_KEY")
             or ""
@@ -1514,11 +1516,8 @@ def _direct_translate_completion(
         if not base_url:
             return None
         gate_scope = scope_for_url(base_url, fallback=gate_scope)
-        extra_kwargs: dict = {"disable_thinking": True}
-        if "api.groq.com" in base_url.lower() and model and "gpt-oss" in model.lower():
-            extra_kwargs["reasoning_effort"] = "low"
-        try:
-            comp = OpenAICompatCompletion(
+        if is_gemini_api_host(base_url) and api_key:
+            comp = GeminiCompletion(
                 base_url=base_url,
                 api_key=api_key,
                 model=model,
@@ -1526,10 +1525,25 @@ def _direct_translate_completion(
                 client=_pooled_translate_http_client(),
                 temperature=0.0 if draft else 0.2,
                 max_tokens=max_toks,
-                **extra_kwargs,
+                disable_thinking=True,
             )
-        except TypeError:
-            comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
+        else:
+            extra_kwargs: dict = {"disable_thinking": True}
+            if "api.groq.com" in base_url.lower() and model and "gpt-oss" in model.lower():
+                extra_kwargs["reasoning_effort"] = "low"
+            try:
+                comp = OpenAICompatCompletion(
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model,
+                    timeout=req_timeout,
+                    client=_pooled_translate_http_client(),
+                    temperature=0.0 if draft else 0.2,
+                    max_tokens=max_toks,
+                    **extra_kwargs,
+                )
+            except TypeError:
+                comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "openai-responses":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.openai.com/v1").strip()
         api_key = (

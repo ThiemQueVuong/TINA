@@ -241,6 +241,23 @@ class DecisionFlowQuestion(VoiceQuestion):
     recover_prompt:StrictBool=False
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+_MEETING_HTTP_LOCK = threading.Lock()
+_MEETING_HTTP_CLIENT = None
+
+
+def _pooled_meeting_http_client():
+    global _MEETING_HTTP_CLIENT
+    with _MEETING_HTTP_LOCK:
+        if _MEETING_HTTP_CLIENT is None or _MEETING_HTTP_CLIENT.is_closed:
+            import httpx
+            _MEETING_HTTP_CLIENT = httpx.Client(
+                timeout=15.0,
+                limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=30.0),
+            )
+        return _MEETING_HTTP_CLIENT
+
+
 def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_body=None):
     if not base:
         raise HTTPException(503, 'Meeting service is not configured')
@@ -255,7 +272,30 @@ def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_bod
     if json_body is not None:
         headers['Content-Type'] = 'application/json'
         data = json.dumps(json_body).encode('utf-8')
-    req = urllib.request.Request(base.rstrip('/') + suffix, headers=headers, data=data)
+    url = base.rstrip('/') + suffix
+    if urllib.request.urlopen is _ORIG_URLOPEN:
+        try:
+            client = _pooled_meeting_http_client()
+            method = 'POST' if data is not None else 'GET'
+            with client.stream(method, url, headers=headers, content=data, timeout=15.0) as response:
+                status = response.status_code
+                if status >= 400:
+                    if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and status in (413, 422):
+                        raise HTTPException(413, 'The transcript exceeds the source size limit')
+                    if suffix.endswith('/annotate') and status == 413:
+                        raise HTTPException(413, 'Meeting metadata exceeds size limit')
+                    raise HTTPException(404 if status in (403, 404) else 503, 'Meeting unavailable')
+                buf = bytearray()
+                for chunk in response.iter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > 4_000_000:
+                        raise HTTPException(413, 'Meeting is too large')
+                return json.loads(bytes(buf))
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(503, 'Could not read meeting sources; retry shortly') from exc
+    req = urllib.request.Request(url, headers=headers, data=data)
     try:
         with urllib.request.urlopen(req, timeout=15) as response:
             data = response.read(4_000_001)

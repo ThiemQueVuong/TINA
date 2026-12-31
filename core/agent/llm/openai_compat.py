@@ -57,7 +57,7 @@ def _no_thinking_hint(base_url: str, model: str) -> dict:
             return {"reasoning_effort": "low"}
         return {}
     if _host_matches(host, "generativelanguage.googleapis.com"):
-        if "gemini-2.5-flash" in low_model:
+        if "gemini-2.5-flash" in low_model or ("flash" in low_model and any(tok in low_model for tok in ("gemini-3", "gemini-4"))):
             return {"reasoning_effort": "none"}
         if any(tok in low_model for tok in ("gemini-2.5-pro", "gemini-3", "gemini-4")):
             return {"reasoning_effort": "low"}
