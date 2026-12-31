@@ -26,6 +26,7 @@ import type {
   LifecycleEvent,
   LifecyclePort,
   Scheduler,
+  VoiceChatMessage,
   VoiceSessionHandle,
   VoiceState,
   VoicePort,
@@ -49,6 +50,8 @@ export interface SessionSpec {
   invocation: Invocation;
   guildId: string;
   channelId: string;
+  /** Per-session workload env forwarded from `WorkloadSpec.env` (`TINA_VOICE_URL`, `TINA_AUDIO_BRIDGE_URL`, etc.). */
+  workloadEnv?: Record<string, string>;
   /** Hard cap on the active phase (runtime.v1 `maxLifetimeSec`). 0/undefined = off. */
   maxActiveMs?: number;
 }
@@ -62,12 +65,39 @@ export interface SessionOutcome {
 
 export type SessionPhase = 'idle' | 'joining' | 'active' | 'terminal';
 
+export interface SessionAudioFrame {
+  channel: number;
+  userId: string;
+  name: string;
+  pcm: Float32Array;
+  tsMs: number;
+  /** Monotonic per-speaker 16 kHz sample clock index (resets on speaker eviction/slot reuse). */
+  startSample: number;
+}
+
 export interface SessionDeps {
   voice: VoicePort;
   lane: LanePort;
   lifecycle: LifecyclePort;
   scheduler?: Scheduler;
-  /** Release per-session egress (redis) after the lane is flushed. */
+  /** Join unmuted so the bot can play TTS / Speak into the Discord voice channel. */
+  allowSpeak?: boolean;
+  /** Optional custom audio router (e.g. NoiseSuppressor + Recording + MeetingVoice + lane).
+   *  When omitted, resampled 16 kHz frames go straight to `lane.feedAudio`. */
+  deliverAudio?: (frame: SessionAudioFrame) => void;
+  /** Called once the Discord voice handle is joined and ready (before `active` is emitted). */
+  onVoiceHandle?: (handle: VoiceSessionHandle | undefined) => void;
+  /** Called right after the session enters `active` (starts voice assistant & recorder). */
+  onActive?: () => void;
+  /** Called before lane stop begins so TTS/voice/recording know teardown has started. */
+  onStopping?: () => void;
+  /** Called when participant CDN avatars are discovered at join or on member join. */
+  onAvatars?: (avatars: Record<string, string>) => void;
+  /** Called when a text-in-voice chat message is received in the joined voice channel. */
+  onChatMessage?: (message: VoiceChatMessage) => void;
+  /** Optional degradation summary (e.g. `sttFaults.report()`) merged onto terminal lifecycle events. */
+  degraded?: () => Record<string, unknown> | undefined;
+  /** Release per-session egress (redis, voice, recording) after the lane is flushed. */
   close?: () => Promise<void>;
   onTerminal?: (outcome: SessionOutcome) => void;
   maxChannels?: number;
@@ -229,6 +259,7 @@ export class DiscordVoiceSession {
           channelId: this.channelId,
           botName: this.spec.invocation.botName,
           group: this.workloadId,
+          allowSpeak: this.deps.allowSpeak,
         });
       } catch (e) {
         const stopped = this.currentStopIntent();
@@ -247,8 +278,14 @@ export class DiscordVoiceSession {
       }
 
       this.attach(handle);
+      this.deps.onVoiceHandle?.(handle);
       this.phaseValue = 'active';
       this.everActive = true;
+      try {
+        this.deps.onActive?.();
+      } catch (e) {
+        this.log(`onActive failed: ${errorText(e)}`);
+      }
       this.activeEmit = this.safeEmit(this.event('active'));
       this.armTimers();
       await this.activeEmit;
@@ -266,23 +303,44 @@ export class DiscordVoiceSession {
 
   private attach(handle: VoiceSessionHandle): void {
     handle.onUserAudio((userId, pcm, tsMs) => this.onAudio(userId, pcm, tsMs));
-    handle.onUserJoin((userId, displayName) => this.onUserJoin(userId, displayName));
+    handle.onUserJoin((userId, displayName, avatarUrl) => this.onUserJoin(userId, displayName, avatarUrl));
     handle.onUserLeave((userId) => this.onUserLeave(userId));
+    handle.onChatMessage?.((message) => {
+      if (this.phaseValue !== 'active') return;
+      if (message.avatarUrl) this.reportAvatars({ [message.userId]: message.avatarUrl });
+      try {
+        this.deps.onChatMessage?.(message);
+      } catch (e) {
+        this.log(`onChatMessage failed: ${errorText(e)}`);
+      }
+    });
     handle.onStateChange((state, reason) => this.onVoiceState(state, reason));
 
+    const avatars: Record<string, string> = {};
     try {
       for (const user of handle.presentUsers()) {
         this.roster.set(user.userId, user.displayName || 'Speaker');
+        if (user.avatarUrl) avatars[user.userId] = user.avatarUrl;
       }
     } catch (e) {
       this.log(`presentUsers() failed: ${errorText(e)}`);
     }
+    if (Object.keys(avatars).length > 0) this.reportAvatars(avatars);
     if (this.roster.size > 0) this.hadHumans = true;
+  }
+
+  private reportAvatars(avatars: Record<string, string>): void {
+    if (!this.deps.onAvatars) return;
+    try {
+      this.deps.onAvatars(avatars);
+    } catch (e) {
+      this.log(`onAvatars failed: ${errorText(e)}`);
+    }
   }
 
   // ── roster ─────────────────────────────────────────────────────────────────────────
 
-  private onUserJoin(userId: string, displayName?: string): void {
+  private onUserJoin(userId: string, displayName?: string, avatarUrl?: string): void {
     const name = displayName || this.roster.get(userId) || 'Speaker';
     this.roster.set(userId, name);
     this.hadHumans = true;
@@ -290,6 +348,7 @@ export class DiscordVoiceSession {
     this.cancel('everyoneLeft');
     const speaker = this.speakers.get(userId);
     if (speaker) speaker.name = name;
+    if (avatarUrl) this.reportAvatars({ [userId]: avatarUrl });
   }
 
   private onUserLeave(userId: string): void {
@@ -310,7 +369,7 @@ export class DiscordVoiceSession {
     const speaker = this.speakerFor(userId);
     speaker.lastTsMs = tsMs;
     const mono = speaker.resampler.push(pcm);
-    if (mono.length) this.feed(speaker, mono, tsMs);
+    if (mono.length) this.feed(speaker, mono, tsMs, speaker.resampler.outputSamples - mono.length);
   }
 
   private speakerFor(userId: string): SpeakerState {
@@ -353,14 +412,27 @@ export class DiscordVoiceSession {
     // Flush the resampler's few-sample tail before handing the slot back, so the end of the
     // last word is not truncated by the slot change.
     const tail = speaker.resampler.flush();
-    if (tail.length && this.phaseValue === 'active') this.feed(speaker, tail, speaker.lastTsMs + 20);
+    if (tail.length && this.phaseValue === 'active') {
+      this.feed(speaker, tail, speaker.lastTsMs + 20, speaker.resampler.outputSamples - tail.length);
+    }
     this.speakers.delete(userId);
     if (!this.freeChannels.includes(speaker.channel)) this.freeChannels.push(speaker.channel);
   }
 
-  private feed(speaker: SpeakerState, pcm: Float32Array, tsMs: number): void {
+  private feed(speaker: SpeakerState, pcm: Float32Array, tsMs: number, startSample: number): void {
     try {
-      this.deps.lane.feedAudio(speaker.channel, speaker.name, pcm, tsMs, speaker.userId);
+      if (this.deps.deliverAudio) {
+        this.deps.deliverAudio({
+          channel: speaker.channel,
+          userId: speaker.userId,
+          name: speaker.name,
+          pcm,
+          tsMs,
+          startSample,
+        });
+      } else {
+        this.deps.lane.feedAudio(speaker.channel, speaker.name, pcm, tsMs, speaker.userId);
+      }
     } catch (e) {
       this.log(`lane feed failed for ${speaker.userId}: ${errorText(e)}`);
     }
@@ -468,6 +540,11 @@ export class DiscordVoiceSession {
   }
 
   private async doFinalize(outcome: SessionOutcome): Promise<void> {
+    try {
+      this.deps.onStopping?.();
+    } catch (e) {
+      this.log(`onStopping failed: ${errorText(e)}`);
+    }
     await this.leaveQuietly();
 
     await bounded(
@@ -484,9 +561,12 @@ export class DiscordVoiceSession {
       }
     }
 
+    const degraded = this.deps.degraded?.();
+    const extra: Partial<LifecycleEvent> = degraded ? { ...degraded } : {};
     const event: LifecycleEvent = outcome.status === 'completed'
-      ? this.event('completed', { completion_reason: outcome.completionReason })
+      ? this.event('completed', { ...extra, completion_reason: outcome.completionReason })
       : this.event('failed', {
+          ...extra,
           completion_reason: outcome.completionReason,
           failure_stage: outcome.failureStage ?? 'active',
           ...(outcome.reason ? { reason: outcome.reason } : {}),
@@ -504,6 +584,7 @@ export class DiscordVoiceSession {
   private async leaveQuietly(): Promise<void> {
     const handle = this.handle;
     this.handle = undefined;
+    this.deps.onVoiceHandle?.(undefined);
     if (!handle) return;
     try {
       await handle.leave();

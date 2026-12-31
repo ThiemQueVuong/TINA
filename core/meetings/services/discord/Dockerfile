@@ -16,6 +16,18 @@
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
+# Stage 0: noise-builder — compile native WebRTC NS Low (libtina_ns.so) for the
+# local noise suppressor when TINA_LIVEKIT_AUDIO is disabled.
+# ------------------------------------------------------------------------------
+FROM node:22-bookworm-slim AS noise-builder
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends g++ pkg-config libwebrtc-audio-processing-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY core/meetings/modules/voice-engine/native/webrtc_ns.cc /src/webrtc_ns.cc
+RUN c++ -O2 -fPIC -shared /src/webrtc_ns.cc -o /opt/libtina_ns.so $(pkg-config --cflags --libs webrtc-audio-processing)
+
+# ------------------------------------------------------------------------------
 # Stage 1: builder — install only the connector's workspace slice + build it.
 # ------------------------------------------------------------------------------
 FROM node:22-bookworm-slim AS builder
@@ -52,12 +64,32 @@ RUN test -f /build/core/meetings/services/discord/dist/index.js \
 # The dev toolchain stays in the image; correctness of the runtime tree beats ~100 MB.
 
 # ------------------------------------------------------------------------------
-# Stage 2: runtime — same node base, only the slice the connector loads.
+# Stage 2: runtime — same node base, only the slice the connector loads, plus the
+# lightweight `/opt/tina-voice` Python venv for native VAD/KWS Meeting Voice Assistant.
 # ------------------------------------------------------------------------------
 FROM node:22-bookworm-slim AS runtime
 
 # --prod was installed in the builder; nothing is installed here.
 ENV NODE_ENV=production
+
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+       python3 \
+       python3-venv \
+       libwebrtc-audio-processing1 \
+       libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Lightweight native VAD/KWS & WebRTC NS worker for Meeting Voice Assistant ("TINA ơi" / "Hey TINA");
+# model assets are mounted read-only at `/models/meeting-voice` when voice is enabled.
+COPY core/meetings/modules/voice-engine /opt/voice-engine-src
+RUN --mount=type=cache,id=tina-discord-pip,target=/root/.cache/pip \
+    python3 -m venv /opt/tina-voice \
+    && /opt/tina-voice/bin/pip install /opt/voice-engine-src \
+    && rm -rf /opt/voice-engine-src
+COPY --from=noise-builder /opt/libtina_ns.so /opt/tina-voice/lib/libtina_ns.so
+RUN /opt/tina-voice/bin/python -c "from tina_meeting_voice.denoise import NativeNs; p=NativeNs(); p.close()"
 
 WORKDIR /app
 
