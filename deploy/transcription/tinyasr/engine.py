@@ -136,24 +136,30 @@ def normalize_language(raw: str | None, supported: Sequence[str]) -> str:
 
 def format_words_text(words: Sequence[dict[str, Any]]) -> str:
     parts: list[str] = []
+    after_break = False
     for item in words:
         raw = item.get('text') if isinstance(item, dict) else None
         if not isinstance(raw, str):
             continue
         if raw in ('\n', '\n\n'):
-            if parts and not parts[-1].endswith(' '):
-                parts.append(' ')
+            if parts:
+                after_break = True
             continue
         token = raw.strip()
         if not token:
             continue
-        join_prev = bool(item.get('join')) or bool(_PUNCT_ONLY_RE.match(token))
+        # TinyASR marks both paragraph breaks (`\n`/`\n\n`) and the word immediately after them
+        # with `join=True` so the word hugs the newline. When flattening newlines to spaces for
+        # transcript lines, only suppress the space for punctuation-only tokens.
+        is_punct = bool(_PUNCT_ONLY_RE.match(token))
+        join_prev = (bool(item.get('join')) and not after_break) or is_punct
         if not parts:
             parts.append(token)
         elif join_prev:
             parts[-1] = parts[-1].rstrip() + token
         else:
             parts.append(' ' + token)
+        after_break = False
     return ''.join(parts).strip()
 
 

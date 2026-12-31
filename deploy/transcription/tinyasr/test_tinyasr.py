@@ -501,3 +501,25 @@ def test_ws_tracks_last_activity_ms_and_turn_limit_rotates_without_error(client_
         assert client.get('/health').status_code == 503
     finally:
         client.app.state.engine = saved_engine
+
+
+def test_format_words_text_preserves_space_after_paragraph_break_with_join():
+    words = [
+        {'text': '\n\n', 'join': True},
+        {'text': 'tố'},
+        {'text': 'cáo.'},
+        {'text': '\n\n', 'join': True},
+        {'text': 'Vậy', 'join': True},
+        {'text': 'mà'},
+        {'text': 'anti'},
+        {'text': '-gravity', 'join': True},
+        {'text': '\n', 'join': True},
+        {'text': 'bà'},
+        {'text': 'ta.'},
+        {'text': '\n\n', 'join': True},
+        {'text': 'Theo', 'join': True},
+        {'text': '\n\n', 'join': True},
+        {'text': '...', 'join': True},
+        {'text': '\n\n', 'join': True},
+    ]
+    assert tinyasr_engine.format_words_text(words) == 'tố cáo. Vậy mà anti-gravity bà ta. Theo...'
