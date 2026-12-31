@@ -11,7 +11,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -431,9 +431,21 @@ def create_app(
         app.state.ws_last_activity_ms = int(time.time() * 1000)
         turns: dict[str, StreamingTurn] = {}
         default_language = 'auto'
+        sticky_language: str | None = None
         default_context: dict[str, Any] | None = None
         started_mono = time.monotonic()
         chunks_received = 0
+
+        def _maybe_update_sticky(turn: StreamingTurn, events: Sequence[dict[str, Any]]) -> None:
+            nonlocal sticky_language
+            cand = turn.sticky_candidate_language
+            if cand is None:
+                return
+            if any(
+                ev.get('type') in ('commit', 'final') and isinstance(ev.get('text'), str) and ev['text'].strip()
+                for ev in events
+            ):
+                sticky_language = cand
 
         def _drop_turn(stream_id: str) -> bool:
             turn = turns.pop(stream_id, None)
@@ -491,6 +503,8 @@ def create_app(
                                 stream_id,
                                 origin_ms=origin_ms,
                                 language=default_language,
+                                fallback_language=sticky_language,
+                                sticky_established=sticky_language is not None,
                                 context=default_context,
                             )
                         except Exception as exc:
@@ -512,6 +526,7 @@ def create_app(
                         final_events = await asyncio.to_thread(turn.end)
                         turns.pop(stream_id, None)
                         app.state.ws_active_streams = max(0, app.state.ws_active_streams - 1)
+                        _maybe_update_sticky(turn, final_events)
                         for ev in final_events:
                             if ev.get('type') == 'final':
                                 ev = {**ev, 'rotated': True, 'reason': 'turn_limit'}
@@ -527,6 +542,7 @@ def create_app(
                         })
                         continue
 
+                    _maybe_update_sticky(turn, events)
                     for ev in events:
                         await websocket.send_json(ev)
                     continue
@@ -553,6 +569,7 @@ def create_app(
                         if isinstance(lang_val, str):
                             try:
                                 default_language = normalize_language(lang_val, engine.runtime.languages)
+                                sticky_language = None
                             except ValueError as exc:
                                 await websocket.send_json({'type': 'error', 'code': 'bad_language', 'detail': str(exc)})
                                 continue
@@ -591,7 +608,14 @@ def create_app(
                         lang_val = ctrl.get('language') if isinstance(ctrl.get('language'), str) else default_language
                         ctx_val = ctrl.get('context') if isinstance(ctrl.get('context'), dict) else default_context
                         try:
-                            turn = engine.create_turn(stream_id, origin_ms=origin_ms, language=lang_val, context=ctx_val)
+                            turn = engine.create_turn(
+                                stream_id,
+                                origin_ms=origin_ms,
+                                language=lang_val,
+                                fallback_language=sticky_language,
+                                sticky_established=sticky_language is not None,
+                                context=ctx_val,
+                            )
                         except ValueError as exc:
                             await websocket.send_json({'type': 'error', 'stream': stream_id, 'code': 'bad_language', 'detail': str(exc)})
                             continue
@@ -628,11 +652,13 @@ def create_app(
                                 'detail': type(exc).__name__,
                             })
                             continue
+                        _maybe_update_sticky(turn, events)
                         for ev in events:
                             await websocket.send_json(ev)
                     elif cmd == 'discard':
                         stream_id = ctrl.get('stream')
                         if stream_id == '*':
+                            sticky_language = None
                             for sid in list(turns.keys()):
                                 _drop_turn(sid)
                             await websocket.send_json({'type': 'discarded', 'stream': '*'})

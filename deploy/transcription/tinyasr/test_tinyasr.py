@@ -523,3 +523,316 @@ def test_format_words_text_preserves_space_after_paragraph_break_with_join():
         {'text': '\n\n', 'join': True},
     ]
     assert tinyasr_engine.format_words_text(words) == 'tố cáo. Vậy mà anti-gravity bà ta. Theo...'
+
+
+class _ConfigurableLidRuntime(FakeTinyAsrRuntime):
+    def __init__(
+        self,
+        lid_results: list[tuple[str | None, float]],
+        *,
+        empty_en_finish: bool = False,
+    ) -> None:
+        super().__init__(detected_lang='vi', has_lid=True)
+        self._lid_results = list(lid_results)
+        self._empty_en_finish = empty_en_finish
+
+    def detect_language(
+        self,
+        pcm: np.ndarray,
+        candidates: Sequence[str] | None = None,
+    ) -> tuple[str | None, float]:
+        self.lid_calls += 1
+        if len(self._lid_results) > 1:
+            return self._lid_results.pop(0)
+        return self._lid_results[0]
+
+    def open_session(
+        self,
+        language: str,
+        *,
+        beam: int = 4,
+        low_cpu: bool = False,
+        context: dict[str, Any] | None = None,
+    ) -> FakeTinyAsrSession:
+        if self._empty_en_finish and language == 'en':
+            sess = _EmptyPartialOnlySession(language, context=context)
+            self.sessions.append(sess)
+            return sess
+        return super().open_session(language, beam=beam, low_cpu=low_cpu, context=context)
+
+
+class _EmptyPartialOnlySession(FakeTinyAsrSession):
+    """Simulates English decoder emitting unstable partials on Vietnamese speech and empty finish."""
+
+    def push(self, pcm: np.ndarray) -> list[dict[str, Any]]:
+        self.pushed_samples += int(pcm.size)
+        return [{'type': 'partial', 'open': [{'text': 'phantom', 'start': 0.1, 'end': 0.4}], 'tail': []}]
+
+    def finish(self) -> list[dict[str, Any]]:
+        self.finished = True
+        return []
+
+
+def test_low_confidence_lid_waits_and_falls_back_to_default_language():
+    # Mirrors Meeting #127 opening: tinyLID guesses ('en', 0.017..0.128) across 1.2..2.0s.
+    rt = _ConfigurableLidRuntime([('en', 0.017), ('en', 0.037), ('en', 0.128)])
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    turn = eng.create_turn('ch-0:1', origin_ms=1_700_000_000_000, language='auto')
+
+    # Feed 1.5s: below MAX_LID_SAMPLES (2.0s), low-confidence 'en' must NOT open an 'en' session.
+    chunk = np.full(8000, 0.05, dtype=np.float32)  # 0.5s
+    assert turn.push(chunk) == []
+    assert turn.push(chunk) == []
+    assert turn.push(chunk) == []  # 1.5s -> lid #1 ('en', 0.017) rejected
+    assert rt.sessions == []
+
+    # Feed to 2.0s (>= MAX_LID_SAMPLES): still below 0.50 -> falls back cleanly to default 'vi'.
+    events = turn.push(chunk)
+    assert len(rt.sessions) == 1
+    assert rt.sessions[0].language == 'vi'
+    assert any(ev['type'] == 'commit' and ev['language'] == 'vi' for ev in events)
+
+    final_ev = [ev for ev in turn.end() if ev['type'] == 'final'][0]
+    assert final_ev['language'] == 'vi'
+    assert 'Xin chào' in final_ev['text']
+
+    # HTTP transcribe() applies the same confidence floor (low-conf 'en' -> falls back to 'vi').
+    res = eng.transcribe(_make_wav(1.5), language='auto')
+    assert res['language'] == 'vi'
+    assert 'Bắt đầu họp.' in res['text']
+
+
+def test_ws_session_stickiness_preserves_confident_language_across_low_conf_turns(monkeypatch: pytest.MonkeyPatch):
+    # Turn 1: confident English (0.88) -> sets sticky='en'.
+    # Turn 2: weak LID ('vi', 0.12) -> falls back to sticky 'en' instead of default 'vi'.
+    # After OTR discard '*', stickiness resets -> Turn 3 weak LID falls back to default 'vi'.
+    monkeypatch.setenv('TINA_TINYASR_TOKEN', TOKEN)
+    monkeypatch.setenv('TINA_TINYASR_DRAIN_KEY', DRAIN_KEY)
+    rt = _ConfigurableLidRuntime([('en', 0.88), ('vi', 0.12)])
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    app = tinyasr_server.create_app(load_engine=lambda _dir: eng, max_connections=2)
+    headers = {'Authorization': f'Bearer {TOKEN}'}
+
+    with TestClient(app) as client:
+        with client.websocket_connect('/v1/audio/stream', headers=headers) as ws:
+            assert ws.receive_json()['type'] == 'ready'
+
+            # Turn 1: confident 'en'
+            ws.send_json({'type': 'start', 'stream': 'ch-0:1', 'language': 'auto', 'origin_ms': 1_700_000_000_000})
+            for i in range(3):
+                ws.send_bytes(tinyasr_server.encode_audio_frame('ch-0:1', _pcm16_chunk(8000), ts_ms=1_700_000_000_000 + i * 500))
+            ws.send_json({'type': 'end', 'stream': 'ch-0:1'})
+            t1_final = None
+            while t1_final is None:
+                ev = ws.receive_json()
+                if ev['type'] == 'final':
+                    t1_final = ev
+            assert t1_final['language'] == 'en'
+            assert 'Hello world.' in t1_final['text']
+
+            # Turn 2: short turn (<1.2s) with low-conf LID -> uses sticky 'en'
+            ws.send_json({'type': 'start', 'stream': 'ch-0:2', 'language': 'auto', 'origin_ms': 1_700_000_010_000})
+            ws.send_bytes(tinyasr_server.encode_audio_frame('ch-0:2', _pcm16_chunk(8000), ts_ms=1_700_000_010_000))
+            ws.send_json({'type': 'end', 'stream': 'ch-0:2'})
+            t2_final = None
+            while t2_final is None:
+                ev = ws.receive_json()
+                if ev['type'] == 'final':
+                    t2_final = ev
+            assert t2_final['language'] == 'en'
+
+            # OTR discard '*' clears sticky language
+            ws.send_json({'type': 'discard', 'stream': '*'})
+            assert ws.receive_json() == {'type': 'discarded', 'stream': '*'}
+
+            # Turn 3: weak LID now falls back to engine default 'vi'
+            ws.send_json({'type': 'start', 'stream': 'ch-0:3', 'language': 'auto', 'origin_ms': 1_700_000_020_000})
+            ws.send_bytes(tinyasr_server.encode_audio_frame('ch-0:3', _pcm16_chunk(8000), ts_ms=1_700_000_020_000))
+            ws.send_json({'type': 'end', 'stream': 'ch-0:3'})
+            t3_final = None
+            while t3_final is None:
+                ev = ws.receive_json()
+                if ev['type'] == 'final':
+                    t3_final = ev
+            assert t3_final['language'] == 'vi'
+
+
+def test_self_heal_recovers_empty_non_fallback_auto_turn_and_otr_discard_never_recovers():
+    # Turn 1: LID falsely crosses 0.50 as 'en' (0.55), 'en' session emits only partial & empty finish ->
+    # self-heal re-runs in fallback 'vi' and recovers full transcript.
+    rt = _ConfigurableLidRuntime([('en', 0.55)], empty_en_finish=True)
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    turn = eng.create_turn('ch-0:1', origin_ms=1_700_000_000_000, language='auto')
+
+    voiced = np.full(8000, 0.05, dtype=np.float32)  # 0.5s voiced
+    for _ in range(4):  # 2.0s total -> opens 'en' at 1.5s
+        turn.push(voiced)
+    assert rt.sessions[0].language == 'en'
+
+    end_events = turn.end()
+    final_ev = [ev for ev in end_events if ev['type'] == 'final'][0]
+    assert final_ev['language'] == 'vi'
+    assert final_ev['recovered_language'] is True
+    assert final_ev['replaced'] is True
+    assert 'Xin chào' in final_ev['text']
+    assert turn._heal_chunks == []
+
+    # Turn 2: OTR discard scrubs heal buffer and NEVER opens recovery session.
+    rt2 = _ConfigurableLidRuntime([('en', 0.55)], empty_en_finish=True)
+    eng2 = tinyasr_engine.TinyAsrEngine(rt2, default_language='vi', lid_min_confidence=0.50)
+    turn2 = eng2.create_turn('ch-0:2', origin_ms=1_700_000_005_000, language='auto')
+    for _ in range(4):
+        turn2.push(voiced)
+    assert len(rt2.sessions) == 1
+    assert turn2._heal_samples > 0
+    turn2.discard()
+    assert turn2._heal_chunks == []
+    assert turn2._heal_samples == 0
+    assert turn2.end() == []
+    assert len(rt2.sessions) == 1
+
+
+def test_real_english_commit_clears_heal_buffer_immediately():
+    rt = _ConfigurableLidRuntime([('en', 0.92)], empty_en_finish=False)
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    turn = eng.create_turn('ch-0:1', origin_ms=1_700_000_000_000, language='auto')
+    voiced = np.full(8000, 0.05, dtype=np.float32)
+    for _ in range(3):  # 1.5s -> opens 'en', FakeTinyAsrSession emits commit at >=16000 samples
+        turn.push(voiced)
+    assert rt.sessions[0].language == 'en'
+    assert turn._heal_active is False
+    assert turn._heal_chunks == []
+    final_ev = [ev for ev in turn.end() if ev['type'] == 'final'][0]
+    assert final_ev['language'] == 'en'
+    assert 'recovered_language' not in final_ev
+
+
+def test_vietnamese_diacritics_verify_sticky_and_speed_up_next_turn_lid(monkeypatch: pytest.MonkeyPatch):
+    # Turn 1: weak LID ('en', 0.08) -> falls back to 'vi', finishes with Vietnamese diacritics
+    # ("Xin chào mọi người.") -> verifies sticky='vi' even though LID prob was <0.60!
+    # Turn 2: opens 'vi' immediately at 1.5s (<= 1.2s threshold) and resists weak 'en' (0.55 < 0.60).
+    monkeypatch.setenv('TINA_TINYASR_TOKEN', TOKEN)
+    monkeypatch.setenv('TINA_TINYASR_DRAIN_KEY', DRAIN_KEY)
+    rt = _ConfigurableLidRuntime([('en', 0.08), ('en', 0.09), ('en', 0.55)])
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    app = tinyasr_server.create_app(load_engine=lambda _dir: eng, max_connections=2)
+    headers = {'Authorization': f'Bearer {TOKEN}'}
+
+    with TestClient(app) as client:
+        with client.websocket_connect('/v1/audio/stream', headers=headers) as ws:
+            assert ws.receive_json()['type'] == 'ready'
+
+            # Turn 1 (2.0s) -> falls back to 'vi', final has 4 Vietnamese diacritics -> sets sticky='vi'
+            ws.send_json({'type': 'start', 'stream': 'ch-0:1', 'language': 'auto', 'origin_ms': 1_700_000_000_000})
+            for i in range(4):
+                ws.send_bytes(tinyasr_server.encode_audio_frame('ch-0:1', _pcm16_chunk(8000), ts_ms=1_700_000_000_000 + i * 500))
+            ws.send_json({'type': 'end', 'stream': 'ch-0:1'})
+            t1_final = None
+            while t1_final is None:
+                ev = ws.receive_json()
+                if ev['type'] == 'final':
+                    t1_final = ev
+            assert t1_final['language'] == 'vi'
+
+            # Turn 2: only 1.5s fed -> sticky_established cuts max LID wait to 1.2s AND rejects ('en', 0.55)
+            ws.send_json({'type': 'start', 'stream': 'ch-0:2', 'language': 'auto', 'origin_ms': 1_700_000_010_000})
+            for i in range(3):
+                ws.send_bytes(tinyasr_server.encode_audio_frame('ch-0:2', _pcm16_chunk(8000), ts_ms=1_700_000_010_000 + i * 500))
+            # Must ALREADY emit live partial/commit at 1.5s without waiting for 2.0s or end!
+            ev2 = ws.receive_json()
+            assert ev2['type'] in ('commit', 'partial')
+            assert ev2['language'] == 'vi'
+            ws.send_json({'type': 'end', 'stream': 'ch-0:2'})
+            t2_final = None
+            while t2_final is None:
+                ev = ws.receive_json()
+                if ev['type'] == 'final':
+                    t2_final = ev
+            assert t2_final['language'] == 'vi'
+
+
+def test_midturn_hotswap_switches_silent_en_to_vi_at_6s_and_replace_emits_commit():
+    # LID initially picks ('en', 0.55), then at 6s re-check sees ('vi', 0.72) while 'en' had 0 commits ->
+    # hot-swaps live mid-turn to 'vi' and emits 'vi' commits before end().
+    rt = _ConfigurableLidRuntime([('en', 0.55), ('vi', 0.72)], empty_en_finish=True)
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    turn = eng.create_turn('ch-0:1', origin_ms=1_700_000_000_000, language='auto')
+
+    voiced = np.full(8000, 0.05, dtype=np.float32)  # 0.5s
+    hotswap_events: list[dict[str, Any]] = []
+    for i in range(12):  # 6.0s total
+        evs = turn.push(voiced)
+        if i == 11:
+            hotswap_events = evs
+    assert len(rt.sessions) == 2
+    assert rt.sessions[0].language == 'en' and rt.sessions[0].discarded is True
+    assert rt.sessions[1].language == 'vi'
+    assert turn.language == 'vi'
+    assert turn._heal_active is False and turn._heal_chunks == []
+    assert any(ev['type'] == 'commit' and ev['language'] == 'vi' for ev in hotswap_events)
+
+    # Mid-turn replace emits a commit event with replaced=True immediately
+    replace_out = turn._translate_events_locked([{'type': 'replace', 'words': [{'text': 'Xin'}, {'text': 'chào.'}]}])
+    assert len(replace_out) == 1
+    assert replace_out[0]['type'] == 'commit'
+    assert replace_out[0]['replaced'] is True
+    assert replace_out[0]['text'] == 'Xin chào.'
+
+
+def test_curated_custom_words_loaded_and_merged_with_turn_context():
+    base_words = tinyasr_engine.load_custom_words()
+    assert 'Claude' in base_words
+    assert 'Codex' in base_words
+    assert 'Antigravity' in base_words
+    assert 'TINA' in base_words
+    # Excludes 2-letter acronyms and Vietnamese-homophone words
+    for forbidden in ('PR', 'CI', 'CD', 'S3', 'Meet', 'Teams', 'Zoom', 'Slack'):
+        assert forbidden not in base_words
+
+    rt = FakeTinyAsrRuntime(detected_lang='vi')
+    eng = tinyasr_engine.TinyAsrEngine(rt, base_custom_words=base_words, context_score=1.5)
+    eng.set_extra_custom_words(['Guland', 'BYD'], scope='user-2')
+    turn = eng.create_turn(
+        'ch-0:1',
+        origin_ms=1_700_000_000_000,
+        language='vi',
+        context={'title': 'Sprint Planning', 'caption': 'Khách hàng Acme'},
+    )
+    ctx = rt.sessions[0].context
+    assert ctx is not None
+    assert ctx['title'] == 'Sprint Planning'
+    assert ctx['score'] == 1.5
+    # Turn caption takes top priority, followed by dynamic custom words, then base curated words
+    cap = ctx['caption']
+    assert cap.startswith('Khách hàng Acme, Guland, BYD,')
+    assert 'Claude' in cap and len(cap) <= 2048
+
+    # Over-2048 caption truncates cleanly at comma boundary (never mid-word)
+    long_terms = ', '.join(f'LongTermName{i:03d}' for i in range(200))
+    merged = tinyasr_engine._merge_context(long_terms, None)
+    assert merged is not None
+    assert len(merged['caption']) <= 2048
+    assert merged['caption'].split(', ')[-1].startswith('LongTermName')
+    assert len(merged['caption'].split(', ')[-1]) == len('LongTermName000')
+
+
+def test_quiet_6s_still_retries_hotswap_when_voiced_audio_arrives():
+    # First 6s is quiet (rms < 0.005) so hot-swap defers instead of permanently disabling;
+    # at 8s voiced speech arrives and hot-swap switches live from silent 'en' to 'vi'.
+    rt = _ConfigurableLidRuntime([('en', 0.55), ('vi', 0.75)], empty_en_finish=True)
+    eng = tinyasr_engine.TinyAsrEngine(rt, default_language='vi', lid_min_confidence=0.50)
+    turn = eng.create_turn('ch-0:1', origin_ms=1_700_000_000_000, language='auto')
+
+    quiet = np.full(8000, 0.001, dtype=np.float32)  # 0.5s quiet
+    voiced = np.full(8000, 0.08, dtype=np.float32)  # 0.5s loud
+    for _ in range(12):  # 6.0s quiet -> defers hot-swap
+        turn.push(quiet)
+    assert len(rt.sessions) == 1 and rt.sessions[0].language == 'en'
+    assert turn._heal_hotswap_checked is False
+
+    hotswap_evs: list[dict[str, Any]] = []
+    for _ in range(4):  # +2.0s voiced -> reaches 8.0s retry and hot-swaps to 'vi'
+        hotswap_evs = turn.push(voiced)
+    assert len(rt.sessions) == 2 and rt.sessions[1].language == 'vi'
+    assert turn.language == 'vi'
+    assert any(ev['type'] == 'commit' and ev['language'] == 'vi' for ev in hotswap_evs)

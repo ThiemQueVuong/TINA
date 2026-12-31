@@ -130,6 +130,10 @@ export interface GmeetPipelineOptions {
   onsetGapMs?: number;
   /** Preempt a stale in-flight periodic draft when VAD fires a voice endpoint covering newer tail audio. Default true. */
   preemptOnEndpoint?: boolean;
+  /** Soft-split continuous liveStream monologues once duration reaches this threshold (ms) at an
+   *  EOU or sentence-ending commit, so confirmed segments stream steadily to DB & copilot-notes.
+   *  Default 18000; 0 disables soft-splitting. */
+  liveSoftSplitMs?: number;
   /** Surface a transcribe FAILURE (P18: fail loud + attributable). The pipeline still
    *  degrades gracefully (empty turn) so it doesn't wedge, but it reports the fault here
    *  so the host can make it observable (a /ws health frame, telemetry, lifecycle) instead
@@ -182,10 +186,16 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
     lastWords: TimestampedWord[];
     eouEmitted: boolean;
     finalEmitted: boolean;
+    endpointMs?: number;
   }>();
   const liveFinalWaiters = new Map<string, Array<() => void>>();
   const liveIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const liveSoftSplitChannels = new Set<number>();
   const LIVE_IDLE_CLOSE_MS = Math.max(ONSET_GAP, 1500);
+  const LIVE_SOFT_SPLIT_MS = Math.max(0, opts.liveSoftSplitMs ?? 18_000);
+  const LIVE_HARD_SPLIT_MS = LIVE_SOFT_SPLIT_MS > 0 ? Math.max(LIVE_SOFT_SPLIT_MS * 2.5, 45_000) : 0;
+  const LIVE_COMMIT_SPLIT_MAX_AHEAD_MS = 350;
+  const endsWithSentencePunct = (text: string): boolean => /[.!?…]["'”’)\]]*$/u.test(text.trim());
   const clearLiveIdleTimer = (key: string) => {
     const timer = liveIdleTimers.get(key);
     if (timer) {
@@ -310,6 +320,27 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       };
       lastHypotheses.set(ev.stream, hyp);
       observe(hyp);
+      if (
+        ev.type === 'commit'
+        && LIVE_SOFT_SPLIT_MS > 0
+        && endsWithSentencePunct(text)
+        && !closing.has(ev.stream)
+      ) {
+        const curCh = chan.get(turn.channel);
+        const durMs = endMs - turn.onsetMs;
+        const speechAheadMs = curCh ? curCh.lastSpeechMs - endMs : 0;
+        if (
+          curCh?.key === ev.stream
+          && (
+            (durMs >= LIVE_SOFT_SPLIT_MS && speechAheadMs <= LIVE_COMMIT_SPLIT_MAX_AHEAD_MS)
+            || (LIVE_HARD_SPLIT_MS > 0 && durMs >= LIVE_HARD_SPLIT_MS)
+          )
+        ) {
+          liveSoftSplitChannels.add(turn.channel);
+          chan.delete(turn.channel);
+          closeTurn(ev.stream);
+        }
+      }
       return;
     }
     if (ev.type === 'eou') {
@@ -329,6 +360,16 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         };
         lastHypotheses.set(ev.stream, hyp);
         observe(hyp);
+        if (
+          LIVE_SOFT_SPLIT_MS > 0
+          && endMs - turn.onsetMs >= LIVE_SOFT_SPLIT_MS
+          && !closing.has(ev.stream)
+          && chan.get(turn.channel)?.key === ev.stream
+        ) {
+          liveSoftSplitChannels.add(turn.channel);
+          chan.delete(turn.channel);
+          closeTurn(ev.stream);
+        }
       }
       return;
     }
@@ -342,18 +383,21 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       const text = (!rawText && ev.unknown_stream) ? turn.lastText.trim() : rawText;
       const words = toTimestampedWords(ev.words);
       const endMs = Math.max(turn.onsetMs + 1, ev.end_ms || turn.lastEndMs || turn.onsetMs);
+      // Only after a definitive server `final` (which finished all audio through endpointMs)
+      // may the voice hypothesis cover a trailing VAD silence margin past the last word.
+      const hypEndMs = turn.endpointMs !== undefined ? Math.max(endMs, turn.endpointMs) : endMs;
       if (text && !isHallucination(text)) {
         opts.sink.segment({
           ...segOf(turn.name, ev.stream, text, turn.onsetMs, endMs, true, lang, words.length ? words : turn.lastWords),
           segment_id: turn.segmentId,
         });
-        if (!turn.eouEmitted || text !== turn.lastText) {
+        if (!turn.eouEmitted || text !== turn.lastText || turn.endpointMs !== undefined) {
           observe({
             channel: turn.channel,
             speakerKey: ev.stream,
             participant: participants.get(ev.stream),
             startMs: turn.onsetMs,
-            endMs,
+            endMs: hypEndMs,
             text,
             final: true,
             asrCompletedAtMs: nowMs,
@@ -570,20 +614,28 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
             || (st.endpointMs !== undefined && endMs <= st.endpointMs)) return;
         st.endpointMs = endMs;
         const liveTurn = liveTurns.get(st.key);
-        if (liveTurn && liveTurn.lastText.trim()) {
+        if (!liveTurn) return;
+        if (liveTurn.lastText.trim() && liveTurn.lastEndMs >= endMs - 2) {
+          // Streamed ASR already covers the VAD endpoint — promote directly without fabricating endMs.
           liveTurn.eouEmitted = true;
           observe({
             channel,
             speakerKey: st.key,
             participant: participants.get(st.key),
             startMs: liveTurn.onsetMs,
-            endMs: Math.max(liveTurn.lastEndMs, endMs),
+            endMs: liveTurn.lastEndMs,
             text: liveTurn.lastText,
             final: true,
             asrCompletedAtMs: Date.now(),
             speechStartMs: liveTurn.onsetMs,
           });
+          return;
         }
+        // Tail words or short LID-buffered turns have not arrived yet — flush the turn now so
+        // TinyASR finalizes the complete utterance immediately instead of stalling or truncating.
+        liveTurn.endpointMs = endMs;
+        chan.delete(channel);
+        closeTurn(st.key);
         return;
       }
       if (disposed || !st || endMs === null || closing.has(st.key) || !Number.isFinite(endMs) || endMs > Date.now() + 1000
@@ -629,6 +681,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       let energy=0;for(const value of frame.samples)energy+=value*value;
       const voiced=Math.sqrt(energy/frame.samples.length)>=(opts.config?.silenceRmsThreshold ?? .0001);
       if(!voiced){
+        liveSoftSplitChannels.delete(channel);
         if(!existing)return;
         const silenceMs=captureMs-existing.lastSpeechMs;
         // Close an idle turn once silence passes the larger of ONSET_GAP and the 1.5s VAD endpoint
@@ -640,7 +693,10 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         }
         if(silenceMs>300 && !liveStream)return;
       }
-      const onset=voiced && (!existing || captureMs-existing.lastSpeechMs>ONSET_GAP);
+      // After a continuous monologue soft-split, skip the 200ms onset rewind so the new turn
+      // starts cleanly at frame.startSample without duplicating the previous turn's tail words.
+      const fromSoftSplit = !existing && liveSoftSplitChannels.delete(channel);
+      const onset=voiced && !fromSoftSplit && (!existing || captureMs-existing.lastSpeechMs>ONSET_GAP);
       let readStart=Math.max(0,frame.startSample-(onset?Math.round(timeline.sampleRate*.2):0),frame.endSample-timeline.capacity);
       let read=timeline.read(session,String(channel),readStart,frame.endSample);
       if(!read.samples && readStart!==frame.startSample){
@@ -718,6 +774,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       endpoints.clear();
       lastHypotheses.clear();
       chan.clear();
+      liveSoftSplitChannels.clear();
       if (liveStream) {
         clearAllLiveIdleTimers();
         for (const [key, turn] of liveTurns.entries()) {

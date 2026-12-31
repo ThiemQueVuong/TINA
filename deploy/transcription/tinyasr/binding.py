@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import platform
 import threading
@@ -512,6 +513,7 @@ class TinyAsrRuntime:
         context: dict[str, Any] | None = None,
         default_language: str = 'vi',
         candidates: Sequence[str] | None = None,
+        lid_min_confidence: float = 0.50,
     ) -> tuple[str, list[dict[str, Any]]]:
         if not self._acquire_use():
             raise TinyAsrError('TinyASR runtime is closed')
@@ -519,8 +521,11 @@ class TinyAsrRuntime:
             arr = _as_contiguous_f32(pcm)
             resolved = language.strip().lower()
             if not resolved or resolved == 'auto':
-                detected, _ = self.detect_language(arr, candidates=candidates)
-                resolved = detected or (default_language if default_language in self._models_by_lang else self.languages[0])
+                detected, prob = self.detect_language(arr, candidates=candidates)
+                if detected and math.isfinite(prob) and prob >= lid_min_confidence:
+                    resolved = detected
+                else:
+                    resolved = default_language if default_language in self._models_by_lang else self.languages[0]
             ptr_model = self._models_by_lang.get(resolved)
             if not ptr_model:
                 raise TinyAsrError(f'Unsupported TinyASR language: {resolved}')
