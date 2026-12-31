@@ -97,7 +97,7 @@ export interface OkfObjectDef {
 export interface OkfSavedView {
   id: string;
   label: string;
-  layout: OkfViewLayout;
+  layout?: OkfViewLayout;
   filters: OkfFilterState;
   sort: OkfSortSpec;
 }
@@ -141,11 +141,11 @@ export interface OkfFilterResult {
 export const OKF_COLUMNS: Record<OkfColumnId, OkfColumnDef> = {
   name: { id: "name", label: "Name", width: 224, sortable: "name", sticky: true },
   entity_type: { id: "entity_type", label: "Object", width: 108 },
-  trust: { id: "trust", label: "Trust", width: 130, sortable: "trust" },
+  trust: { id: "trust", label: "Trust", width: 146, sortable: "trust" },
   lifecycle: { id: "lifecycle", label: "Lifecycle", width: 104, sortable: "lifecycle" },
-  stale_after: { id: "stale_after", label: "Review by", width: 110, sortable: "stale_after" },
-  sources: { id: "sources", label: "Sources", width: 74, sortable: "sources", align: "right" },
-  updated: { id: "updated", label: "Updated", width: 102, sortable: "updated" },
+  stale_after: { id: "stale_after", label: "Review by", width: 112, sortable: "stale_after" },
+  sources: { id: "sources", label: "Sources", width: 78, sortable: "sources", align: "right" },
+  updated: { id: "updated", label: "Updated", width: 112, sortable: "updated" },
   tags: { id: "tags", label: "Tags", width: 152 },
   folder: { id: "folder", label: "Location", width: 140 },
   domain: { id: "domain", label: "Domain", width: 140 },
@@ -154,13 +154,13 @@ export const OKF_COLUMNS: Record<OkfColumnId, OkfColumnDef> = {
   role: { id: "role", label: "Role", width: 136 },
   company: { id: "company", label: "Company", width: 134 },
   email: { id: "email", label: "Email", width: 168 },
-  date: { id: "date", label: "Date", width: 104 },
+  date: { id: "date", label: "Date", width: 112 },
   participants: { id: "participants", label: "Participants", width: 142 },
   decision_status: { id: "decision_status", label: "Decision", width: 114 },
   superseded_by: { id: "superseded_by", label: "Superseded by", width: 156 },
   task_status: { id: "task_status", label: "Status", width: 110 },
   assignee: { id: "assignee", label: "Assignee", width: 120 },
-  due: { id: "due", label: "Due", width: 104 },
+  due: { id: "due", label: "Due", width: 112 },
   priority: { id: "priority", label: "Priority", width: 92 },
   phase: { id: "phase", label: "Phase", width: 112 },
 };
@@ -288,10 +288,15 @@ const NON_CONTENT_PREFIXES = ["agents/", "views/", "skills/", "routines/", "uplo
 const NON_CONTENT_FILES = new Set(["CLAUDE.md", "README.md", "onboarding.md", "LICENSE", "NOTICE", "SOURCES.md"]);
 const CONTENT_ROOTS = new Set(["kg", "wiki", "notes", "sources", "concepts", "docs"]);
 
+const UNCOUNTABLE_CUSTOM_TYPES = new Set(["research", "feedback", "knowledge", "software", "hardware", "media", "data"]);
+
 function pluralizeCustomType(slug: string): string {
   const clean = humanizeSlug(slug);
   if (!clean) return "Items";
-  if (clean.endsWith("s") || clean.endsWith("S")) return clean;
+  const lower = clean.toLowerCase();
+  if (UNCOUNTABLE_CUSTOM_TYPES.has(lower)) return clean;
+  if (lower.endsWith("s")) return clean;
+  if (/(?:ch|sh|x|z)$/i.test(clean)) return `${clean}es`;
   if (clean.endsWith("y") && !/[aeiou]y$/i.test(clean)) return `${clean.slice(0, -1)}ies`;
   return `${clean}s`;
 }
@@ -435,29 +440,19 @@ export function getSavedViewsForObject(obj: OkfObjectDef): OkfSavedView[] {
       {
         id: "needs-review-all",
         label: "All",
-        layout: "table",
         filters: { ...EMPTY_OKF_FILTERS },
         sort: { field: "stale_after", dir: "asc" },
       },
       {
         id: "needs-review-stale",
         label: "Stale / overdue",
-        layout: "table",
         filters: { ...EMPTY_OKF_FILTERS, review: "stale" },
         sort: { field: "stale_after", dir: "asc" },
       },
       {
         id: "needs-review-contested",
         label: "Contested",
-        layout: "table",
         filters: { ...EMPTY_OKF_FILTERS, review: "contested" },
-        sort: { field: "updated", dir: "desc" },
-      },
-      {
-        id: "needs-review-board",
-        label: "Review board",
-        layout: "board",
-        filters: { ...EMPTY_OKF_FILTERS },
         sort: { field: "updated", dir: "desc" },
       },
     ];
@@ -467,14 +462,12 @@ export function getSavedViewsForObject(obj: OkfObjectDef): OkfSavedView[] {
     {
       id: "all-table",
       label: "All",
-      layout: "table",
       filters: { ...EMPTY_OKF_FILTERS },
       sort: { field: "updated", dir: "desc" },
     },
     {
       id: "needs-review",
       label: "Needs review",
-      layout: "table",
       filters: { ...EMPTY_OKF_FILTERS, review: "needs_review" },
       sort: { field: "stale_after", dir: "asc" },
     },
@@ -484,7 +477,6 @@ export function getSavedViewsForObject(obj: OkfObjectDef): OkfSavedView[] {
     views.push({
       id: "contested",
       label: "Contested",
-      layout: "table",
       filters: { ...EMPTY_OKF_FILTERS, review: "contested" },
       sort: { field: "updated", dir: "desc" },
     });
@@ -494,23 +486,14 @@ export function getSavedViewsForObject(obj: OkfObjectDef): OkfSavedView[] {
     {
       id: "verified",
       label: "Verified",
-      layout: "table",
       filters: { ...EMPTY_OKF_FILTERS, trust: "human-reviewed" },
       sort: { field: "updated", dir: "desc" },
     },
     {
       id: "stale",
       label: "Stale / overdue",
-      layout: "table",
       filters: { ...EMPTY_OKF_FILTERS, review: "stale" },
       sort: { field: "stale_after", dir: "asc" },
-    },
-    {
-      id: "lifecycle-board",
-      label: "Lifecycle board",
-      layout: "board",
-      filters: { ...EMPTY_OKF_FILTERS },
-      sort: { field: "updated", dir: "desc" },
     },
   );
 
@@ -788,7 +771,7 @@ export function formatRecordCellValue(rec: OkfRecord, colId: OkfColumnId): strin
 }
 
 export const MIN_COLUMN_WIDTH = 72;
-export const MAX_COLUMN_WIDTH = 480;
+export const MAX_COLUMN_WIDTH = 640;
 
 export function clampColumnWidth(width: number): number {
   if (!Number.isFinite(width)) return MIN_COLUMN_WIDTH;

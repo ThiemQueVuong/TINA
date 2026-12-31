@@ -2,7 +2,15 @@
 /** OkfObjectTable — Dense Twenty-style spreadsheet table with sticky Name column,
  *  monochrome object/monogram lead icons, clickable Domain/Email links, persisted
  *  column resizing, inline + New quick-add row, reconciled footer summary, and ScrollFade. */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { WebIcon } from "../Icons";
 import { safeExternalHttpUrl } from "../knowledgeFriendly";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
@@ -27,6 +35,74 @@ const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CHECK_COL_WIDTH = 38;
 const KEY_RESIZE_STEP = 16;
 
+export interface OkfCellPatch {
+  path: string;
+  key: string;
+  label: string;
+  value: string;
+}
+
+type InlineCellSpec =
+  | { kind: "date"; key: string; label: string; presets: ReadonlyArray<{ label: string; days: number }> }
+  | { kind: "select"; key: string; label: string; options: readonly string[] }
+  | { kind: "text"; key: string; label: string; placeholder: string };
+
+const INLINE_CELL_SPECS: Readonly<Partial<Record<OkfColumnId, InlineCellSpec>>> = {
+  stale_after: {
+    kind: "date",
+    key: "stale_after",
+    label: "Review by",
+    presets: [
+      { label: "+30d", days: 30 },
+      { label: "+90d", days: 90 },
+      { label: "+180d", days: 180 },
+    ],
+  },
+  due: {
+    kind: "date",
+    key: "due",
+    label: "Due date",
+    presets: [
+      { label: "Tomorrow", days: 1 },
+      { label: "+7d", days: 7 },
+      { label: "+30d", days: 30 },
+    ],
+  },
+  task_status: {
+    kind: "select",
+    key: "task_status",
+    label: "Task status",
+    options: ["open", "in-progress", "blocked", "done"],
+  },
+  priority: {
+    kind: "select",
+    key: "priority",
+    label: "Priority",
+    options: ["high", "medium", "low"],
+  },
+  owner: { kind: "text", key: "owner", label: "Owner", placeholder: "Assign owner…" },
+  assignee: { kind: "text", key: "assignee", label: "Assignee", placeholder: "Assign person…" },
+  phase: { kind: "text", key: "phase", label: "Phase", placeholder: "Set phase…" },
+  industry: { kind: "text", key: "industry", label: "Industry", placeholder: "Set industry…" },
+  role: { kind: "text", key: "role", label: "Role", placeholder: "Set role…" },
+  company: { kind: "text", key: "company", label: "Company", placeholder: "Set company…" },
+};
+
+function isoDateOffsetDays(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function initialCellEditValue(rec: OkfRecord, colId: OkfColumnId): string {
+  if (colId === "stale_after") return rec.staleMalformed ? "" : (rec.staleAfter ?? "");
+  const raw = formatRecordCellValue(rec, colId);
+  return raw === "—" ? "" : raw;
+}
+
 export interface OkfObjectTableProps {
   activeObject: OkfObjectDef;
   rows: readonly OkfRecord[];
@@ -38,6 +114,7 @@ export interface OkfObjectTableProps {
   selectedPaths: ReadonlySet<string>;
   activeFilterCount: number;
   writable: boolean;
+  verifyingPath?: string | null;
   bulkBusy?: boolean;
   bulkStatusMessage?: string | null;
   onToggleSort: (field: OkfSortField) => void;
@@ -45,6 +122,9 @@ export interface OkfObjectTableProps {
   onResetColumnWidth?: (colId: OkfColumnId) => void;
   onResetAllColumnWidths?: () => void;
   onOpenRecord: (path: string) => void;
+  onQuickVerify?: (path: string) => void;
+  onRequestDeprecate?: (path: string) => void;
+  onQuickPatchCell?: (patch: OkfCellPatch) => Promise<boolean>;
   onToggleSelect: (path: string) => void;
   onToggleSelectAll: (paths: readonly string[]) => void;
   onClearSelection: () => void;
@@ -116,9 +196,24 @@ function renderLifecycleCell(rec: OkfRecord) {
 }
 
 function renderNameLead(rec: OkfRecord) {
-  if (rec.entityType === "company" || rec.entityType === "person") {
+  if (rec.entityType === "person") {
     return (
-      <span className={styles.nameLeadMonogram} aria-hidden="true">
+      <span
+        className={`${styles.nameLeadMonogram} ${styles.nameLeadPerson}`}
+        aria-hidden="true"
+        data-lead-shape="circle"
+      >
+        {getRecordMonogram(rec.title)}
+      </span>
+    );
+  }
+  if (rec.entityType === "company") {
+    return (
+      <span
+        className={`${styles.nameLeadMonogram} ${styles.nameLeadCompany}`}
+        aria-hidden="true"
+        data-lead-shape="square"
+      >
         {getRecordMonogram(rec.title)}
       </span>
     );
@@ -126,7 +221,7 @@ function renderNameLead(rec: OkfRecord) {
   const meta = getObjectDisplayMeta(rec.entityType);
   return (
     <span className={styles.nameLeadIcon} aria-hidden="true">
-      <WebIcon name={meta.icon} size={12} />
+      <WebIcon name={meta.icon} size={13} />
     </span>
   );
 }
@@ -142,6 +237,7 @@ export function OkfObjectTable({
   selectedPaths,
   activeFilterCount,
   writable,
+  verifyingPath = null,
   bulkBusy = false,
   bulkStatusMessage = null,
   onToggleSort,
@@ -149,6 +245,9 @@ export function OkfObjectTable({
   onResetColumnWidth,
   onResetAllColumnWidths,
   onOpenRecord,
+  onQuickVerify,
+  onRequestDeprecate,
+  onQuickPatchCell,
   onToggleSelect,
   onToggleSelectAll,
   onClearSelection,
@@ -159,18 +258,111 @@ export function OkfObjectTable({
 }: OkfObjectTableProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
   const [confirmBulkDeprecate, setConfirmBulkDeprecate] = useState(false);
   const [draggingCol, setDraggingCol] = useState<OkfColumnId | null>(null);
   const [liveDragWidth, setLiveDragWidth] = useState<number | null>(null);
+  const [activeEditor, setActiveEditor] = useState<{
+    path: string;
+    colId: OkfColumnId;
+    rect: { top: number; bottom: number; left: number; width: number };
+    triggerEl: HTMLButtonElement | null;
+  } | null>(null);
+  const [cellDraft, setCellDraft] = useState("");
+  const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
+  const [cellFeedback, setCellFeedback] = useState<string | null>(null);
   const { progress, syncScrollFade } = useScrollFade(scrollRef, `${activeObject.id}:${rows.length}`);
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     };
   }, []);
+
+  const closeCellEditor = (restoreFocus = false) => {
+    const trigger = activeEditor?.triggerEl ?? null;
+    setActiveEditor(null);
+    setCellDraft("");
+    if (restoreFocus && trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  };
+
+  useEffect(() => {
+    setActiveEditor(null);
+    setCellDraft("");
+  }, [activeObject.id]);
+
+  useEffect(() => {
+    if (!activeEditor) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        closeCellEditor(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCellEditor(true);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [activeEditor]);
+
+  const openCellEditor = (
+    e: ReactMouseEvent<HTMLButtonElement>,
+    rec: OkfRecord,
+    colId: OkfColumnId,
+  ) => {
+    e.stopPropagation();
+    const btn = e.currentTarget;
+    if (activeEditor && activeEditor.path === rec.path && activeEditor.colId === colId) {
+      closeCellEditor(false);
+      return;
+    }
+    const r = btn.getBoundingClientRect();
+    setCellDraft(initialCellEditValue(rec, colId));
+    setActiveEditor({
+      path: rec.path,
+      colId,
+      rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+      triggerEl: btn,
+    });
+  };
+
+  const commitCellValue = async (rec: OkfRecord, colId: OkfColumnId, rawValue: string) => {
+    const spec = INLINE_CELL_SPECS[colId];
+    if (!spec || !onQuickPatchCell) return;
+    const trimmed = rawValue.trim();
+    const key = `${rec.path}:${colId}`;
+    setSavingCellKey(key);
+    closeCellEditor(false);
+    try {
+      const ok = await onQuickPatchCell({
+        path: rec.path,
+        key: spec.key,
+        label: spec.label,
+        value: trimmed,
+      });
+      if (ok) {
+        setCellFeedback(trimmed ? `Updated ${spec.label}` : `Cleared ${spec.label}`);
+        if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = window.setTimeout(() => setCellFeedback(null), 2600);
+      }
+    } finally {
+      setSavingCellKey((prev) => (prev === key ? null : prev));
+    }
+  };
 
   const visiblePaths = rows.map((r) => r.path);
   const selectedInView = visiblePaths.filter((p) => selectedPaths.has(p));
@@ -194,6 +386,9 @@ export function OkfObjectTable({
     const saved = columnWidths?.[colId];
     return typeof saved === "number" && Number.isFinite(saved) ? clampColumnWidth(saved) : OKF_COLUMNS[colId].width;
   };
+
+  const hasCustomNameWidth =
+    typeof columnWidths?.name === "number" && Number.isFinite(columnWidths.name);
 
   const hasCustomWidths = useMemo(
     () => Boolean(columnWidths && Object.values(columnWidths).some((v) => typeof v === "number" && Number.isFinite(v))),
@@ -219,7 +414,11 @@ export function OkfObjectTable({
     dragCleanupRef.current?.();
 
     const startX = e.clientX;
-    const initialW = getColWidth(colId);
+    const renderedWidth =
+      colId === "name" && !hasCustomNameWidth
+        ? Math.round((e.currentTarget.parentElement as HTMLElement | null)?.getBoundingClientRect().width ?? 0)
+        : 0;
+    const initialW = renderedWidth > 0 ? clampColumnWidth(renderedWidth) : getColWidth(colId);
     let latestW = initialW;
     setDraggingCol(colId);
     setLiveDragWidth(initialW);
@@ -425,12 +624,32 @@ export function OkfObjectTable({
 
       <div className={styles.surfaceWrap}>
         <ScrollFade progress={progress} className={styles.tableScrollFade} />
-        <div ref={scrollRef} className={styles.tableScroll} onScroll={syncScrollFade}>
+        <div
+          ref={scrollRef}
+          className={styles.tableScroll}
+          onScroll={() => {
+            syncScrollFade();
+            if (activeEditor) closeCellEditor(false);
+          }}
+        >
           <table
             className={styles.table}
             style={{ width: "100%", minWidth: totalTableWidth }}
             data-testid="okf-object-table"
           >
+            <colgroup>
+              <col style={{ width: CHECK_COL_WIDTH }} />
+              {visibleColumns.map((colId) => {
+                const isFluidName = colId === "name" && !hasCustomNameWidth && draggingCol !== "name";
+                return (
+                  <col
+                    key={colId}
+                    style={isFluidName ? undefined : { width: getColWidth(colId) }}
+                    data-col-fluid={isFluidName ? "true" : undefined}
+                  />
+                );
+              })}
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col" className={`${styles.th} ${styles.thStickyCheck}`}>
@@ -447,12 +666,13 @@ export function OkfObjectTable({
                 {visibleColumns.map((colId) => {
                   const col = OKF_COLUMNS[colId];
                   const colWidth = getColWidth(colId);
+                  const isFluidName = colId === "name" && !hasCustomNameWidth && draggingCol !== "name";
                   const isSorted = col.sortable && sort.field === col.sortable;
                   return (
                     <th
                       key={colId}
                       scope="col"
-                      style={{ width: colWidth, minWidth: colWidth }}
+                      style={isFluidName ? { minWidth: colWidth } : { width: colWidth, minWidth: colWidth }}
                       className={`${styles.th} ${col.sticky ? styles.thStickyName : ""} ${col.align === "right" ? styles.thAlignRight : ""}`}
                       aria-sort={isSorted ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
                     >
@@ -506,6 +726,7 @@ export function OkfObjectTable({
                   <tr
                     key={rec.path}
                     tabIndex={0}
+                    data-okf-nav-item="row"
                     className={`${styles.tr} ${isSelected ? styles.trSelected : ""} ${isActive ? styles.trActive : ""}`}
                     onClick={() => onOpenRecord(rec.path)}
                     onKeyDown={(e) => handleRowKeyDown(e, rec.path)}
@@ -526,6 +747,15 @@ export function OkfObjectTable({
                     </td>
                     {visibleColumns.map((colId) => {
                       if (colId === "name") {
+                        const canQuickVerify =
+                          Boolean(onQuickVerify) &&
+                          writable &&
+                          rec.lifecycleStatus !== "deprecated" &&
+                          (rec.trustTier !== "human-reviewed" ||
+                            rec.contested ||
+                            rec.stale ||
+                            rec.verifiedBeforeLastChange);
+                        const isVerifying = verifyingPath === rec.path;
                         return (
                           <td key={colId} className={`${styles.td} ${styles.tdStickyName}`}>
                             <div className={styles.nameCellInner}>
@@ -536,39 +766,101 @@ export function OkfObjectTable({
                               >
                                 {rec.title}
                               </span>
-                              <button
-                                type="button"
-                                className={styles.openRowBtn}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOpenRecord(rec.path);
-                                }}
-                                aria-label={`Open ${rec.title}`}
-                              >
-                                Open
-                              </button>
+                              <span className={`${styles.nameRowActions} ${isVerifying ? styles.nameRowActionsVisible : ""}`}>
+                                {canQuickVerify && (
+                                  <button
+                                    type="button"
+                                    className={styles.rowQuickVerifyBtn}
+                                    disabled={isVerifying}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onQuickVerify?.(rec.path);
+                                    }}
+                                    aria-label={`Verify ${rec.title}`}
+                                    data-testid={`okf-row-verify-${rec.path}`}
+                                  >
+                                    <WebIcon name="check" size={11} />
+                                    <span>{isVerifying ? "Verifying…" : "Verify"}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={styles.openRowBtn}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenRecord(rec.path);
+                                  }}
+                                  aria-label={`Open ${rec.title}`}
+                                >
+                                  Open
+                                </button>
+                              </span>
                             </div>
                           </td>
                         );
                       }
                       if (colId === "trust") {
-                        return <td key={colId} className={styles.td}>{renderTrustCell(rec)}</td>;
+                        const canEditTrust =
+                          writable &&
+                          rec.lifecycleStatus !== "deprecated" &&
+                          Boolean(onQuickVerify || onRequestDeprecate);
+                        const isOpen = activeEditor?.path === rec.path && activeEditor.colId === "trust";
+                        const isBusy = verifyingPath === rec.path;
+                        return (
+                          <td key={colId} className={styles.td}>
+                            {canEditTrust ? (
+                              <button
+                                type="button"
+                                className={`${styles.cellEditBtn} ${isOpen ? styles.cellEditBtnActive : ""}`}
+                                aria-haspopup="dialog"
+                                aria-expanded={isOpen}
+                                disabled={isBusy}
+                                onClick={(e) => openCellEditor(e, rec, "trust")}
+                                data-testid={`okf-cell-edit-trust-${rec.path}`}
+                              >
+                                {isBusy ? <span className={styles.cellSavingText}>Verifying…</span> : renderTrustCell(rec)}
+                              </button>
+                            ) : (
+                              renderTrustCell(rec)
+                            )}
+                          </td>
+                        );
                       }
                       if (colId === "lifecycle") {
                         return <td key={colId} className={styles.td}>{renderLifecycleCell(rec)}</td>;
                       }
                       if (colId === "stale_after") {
+                        const isOpen = activeEditor?.path === rec.path && activeEditor.colId === "stale_after";
+                        const isSaving = savingCellKey === `${rec.path}:stale_after`;
+                        const labelText = isSaving
+                          ? "Saving…"
+                          : rec.staleMalformed
+                            ? "Invalid date"
+                            : rec.staleAfter
+                              ? (rec.stale ? `${rec.staleAfter} · overdue` : rec.staleAfter)
+                              : "—";
                         return (
                           <td
                             key={colId}
                             className={`${styles.td} ${styles.tdTabular} ${rec.stale || rec.staleMalformed ? styles.staleText : rec.staleAfter ? "" : styles.tdMuted}`}
                             title={rec.staleMalformed && rec.staleAfter ? `Malformed stale_after: ${rec.staleAfter}` : undefined}
                           >
-                            {rec.staleMalformed
-                              ? "Invalid date"
-                              : rec.staleAfter
-                                ? (rec.stale ? `${rec.staleAfter} · overdue` : rec.staleAfter)
-                                : "—"}
+                            {writable && onQuickPatchCell ? (
+                              <button
+                                type="button"
+                                className={`${styles.cellEditBtn} ${styles.tdTabular} ${isOpen ? styles.cellEditBtnActive : ""}`}
+                                aria-haspopup="dialog"
+                                aria-expanded={isOpen}
+                                aria-label={`Edit review date for ${rec.title}`}
+                                disabled={isSaving}
+                                onClick={(e) => openCellEditor(e, rec, "stale_after")}
+                                data-testid={`okf-cell-edit-stale_after-${rec.path}`}
+                              >
+                                <span className={isSaving ? styles.cellSavingText : undefined}>{labelText}</span>
+                              </button>
+                            ) : (
+                              labelText
+                            )}
                           </td>
                         );
                       }
@@ -644,6 +936,33 @@ export function OkfObjectTable({
                       }
                       const rawVal = formatRecordCellValue(rec, colId);
                       const isTabular = colId === "updated" || colId === "date" || colId === "due";
+                      const inlineSpec = INLINE_CELL_SPECS[colId];
+                      if (inlineSpec && writable && onQuickPatchCell) {
+                        const isOpen = activeEditor?.path === rec.path && activeEditor.colId === colId;
+                        const isSaving = savingCellKey === `${rec.path}:${colId}`;
+                        return (
+                          <td
+                            key={colId}
+                            className={`${styles.td} ${isTabular ? styles.tdTabular : ""} ${rawVal === "—" ? styles.tdMuted : ""}`}
+                            title={rawVal !== "—" ? rawVal : undefined}
+                          >
+                            <button
+                              type="button"
+                              className={`${styles.cellEditBtn} ${isTabular ? styles.tdTabular : ""} ${isOpen ? styles.cellEditBtnActive : ""}`}
+                              aria-haspopup="dialog"
+                              aria-expanded={isOpen}
+                              aria-label={`Edit ${inlineSpec.label} for ${rec.title}`}
+                              disabled={isSaving}
+                              onClick={(e) => openCellEditor(e, rec, colId)}
+                              data-testid={`okf-cell-edit-${colId}-${rec.path}`}
+                            >
+                              <span className={isSaving ? styles.cellSavingText : styles.cellEditValue}>
+                                {isSaving ? "Saving…" : rawVal}
+                              </span>
+                            </button>
+                          </td>
+                        );
+                      }
                       return (
                         <td
                           key={colId}
@@ -714,6 +1033,23 @@ export function OkfObjectTable({
         </div>
 
         <div className={styles.tableFooterActions}>
+          {cellFeedback ? (
+            <span className={styles.cellFooterFeedback} role="status" data-testid="okf-cell-feedback">
+              {cellFeedback}
+            </span>
+          ) : (
+            <span className={styles.shortcutHint} aria-hidden="true">
+              <kbd className={styles.footerKbd}>/</kbd> Search
+              <span className={styles.tableFooterSep}>·</span>
+              <kbd className={styles.footerKbd}>J</kbd>/<kbd className={styles.footerKbd}>K</kbd> Move
+              {onCreateNew && writable && (
+                <>
+                  <span className={styles.tableFooterSep}>·</span>
+                  <kbd className={styles.footerKbd}>N</kbd> New
+                </>
+              )}
+            </span>
+          )}
           {isFilteredView && <span>Filtered from {effectiveTotalInObject}</span>}
           {hasCustomWidths && onResetAllColumnWidths && (
             <button
@@ -727,6 +1063,242 @@ export function OkfObjectTable({
           )}
         </div>
       </footer>
+
+      {activeEditor && (() => {
+        const rec = rows.find((r) => r.path === activeEditor.path);
+        if (!rec) return null;
+        const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+        const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+        const popW = activeEditor.colId === "trust" ? 228 : 240;
+        const left = Math.max(12, Math.min(activeEditor.rect.left, vw - popW - 12));
+        const openAbove = vh - activeEditor.rect.bottom < 220 && activeEditor.rect.top > 220;
+        const posStyle = openAbove
+          ? { left, bottom: Math.max(12, vh - activeEditor.rect.top + 4), width: popW }
+          : { left, top: Math.min(vh - 60, activeEditor.rect.bottom + 4), width: popW };
+
+        if (activeEditor.colId === "trust") {
+          const needsAction =
+            rec.trustTier !== "human-reviewed" || rec.contested || rec.stale || rec.verifiedBeforeLastChange;
+          return (
+            <div
+              ref={popoverRef}
+              className={styles.cellPopover}
+              style={posStyle}
+              role="dialog"
+              aria-label={`Trust actions for ${rec.title}`}
+              data-testid="okf-cell-popover"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={styles.cellPopoverHead}>
+                <span>Trust</span>
+                <span className={styles.cellPopoverMeta}>
+                  {rec.verifiedBy ? rec.verifiedBy : "Unverified"}
+                </span>
+              </div>
+              {onQuickVerify && (
+                <button
+                  type="button"
+                  className={styles.cellPopoverPrimaryBtn}
+                  onClick={() => {
+                    closeCellEditor(false);
+                    onQuickVerify(rec.path);
+                  }}
+                  data-testid="okf-cell-trust-verify"
+                >
+                  <WebIcon name="check" size={13} />
+                  <span>{needsAction ? "Verify now" : "Re-verify"}</span>
+                </button>
+              )}
+              {onRequestDeprecate && (
+                <button
+                  type="button"
+                  className={styles.cellPopoverItem}
+                  onClick={() => {
+                    closeCellEditor(false);
+                    onRequestDeprecate(rec.path);
+                  }}
+                  data-testid="okf-cell-trust-deprecate"
+                >
+                  <span>Deprecate &amp; supersede…</span>
+                </button>
+              )}
+            </div>
+          );
+        }
+
+        const spec = INLINE_CELL_SPECS[activeEditor.colId];
+        if (!spec) return null;
+
+        if (spec.kind === "select") {
+          const currentNorm = initialCellEditValue(rec, activeEditor.colId).toLowerCase();
+          return (
+            <div
+              ref={popoverRef}
+              className={styles.cellPopover}
+              style={posStyle}
+              role="dialog"
+              aria-label={`Edit ${spec.label} for ${rec.title}`}
+              data-testid="okf-cell-popover"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={styles.cellPopoverHead}>
+                <span>{spec.label}</span>
+                {currentNorm && (
+                  <button
+                    type="button"
+                    className={styles.popoverResetLink}
+                    onClick={() => void commitCellValue(rec, activeEditor.colId, "")}
+                    data-testid="okf-cell-clear"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className={styles.cellPopoverList}>
+                {spec.options.map((opt) => {
+                  const selected = currentNorm === opt.toLowerCase();
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={`${styles.cellPopoverItem} ${selected ? styles.cellPopoverItemActive : ""}`}
+                      onClick={() => void commitCellValue(rec, activeEditor.colId, opt)}
+                      data-testid={`okf-cell-opt-${opt}`}
+                    >
+                      <span>{opt}</span>
+                      {selected && <WebIcon name="check" size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+
+        if (spec.kind === "date") {
+          return (
+            <div
+              ref={popoverRef}
+              className={styles.cellPopover}
+              style={posStyle}
+              role="dialog"
+              aria-label={`Edit ${spec.label} for ${rec.title}`}
+              data-testid="okf-cell-popover"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={styles.cellPopoverHead}>
+                <span>{spec.label}</span>
+                {cellDraft && (
+                  <button
+                    type="button"
+                    className={styles.popoverResetLink}
+                    onClick={() => void commitCellValue(rec, activeEditor.colId, "")}
+                    data-testid="okf-cell-clear"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <input
+                type="date"
+                className={styles.cellPopoverInput}
+                aria-label={spec.label}
+                autoFocus
+                value={cellDraft}
+                onChange={(e) => setCellDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitCellValue(rec, activeEditor.colId, cellDraft);
+                  }
+                }}
+                data-testid="okf-cell-date-input"
+              />
+              <div className={styles.cellPresetRow}>
+                {spec.presets.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className={styles.cellPresetBtn}
+                    onClick={() => void commitCellValue(rec, activeEditor.colId, isoDateOffsetDays(preset.days))}
+                    data-testid={`okf-cell-preset-${preset.label}`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div className={styles.cellPopoverFoot}>
+                <button type="button" className={styles.ghostBtn} onClick={() => closeCellEditor(true)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  onClick={() => void commitCellValue(rec, activeEditor.colId, cellDraft)}
+                  data-testid="okf-cell-save"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div
+            ref={popoverRef}
+            className={styles.cellPopover}
+            style={posStyle}
+            role="dialog"
+            aria-label={`Edit ${spec.label} for ${rec.title}`}
+            data-testid="okf-cell-popover"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={styles.cellPopoverHead}>
+              <span>{spec.label}</span>
+              {cellDraft && (
+                <button
+                  type="button"
+                  className={styles.popoverResetLink}
+                  onClick={() => void commitCellValue(rec, activeEditor.colId, "")}
+                  data-testid="okf-cell-clear"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <input
+              type="text"
+              className={styles.cellPopoverInput}
+              aria-label={spec.label}
+              placeholder={spec.placeholder}
+              autoFocus
+              value={cellDraft}
+              onChange={(e) => setCellDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitCellValue(rec, activeEditor.colId, cellDraft);
+                }
+              }}
+              data-testid="okf-cell-text-input"
+            />
+            <div className={styles.cellPopoverFoot}>
+              <button type="button" className={styles.ghostBtn} onClick={() => closeCellEditor(true)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                onClick={() => void commitCellValue(rec, activeEditor.colId, cellDraft)}
+                data-testid="okf-cell-save"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

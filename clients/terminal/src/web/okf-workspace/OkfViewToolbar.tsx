@@ -1,7 +1,7 @@
 "use client";
 /** OkfViewToolbar — Twenty-style object header with 1-click Saved View tab strip,
  *  layout toggle, inline search/filter/sort/column controls, and live reconciled record count. */
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { WebIcon, type WebIconName } from "../Icons";
 import {
   OKF_COLUMNS,
@@ -30,6 +30,7 @@ export interface OkfViewToolbarProps {
   totalInObject: number;
   activeFilterCount: number;
   writable: boolean;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   extraActionsSlot?: ReactNode;
   onOpenMobileSidebar?: () => void;
   onSelectView: (view: OkfSavedView) => void;
@@ -76,6 +77,7 @@ export function OkfViewToolbar({
   totalInObject,
   activeFilterCount,
   writable,
+  searchInputRef,
   extraActionsSlot,
   onOpenMobileSidebar,
   onSelectView,
@@ -175,10 +177,10 @@ export function OkfViewToolbar({
   }
   const dropdownFilterCount = activeFilterChips.length;
 
-  const countLabel =
-    activeFilterCount > 0 || matchedCount !== totalInObject
-      ? `Showing ${matchedCount} of ${totalInObject}`
-      : `${totalInObject} ${totalInObject === 1 ? activeObject.singular.toLowerCase() : "records"}`;
+  const isFilteredCount = activeFilterCount > 0 || matchedCount !== totalInObject;
+  const countLabel = isFilteredCount
+    ? `Showing ${matchedCount} of ${totalInObject}`
+    : `${totalInObject} ${totalInObject === 1 ? activeObject.singular.toLowerCase() : "records"}`;
 
   return (
     <div ref={rootRef} className={styles.toolbar}>
@@ -200,6 +202,44 @@ export function OkfViewToolbar({
           </span>
           <h2 className={styles.objectTitle}>{activeObject.label}</h2>
         </div>
+
+        {savedViews.length > 1 && (
+          <div
+            className={styles.viewTabsInline}
+            role="tablist"
+            aria-label="Saved views"
+            data-testid="okf-view-switcher"
+          >
+            {savedViews.map((view, idx) => {
+              const selected = view.id === activeView?.id;
+              const tabCount = viewCounts ? viewCounts[view.id] : undefined;
+              return (
+                <button
+                  key={view.id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
+                  onClick={() => onSelectView(view)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  data-testid={`okf-saved-view-${view.id}`}
+                >
+                  <span className={styles.viewTabIcon}>
+                    <WebIcon name={savedViewIcon(view)} size={13} />
+                  </span>
+                  <span>{view.label}</span>
+                  {typeof tabCount === "number" && (
+                    <span className={styles.viewTabCount}>{tabCount}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className={styles.toolbarActions}>
           <div className={styles.segmented} role="group" aria-label="View layout">
@@ -232,7 +272,7 @@ export function OkfViewToolbar({
               type="button"
               className={styles.primaryBtn}
               disabled={!writable}
-              title={writable ? `Create a new ${activeObject.singular}` : "This space is read-only"}
+              title={writable ? `Create a new ${activeObject.singular} (N)` : "This space is read-only"}
               onClick={() => onCreateNew(activeObject)}
               data-testid="okf-new-record-btn"
             >
@@ -243,44 +283,6 @@ export function OkfViewToolbar({
         </div>
       </div>
 
-      {savedViews.length > 1 && (
-        <div
-          className={styles.viewTabsRow}
-          role="tablist"
-          aria-label="Saved views"
-          data-testid="okf-view-switcher"
-        >
-          {savedViews.map((view, idx) => {
-            const selected = view.id === activeView?.id;
-            const tabCount = view.layout === "table" && viewCounts ? viewCounts[view.id] : undefined;
-            return (
-              <button
-                key={view.id}
-                ref={(el) => {
-                  tabRefs.current[idx] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
-                onClick={() => onSelectView(view)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                data-testid={`okf-saved-view-${view.id}`}
-              >
-                <span className={styles.viewTabIcon}>
-                  <WebIcon name={savedViewIcon(view)} size={13} />
-                </span>
-                <span>{view.label}</span>
-                {typeof tabCount === "number" && (
-                  <span className={styles.viewTabCount}>{tabCount}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       <div className={styles.toolbarSub}>
         <div className={styles.toolbarControls}>
           <div className={styles.inlineSearchWrap}>
@@ -288,15 +290,27 @@ export function OkfViewToolbar({
               <WebIcon name="search" size={13} />
             </span>
             <input
+              ref={searchInputRef}
               type="text"
               className={styles.inlineSearch}
               value={query}
               onChange={(e) => onChangeQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (query) {
+                    onChangeQuery("");
+                  } else {
+                    e.currentTarget.blur();
+                  }
+                }
+              }}
               placeholder={`Search ${activeObject.label.toLowerCase()}…`}
               aria-label={`Search ${activeObject.label}`}
               data-testid="okf-table-search"
             />
-            {query && (
+            {query ? (
               <button
                 type="button"
                 className={styles.sidebarSearchClear}
@@ -305,6 +319,8 @@ export function OkfViewToolbar({
               >
                 <WebIcon name="close" size={12} />
               </button>
+            ) : (
+              <kbd className={styles.searchKbd} aria-hidden="true">/</kbd>
             )}
           </div>
 
@@ -544,7 +560,11 @@ export function OkfViewToolbar({
           )}
         </div>
 
-        <div className={styles.reconciledTotal} data-testid="okf-reconciled-count" aria-live="polite">
+        <div
+          className={`${styles.reconciledTotal} ${isFilteredCount ? "" : styles.reconciledTotalQuiet}`}
+          data-testid="okf-reconciled-count"
+          aria-live="polite"
+        >
           {countLabel}
         </div>
       </div>

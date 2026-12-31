@@ -1337,7 +1337,6 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
       "needs-review": 3,
       verified: 2,
       stale: 1,
-      "lifecycle-board": 6,
     });
 
     render(
@@ -1393,7 +1392,7 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(screen.getByTestId("okf-saved-view-needs-review").textContent).toBe("Needs review3");
     expect(screen.getByTestId("okf-saved-view-verified").textContent).toBe("Verified2");
     expect(screen.getByTestId("okf-saved-view-stale").textContent).toBe("Stale / overdue1");
-    expect(screen.getByTestId("okf-saved-view-lifecycle-board").textContent).toBe("Lifecycle board");
+    expect(screen.queryByTestId("okf-saved-view-lifecycle-board")).toBeNull();
 
     // 1-click switches directly to Verified tab and reconciles table count
     const verifiedTab = screen.getByTestId("okf-saved-view-verified");
@@ -1401,7 +1400,7 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(verifiedTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 2 of 6");
 
-    // ArrowRight moves focus & activates Stale / overdue; End activates Lifecycle board
+    // ArrowRight moves focus & activates Stale / overdue; Home returns to All
     verifiedTab.focus();
     fireEvent.keyDown(verifiedTab, { key: "ArrowRight" });
     const staleTab = screen.getByTestId("okf-saved-view-stale");
@@ -1409,8 +1408,12 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(staleTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 1 of 6");
 
-    fireEvent.keyDown(staleTab, { key: "End" });
+    // Switching to Board then clicking a Saved View tab preserves Board layout!
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
     expect(screen.getByTestId("okf-object-board")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-saved-view-verified"));
+    expect(screen.getByTestId("okf-object-board")).toBeTruthy();
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 2 of 6");
 
     // Empty state plain-language copy & Board date labels
     cleanup();
@@ -1471,5 +1474,480 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     const meetingCard = screen.getByTestId("okf-board-card-kg/entities/meeting/2026-06-12-acme-intro.md");
     expect(meetingCard.textContent).toContain("Meeting 2026-06-12");
     expect(meetingCard.textContent).toContain("Updated 2026-12-30");
+  });
+
+  it("supports Gói 5 table proportions, avatar shape grammar, 2-row toolbar, and row hover quick-Verify", () => {
+    const onOpenRecord = vi.fn();
+    const onQuickVerify = vi.fn();
+    const mixedStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      items: [
+        ...SAMPLE_OKF_STATUS.items,
+        {
+          path: "kg/entities/person/jane-liu.md",
+          title: "Jane Liu",
+          entity_type: "person",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-30T10:00:00Z",
+          sources_count: 0,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: [],
+          properties: { role: "VP Eng" },
+        },
+      ],
+    };
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g5"
+        okfStatus={mixedStatus}
+        workspaceFiles={[...SAMPLE_FILES, "kg/entities/person/jane-liu.md"]}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+        onQuickVerify={onQuickVerify}
+      />,
+    );
+
+    // 1. Name column is fluid (`data-col-fluid="true"`) until manually resized, then restores on Reset
+    const table = screen.getByTestId("okf-object-table");
+    const fluidCols = table.querySelectorAll('colgroup col[data-col-fluid="true"]');
+    expect(fluidCols).toHaveLength(1);
+    fireEvent.keyDown(screen.getByTestId("okf-col-resize-name"), { key: "ArrowRight" });
+    expect(table.querySelectorAll('colgroup col[data-col-fluid="true"]')).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("okf-reset-col-widths"));
+    expect(table.querySelectorAll('colgroup col[data-col-fluid="true"]')).toHaveLength(1);
+
+    // 2. Person uses circle monogram; Company uses square monogram
+    const janeRow = screen.getByTestId("okf-row-kg/entities/person/jane-liu.md");
+    const acmeRow = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    expect(janeRow.querySelector('[data-lead-shape="circle"]')?.textContent).toBe("JL");
+    expect(acmeRow.querySelector('[data-lead-shape="square"]')?.textContent).toBe("AC");
+
+    // 3. Unverified row exposes 1-click hover Verify without opening drawer; fresh verified Acme does not
+    expect(screen.queryByTestId("okf-row-verify-kg/entities/company/acme.md")).toBeNull();
+    const verifyJane = screen.getByTestId("okf-row-verify-kg/entities/person/jane-liu.md");
+    fireEvent.click(verifyJane);
+    expect(onQuickVerify).toHaveBeenCalledWith("kg/entities/person/jane-liu.md");
+    expect(onOpenRecord).not.toHaveBeenCalled();
+
+    // 4. Unfiltered count uses quiet class; filtered view removes quiet class to highlight `Showing X of Y`
+    const countEl = screen.getByTestId("okf-reconciled-count");
+    expect(countEl.className).toContain("reconciledTotalQuiet");
+    fireEvent.click(screen.getByTestId("okf-saved-view-verified"));
+    expect(countEl.className).not.toContain("reconciledTotalQuiet");
+    expect(countEl.textContent).toContain("Showing 2 of 7");
+
+    // 5. Uncountable custom entity type `research` renders as "Research" (never "Researchs")
+    const researchCatalog = buildOkfObjectCatalog([
+      ...buildOkfWorkspaceRecords(SAMPLE_OKF_STATUS, SAMPLE_FILES),
+      ...buildOkfWorkspaceRecords(null, ["kg/entities/research/jepa.md"]),
+    ]);
+    expect(researchCatalog.objects.find((o) => o.id === "research")?.label).toBe("Research");
+  });
+
+  it("supports Gói 6 unified shell: keeps OkfObjectWorkspace sidebar pinned across Connections Map and Activity & Settings, hides drawer outside objects, and returns cleanly on same-Object click", async () => {
+    const onReturnToObjects = vi.fn();
+    const { rerender } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g6"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        activeMode="graph"
+        renderGraph={() => <div data-testid="g6-graph-pane">Graph canvas</div>}
+        renderSync={() => <div data-testid="g6-sync-pane">Sync settings</div>}
+        drawerSlot={<div data-testid="g6-drawer">Drawer</div>}
+        onOpenRecord={vi.fn()}
+        onReturnToObjects={onReturnToObjects}
+      />,
+    );
+
+    // Graph mode renders inside OkfObjectWorkspace without unmounting sidebar, and hides drawer
+    expect(screen.getByTestId("g6-graph-pane")).toBeTruthy();
+    expect(screen.queryByTestId("g6-drawer")).toBeNull();
+    expect(screen.getByTestId("okf-nav-object-all").getAttribute("aria-current")).toBeNull();
+
+    // Clicking already-active `All Knowledge` still calls onReturnToObjects to leave Graph mode!
+    fireEvent.click(screen.getByTestId("okf-nav-object-all"));
+    expect(onReturnToObjects).toHaveBeenCalledTimes(1);
+
+    // Sync mode renders inside OkfObjectWorkspace cleanly
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g6"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        activeMode="sync"
+        renderGraph={() => <div data-testid="g6-graph-pane">Graph canvas</div>}
+        renderSync={() => <div data-testid="g6-sync-pane">Sync settings</div>}
+        drawerSlot={<div data-testid="g6-drawer">Drawer</div>}
+        onOpenRecord={vi.fn()}
+        onReturnToObjects={onReturnToObjects}
+      />,
+    );
+    expect(screen.getByTestId("g6-sync-pane")).toBeTruthy();
+    expect(screen.queryByTestId("g6-drawer")).toBeNull();
+
+    // Full KnowledgeView round-trip: Objects -> Activity & Settings -> Connections Map -> All Knowledge keeps OkfObjectWorkspace mounted throughout!
+    cleanup();
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/attached")) return json({ active: null, slots: {} });
+        if (url.includes("/api/workspace/active")) {
+          return json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          });
+        }
+        if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+        if (url.includes("/api/workspace/tree")) return json({ files: SAMPLE_FILES });
+        if (url.includes("/api/workspace/okf/status")) return json(SAMPLE_OKF_STATUS);
+        if (url.includes("/api/workspace/okf/validate")) {
+          return json({
+            okf_version: "0.3",
+            checked: 5,
+            summary: { errors: 0, warnings: 0 },
+            issues: [],
+            truncated: false,
+          });
+        }
+        if (url.includes("/api/workspace/okf/memory")) {
+          return json({ available: true, store_scope: "_system", total_topics: 0, total_bullets: 0, truncated: false, topics: [] });
+        }
+        if (url.includes("/api/workspace/git")) return json({ changes: [], commits: [] });
+        if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+        if (url.includes("/api/meetings")) return json({ meetings: [] });
+        return json({});
+      }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("okf-nav-sync"));
+    expect(await screen.findByTestId("okf-sync-view")).toBeTruthy();
+    expect(screen.getByTestId("okf-object-workspace")).toBeTruthy();
+    expect(screen.getByTestId("okf-nav-sync").getAttribute("aria-current")).toBe("page");
+
+    fireEvent.click(screen.getByTestId("okf-nav-graph"));
+    expect(await screen.findByTestId("okf-graph-view")).toBeTruthy();
+    expect(screen.getByTestId("okf-object-workspace")).toBeTruthy();
+    expect(screen.getByTestId("okf-nav-graph").getAttribute("aria-current")).toBe("page");
+    // Gói 6B: Graph mode uses calm architectural labels ("Graph", no "Constellation" / "Star glow")
+    expect(within(screen.getByTestId("okf-graph-view")).getByRole("button", { name: /^Graph$/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Constellation/i })).toBeNull();
+
+    // Clicking All Knowledge returns straight to Table without leaving OkfObjectWorkspace
+    fireEvent.click(screen.getByTestId("okf-nav-object-all"));
+    expect(await screen.findByTestId("okf-object-table")).toBeTruthy();
+    expect(screen.getByTestId("okf-nav-object-all").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("supports Gói 7 inline cell quick-editing: Trust Verify/Deprecate, Review by presets, Task status & Priority 1-click menus, Owner Escape focus return, and read-only safety", async () => {
+    const taskStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: { ...SAMPLE_OKF_STATUS.counts, total_concepts: 2, needs_review: 1, unverified: 1, human_reviewed: 1, stale: 0, contested: 0, deprecated: 0, draft: 0 },
+      counts_by_type: { task: 1, company: 1 },
+      items: [
+        SAMPLE_OKF_STATUS.items[0],
+        {
+          path: "kg/entities/task/launch-checklist.md",
+          title: "Launch checklist",
+          entity_type: "task",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-30T10:00:00Z",
+          sources_count: 0,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: [],
+          properties: { task_status: "open", priority: "medium", assignee: "Bob", due: "2027-01-15" },
+        },
+      ],
+    };
+
+    const onOpenRecord = vi.fn();
+    const onQuickVerify = vi.fn();
+    const onRequestDeprecate = vi.fn();
+    const onQuickPatchCell = vi.fn(async () => true);
+
+    const { rerender } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g7"
+        okfStatus={taskStatus}
+        workspaceFiles={["kg/entities/company/acme.md", "kg/entities/task/launch-checklist.md"]}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+        onQuickVerify={onQuickVerify}
+        onRequestDeprecate={onRequestDeprecate}
+        onQuickPatchCell={onQuickPatchCell}
+      />,
+    );
+
+    // 1. Trust cell popover triggers Verify now without opening the Record Drawer
+    const trustBtn = screen.getByTestId("okf-cell-edit-trust-kg/entities/task/launch-checklist.md");
+    fireEvent.click(trustBtn);
+    expect(onOpenRecord).not.toHaveBeenCalled();
+    expect(screen.getByTestId("okf-cell-popover")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-cell-trust-verify"));
+    expect(onQuickVerify).toHaveBeenCalledWith("kg/entities/task/launch-checklist.md");
+    expect(screen.queryByTestId("okf-cell-popover")).toBeNull();
+
+    // Trust cell popover also opens Deprecate flow
+    fireEvent.click(trustBtn);
+    fireEvent.click(screen.getByTestId("okf-cell-trust-deprecate"));
+    expect(onRequestDeprecate).toHaveBeenCalledWith("kg/entities/task/launch-checklist.md");
+
+    // 2. Review by cell +90d preset commits ISO date and surfaces footer feedback
+    fireEvent.click(screen.getByTestId("okf-cell-edit-stale_after-kg/entities/task/launch-checklist.md"));
+    fireEvent.click(screen.getByTestId("okf-cell-preset-+90d"));
+    await waitFor(() => {
+      expect(onQuickPatchCell).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: "kg/entities/task/launch-checklist.md",
+          key: "stale_after",
+          label: "Review by",
+          value: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        }),
+      );
+      expect(screen.getByTestId("okf-cell-feedback").textContent).toContain("Updated Review by");
+    });
+
+    // 3. Tasks Object: 1-click Task status & Priority pickers
+    fireEvent.click(screen.getByTestId("okf-nav-object-task"));
+    fireEvent.click(screen.getByTestId("okf-cell-edit-task_status-kg/entities/task/launch-checklist.md"));
+    fireEvent.click(screen.getByTestId("okf-cell-opt-done"));
+    await waitFor(() => {
+      expect(onQuickPatchCell).toHaveBeenCalledWith({
+        path: "kg/entities/task/launch-checklist.md",
+        key: "task_status",
+        label: "Task status",
+        value: "done",
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("okf-cell-edit-priority-kg/entities/task/launch-checklist.md"));
+    fireEvent.click(screen.getByTestId("okf-cell-opt-high"));
+    await waitFor(() => {
+      expect(onQuickPatchCell).toHaveBeenCalledWith({
+        path: "kg/entities/task/launch-checklist.md",
+        key: "priority",
+        label: "Priority",
+        value: "high",
+      });
+    });
+
+    // 4. Text cell (Assignee): Escape closes popover and returns focus to cell button without saving
+    const assigneeBtn = screen.getByTestId("okf-cell-edit-assignee-kg/entities/task/launch-checklist.md");
+    fireEvent.click(assigneeBtn);
+    const input = screen.getByTestId("okf-cell-text-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Carol" } });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("okf-cell-popover")).toBeNull();
+    expect(document.activeElement).toBe(assigneeBtn);
+    expect(onQuickPatchCell).toHaveBeenCalledTimes(3);
+    expect(onOpenRecord).not.toHaveBeenCalled();
+
+    // 5. Read-only mode removes all inline cell edit triggers cleanly
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g7"
+        okfStatus={taskStatus}
+        workspaceFiles={["kg/entities/company/acme.md", "kg/entities/task/launch-checklist.md"]}
+        writable={false}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+        onQuickVerify={onQuickVerify}
+        onRequestDeprecate={onRequestDeprecate}
+        onQuickPatchCell={onQuickPatchCell}
+      />,
+    );
+    expect(screen.queryByTestId("okf-cell-edit-task_status-kg/entities/task/launch-checklist.md")).toBeNull();
+    expect(screen.queryByTestId("okf-cell-edit-priority-kg/entities/task/launch-checklist.md")).toBeNull();
+  });
+
+  it("supports Gói 8 Linear/Twenty shortcuts (/, N, J/K, Enter, Escape) and Board micro-polish (owner/assignee circle avatars, quiet empty lanes, hidden-menu immunity)", () => {
+    const g8Status: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: {
+        ...SAMPLE_OKF_STATUS.counts,
+        total_concepts: 2,
+        needs_review: 1,
+        unverified: 1,
+        human_reviewed: 1,
+        stale: 0,
+        contested: 0,
+        deprecated: 0,
+        draft: 0,
+      },
+      counts_by_type: { company: 1, task: 1 },
+      items: [
+        {
+          ...SAMPLE_OKF_STATUS.items[0],
+          properties: { domain: "acme.com", owner: "Alice Brown" },
+        },
+        {
+          path: "kg/entities/task/ship-v8.md",
+          title: "Ship Gói 8 polish",
+          entity_type: "task",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-31T10:00:00Z",
+          sources_count: 1,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: ["ui"],
+          properties: { assignee: "Quang Thanh", due: "2027-01-10", priority: "high" },
+        },
+      ],
+    };
+
+    const onOpenRecord = vi.fn();
+    const onCreateNew = vi.fn();
+
+    const { rerender } = render(
+      <div>
+        {/* Hidden inert menu simulates LucianCaptureSplitButton/LucianSpaceSwitcher closed DOM */}
+        <div role="menu" aria-hidden="true">Hidden menu</div>
+        <OkfObjectWorkspace
+          workspaceKey="ws-g8"
+          okfStatus={g8Status}
+          workspaceFiles={["kg/entities/company/acme.md", "kg/entities/task/ship-v8.md"]}
+          writable={true}
+          activeRecordPath={null}
+          onOpenRecord={onOpenRecord}
+          onCreateNew={onCreateNew}
+        />
+      </div>,
+    );
+
+    // 1. `/` focuses inline search even with a hidden aria-hidden="true" menu in the DOM
+    const searchInput = screen.getByTestId("okf-table-search") as HTMLInputElement;
+    fireEvent.keyDown(document, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+
+    // Typing `n` or `j` while focused in search input does NOT fire workspace shortcuts
+    fireEvent.change(searchInput, { target: { value: "ship" } });
+    fireEvent.keyDown(searchInput, { key: "n" });
+    fireEvent.keyDown(searchInput, { key: "j" });
+    expect(onCreateNew).not.toHaveBeenCalled();
+
+    // First Escape clears query; second Escape blurs search input
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput.value).toBe("");
+    expect(document.activeElement).toBe(searchInput);
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // 2. `n` triggers onCreateNew(activeObject) when unfocused and writable
+    fireEvent.keyDown(document, { key: "n" });
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
+    expect(onCreateNew.mock.calls[0][0].id).toBe("all");
+
+    // 3. `j` / `k` moves focus across table rows and `Enter` opens the focused record
+    const row1 = screen.getByTestId("okf-row-kg/entities/task/ship-v8.md");
+    const row2 = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    fireEvent.keyDown(document, { key: "j" });
+    expect(document.activeElement).toBe(row1);
+    fireEvent.keyDown(document, { key: "j" });
+    expect(document.activeElement).toBe(row2);
+    fireEvent.keyDown(document, { key: "k" });
+    expect(document.activeElement).toBe(row1);
+    fireEvent.keyDown(row1, { key: "Enter" });
+    expect(onOpenRecord).toHaveBeenCalledWith("kg/entities/task/ship-v8.md");
+
+    // 4. Shortcuts pause while a toolbar popover is open
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    fireEvent.keyDown(document, { key: "n" });
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 5. Switch to Board: Owner/Assignee circular monogram avatars render without duplicating the name,
+    //    empty columns are explicitly quieted (`data-empty="true"`), and `j`/`k` navigates cards!
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    const taskPerson = screen.getByTestId("okf-board-person-kg/entities/task/ship-v8.md");
+    expect(taskPerson.textContent).toContain("QT");
+    expect(taskPerson.textContent).toContain("Quang Thanh");
+    expect(taskPerson.querySelector('[data-lead-shape="circle"]')).toBeTruthy();
+
+    const companyPerson = screen.getByTestId("okf-board-person-kg/entities/company/acme.md");
+    expect(companyPerson.textContent).toContain("AB");
+    expect(companyPerson.textContent).toContain("Alice Brown");
+
+    // Ensure assignee isn't duplicated in the card text
+    const taskCard = screen.getByTestId("okf-board-card-kg/entities/task/ship-v8.md");
+    expect((taskCard.textContent ?? "").match(/Quang Thanh/g)?.length).toBe(1);
+
+    // Quiet empty columns (`draft`, `contested`, `deprecated` have 0 items; `unverified` and `human-reviewed` have 1)
+    expect(screen.getByTestId("okf-board-col-draft").getAttribute("data-empty")).toBe("true");
+    expect(screen.getByTestId("okf-board-col-contested").getAttribute("data-empty")).toBe("true");
+    expect(screen.getByTestId("okf-board-col-unverified").getAttribute("data-empty")).toBeNull();
+
+    // `j` / `k` steps between visible Board cards
+    fireEvent.keyDown(document, { key: "j" });
+    expect(document.activeElement).toBe(taskCard);
+    fireEvent.keyDown(document, { key: "j" });
+    expect(document.activeElement).toBe(screen.getByTestId("okf-board-card-kg/entities/company/acme.md"));
+
+    // 6. Shortcuts pause when Record Drawer is open (`activeRecordPath !== null`) or space is read-only
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g8"
+        okfStatus={g8Status}
+        workspaceFiles={["kg/entities/company/acme.md", "kg/entities/task/ship-v8.md"]}
+        writable={true}
+        activeRecordPath="kg/entities/task/ship-v8.md"
+        onOpenRecord={onOpenRecord}
+        onCreateNew={onCreateNew}
+      />,
+    );
+    fireEvent.keyDown(document, { key: "n" });
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g8"
+        okfStatus={g8Status}
+        workspaceFiles={["kg/entities/company/acme.md", "kg/entities/task/ship-v8.md"]}
+        writable={false}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+        onCreateNew={onCreateNew}
+      />,
+    );
+    fireEvent.keyDown(document, { key: "n" });
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
   });
 });

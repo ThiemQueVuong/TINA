@@ -143,10 +143,21 @@ describe("Memory polish — Package 2: Connections Map", () => {
     const allBtn = await screen.findByRole("button", { name: /^All \(5\)$/i });
     expect(allBtn.getAttribute("title")).toBe("4 pages · 1 tags");
 
+    // Defaults directly to Connected when links exist (3 nodes · 2 links), no AI-slop "stars" or "Star glow"
+    await waitFor(() => {
+      expect(screen.getByText(/3 nodes · 2 links/i)).toBeTruthy();
+    });
+    expect(screen.getByRole("button", { name: /^Graph$/i })).toBeTruthy();
+
+    fireEvent.click(allBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/5 nodes · 2 links/i)).toBeTruthy();
+    });
+
     const connectedBtn = screen.getByRole("button", { name: /^Connected \(3\)$/i });
     fireEvent.click(connectedBtn);
     await waitFor(() => {
-      expect(screen.getByText(/3 stars · 2 links/i)).toBeTruthy();
+      expect(screen.getByText(/3 nodes · 2 links/i)).toBeTruthy();
     });
   });
 });

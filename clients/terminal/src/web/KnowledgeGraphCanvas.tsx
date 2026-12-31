@@ -1,11 +1,10 @@
 "use client";
-/** KnowledgeGraphCanvas — Interactive Constellation Knowledge Graph (default) + Columns mode.
- *  - Constellation view: 60fps HTML5 Canvas force-directed star-map with glowing degree-scaled nodes,
- *    luminous filament rays, hover/selection 1-hop star-burst spotlight, draggable spring nodes,
- *    cursor-anchored wheel zoom, drag pan, non-overlapping adaptive labels, and floating legend.
- *  - Data scope: Supports entities, regular pages/notes, Markdown & [[wikilinks]], `#tags`, and All Spaces.
- *  - Display popover (closed by default): Toggle labels, glow, pages, tags, all spaces, gentle motion,
- *    plus Repulsion & Link Length sliders — plus a quick pill toggle to switch to structured Columns view. */
+/** KnowledgeGraphCanvas — Calm architectural Knowledge Graph (default) + Columns mode.
+ *  - Graph view: On-demand HTML5 Canvas force-directed graph on a subtle architectural dot-grid,
+ *    editorial desaturated palette, OKF v0.3 trust/lifecycle rings, subtle curved edges with
+ *    1-hop neighborhood focus, draggable spring nodes, cursor-anchored wheel zoom, and 0% idle CPU.
+ *  - Smart default: Focuses on Connected nodes when links exist so orphan notes don't clutter the canvas;
+ *    All / Unlinked / Focus toggles stay 1 click away. */
 import {
   useCallback,
   useEffect,
@@ -34,7 +33,12 @@ import {
   type GraphSourceFile,
   type SimNode,
 } from "./constellationGraph";
-import { listWorkspaceTree, readWorkspaceFile } from "../surfaces/workspaceApi";
+import {
+  listWorkspaceTree,
+  readWorkspaceFile,
+  type WorkspaceOkfStatus,
+  type WorkspaceOkfStatusItem,
+} from "../surfaces/workspaceApi";
 import { presentError } from "../surfaces/apiClient";
 import styles from "./knowledgeView.module.css";
 
@@ -44,7 +48,8 @@ export interface GraphSpaceOption {
   name: string;
 }
 
-type GraphViewMode = "constellation" | "columns";
+type GraphViewMode = "graph" | "columns";
+type GraphScopeMode = "connected" | "all" | "unlinked";
 
 const BATCH_SIZE = 10;
 const MAX_FILES_PER_SPACE = 160;
@@ -53,28 +58,69 @@ const NODE_HEIGHT = 48;
 const LANE_STEP = 252;
 const ROW_STEP = 74;
 
-/** Distinct starlight palette harmonized for both Dark & Light modes so every category reads clearly. */
-const STAR_COLORS_DARK: Record<ConstellationNodeType, string> = {
-  person: "#38bdf8",
-  meeting: "#2dd4bf",
-  project: "#fbbf24",
-  organization: "#c084fc",
-  task: "#4ade80",
-  topic: "#fb7185",
-  page: "#cbd5e1",
-  tag: "#818cf8",
+/** Restrained architectural palette aligned with TINA's monochrome + sage-teal design language. */
+const NODE_COLORS_DARK: Record<ConstellationNodeType, string> = {
+  meeting: "#7cc4ac",
+  person: "#8fb3cf",
+  organization: "#c8a77b",
+  project: "#b5a689",
+  task: "#88b69f",
+  topic: "#b49fb2",
+  page: "#8e959c",
+  tag: "#747c85",
 };
 
-const STAR_COLORS_LIGHT: Record<ConstellationNodeType, string> = {
-  person: "#0284c7",
-  meeting: "#0f766e",
-  project: "#d97706",
-  organization: "#7c3aed",
-  task: "#15803d",
-  topic: "#e11d48",
-  page: "#475569",
-  tag: "#4f46e5",
+const NODE_COLORS_LIGHT: Record<ConstellationNodeType, string> = {
+  meeting: "#1b7462",
+  person: "#38688f",
+  organization: "#966938",
+  project: "#786644",
+  task: "#2c7056",
+  topic: "#7a5d75",
+  page: "#5e6864",
+  tag: "#7b8681",
 };
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function drawDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r, cy);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r, cy);
+  ctx.closePath();
+}
+
+function okfBadgeMeta(item: WorkspaceOkfStatusItem | undefined): {
+  label: string;
+  tone: "verified" | "danger" | "muted";
+} | null {
+  if (!item) return null;
+  if (item.lifecycle_status === "deprecated") return { label: "Deprecated", tone: "muted" };
+  if (item.contested) return { label: "Contested", tone: "danger" };
+  if (item.trust_tier === "human-reviewed") {
+    return item.stale ? { label: "Overdue review", tone: "danger" } : { label: "Human-reviewed", tone: "verified" };
+  }
+  if (item.trust_tier === "machine-confirmed") return { label: "Machine-confirmed", tone: "muted" };
+  return { label: "Needs review", tone: "muted" };
+}
 
 interface Position {
   x: number;
@@ -113,24 +159,12 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** Deterministic micro-starfield dust specks for atmospheric cosmic canvas depth. */
-const AMBIENT_DUST = Array.from({ length: 68 }, (_, i) => {
-  const a = Math.sin(i * 12.9898) * 43758.5453;
-  const b = Math.sin(i * 78.233) * 24634.6345;
-  const c = Math.sin(i * 39.425) * 18392.1923;
-  return {
-    nx: a - Math.floor(a),
-    ny: b - Math.floor(b),
-    r: 0.55 + (c - Math.floor(c)) * 1.15,
-    alpha: 0.08 + (c - Math.floor(c)) * 0.22,
-  };
-});
-
 export function KnowledgeGraphCanvas({
   activeSpaceId = "personal",
   slug,
   workspaceName,
   availableSpaces,
+  okfStatus = null,
   isReadOnly,
   devView = false,
   copilotOpen = false,
@@ -143,6 +177,7 @@ export function KnowledgeGraphCanvas({
   slug?: string;
   workspaceName: string;
   availableSpaces?: GraphSpaceOption[];
+  okfStatus?: WorkspaceOkfStatus | null;
   isReadOnly: boolean;
   devView?: boolean;
   copilotOpen?: boolean;
@@ -156,9 +191,10 @@ export function KnowledgeGraphCanvas({
   const canvasWrapRef = useRef<HTMLDivElement>(null);
   const canvasElRef = useRef<HTMLCanvasElement>(null);
   const columnsWrapRef = useRef<HTMLDivElement>(null);
+  const requestDrawRef = useRef<() => void>(() => {});
 
   // ── Display & layout settings ────────────────────────────────────────
-  const [viewMode, setViewMode] = useState<GraphViewMode>("constellation");
+  const [viewMode, setViewMode] = useState<GraphViewMode>("graph");
   const [displayOpen, setDisplayOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => !copilotOpen);
   const inspectorOpenRef = useRef(inspectorOpen);
@@ -170,10 +206,8 @@ export function KnowledgeGraphCanvas({
   const [includeTags, setIncludeTags] = useState(true);
   const [allSpaces, setAllSpaces] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
-  const [glowEnabled, setGlowEnabled] = useState(true);
-  const [ambientMotion, setAmbientMotion] = useState(true);
-  const [repulsion, setRepulsion] = useState(2200);
-  const [linkDistance, setLinkDistance] = useState(98);
+  const [repulsion, setRepulsion] = useState(2600);
+  const [linkDistance, setLinkDistance] = useState(118);
 
   // ── Data & filters state ─────────────────────────────────────────────
   const [rawFiles, setRawFiles] = useState<GraphSourceFile[]>([]);
@@ -182,8 +216,8 @@ export function KnowledgeGraphCanvas({
   const [refreshKey, setRefreshKey] = useState(0);
   const [query, setQuery] = useState("");
   const [activeType, setActiveType] = useState<string>("all");
-  const [unlinkedOnly, setUnlinkedOnly] = useState(false);
-  const [connectedOnly, setConnectedOnly] = useState(false);
+  const [scopeMode, setScopeMode] = useState<GraphScopeMode>("connected");
+  const userPickedScopeRef = useRef(false);
   const [focusSelected, setFocusSelected] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -263,12 +297,18 @@ export function KnowledgeGraphCanvas({
     [spacesToLoad],
   );
 
+  const prevSpaceKeyRef = useRef(`${activeSpaceId}:${slug ?? ""}`);
+
   useEffect(() => {
+    const nextSpaceKey = `${activeSpaceId}:${slug ?? ""}`;
+    if (prevSpaceKeyRef.current !== nextSpaceKey) {
+      prevSpaceKeyRef.current = nextSpaceKey;
+      userPickedScopeRef.current = false;
+    }
     let alive = true;
     setLoading(true);
     setError(null);
     setActiveType("all");
-    setUnlinkedOnly(false);
     setFocusSelected(false);
 
     void (async () => {
@@ -322,6 +362,16 @@ export function KnowledgeGraphCanvas({
     [rawFiles, includePages, includeTags, devView],
   );
 
+  const okfByPath = useMemo(() => {
+    const map = new Map<string, WorkspaceOkfStatusItem>();
+    for (const item of okfStatus?.items ?? []) {
+      if (item && typeof item.path === "string" && item.path.trim()) {
+        map.set(item.path.replace(/^\/+/, ""), item);
+      }
+    }
+    return map;
+  }, [okfStatus]);
+
   const unlinkedCount = useMemo(
     () => graph.nodes.filter((n) => n.degree === 0).length,
     [graph],
@@ -332,6 +382,13 @@ export function KnowledgeGraphCanvas({
     [graph],
   );
   const tagNodeCount = graph.nodes.length - fileNodeCount;
+
+  // Smart default scope: show Connected nodes when links exist so orphan items never drown the graph;
+  // fall back to All when a space has no links yet.
+  useEffect(() => {
+    if (loading || userPickedScopeRef.current) return;
+    setScopeMode(connectedCount > 0 ? "connected" : "all");
+  }, [loading, connectedCount]);
 
   const neighborSet = useMemo(() => {
     if (!focusSelected || !selectedId) return null;
@@ -354,11 +411,11 @@ export function KnowledgeGraphCanvas({
   const visibleNodes = useMemo(() => {
     let nodes = graph.nodes;
     if (activeType !== "all") nodes = nodes.filter((n) => n.type === activeType);
-    if (unlinkedOnly) nodes = nodes.filter((n) => n.degree === 0);
-    if (connectedOnly) nodes = nodes.filter((n) => n.degree > 0);
+    if (scopeMode === "unlinked") nodes = nodes.filter((n) => n.degree === 0);
+    if (scopeMode === "connected") nodes = nodes.filter((n) => n.degree > 0);
     if (neighborSet) nodes = nodes.filter((n) => neighborSet.has(n.id));
     return nodes;
-  }, [graph, activeType, unlinkedOnly, connectedOnly, neighborSet]);
+  }, [graph, activeType, scopeMode, neighborSet]);
 
   const needle = query.trim().toLocaleLowerCase();
   const matchingIds = useMemo(
@@ -411,6 +468,7 @@ export function KnowledgeGraphCanvas({
     const cam = computeFitCamera(simRef.current, w, h);
     cameraRef.current = cam;
     setZoomPercent(Math.round(cam.scale * 100));
+    requestDrawRef.current();
   }, []);
 
   // Re-initialize & pre-warm physics whenever visible graph topology changes
@@ -423,14 +481,16 @@ export function KnowledgeGraphCanvas({
     const sim = createInitialSimulation(visibleNodes);
     prewarmSimulation(sim, visibleEdges, { repulsion, linkDistance }, 95);
     simRef.current = sim;
-    alphaRef.current = 0.28;
+    alphaRef.current = 0.24;
     fitConstellation();
+    requestDrawRef.current();
   }, [topologySig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reheat physics smoothly when Repulsion / Link Length sliders move
   useEffect(() => {
     if (simRef.current.size > 0) {
-      alphaRef.current = Math.max(alphaRef.current, 0.45);
+      alphaRef.current = Math.max(alphaRef.current, 0.42);
+      requestDrawRef.current();
     }
   }, [repulsion, linkDistance]);
 
@@ -484,7 +544,7 @@ export function KnowledgeGraphCanvas({
   }, [viewMode, rawWidth, inspectorOpen]);
 
   const handleFitToView = useCallback(() => {
-    if (viewMode === "constellation") {
+    if (viewMode === "graph") {
       fitConstellation();
       return;
     }
@@ -516,11 +576,12 @@ export function KnowledgeGraphCanvas({
         ty: cy - wy * nextScale,
       };
       setZoomPercent(Math.round(nextScale * 100));
+      requestDrawRef.current();
     },
     [viewMode],
   );
 
-  // ── 60fps Constellation HTML5 Canvas Animation & Paint Loop ──────────
+  // ── On-Demand Architectural HTML5 Canvas Renderer (0% Idle CPU) ─────
   const renderStateRef = useRef({
     visibleNodes,
     visibleEdges,
@@ -529,11 +590,10 @@ export function KnowledgeGraphCanvas({
     matchingIds,
     needle,
     showLabels,
-    glowEnabled,
-    ambientMotion,
     repulsion,
     linkDistance,
     isLightTheme,
+    okfByPath,
   });
   renderStateRef.current = {
     visibleNodes,
@@ -543,15 +603,18 @@ export function KnowledgeGraphCanvas({
     matchingIds,
     needle,
     showLabels,
-    glowEnabled,
-    ambientMotion,
     repulsion,
     linkDistance,
     isLightTheme,
+    okfByPath,
   };
 
   useEffect(() => {
-    if (viewMode !== "constellation" || loading || error || visibleNodes.length === 0) return;
+    requestDrawRef.current();
+  }, [selectedId, hoveredId, needle, showLabels, isLightTheme, okfByPath, visibleNodes, visibleEdges]);
+
+  useEffect(() => {
+    if (viewMode !== "graph" || loading || error || visibleNodes.length === 0) return;
     const wrap = canvasWrapRef.current;
     const canvas = canvasElRef.current;
     if (!wrap || !canvas) return;
@@ -586,37 +649,31 @@ export function KnowledgeGraphCanvas({
     };
 
     syncCanvasSize();
-    const ro = typeof ResizeObserver !== "undefined"
-      ? new ResizeObserver(() => {
-          syncCanvasSize();
-        })
-      : null;
-    ro?.observe(wrap);
-
     let rafId = 0;
-    const startMs = performance.now();
 
-    const frame = (now: number) => {
+    const drawFrame = () => {
+      rafId = 0;
       const { w, h, dpr } = syncCanvasSize();
       const st = renderStateRef.current;
       const sim = simRef.current;
       const cam = cameraRef.current;
 
-      // Advance force simulation while warm or dragging
+      // Advance force simulation while warm or actively dragging a node
       if (alphaRef.current > 0.004 || dragNodeRef.current) {
-        const activeAlpha = dragNodeRef.current ? Math.max(alphaRef.current, 0.22) : alphaRef.current;
+        const activeAlpha = dragNodeRef.current ? Math.max(alphaRef.current, 0.2) : alphaRef.current;
         stepForceSimulation(sim, st.visibleEdges, { repulsion: st.repulsion, linkDistance: st.linkDistance }, activeAlpha);
         if (!dragNodeRef.current) {
-          alphaRef.current *= 0.965;
+          alphaRef.current *= 0.955;
           if (alphaRef.current < 0.004) alphaRef.current = 0;
         }
       }
 
-      const t = (now - startMs) * 0.001;
-      const palette = st.isLightTheme ? STAR_COLORS_LIGHT : STAR_COLORS_DARK;
+      const palette = st.isLightTheme ? NODE_COLORS_LIGHT : NODE_COLORS_DARK;
+      const bgFill = st.isLightTheme ? "#ffffff" : "#111214";
+      const mintAccent = st.isLightTheme ? "#146353" : "#91d7be";
+      const dangerAccent = st.isLightTheme ? "#c43b42" : "#e58084";
       const focusId = st.hoveredId ?? st.selectedId;
 
-      // Determine highlighted 1-hop neighborhood around hovered/selected star
       const focusNeighbors = new Set<string>();
       if (focusId) {
         focusNeighbors.add(focusId);
@@ -629,98 +686,109 @@ export function KnowledgeGraphCanvas({
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 1. Deep Cosmic Obsidian / Crisp Light Background
-      if (st.isLightTheme) {
-        ctx.fillStyle = "#f4f7fb";
-        ctx.fillRect(0, 0, w, h);
-        const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.45, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.65);
-        bgGrad.addColorStop(0, "rgba(14, 116, 144, 0.07)");
-        bgGrad.addColorStop(1, "rgba(244, 247, 251, 0)");
-        ctx.fillStyle = bgGrad;
-        ctx.fillRect(0, 0, w, h);
-      } else {
-        ctx.fillStyle = "#04070c";
-        ctx.fillRect(0, 0, w, h);
-        const nebula = ctx.createRadialGradient(w * 0.5, h * 0.48, 12, w * 0.5, h * 0.5, Math.max(w, h) * 0.62);
-        nebula.addColorStop(0, "rgba(26, 94, 118, 0.22)");
-        nebula.addColorStop(0.45, "rgba(13, 36, 56, 0.14)");
-        nebula.addColorStop(1, "rgba(4, 7, 12, 0)");
-        ctx.fillStyle = nebula;
-        ctx.fillRect(0, 0, w, h);
+      // 1. Flat Architectural Ground + Subtle World-Anchored Dot Grid
+      ctx.fillStyle = bgFill;
+      ctx.fillRect(0, 0, w, h);
 
-        // Subtle distant background star dust
-        for (const speck of AMBIENT_DUST) {
-          const sx = speck.nx * w;
-          const sy = speck.ny * h;
-          const twinkle = st.ambientMotion ? 0.72 + 0.28 * Math.sin(t * 0.9 + speck.nx * 14) : 1;
-          ctx.fillStyle = `rgba(186, 230, 253, ${(speck.alpha * twinkle).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(sx, sy, speck.r, 0, Math.PI * 2);
-          ctx.fill();
+      const gridStep = Math.max(18, Math.min(44, 28 * cam.scale));
+      const offsetX = ((cam.tx % gridStep) + gridStep) % gridStep;
+      const offsetY = ((cam.ty % gridStep) + gridStep) % gridStep;
+      ctx.fillStyle = st.isLightTheme ? "rgba(17, 24, 21, 0.085)" : "rgba(255, 255, 255, 0.055)";
+      for (let gx = offsetX; gx < w; gx += gridStep) {
+        for (let gy = offsetY; gy < h; gy += gridStep) {
+          ctx.fillRect(Math.round(gx), Math.round(gy), 1, 1);
         }
       }
 
-      // Compute rendered screen coordinates (with optional gentle orbital breathing)
+      // Compute rendered screen coordinates
       const screenPos = new Map<string, { x: number; y: number; r: number }>();
       for (const node of st.visibleNodes) {
         const sn = sim.get(node.id);
         if (!sn) continue;
-        const driftX = st.ambientMotion && !sn.pinned ? Math.cos(t * 0.65 + sn.phase) * 1.1 : 0;
-        const driftY = st.ambientMotion && !sn.pinned ? Math.sin(t * 0.55 + sn.phase * 1.3) * 1.1 : 0;
+        const baseR = node.isTag ? Math.max(3.8, sn.radius * 0.72) : sn.radius;
         screenPos.set(node.id, {
-          x: (sn.x + driftX) * cam.scale + cam.tx,
-          y: (sn.y + driftY) * cam.scale + cam.ty,
-          r: Math.max(2.8, sn.radius * Math.pow(cam.scale, 0.68)),
+          x: sn.x * cam.scale + cam.tx,
+          y: sn.y * cam.scale + cam.ty,
+          r: Math.max(3.5, baseR * Math.pow(cam.scale, 0.65)),
         });
       }
 
-      // 2. Draw Luminous Connecting Filaments
+      // 2. Crisp Hairline Curved Edges (subtle directional arrowhead on focused 1-hop)
       ctx.lineCap = "round";
       for (const edge of st.visibleEdges) {
         const a = screenPos.get(edge.from);
         const b = screenPos.get(edge.to);
         if (!a || !b) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 1) continue;
+
         const touchesFocus = Boolean(focusId && (edge.from === focusId || edge.to === focusId));
         const isDimmed = Boolean(
           (focusId && !touchesFocus) ||
             (st.needle && !st.matchingIds.has(edge.from) && !st.matchingIds.has(edge.to)),
         );
 
+        // Gentle quadratic arc so overlapping edges remain legible
+        const curve = Math.min(18, dist * 0.08);
+        const mx = (a.x + b.x) / 2 - (dy / dist) * curve;
+        const my = (a.y + b.y) / 2 + (dx / dist) * curve;
+
+        ctx.save();
+        if (edge.kind === "tag") {
+          ctx.setLineDash([3, 3]);
+        }
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
+        ctx.quadraticCurveTo(mx, my, b.x, b.y);
 
         if (touchesFocus) {
           ctx.strokeStyle = st.isLightTheme
-            ? "rgba(14, 116, 144, 0.85)"
+            ? edge.kind === "tag"
+              ? "rgba(20, 99, 83, 0.45)"
+              : "rgba(20, 99, 83, 0.78)"
             : edge.kind === "tag"
-              ? "rgba(196, 181, 253, 0.82)"
-              : "rgba(165, 243, 252, 0.88)";
-          ctx.lineWidth = 1.65;
-          if (st.glowEnabled && !st.isLightTheme) {
-            ctx.shadowColor = "rgba(103, 232, 249, 0.85)";
-            ctx.shadowBlur = 10;
-          }
+              ? "rgba(145, 215, 190, 0.45)"
+              : "rgba(145, 215, 190, 0.82)";
+          ctx.lineWidth = edge.kind === "tag" ? 1.15 : 1.5;
         } else if (isDimmed) {
-          ctx.strokeStyle = st.isLightTheme ? "rgba(100, 116, 139, 0.1)" : "rgba(125, 211, 252, 0.06)";
-          ctx.lineWidth = 0.7;
-          ctx.shadowBlur = 0;
+          ctx.strokeStyle = st.isLightTheme ? "rgba(17, 24, 21, 0.055)" : "rgba(255, 255, 255, 0.045)";
+          ctx.lineWidth = 0.8;
         } else {
           ctx.strokeStyle = st.isLightTheme
             ? edge.kind === "tag"
-              ? "rgba(99, 102, 241, 0.24)"
-              : "rgba(14, 116, 144, 0.26)"
+              ? "rgba(17, 24, 21, 0.1)"
+              : "rgba(17, 24, 21, 0.16)"
             : edge.kind === "tag"
-              ? "rgba(165, 180, 252, 0.22)"
-              : "rgba(125, 211, 252, 0.28)";
-          ctx.lineWidth = 0.95;
-          ctx.shadowBlur = 0;
+              ? "rgba(255, 255, 255, 0.09)"
+              : "rgba(255, 255, 255, 0.15)";
+          ctx.lineWidth = 1;
         }
         ctx.stroke();
-        ctx.shadowBlur = 0;
+
+        // Crisp micro-arrowhead at target perimeter for focused document links
+        if (touchesFocus && edge.kind !== "tag" && dist > b.r + 16) {
+          ctx.setLineDash([]);
+          const tx = b.x - mx;
+          const ty = b.y - my;
+          const ang = Math.atan2(ty, tx);
+          const tipDist = b.r + 5.5;
+          const tipX = b.x - Math.cos(ang) * tipDist;
+          const tipY = b.y - Math.sin(ang) * tipDist;
+          const headLen = 5.5;
+          ctx.fillStyle = st.isLightTheme ? "rgba(20, 99, 83, 0.85)" : "rgba(145, 215, 190, 0.9)";
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(tipX - headLen * Math.cos(ang - 0.48), tipY - headLen * Math.sin(ang - 0.48));
+          ctx.lineTo(tipX - headLen * Math.cos(ang + 0.48), tipY - headLen * Math.sin(ang + 0.48));
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
       }
 
-      // 3. Draw Glowing Star Nodes (outer radial bloom + star body + bright incandescent core)
+      // 3. Crisp Architectural Vector Nodes + OKF v0.3 Trust Rings
       for (const node of st.visibleNodes) {
         const pos = screenPos.get(node.id);
         if (!pos) continue;
@@ -731,66 +799,79 @@ export function KnowledgeGraphCanvas({
           (focusId && !isNeighbor) || (st.needle && !st.matchingIds.has(node.id)),
         );
         const baseColor = palette[node.type] ?? palette.page;
-        const alpha = isDimmed ? 0.16 : 1;
+        const okfItem = !node.isTag && node.path ? st.okfByPath.get(node.path.replace(/^\/+/, "")) : undefined;
+        const isDeprecated = okfItem?.lifecycle_status === "deprecated";
+        const alpha = isDimmed ? 0.16 : isDeprecated ? 0.42 : 1;
 
-        // Wide radial constellation halo
-        if (st.glowEnabled && !isDimmed) {
-          const haloMult = isSel || isHov ? 4.4 : node.degree >= 3 ? 3.5 : 2.8;
-          const haloR = pos.r * haloMult;
-          const grad = ctx.createRadialGradient(pos.x, pos.y, pos.r * 0.2, pos.x, pos.y, haloR);
-          const haloAlpha = st.isLightTheme
-            ? isSel || isHov
-              ? 0.28
-              : 0.14
-            : isSel || isHov
-              ? 0.62
-              : node.degree >= 3
-                ? 0.42
-                : 0.26;
-          grad.addColorStop(0, hexToRgba(baseColor, haloAlpha));
-          grad.addColorStop(0.5, hexToRgba(baseColor, haloAlpha * 0.3));
-          grad.addColorStop(1, hexToRgba(baseColor, 0));
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, haloR, 0, Math.PI * 2);
+        // Clean background cutout stroke so connecting hairlines terminate cleanly at node boundary
+        if (node.isTag) {
+          drawDiamond(ctx, pos.x, pos.y, pos.r + 1.5);
+          ctx.fillStyle = bgFill;
           ctx.fill();
+          drawDiamond(ctx, pos.x, pos.y, pos.r);
+          ctx.fillStyle = isSel || isHov ? hexToRgba(baseColor, 0.24) : bgFill;
+          ctx.fill();
+          ctx.strokeStyle = hexToRgba(baseColor, isDimmed ? 0.22 : 0.92);
+          ctx.lineWidth = isSel || isHov ? 1.6 : 1.25;
+          ctx.stroke();
+        } else {
+          // Outer OKF v0.3 Trust & Lifecycle Ring
+          if (okfItem && !isDimmed && !isDeprecated) {
+            ctx.save();
+            const ringR = pos.r + 3.2;
+            if (okfItem.contested) {
+              ctx.strokeStyle = dangerAccent;
+              ctx.lineWidth = 1.45;
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+              ctx.stroke();
+            } else if (okfItem.trust_tier === "human-reviewed") {
+              ctx.strokeStyle = okfItem.stale ? dangerAccent : mintAccent;
+              ctx.lineWidth = 1.45;
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+              ctx.stroke();
+            } else if (okfItem.needs_review) {
+              ctx.setLineDash([2.2, 2.4]);
+              ctx.strokeStyle = st.isLightTheme ? "rgba(17, 24, 21, 0.26)" : "rgba(255, 255, 255, 0.26)";
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // Node body with subtle surface cutout
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, pos.r, 0, Math.PI * 2);
+          ctx.fillStyle = hexToRgba(baseColor, alpha);
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = bgFill;
+          ctx.stroke();
         }
 
-        // Main star body
-        ctx.fillStyle = hexToRgba(baseColor, alpha);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, pos.r, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Bright white hot core (gives the crisp sparkling star-map look from the reference image)
-        if (!st.isLightTheme && !isDimmed) {
-          ctx.fillStyle = isSel || isHov ? "#ffffff" : "rgba(255, 255, 255, 0.84)";
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, Math.max(1.4, pos.r * (isSel || isHov ? 0.56 : 0.44)), 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Subtle ring on selected or hovered star
+        // Crisp focus/selection ring (zero neon glow)
         if (isSel || isHov) {
-          ctx.strokeStyle = st.isLightTheme ? baseColor : "#e0f2fe";
-          ctx.lineWidth = isSel ? 1.8 : 1.2;
+          ctx.strokeStyle = mintAccent;
+          ctx.lineWidth = isSel ? 1.75 : 1.25;
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y, pos.r + 4.5, 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y, pos.r + 6, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
 
-      // 4. Adaptive Non-Overlapping Floating Labels
+      // 4. Adaptive Non-Overlapping Labels (clean subtle backdrop, zero dark box clutter)
       if (st.showLabels) {
         const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-        const showAllAtZoom = st.visibleNodes.length <= 36 || cam.scale >= 1.1;
+        const showAllAtZoom = st.visibleNodes.length <= 36 || cam.scale >= 1.05;
 
-        // Reserve bounding boxes around forced (hovered/selected) nodes so neighbor labels avoid covering them
-        const activeStar = st.hoveredId ?? st.selectedId;
-        if (activeStar) {
-          const activePos = screenPos.get(activeStar);
+        const activeNode = st.hoveredId ?? st.selectedId;
+        if (activeNode) {
+          const activePos = screenPos.get(activeNode);
           if (activePos) {
-            const pad = activePos.r + 6;
+            const pad = activePos.r + 7;
             placedBoxes.push({
               x1: activePos.x - pad,
               y1: activePos.y - pad,
@@ -800,7 +881,6 @@ export function KnowledgeGraphCanvas({
           }
         }
 
-        // Sort so hovered, selected, search hits, and high-degree hubs claim label space first
         const labelOrder = [...st.visibleNodes].sort((a, b) => {
           const score = (n: ConstellationNode) =>
             (n.id === st.hoveredId ? 1000 : 0) +
@@ -812,7 +892,6 @@ export function KnowledgeGraphCanvas({
         });
 
         ctx.textBaseline = "top";
-
         const overlapsAny = (box: { x1: number; y1: number; x2: number; y2: number }) =>
           placedBoxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2));
 
@@ -831,9 +910,10 @@ export function KnowledgeGraphCanvas({
           if (isDimmed && !showAllAtZoom) continue;
 
           const text = node.title.length > 26 ? `${node.title.slice(0, 25)}…` : node.title;
-          const fontSize = isImportant ? 12 : node.degree >= 4 ? 11.5 : 10.5;
-          ctx.font = `${isImportant || node.degree >= 4 ? 600 : 500} ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
+          const fontSize = isImportant ? 12 : node.degree >= 4 ? 11.5 : 11;
+          ctx.font = `${isImportant ? 550 : 450} ${fontSize}px "Inter", -apple-system, BlinkMacSystemFont, sans-serif`;
           const textW = ctx.measureText(text).width;
+          const gapY = pos.r + 8;
 
           const candidates: Array<{
             lx: number;
@@ -843,31 +923,30 @@ export function KnowledgeGraphCanvas({
           }> = [
             {
               lx: pos.x,
-              ly: pos.y + pos.r + 6,
+              ly: pos.y + gapY,
               align: "center",
-              box: { x1: pos.x - textW / 2 - 4, y1: pos.y + pos.r + 5, x2: pos.x + textW / 2 + 4, y2: pos.y + pos.r + fontSize + 10 },
+              box: { x1: pos.x - textW / 2 - 5, y1: pos.y + gapY - 2, x2: pos.x + textW / 2 + 5, y2: pos.y + gapY + fontSize + 3 },
             },
             {
               lx: pos.x,
-              ly: pos.y - pos.r - fontSize - 7,
+              ly: pos.y - gapY - fontSize,
               align: "center",
-              box: { x1: pos.x - textW / 2 - 4, y1: pos.y - pos.r - fontSize - 8, x2: pos.x + textW / 2 + 4, y2: pos.y - pos.r - 3 },
+              box: { x1: pos.x - textW / 2 - 5, y1: pos.y - gapY - fontSize - 2, x2: pos.x + textW / 2 + 5, y2: pos.y - gapY + 3 },
             },
             {
-              lx: pos.x + pos.r + 8,
+              lx: pos.x + pos.r + 10,
               ly: pos.y - fontSize / 2,
               align: "left",
-              box: { x1: pos.x + pos.r + 4, y1: pos.y - fontSize / 2 - 2, x2: pos.x + pos.r + textW + 12, y2: pos.y + fontSize / 2 + 4 },
+              box: { x1: pos.x + pos.r + 6, y1: pos.y - fontSize / 2 - 2, x2: pos.x + pos.r + textW + 15, y2: pos.y + fontSize / 2 + 3 },
             },
             {
-              lx: pos.x - pos.r - 8,
+              lx: pos.x - pos.r - 10,
               ly: pos.y - fontSize / 2,
               align: "right",
-              box: { x1: pos.x - pos.r - textW - 12, y1: pos.y - fontSize / 2 - 2, x2: pos.x - pos.r - 4, y2: pos.y + fontSize / 2 + 4 },
+              box: { x1: pos.x - pos.r - textW - 15, y1: pos.y - fontSize / 2 - 2, x2: pos.x - pos.r - 6, y2: pos.y + fontSize / 2 + 3 },
             },
           ];
 
-          // Forced node always gets its preferred slot; neighbors & others try below/above/right/left to avoid overlap
           const chosen = isForced
             ? candidates[0]
             : candidates.find((c) => !overlapsAny(c.box));
@@ -876,38 +955,62 @@ export function KnowledgeGraphCanvas({
           placedBoxes.push(chosen.box);
           ctx.textAlign = chosen.align;
 
-          if (st.isLightTheme) {
-            if (!isDimmed) {
-              ctx.fillStyle = "rgba(244, 247, 251, 0.86)";
-              ctx.fillRect(chosen.box.x1, chosen.box.y1, chosen.box.x2 - chosen.box.x1, chosen.box.y2 - chosen.box.y1);
-            }
-          } else {
-            ctx.fillStyle = isDimmed ? "rgba(4, 7, 12, 0.25)" : "rgba(4, 7, 12, 0.72)";
-            ctx.fillRect(chosen.box.x1, chosen.box.y1, chosen.box.x2 - chosen.box.x1, chosen.box.y2 - chosen.box.y1);
+          if (!isDimmed) {
+            drawRoundedRect(
+              ctx,
+              chosen.box.x1,
+              chosen.box.y1,
+              chosen.box.x2 - chosen.box.x1,
+              chosen.box.y2 - chosen.box.y1,
+              4,
+            );
+            ctx.fillStyle = st.isLightTheme ? "rgba(255, 255, 255, 0.9)" : "rgba(17, 18, 20, 0.84)";
+            ctx.fill();
           }
 
           ctx.fillStyle = st.isLightTheme
             ? isDimmed
-              ? "rgba(51, 65, 85, 0.25)"
+              ? "rgba(54, 66, 61, 0.24)"
               : isImportant
-                ? "#0f172a"
-                : "#334155"
+                ? "#111815"
+                : "#36423d"
             : isDimmed
-              ? "rgba(226, 232, 240, 0.24)"
+              ? "rgba(226, 232, 240, 0.22)"
               : isImportant
-                ? "#f8fafc"
-                : "rgba(224, 242, 254, 0.86)";
+                ? "#f5f7f6"
+                : "rgba(226, 232, 240, 0.78)";
           ctx.fillText(text, chosen.lx, chosen.ly);
         }
       }
 
       ctx.restore();
-      rafId = window.requestAnimationFrame(frame);
+
+      // Keep ticking ONLY while physics simulation is active or user drags a node (0% idle CPU at rest)
+      if (alphaRef.current > 0.004 || dragNodeRef.current) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
     };
 
-    rafId = window.requestAnimationFrame(frame);
+    const scheduleFrame = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+
+    requestDrawRef.current = scheduleFrame;
+
+    const ro = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          syncCanvasSize();
+          scheduleFrame();
+        })
+      : null;
+    ro?.observe(wrap);
+
+    scheduleFrame();
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      requestDrawRef.current = () => {};
       ro?.disconnect();
     };
   }, [viewMode, loading, error, visibleNodes.length]);
@@ -928,7 +1031,8 @@ export function KnowledgeGraphCanvas({
       if (sn) sn.pinned = true;
       dragNodeRef.current = { id: hitId, moved: false };
       setSelectedId(hitId);
-      alphaRef.current = Math.max(alphaRef.current, 0.35);
+      alphaRef.current = Math.max(alphaRef.current, 0.3);
+      requestDrawRef.current();
       return;
     }
 
@@ -955,6 +1059,7 @@ export function KnowledgeGraphCanvas({
         sn.y = wy;
         sn.vx = 0;
         sn.vy = 0;
+        requestDrawRef.current();
       }
       return;
     }
@@ -965,6 +1070,7 @@ export function KnowledgeGraphCanvas({
         tx: panCanvasRef.current.tx + (e.clientX - panCanvasRef.current.x),
         ty: panCanvasRef.current.ty + (e.clientY - panCanvasRef.current.y),
       };
+      requestDrawRef.current();
       return;
     }
 
@@ -1013,6 +1119,7 @@ export function KnowledgeGraphCanvas({
       ty: y - wy * nextScale,
     };
     setZoomPercent(Math.round(nextScale * 100));
+    requestDrawRef.current();
   };
 
   // Columns view pan handlers
@@ -1043,12 +1150,16 @@ export function KnowledgeGraphCanvas({
     setPanning(false);
   };
 
-  const activePalette = isLightTheme ? STAR_COLORS_LIGHT : STAR_COLORS_DARK;
-  const displayZoomLabel = viewMode === "constellation" ? `${zoomPercent}%` : `${Math.round(columnsZoom * 100)}%`;
+  const activePalette = isLightTheme ? NODE_COLORS_LIGHT : NODE_COLORS_DARK;
+  const displayZoomLabel = viewMode === "graph" ? `${zoomPercent}%` : `${Math.round(columnsZoom * 100)}%`;
   const interactionHint =
-    viewMode === "constellation"
-      ? "Drag any glowing star to explore · Scroll to zoom · Double-click to open page"
-      : "Click any card to highlight links · Double-click to open page · Drag background to pan";
+    viewMode === "graph"
+      ? "Drag nodes to arrange · Scroll to zoom · Double-click to open page"
+      : "Click a card to highlight links · Double-click to open page · Drag background to pan";
+
+  const selectedOkf =
+    selected && !selected.isTag && selected.path ? okfByPath.get(selected.path.replace(/^\/+/, "")) : undefined;
+  const selectedOkfBadge = okfBadgeMeta(selectedOkf);
 
   return (
     <section className={styles.graphShell} aria-label="Graph">
@@ -1078,24 +1189,12 @@ export function KnowledgeGraphCanvas({
           <div className={styles.graphFilterGroup} role="group" aria-label="Quick map filters">
             <button
               type="button"
-              className={`${styles.graphSegBtn} ${activeType === "all" && !unlinkedOnly && !connectedOnly ? styles.graphSegBtnActive : ""}`}
-              title={tagNodeCount > 0 ? `${fileNodeCount} pages · ${tagNodeCount} tags` : `${fileNodeCount} pages`}
-              onClick={() => {
-                setActiveType("all");
-                setUnlinkedOnly(false);
-                setConnectedOnly(false);
-              }}
-            >
-              <span>All</span>{" "}
-              <span className={styles.graphSegCount}>({graph.nodes.length})</span>
-            </button>
-            <button
-              type="button"
-              className={`${styles.graphSegBtn} ${connectedOnly ? styles.graphSegBtnActive : ""}`}
+              className={`${styles.graphSegBtn} ${scopeMode === "connected" && activeType === "all" ? styles.graphSegBtnActive : ""}`}
               disabled={connectedCount === 0}
               onClick={() => {
-                setConnectedOnly((v) => !v);
-                setUnlinkedOnly(false);
+                userPickedScopeRef.current = true;
+                setActiveType("all");
+                setScopeMode("connected");
                 setFocusSelected(false);
               }}
               title="Show only pages, entities, and tags that have at least one link"
@@ -1105,10 +1204,26 @@ export function KnowledgeGraphCanvas({
             </button>
             <button
               type="button"
-              className={`${styles.graphSegBtn} ${unlinkedOnly ? styles.graphSegBtnActive : ""}`}
+              className={`${styles.graphSegBtn} ${scopeMode === "all" && activeType === "all" ? styles.graphSegBtnActive : ""}`}
+              title={tagNodeCount > 0 ? `${fileNodeCount} pages · ${tagNodeCount} tags` : `${fileNodeCount} pages`}
               onClick={() => {
-                setUnlinkedOnly((v) => !v);
-                setConnectedOnly(false);
+                userPickedScopeRef.current = true;
+                setActiveType("all");
+                setScopeMode("all");
+                setFocusSelected(false);
+              }}
+            >
+              <span>All</span>{" "}
+              <span className={styles.graphSegCount}>({graph.nodes.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`${styles.graphSegBtn} ${scopeMode === "unlinked" ? styles.graphSegBtnActive : ""}`}
+              disabled={unlinkedCount === 0}
+              onClick={() => {
+                userPickedScopeRef.current = true;
+                setActiveType("all");
+                setScopeMode("unlinked");
                 setFocusSelected(false);
               }}
               title="Show pages that aren't linked to anything yet"
@@ -1123,8 +1238,6 @@ export function KnowledgeGraphCanvas({
               aria-label="Focus selected"
               onClick={() => {
                 setFocusSelected((v) => !v);
-                setUnlinkedOnly(false);
-                setConnectedOnly(false);
               }}
               title="Focus on the selected item and its direct connections"
             >
@@ -1152,16 +1265,16 @@ export function KnowledgeGraphCanvas({
         </div>
 
         <div className={styles.graphToolbarRight}>
-          {/* Constellation / Columns View Switcher */}
+          {/* Graph / Columns View Switcher */}
           <div className={styles.graphFilterGroup} role="group" aria-label="Graph layout">
             <button
               type="button"
-              aria-pressed={viewMode === "constellation"}
-              className={`${styles.graphSegBtn} ${viewMode === "constellation" ? styles.graphSegBtnActive : ""}`}
-              onClick={() => setViewMode("constellation")}
+              aria-pressed={viewMode === "graph"}
+              className={`${styles.graphSegBtn} ${viewMode === "graph" ? styles.graphSegBtnActive : ""}`}
+              onClick={() => setViewMode("graph")}
             >
-              <WebIcon name="sparkleSmall" size={12} />
-              <span>Constellation</span>
+              <WebIcon name="graph" size={12} />
+              <span>Graph</span>
             </button>
             <button
               type="button"
@@ -1174,7 +1287,7 @@ export function KnowledgeGraphCanvas({
             </button>
           </div>
 
-          {/* Collapsible Obsidian-Style Display Popover */}
+          {/* Display Popover */}
           <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
@@ -1189,7 +1302,7 @@ export function KnowledgeGraphCanvas({
 
             {displayOpen && (
               <div className={styles.graphDisplayPopover} role="dialog" aria-label="Graph display settings">
-                <div className={styles.displayGroupTitle}>Data</div>
+                <div className={styles.displayGroupTitle}>Scope</div>
                 <LucianCheckbox
                   className={styles.displayToggle}
                   checked={includePages}
@@ -1215,7 +1328,7 @@ export function KnowledgeGraphCanvas({
                 )}
 
                 <div className={styles.wsDropdownDivider} />
-                <div className={styles.displayGroupTitle}>Appearance</div>
+                <div className={styles.displayGroupTitle}>Canvas</div>
                 <LucianCheckbox
                   className={styles.displayToggle}
                   checked={showLabels}
@@ -1223,25 +1336,11 @@ export function KnowledgeGraphCanvas({
                 >
                   Show labels
                 </LucianCheckbox>
-                <LucianCheckbox
-                  className={styles.displayToggle}
-                  checked={glowEnabled}
-                  onChange={(e) => setGlowEnabled(e.target.checked)}
-                >
-                  Star glow effect
-                </LucianCheckbox>
-                <LucianCheckbox
-                  className={styles.displayToggle}
-                  checked={ambientMotion}
-                  onChange={(e) => setAmbientMotion(e.target.checked)}
-                >
-                  Gentle motion
-                </LucianCheckbox>
 
-                {viewMode === "constellation" && (
+                {viewMode === "graph" && (
                   <>
                     <div className={styles.wsDropdownDivider} />
-                    <div className={styles.displayGroupTitle}>Physics</div>
+                    <div className={styles.displayGroupTitle}>Layout</div>
                     <label className={styles.displaySlider}>
                       <span>Spacing</span>
                       <input
@@ -1259,8 +1358,8 @@ export function KnowledgeGraphCanvas({
                       <input
                         type="range"
                         aria-label="Link length"
-                        min={55}
-                        max={180}
+                        min={65}
+                        max={190}
                         step={5}
                         value={linkDistance}
                         onChange={(e) => setLinkDistance(Number(e.target.value))}
@@ -1303,15 +1402,15 @@ export function KnowledgeGraphCanvas({
 
       {loading ? (
         <div className={styles.emptyState} role="status">
-          <WebIcon name="graph" size={26} />
-          <h3>Mapping constellation…</h3>
+          <WebIcon name="graph" size={24} />
+          <h3>Loading connections…</h3>
           <p>
             Scanning pages, people, projects, and links in {allSpaces ? "all your spaces" : workspaceName}.
           </p>
         </div>
       ) : error ? (
         <div className={styles.emptyState} role="alert">
-          <WebIcon name="alertTriangle" size={26} />
+          <WebIcon name="alertTriangle" size={24} />
           <h3>Could not load graph</h3>
           <p>{error}</p>
           <button type="button" className={styles.btn} onClick={() => setRefreshKey((k) => k + 1)}>
@@ -1320,12 +1419,12 @@ export function KnowledgeGraphCanvas({
         </div>
       ) : !graph.nodes.length ? (
         <div className={styles.emptyState}>
-          <WebIcon name="graph" size={28} />
+          <WebIcon name="graph" size={26} />
           <h3>No pages to map yet in {workspaceName}</h3>
           <p>
             {devView
               ? "Markdown pages and entity files linked via [[wikilinks]], Markdown links, or #tags appear here automatically."
-              : "As you add pages, people, projects, or meeting notes and link them together, Tina maps their constellation here automatically."}
+              : "As you add pages, people, projects, or meeting notes and link them together, their connections appear here automatically."}
           </p>
           {!isReadOnly && onCreateEntity && (
             <button type="button" className={`${styles.btn} ${styles.btnPrimary}`} onClick={onCreateEntity}>
@@ -1337,7 +1436,7 @@ export function KnowledgeGraphCanvas({
       ) : (
         <div className={`${styles.graphWorkarea} ${!inspectorOpen ? styles.graphWorkareaCollapsed : ""}`}>
           <div className={styles.graphStage}>
-            {viewMode === "constellation" ? (
+            {viewMode === "graph" ? (
               <div ref={canvasWrapRef} className={styles.constellationWrap}>
                 <canvas
                   ref={canvasElRef}
@@ -1345,7 +1444,7 @@ export function KnowledgeGraphCanvas({
                     hoveredId ? styles.constellationPointer : panning ? styles.graphCanvasPanning : ""
                   }`}
                   role="img"
-                  aria-label={`${allSpaces ? "All spaces" : workspaceName} constellation graph with ${visibleNodes.length} items`}
+                  aria-label={`${allSpaces ? "All spaces" : workspaceName} knowledge graph with ${visibleNodes.length} items`}
                   onPointerDown={handleCanvasPointerDown}
                   onPointerMove={handleCanvasPointerMove}
                   onPointerUp={handleCanvasPointerUp}
@@ -1357,7 +1456,7 @@ export function KnowledgeGraphCanvas({
                 />
 
                 {/* Keyboard & Screen-Reader Accessible Node Controls */}
-                <div className={styles.srOnly} aria-label="Constellation items">
+                <div className={styles.srOnly} aria-label="Graph items">
                   {visibleNodes.map((node) => (
                     <button
                       key={node.id}
@@ -1529,19 +1628,35 @@ export function KnowledgeGraphCanvas({
                       aria-pressed={activeType === type}
                       className={`${styles.legendItem} ${activeType === type ? styles.legendItemActive : ""}`}
                       onClick={() => {
-                        setActiveType((cur) => (cur === type ? "all" : type));
-                        setUnlinkedOnly(false);
-                        setConnectedOnly(false);
+                        userPickedScopeRef.current = true;
+                        setActiveType((cur) => {
+                          const next = cur === type ? "all" : type;
+                          if (next !== "all") setScopeMode("all");
+                          return next;
+                        });
                       }}
                     >
                       <span
-                        className={styles.legendDot}
-                        style={{ background: activePalette[type] ?? activePalette.page }}
+                        className={`${styles.legendDot} ${type === "tag" ? styles.legendDotTag : ""}`}
+                        style={
+                          type === "tag"
+                            ? { borderColor: activePalette[type] ?? activePalette.page }
+                            : { background: activePalette[type] ?? activePalette.page }
+                        }
                       />
                       <span>{friendlyEntityLaneLabel(type)}</span>
                       <span className={styles.legendCount}>{count}</span>
                     </button>
                   ))}
+                  {okfByPath.size > 0 && (
+                    <>
+                      <span className={styles.graphHudDivider} aria-hidden="true" />
+                      <span className={styles.legendRingKey} title="Solid mint ring = Human-reviewed · Dashed ring = Needs review">
+                        <span className={styles.legendRingVerified} aria-hidden="true" />
+                        <span>Verified</span>
+                      </span>
+                    </>
+                  )}
                 </div>
               ) : (
                 <span />
@@ -1552,12 +1667,12 @@ export function KnowledgeGraphCanvas({
                   className={styles.graphHudStats}
                   title={
                     tagNodeCount > 0
-                      ? `${fileNodeCount} pages/entities · ${tagNodeCount} tags total`
-                      : `${fileNodeCount} pages/entities total`
+                      ? `${fileNodeCount} pages & entities · ${tagNodeCount} tags total`
+                      : `${fileNodeCount} pages & entities total`
                   }
                 >
-                  {visibleNodes.length} stars · {visibleEdges.length} links
-                  {tagNodeCount > 0 && visibleNodes.length === graph.nodes.length ? ` (${fileNodeCount}p · ${tagNodeCount}t)` : ""}
+                  {visibleNodes.length} {visibleNodes.length === 1 ? "node" : "nodes"} · {visibleEdges.length}{" "}
+                  {visibleEdges.length === 1 ? "link" : "links"}
                 </span>
                 <span className={styles.graphHudDivider} aria-hidden="true" />
                 <button
@@ -1611,10 +1726,37 @@ export function KnowledgeGraphCanvas({
               <>
                 <div className={styles.graphInspectorHead}>
                   <div className={styles.graphInspectorHeadMain}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      <span className={styles.wsTag}>{friendlyEntityType(selected.type)}</span>
+                    <div className={styles.inspectorMetaLine}>
+                      <span
+                        className={`${styles.legendDot} ${selected.isTag ? styles.legendDotTag : ""}`}
+                        style={
+                          selected.isTag
+                            ? { borderColor: activePalette[selected.type] ?? activePalette.page }
+                            : { background: activePalette[selected.type] ?? activePalette.page }
+                        }
+                      />
+                      <span className={styles.inspectorTypeText}>{friendlyEntityType(selected.type)}</span>
+                      {selectedOkfBadge && (
+                        <>
+                          <span className={styles.graphInspectorRevealSep} aria-hidden="true">·</span>
+                          <span
+                            className={`${styles.inspectorTrustText} ${
+                              selectedOkfBadge.tone === "verified"
+                                ? styles.inspectorTrustVerified
+                                : selectedOkfBadge.tone === "danger"
+                                  ? styles.inspectorTrustDanger
+                                  : ""
+                            }`}
+                          >
+                            {selectedOkfBadge.label}
+                          </span>
+                        </>
+                      )}
                       {allSpaces && !selected.isTag && (
-                        <span className={`${styles.wsTag} ${styles.wsTagShared}`}>{selected.wsName}</span>
+                        <>
+                          <span className={styles.graphInspectorRevealSep} aria-hidden="true">·</span>
+                          <span className={styles.inspectorTypeText}>{selected.wsName}</span>
+                        </>
                       )}
                     </div>
                     <h3 className={styles.inspectorTitle}>{selected.title}</h3>
@@ -1648,7 +1790,7 @@ export function KnowledgeGraphCanvas({
                       onClick={() => setFocusSelected((v) => !v)}
                     >
                       <WebIcon name="filter" size={14} />
-                      <span>{focusSelected ? "Show all stars" : "Focus this tag"}</span>
+                      <span>{focusSelected ? "Show all nodes" : "Focus this tag"}</span>
                     </button>
                   )}
                   <button
@@ -1668,9 +1810,12 @@ export function KnowledgeGraphCanvas({
                 </div>
 
                 <div className={styles.inspectorGroup}>
-                  <div className={styles.inspectorGroupTitle}>References ({linksTo.length})</div>
+                  <div className={styles.inspectorGroupTitle}>
+                    <span>References</span>
+                    <span className={styles.inspectorGroupCount}>{linksTo.length}</span>
+                  </div>
                   {linksTo.length === 0 ? (
-                    <span className={styles.cardSub}>Does not reference other items yet.</span>
+                    <span className={styles.cardSub}>No outgoing references yet.</span>
                   ) : (
                     linksTo.map((target) => (
                       <button
@@ -1679,23 +1824,25 @@ export function KnowledgeGraphCanvas({
                         className={styles.inspectorLinkRow}
                         onClick={() => {
                           setActiveType("all");
-                          setUnlinkedOnly(false);
-                          setConnectedOnly(false);
+                          if (target.degree === 0) setScopeMode("all");
                           setSelectedId(target.id);
                         }}
                       >
                         <WebIcon name="link" size={12} />
                         <span className={styles.treeLabel}>{target.title}</span>
-                        <span className={styles.wsTag}>{friendlyEntityType(target.type)}</span>
+                        <span className={styles.inspectorLinkType}>{friendlyEntityType(target.type)}</span>
                       </button>
                     ))
                   )}
                 </div>
 
                 <div className={styles.inspectorGroup}>
-                  <div className={styles.inspectorGroupTitle}>Mentioned in ({linkedFrom.length})</div>
+                  <div className={styles.inspectorGroupTitle}>
+                    <span>Mentioned in</span>
+                    <span className={styles.inspectorGroupCount}>{linkedFrom.length}</span>
+                  </div>
                   {linkedFrom.length === 0 ? (
-                    <span className={styles.cardSub}>Not mentioned by other pages yet.</span>
+                    <span className={styles.cardSub}>Not referenced by other pages yet.</span>
                   ) : (
                     linkedFrom.map((source) => (
                       <button
@@ -1704,14 +1851,13 @@ export function KnowledgeGraphCanvas({
                         className={styles.inspectorLinkRow}
                         onClick={() => {
                           setActiveType("all");
-                          setUnlinkedOnly(false);
-                          setConnectedOnly(false);
+                          if (source.degree === 0) setScopeMode("all");
                           setSelectedId(source.id);
                         }}
                       >
                         <WebIcon name="link" size={12} />
                         <span className={styles.treeLabel}>{source.title}</span>
-                        <span className={styles.wsTag}>{friendlyEntityType(source.type)}</span>
+                        <span className={styles.inspectorLinkType}>{friendlyEntityType(source.type)}</span>
                       </button>
                     ))
                   )}
@@ -1719,7 +1865,7 @@ export function KnowledgeGraphCanvas({
               </>
             ) : (
               <div className={styles.graphInspectorHead}>
-                <p className={styles.cardSub}>Select a star on the map to explore its connections or open the page.</p>
+                <p className={styles.cardSub}>Select a node on the map to inspect its connections or open the page.</p>
                 <button
                   type="button"
                   className={styles.graphInspectorCloseBtn}

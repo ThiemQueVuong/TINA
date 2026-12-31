@@ -380,7 +380,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("opens on the clean Library Overview hiding technical paths, and switches spaces via the Space Picker", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // Friendly Library Overview home screen loads with clean titles & stripped upload hash
     await waitFor(() => {
@@ -425,7 +425,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     const upload = new Promise<Response>((resolve) => { resolveUpload = resolve; });
     vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/workspace/upload")
       ? upload : fallback(input, init));
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     const library = screen.getByRole("region", { name: "Documents" });
     await within(library).findByRole("button", { name: "Q4-Report.pdf" });
     fireEvent.change(screen.getByLabelText("Upload files"), {
@@ -441,7 +441,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("shows full-text matches in the library and opens a result from another workspace", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     const library = screen.getByRole("region", { name: "Documents" });
     await within(library).findByRole("button", { name: "Q4-Report.pdf" });
     fireEvent.change(screen.getByRole("searchbox", { name: "Search knowledge" }), {
@@ -468,7 +468,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       }
       return fallback(input, init);
     });
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     const library = screen.getByRole("region", { name: "Documents" });
     await within(library).findByRole("button", { name: "Q4-Report.pdf" });
     const search = screen.getByRole("searchbox", { name: "Search knowledge" });
@@ -513,7 +513,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       }
       return fallback(input, init);
     });
-    render(<KnowledgeView onAskTina={vi.fn()} meetings={[{ id: "17", title: "Launch sync" }]} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" meetings={[{ id: "17", title: "Launch sync" }]} />);
     await screen.findByRole("heading", { name: "Launch decisions" });
     const library = screen.getByRole("region", { name: "Documents" });
     fireEvent.click(within(library).getByRole("button", { name: "Meeting notes" }));
@@ -542,7 +542,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     vi.restoreAllMocks();
     mockFetchRoutes((p) => savedPayloads.push(p));
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getAllByRole("button", { name: /Alice/i }).length).toBeGreaterThan(0);
     });
@@ -606,7 +606,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       return { sawVisibleOutput: true, terminal: true, aborted: false };
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -739,7 +739,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("renders Constellation Graph with Display popover, All Spaces, Columns toggle, and Back/Forward reading history", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getAllByRole("button", { name: /Space Home/i }).length).toBeGreaterThan(0);
     });
@@ -750,15 +750,19 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByTestId("mdx-doc").textContent).toContain("Welcome to TINA Knowledge Hub");
     });
 
-    // Open Graph — defaults to Constellation mode including Pages & #tags
+    // Open Graph — defaults to Graph mode focused on Connected items (hiding orphan items until All/Unlinked)
     fireEvent.click(screen.getByRole("button", { name: /^Graph(\s*\d+)?$/i }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Constellation/i }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByRole("button", { name: /^Graph$/i }).getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByRole("button", { name: /Alice Nguyen \(Person\)/i })).toBeTruthy();
       expect(screen.getByRole("button", { name: /Personal Wiki \(Page\)/i })).toBeTruthy();
       expect(screen.getByRole("button", { name: /#design \(Tag\)/i })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Standalone Topic \(Topic\)/i })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Standalone Topic \(Topic\)/i })).toBeNull();
     });
+
+    // Switching to All reveals standalone items alongside connected items
+    fireEvent.click(screen.getByRole("button", { name: /^All \(/i }));
+    expect(screen.getByRole("button", { name: /Standalone Topic \(Topic\)/i })).toBeTruthy();
 
     // Display popover controls tags, pages, and All Spaces
     fireEvent.click(screen.getByRole("button", { name: /^Display$/i }));
@@ -773,7 +777,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     fireEvent.click(screen.getByLabelText(/Show all spaces/i));
     fireEvent.click(screen.getByRole("button", { name: /^Columns$/i }));
     expect(await screen.findByRole("img", { name: /columns graph/i })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^Constellation$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Graph$/i }));
 
     // Unlinked filter isolates standalone items
     fireEvent.click(screen.getByRole("button", { name: /Unlinked \(1\)/i }));
@@ -803,7 +807,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("provides Unified Smart Search, collapses GitHub Sync by default, and reveals raw paths/diffs in Developer view", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -848,7 +852,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     vi.restoreAllMocks();
     mockFetchRoutes((p) => savedPayloads.push(p));
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -995,7 +999,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -1123,7 +1127,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("delivers Lucian Package A across Knowledge Hub (#037 switcher, #415 breadcrumb fold, #275 TOC, #437 tooltips, #039 tabs, #220 quote)", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -1232,7 +1236,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       return fallback(input, init);
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     // #439 Skeleton list appears while workspace library is loading
     const skeletons = await screen.findAllByTestId("lucian-skeleton-list");
     expect(skeletons.length).toBeGreaterThan(0);
@@ -1374,7 +1378,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
         }),
     );
 
-    render(<KnowledgeView onAskTina={vi.fn()} meetings={[{ id: "17", title: "Sprint sync" }]} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" meetings={[{ id: "17", title: "Sprint sync" }]} />);
     await screen.findByRole("heading", { name: "Sprint sync" });
 
     // #037 ArrowUp -> opens and focuses last menuitem ("Create new space"); Home -> first ("My Space"); End -> last
@@ -1451,7 +1455,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       return fallback(input, init);
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -1571,7 +1575,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       return fallback(input, init);
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -1687,7 +1691,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -1764,7 +1768,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     const displayDialog = screen.getByRole("dialog", { name: /Graph display settings/i });
     const showTagsCheckbox = within(displayDialog).getByLabelText("Show #tags");
     expect(showTagsCheckbox.className).toContain("u433-in");
-    expect(displayDialog.querySelectorAll(".u433-cb").length).toBeGreaterThanOrEqual(5);
+    expect(displayDialog.querySelectorAll(".u433-cb").length).toBeGreaterThanOrEqual(4);
   });
 
   it("delivers Hallmark + Lucian Package 1 in Activity & Settings (Danger Zone at bottom, 4 Activity states, no middle-dots, #433 Private repository checkbox)", async () => {
@@ -1797,7 +1801,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       return fallback(input, init);
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -1911,7 +1915,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       configurable: true,
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -2008,7 +2012,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("renders uiarc TreeView in both Normal library mode and Developer raw file mode with keyboard nav and synced selection", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -2065,7 +2069,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   });
 
   it("lets users collapse and reopen the Connections Map inspector and auto-collapses it when Ask Tina opens", async () => {
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
@@ -2091,7 +2095,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
 
     // Zoom & stats live in the floating bottom-right HUD
     const zoomHud = screen.getByRole("group", { name: "Map zoom and stats" });
-    expect(within(zoomHud).getByText(/stars ·/i)).toBeTruthy();
+    expect(within(zoomHud).getByText(/nodes ·/i)).toBeTruthy();
 
     // Close via header × button -> inspector hides, floating reveal pill shows Alice Nguyen
     fireEvent.click(within(inspector).getByRole("button", { name: "Close item details" }));

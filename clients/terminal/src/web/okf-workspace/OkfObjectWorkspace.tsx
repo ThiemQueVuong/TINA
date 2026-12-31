@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { WorkspaceOkfStatus } from "../../surfaces/workspaceApi";
 import { OkfObjectBoard } from "./OkfObjectBoard";
 import { OkfObjectSidebar } from "./OkfObjectSidebar";
-import { OkfObjectTable } from "./OkfObjectTable";
+import { OkfObjectTable, type OkfCellPatch } from "./OkfObjectTable";
 import { OkfViewToolbar } from "./OkfViewToolbar";
 import {
   EMPTY_OKF_FILTERS,
@@ -55,6 +55,8 @@ export interface OkfObjectWorkspaceProps {
     onOpenMobileSidebar: () => void;
     onSelectObject: (objectId: OkfObjectId) => void;
   }) => ReactNode;
+  renderGraph?: (opts: { onOpenMobileSidebar: () => void }) => ReactNode;
+  renderSync?: (opts: { onOpenMobileSidebar: () => void }) => ReactNode;
   drawerSlot?: ReactNode;
   renderDrawer?: (nav: {
     prevPath: string | null;
@@ -69,6 +71,8 @@ export interface OkfObjectWorkspaceProps {
   onQuickVerify?: (path: string) => void;
   onRequestDeprecate?: (path: string) => void;
   onSetDraftStatus?: (path: string) => void;
+  onQuickPatchCell?: (patch: OkfCellPatch) => Promise<boolean>;
+  onReturnToObjects?: () => void;
   onOpenGraph?: () => void;
   onOpenSync?: () => void;
   onToggleDevView?: (next: boolean) => void;
@@ -86,6 +90,37 @@ function sanitizeColumnWidths(
     }
   }
   return next;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"], [role="textbox"], [role="combobox"]'));
+}
+
+function hasVisibleOverlay(root: HTMLElement | null): boolean {
+  if (typeof document === "undefined") return false;
+  const globalOverlays = document.querySelectorAll<HTMLElement>(
+    '[role="dialog"][aria-modal="true"], [role="alertdialog"], [data-testid="okf-cell-popover"]',
+  );
+  for (const el of globalOverlays) {
+    if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert") || el.hasAttribute("hidden")) {
+      continue;
+    }
+    return true;
+  }
+  if (root) {
+    const localOverlays = root.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
+    for (const el of localOverlays) {
+      if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert") || el.hasAttribute("hidden")) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 export function OkfObjectWorkspace({
@@ -110,6 +145,8 @@ export function OkfObjectWorkspace({
   toolbarExtraActionsSlot,
   memoryInboxSlot,
   renderMemoryInbox,
+  renderGraph,
+  renderSync,
   drawerSlot,
   renderDrawer,
   onOpenRecord,
@@ -119,6 +156,8 @@ export function OkfObjectWorkspace({
   onQuickVerify,
   onRequestDeprecate,
   onSetDraftStatus,
+  onQuickPatchCell,
+  onReturnToObjects,
   onOpenGraph,
   onOpenSync,
   onToggleDevView,
@@ -141,6 +180,8 @@ export function OkfObjectWorkspace({
   );
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const prevRecordPathRef = useRef<string | null>(activeRecordPath);
 
@@ -192,12 +233,12 @@ export function OkfObjectWorkspace({
     const matched = savedViews.find((v) => v.id === activeViewId);
     if (matched) {
       setFilters(matched.filters);
-      if (!initialPrefs.layout) setLayout(matched.layout);
+      if (!initialPrefs.layout && matched.layout) setLayout(matched.layout);
       if (!initialPrefs.sort) setSort(matched.sort);
     } else if (savedViews[0]) {
       setActiveViewId(savedViews[0].id);
       setFilters(savedViews[0].filters);
-      if (!initialPrefs.layout) setLayout(savedViews[0].layout);
+      if (!initialPrefs.layout && savedViews[0].layout) setLayout(savedViews[0].layout);
       if (!initialPrefs.sort) setSort(savedViews[0].sort);
     }
   }, [activeViewId, initialPrefs.layout, initialPrefs.sort, savedViews]);
@@ -211,6 +252,7 @@ export function OkfObjectWorkspace({
       setSelectedPaths(new Set());
       setQuery("");
       setMobileSidebarOpen(false);
+      onReturnToObjects?.();
       onObjectChange?.(resolvedId);
 
       const views = getSavedViewsForObject(nextObj);
@@ -218,7 +260,7 @@ export function OkfObjectWorkspace({
       const preferredView = views.find((v) => v.id === prefs.viewId) ?? views[0];
 
       setActiveViewId(preferredView.id);
-      setLayout(prefs.layout ?? preferredView.layout);
+      setLayout(prefs.layout ?? preferredView.layout ?? "table");
       setFilters(preferredView.filters);
       setSort(prefs.sort ?? preferredView.sort);
       setCustomColumns(
@@ -228,7 +270,7 @@ export function OkfObjectWorkspace({
       );
       setColumnWidths(sanitizeColumnWidths(prefs.columnWidths));
     },
-    [catalog.objects, onObjectChange],
+    [catalog.objects, onObjectChange, onReturnToObjects],
   );
 
   // Reset activeObjectId cleanly if a custom Object no longer exists in the newly selected workspace
@@ -254,6 +296,67 @@ export function OkfObjectWorkspace({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [mobileSidebarOpen]);
+
+  // Linear/Twenty workspace shortcuts: `/` search, `N` new record, `J`/`K` move across rows/cards
+  useEffect(() => {
+    if (activeMode !== "objects" || activeObject.id === "memory" || activeRecordPath || mobileSidebarOpen) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      if (hasVisibleOverlay(workspaceRef.current)) return;
+
+      if (e.key === "/") {
+        const input = searchInputRef.current;
+        if (!input) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
+        return;
+      }
+
+      const lower = e.key.toLowerCase();
+      if (lower === "n" && !e.shiftKey) {
+        if (!writable || !onCreateNew) return;
+        e.preventDefault();
+        onCreateNew(activeObject);
+        return;
+      }
+
+      if ((lower === "j" || lower === "k") && !e.shiftKey) {
+        const root = workspaceRef.current;
+        if (!root) return;
+        const selector =
+          layout === "board"
+            ? 'button[data-okf-nav-item="card"]'
+            : 'tr[data-okf-nav-item="row"]';
+        const items = Array.from(root.querySelectorAll<HTMLElement>(selector));
+        if (items.length === 0) return;
+
+        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const currentItem = activeEl?.closest<HTMLElement>(selector) ?? null;
+        const currentIdx = currentItem ? items.indexOf(currentItem) : -1;
+        const nextIdx =
+          lower === "j"
+            ? currentIdx < 0
+              ? 0
+              : Math.min(currentIdx + 1, items.length - 1)
+            : currentIdx < 0
+              ? items.length - 1
+              : Math.max(currentIdx - 1, 0);
+
+        e.preventDefault();
+        const target = items[nextIdx];
+        if (target) {
+          target.focus();
+          target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [activeMode, activeObject, activeRecordPath, layout, mobileSidebarOpen, onCreateNew, writable]);
 
   const persistPrefs = useCallback(
     (patch: {
@@ -310,12 +413,13 @@ export function OkfObjectWorkspace({
   }, [activeObject.availableColumns, activeObject.defaultColumns, customColumns]);
 
   const handleSelectView = (view: OkfSavedView) => {
+    const nextLayout = view.layout ?? layout;
     setActiveViewId(view.id);
-    setLayout(view.layout);
+    if (view.layout) setLayout(view.layout);
     setFilters(view.filters);
     setSort(view.sort);
     setSelectedPaths(new Set());
-    persistPrefs({ viewId: view.id, layout: view.layout, sort: view.sort });
+    persistPrefs({ viewId: view.id, layout: nextLayout, sort: view.sort });
   };
 
   const handleChangeLayout = (nextLayout: OkfViewLayout) => {
@@ -435,6 +539,7 @@ export function OkfObjectWorkspace({
 
   return (
     <div
+      ref={workspaceRef}
       className={`${styles.workspace} ${compactDrawer ? styles.workspaceCompactDrawer : ""}`}
       data-testid="okf-object-workspace"
     >
@@ -457,15 +562,42 @@ export function OkfObjectWorkspace({
         mobileOpen={mobileSidebarOpen}
         onSelectObject={applyObjectSelection}
         onCloseMobile={() => setMobileSidebarOpen(false)}
-        onOpenGraph={onOpenGraph}
-        onOpenSync={onOpenSync}
+        onOpenGraph={
+          onOpenGraph
+            ? () => {
+                setMobileSidebarOpen(false);
+                onOpenGraph();
+              }
+            : undefined
+        }
+        onOpenSync={
+          onOpenSync
+            ? () => {
+                setMobileSidebarOpen(false);
+                onOpenSync();
+              }
+            : undefined
+        }
         onToggleDevView={onToggleDevView}
       />
 
-      <section className={styles.main} aria-label={`${activeObject.label} workspace`}>
+      <section
+        className={styles.main}
+        aria-label={
+          activeMode === "graph"
+            ? "Graph workspace"
+            : activeMode === "sync"
+              ? "Activity & Settings workspace"
+              : `${activeObject.label} workspace`
+        }
+      >
         {alertBannerSlot}
-        {upgradeBannerSlot}
-        {activeObject.id === "memory" ? (
+        {activeMode === "objects" ? upgradeBannerSlot : null}
+        {activeMode === "graph" && renderGraph ? (
+          renderGraph({ onOpenMobileSidebar: () => setMobileSidebarOpen(true) })
+        ) : activeMode === "sync" && renderSync ? (
+          renderSync({ onOpenMobileSidebar: () => setMobileSidebarOpen(true) })
+        ) : activeObject.id === "memory" ? (
           (renderMemoryInbox
             ? renderMemoryInbox({
                 onOpenMobileSidebar: () => setMobileSidebarOpen(true),
@@ -496,6 +628,7 @@ export function OkfObjectWorkspace({
               totalInObject={filtered.totalInObject}
               activeFilterCount={filtered.activeFilterCount}
               writable={writable}
+              searchInputRef={searchInputRef}
               extraActionsSlot={toolbarExtraActionsSlot}
               onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
               onSelectView={handleSelectView}
@@ -537,6 +670,7 @@ export function OkfObjectWorkspace({
                 selectedPaths={selectedPaths}
                 activeFilterCount={filtered.activeFilterCount}
                 writable={writable}
+                verifyingPath={verifyingPath}
                 bulkBusy={bulkBusy}
                 bulkStatusMessage={bulkStatusMessage}
                 onToggleSort={handleToggleSort}
@@ -544,6 +678,9 @@ export function OkfObjectWorkspace({
                 onResetColumnWidth={handleResetColumnWidth}
                 onResetAllColumnWidths={handleResetAllColumnWidths}
                 onOpenRecord={handleOpenRecordWithFocus}
+                onQuickVerify={onQuickVerify}
+                onRequestDeprecate={onRequestDeprecate}
+                onQuickPatchCell={onQuickPatchCell}
                 onToggleSelect={handleToggleSelect}
                 onToggleSelectAll={handleToggleSelectAll}
                 onClearSelection={() => setSelectedPaths(new Set())}
@@ -557,7 +694,7 @@ export function OkfObjectWorkspace({
         )}
       </section>
 
-      {renderDrawer ? renderDrawer(drawerNav) : drawerSlot}
+      {activeMode === "objects" ? (renderDrawer ? renderDrawer(drawerNav) : drawerSlot) : null}
     </div>
   );
 }

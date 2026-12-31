@@ -9,6 +9,7 @@ import {
   canDropOnBoardColumn,
   computeTableSummary,
   getObjectDisplayMeta,
+  getRecordMonogram,
   groupRecordsForBoard,
   type OkfBoardColumnId,
   type OkfObjectDef,
@@ -47,12 +48,15 @@ function columnDotClass(id: OkfBoardColumnId): string {
   }
 }
 
+function cardPersonName(rec: OkfRecord): string | null {
+  const raw = (rec.properties.assignee || rec.properties.owner || "").trim();
+  return raw && raw !== "—" ? raw : null;
+}
+
 function secondaryCardDetail(rec: OkfRecord): string | null {
   if (rec.properties.domain) return rec.properties.domain;
   if (rec.properties.role) return rec.properties.role;
   if (rec.properties.company) return rec.properties.company;
-  if (rec.properties.owner) return rec.properties.owner;
-  if (rec.properties.assignee) return rec.properties.assignee;
   if (rec.properties.due) return `Due ${rec.properties.due}`;
   if (rec.properties.date) return `${rec.entityType === "meeting" ? "Meeting" : "Date"} ${rec.properties.date}`;
   return null;
@@ -219,6 +223,7 @@ export function OkfObjectBoard({
                   key={col.id}
                   className={colClassName}
                   aria-label={`${col.label} (${col.rows.length})`}
+                  data-empty={col.rows.length === 0 ? "true" : undefined}
                   onDragOver={(e) => handleColumnDragOver(e, col.id)}
                   onDragLeave={(e) => handleColumnDragLeave(e, col.id)}
                   onDrop={(e) => handleColumnDrop(e, col.id)}
@@ -249,6 +254,7 @@ export function OkfObjectBoard({
                     ) : (
                       col.rows.map((rec) => {
                         const detail = secondaryCardDetail(rec);
+                        const person = cardPersonName(rec);
                         const objMeta = showObjectType ? getObjectDisplayMeta(rec.entityType) : null;
                         const canQuickVerify =
                           Boolean(onQuickVerify) &&
@@ -280,6 +286,7 @@ export function OkfObjectBoard({
                           >
                             <button
                               type="button"
+                              data-okf-nav-item="card"
                               className={styles.boardCardMain}
                               onClick={() => onOpenRecord(rec.path)}
                               data-testid={`okf-board-card-${rec.path}`}
@@ -300,6 +307,24 @@ export function OkfObjectBoard({
                               {detail && (
                                 <div className={styles.boardCardMeta}>
                                   <span>{detail}</span>
+                                </div>
+                              )}
+
+                              {person && (
+                                <div
+                                  className={styles.boardCardPerson}
+                                  data-testid={`okf-board-person-${rec.path}`}
+                                >
+                                  <span
+                                    className={styles.boardPersonAvatar}
+                                    aria-hidden="true"
+                                    data-lead-shape="circle"
+                                  >
+                                    {getRecordMonogram(person)}
+                                  </span>
+                                  <span className={styles.boardPersonName} title={person}>
+                                    {person}
+                                  </span>
                                 </div>
                               )}
 

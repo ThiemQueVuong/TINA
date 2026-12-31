@@ -27,6 +27,7 @@ import { usePublishTinaUiState } from "./TinaCopilotProvider";
 import { KnowledgeCopilotDrawer } from "./KnowledgeCopilotDrawer";
 import { KnowledgeDocEditor } from "./KnowledgeDocEditor";
 import { OkfObjectWorkspace } from "./okf-workspace/OkfObjectWorkspace";
+import type { OkfCellPatch } from "./okf-workspace/OkfObjectTable";
 import { OkfRecordDrawer, type OkfPropertyPatch } from "./okf-workspace/OkfRecordDrawer";
 import { OkfMemoryInbox } from "./okf-workspace/OkfMemoryInbox";
 import {
@@ -826,6 +827,19 @@ export function KnowledgeView({
     setLifecycleError(null);
   }, [busy]);
 
+  // Close Create Page modal on Escape when idle (matches N -> Escape keyboard round-trip)
+  useEffect(() => {
+    if (!newDocOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        setNewDocOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [newDocOpen, busy]);
+
   // Close Space Lifecycle confirmation modal on Escape when idle
   useEffect(() => {
     if (!lifecycleModal) return;
@@ -1602,6 +1616,58 @@ export function KnowledgeView({
       activeWs.kind !== "global" &&
       !activeWs.readOnly &&
       (okfValidation ? okfValidation.writable : okfStatus?.writable === true),
+  );
+
+  const handleQuickPatchTableCell = useCallback(
+    async (patch: OkfCellPatch): Promise<boolean> => {
+      if (!activeWs || activeWs.readOnly || activeWs.kind === "global") return false;
+      const targetWs = activeWs;
+      const targetPath = patch.path;
+      const docKey = `${targetWs.slug ?? ""}/${targetPath}`;
+      const isSameWs = () => {
+        const cur = activeTreeWorkspace.current;
+        return cur.id === targetWs.id && cur.slug === targetWs.slug && cur.slotSlug === targetWs.slotSlug;
+      };
+      setError(null);
+      try {
+        const loaded = await readWorkspaceDocument(targetPath, targetWs.slug ? { slug: targetWs.slug } : undefined);
+        if (!loaded.writable || !loaded.sha256) return false;
+        const parsedBefore = parseDocumentClean(loaded.content, targetPath);
+        let nextContent = upsertFrontmatterField(loaded.content, targetPath, patch.key, patch.value);
+        if (nextContent === loaded.content) return true;
+        if (patch.key.toLowerCase() !== "updated" && parsedBefore.fieldMap.updated !== undefined) {
+          nextContent = patchFrontmatterField(nextContent, "updated", new Date().toISOString());
+        }
+        const titleLabel = friendlyPageTitle(targetPath, nextContent);
+        const res = await saveWorkspaceDocument({
+          path: targetPath,
+          content: nextContent,
+          expected_sha256: loaded.sha256,
+          slug: targetWs.slug,
+          commit: true,
+          commit_message: `Update ${patch.label} on ${titleLabel}`,
+        });
+        invalidateDocLinkCaches();
+        setGraphRefreshKey((k) => k + 1);
+        if (isSameWs() && activeDocKeyRef.current === docKey) {
+          setDoc({ content: nextContent, sha256: res.sha256, writable: true });
+          if (!editingRef.current) setDraft(nextContent);
+        }
+        if (isSameWs()) {
+          const okfReq = ++okfRequestRef.current;
+          void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+            .then((next) => {
+              if (isSameWs() && okfReq === okfRequestRef.current) setOkfStatus(next);
+            })
+            .catch(() => {});
+        }
+        return true;
+      } catch (err) {
+        if (isSameWs()) setError(presentError(err).headline);
+        return false;
+      }
+    },
+    [activeWs],
   );
 
   const handlePatchDrawerProperty = useCallback(
@@ -3224,6 +3290,1054 @@ export function KnowledgeView({
     [files, libraryPageTitle],
   );
 
+  const graphPanel = activeTab === "graph" && activeWs && (
+          <KnowledgeGraphCanvas
+            activeSpaceId={activeWs.id}
+            slug={activeWs.slug}
+            workspaceName={activeWs.name}
+            availableSpaces={workspaces.map((w) => ({ id: w.id, slug: w.slug, name: w.name }))}
+            okfStatus={okfStatus}
+            isReadOnly={activeWs.readOnly}
+            devView={devView}
+            copilotOpen={copilotOpen}
+            externalRefreshKey={graphRefreshKey}
+            onOpenDocument={(path, wsId) => openPage(path, wsId)}
+            onAskTina={(prompt) => {
+              setCopilotSeedPrompt(prompt);
+              setCopilotOpen(true);
+            }}
+            onCreateEntity={() => {
+              setNewDocKind("project");
+              setNewDocOpen(true);
+            }}
+          />
+        );
+
+  const syncPanel = activeTab === "sync" && activeWs && (
+          <div className={styles.syncScroll}>
+            <div className={styles.syncGrid}>
+              {activeWs.kind !== "global" ? (
+                <>
+                  {/* Card 1: Space Info & AI Access */}
+                  <section className={styles.card}>
+                    <div className={styles.cardHead}>
+                      <div>
+                        <h3 className={styles.cardTitle}>
+                          <WebIcon name="sliders" size={15} />
+                          <span>Space Settings</span>
+                        </h3>
+                        <p className={styles.cardSub}>
+                          Describe what belongs in this space so Tina organizes notes and answers accurately.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className={styles.settingToggleRow}>
+                      <div>
+                        <div className={styles.settingLabel}>Let Tina read this space</div>
+                        <div className={styles.cardSub}>
+                          When on, Tina automatically searches pages here during meetings and chat.
+                        </div>
+                      </div>
+                      <LucianSwitch
+                        checked={activeWs.mounted}
+                        disabled={busy}
+                        ariaLabel="Let Tina read this space"
+                        onChange={() => void handleToggleMount(activeWs)}
+                      />
+                    </div>
+
+                    <form
+                      className={styles.inlineForm}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void runAction(async () => {
+                          const saved = await writeWorkspacePurpose(
+                            purposeDraft,
+                            activeWs.slug ? { slug: activeWs.slug } : undefined,
+                          );
+                          setPurpose(saved);
+                        }, "Saved space description.");
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className={styles.input}
+                        style={{ flex: 1, minWidth: 220 }}
+                        aria-label="Space description"
+                        placeholder="e.g., Product roadmap, team notes, and weekly decisions"
+                        value={purposeDraft}
+                        onChange={(e) => setPurposeDraft(e.target.value)}
+                      />
+                      <button type="submit" className={styles.btn} disabled={busy}>
+                        Save description
+                      </button>
+                    </form>
+
+                    {activeWs.kind !== "shared" && activeWs.slotSlug && (
+                      <form
+                        className={styles.inlineForm}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void runAction(async () => {
+                            await renameWorkspace(activeWs.slotSlug!, renameDraft.trim());
+                            await loadWorkspaces();
+                          }, "Space renamed.");
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className={styles.input}
+                          style={{ maxWidth: 260 }}
+                          aria-label="Space name"
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                        />
+                        <button type="submit" className={styles.btn} disabled={busy}>
+                          Rename space
+                        </button>
+                      </form>
+                    )}
+                  </section>
+
+                  {/* Section 2: Share with Team */}
+                  <section className={styles.card}>
+                    <div className={styles.cardHead}>
+                      <div>
+                        <h3 className={styles.cardTitle}>
+                          <WebIcon name="users" size={15} />
+                          <span>Share with Team</span>
+                        </h3>
+                        <p className={styles.cardSub}>
+                          {activeWs.kind === "personal"
+                            ? "My Space is your personal private library. Create a Team Space or an additional Private Space to invite teammates."
+                            : "Invite teammates to read, edit, and collaborate on pages in this space."}
+                        </p>
+                      </div>
+                      {activeWs.kind === "shared" && spaceMembers.length > 0 && (
+                        <span className={`${styles.wsTag} ${styles.wsTagShared}`}>
+                          {spaceMembers.length} {spaceMembers.length === 1 ? "member" : "members"}
+                        </span>
+                      )}
+                    </div>
+
+                    {activeWs.kind === "personal" ? (
+                      <div className={styles.inlineForm}>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={busy}
+                          onClick={() => {
+                            setNewWsShared(true);
+                            setCreateWsOpen(true);
+                          }}
+                        >
+                          <WebIcon name="plus" size={13} />
+                          <span>Create team space</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className={styles.inlineForm}>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnPrimary}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(async () => {
+                                let wsId = activeWs.kind === "shared" ? activeWs.slug! : null;
+                                if (!wsId && activeWs.slotSlug) {
+                                  const promoted = await shareEnableWorkspace(activeWs.slotSlug);
+                                  wsId = promoted.workspace_id;
+                                  await loadWorkspaces();
+                                  setSelectedWsId(`shared:${wsId}`);
+                                }
+                                if (!wsId) return;
+                                const minted = await mintInvite({
+                                  workspace_id: wsId,
+                                  role: "contributor",
+                                  mode: "open",
+                                  expires_in_sec: 7 * 86400,
+                                  max_uses: 25,
+                                });
+                                const origin = typeof window !== "undefined" ? window.location.origin : "";
+                                setInviteLink(`${origin}/?invite=${encodeURIComponent(minted.token)}`);
+                              }, "Share invite link created (valid 7 days).")
+                            }
+                          >
+                            <WebIcon name="share" size={13} />
+                            <span>Create share link</span>
+                          </button>
+                        </div>
+
+                        {inviteLink && (
+                          <LucianCopyInvite
+                            value={inviteLink}
+                            copied={inviteCopied}
+                            ariaLabel="Share invite link"
+                            onClick={() => {
+                              void copyTextToClipboard(inviteLink).then((ok) => {
+                                if (!ok) {
+                                  setInviteCopied(false);
+                                  setError(
+                                    "Could not copy automatically. Select the invite link field and copy it manually.",
+                                  );
+                                  return;
+                                }
+                                setError(null);
+                                setInviteCopied(true);
+                                setNotice("Copied invite link to clipboard.");
+                                if (inviteCopyTimerRef.current) window.clearTimeout(inviteCopyTimerRef.current);
+                                inviteCopyTimerRef.current = window.setTimeout(() => {
+                                  inviteCopyTimerRef.current = 0;
+                                  setInviteCopied(false);
+                                }, 2000);
+                              });
+                            }}
+                          />
+                        )}
+                      </>
+                    )}
+                  </section>
+                </>
+              ) : (
+                <section className={styles.card}>
+                  <h3 className={styles.cardTitle}>
+                    <WebIcon name="bookOpen" size={15} />
+                    <span>Templates &amp; Guides (View only)</span>
+                  </h3>
+                  <p className={styles.cardSub}>
+                    This built-in library contains shared handbooks and templates managed by your organization. Tina
+                    reads these guides automatically across every space.
+                  </p>
+                </section>
+              )}
+
+              {/* Section 3: Recent Activity (4 states: loading, error, empty, full) */}
+              <section className={styles.card} aria-label="Recent Activity">
+                <div className={styles.cardHead}>
+                  <div>
+                    <h3 className={styles.cardTitle}>
+                      <WebIcon name="clock" size={15} />
+                      <span>Recent Activity</span>
+                    </h3>
+                    <div className={styles.cardSub}>
+                      {gitLoading && !gitState ? (
+                        "Checking recent updates…"
+                      ) : gitError && !gitState ? (
+                        "Could not load recent updates"
+                      ) : gitState ? (
+                        devView ? (
+                          <span className={styles.syncMetaRow}>
+                            <span className={styles.sha}>{gitState.branch}</span>
+                            <span>{gitState.commits.length} recent commit(s)</span>
+                          </span>
+                        ) : (
+                          `${gitState.commits.length} recent update(s) saved in this space`
+                        )
+                      ) : (
+                        "Checking recent updates…"
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.btn}
+                    disabled={gitLoading}
+                    onClick={() => void loadGitAndSync(activeWs)}
+                  >
+                    <WebIcon name="refresh" size={13} />
+                    <span>{gitLoading ? "Refreshing…" : "Refresh"}</span>
+                  </button>
+                </div>
+
+                {!gitState && !gitError ? (
+                  <LucianSkeletonList count={3} variant="row" label="Loading recent updates" />
+                ) : gitError && !gitState ? (
+                  <div className={styles.activityErrorBox} role="alert" data-testid="activity-error-state">
+                    <div className={styles.activityErrorCopy}>
+                      <div className={styles.dangerRowTitle}>Unable to load activity history</div>
+                      <p className={styles.cardSub}>{gitError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={() => void loadGitAndSync(activeWs)}
+                    >
+                      <WebIcon name="refresh" size={13} />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {gitError && (
+                      <div className={styles.activityErrorBox} role="alert" data-testid="activity-refresh-error">
+                        <div className={styles.activityErrorCopy}>
+                          <div className={styles.dangerRowTitle}>Could not refresh latest updates</div>
+                          <p className={styles.cardSub}>{gitError}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={gitLoading}
+                          onClick={() => void loadGitAndSync(activeWs)}
+                        >
+                          <WebIcon name="refresh" size={13} />
+                          <span>Retry</span>
+                        </button>
+                      </div>
+                    )}
+                    <LucianActivityChangelog
+                      key={activeWs.id}
+                      commits={gitState?.commits ?? []}
+                      expandedSha={expandedSha}
+                      devView={devView}
+                      onToggleCommit={(sha) => void handleToggleCommitRow(sha)}
+                      emptySlot={
+                        <div className={styles.activityEmptyWrap}>
+                          <LucianEmptyState
+                            testId="activity-empty-state"
+                            title="No saved updates yet"
+                            description="Pages you create, edit, or upload in this space will appear on this timeline."
+                            actionLabel={activeWs.readOnly ? "Browse documents" : "Create a page"}
+                            onAction={() => {
+                              if (activeWs.readOnly) {
+                                setActiveTab("documents");
+                              } else {
+                                setNewDocKind("wiki");
+                                setNewDocOpen(true);
+                              }
+                            }}
+                          />
+                        </div>
+                      }
+                      renderExpandedBody={(commit) => {
+                        const diffVisible = devView || showDiffSha === commit.sha;
+                        const diffErr = diffErrorsBySha[commit.sha];
+                        return (
+                          <>
+                            {commit.files && commit.files.length > 0 && (
+                              <div className={styles.chipRow} style={{ padding: "8px 12px", marginTop: 0 }}>
+                                {commit.files.map((fp) => (
+                                  <button
+                                    key={fp}
+                                    type="button"
+                                    className={styles.chip}
+                                    onClick={() => openPage(fp)}
+                                  >
+                                    {devView ? fp : friendlyPageTitle(fp)}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {!diffVisible ? (
+                              <div style={{ padding: "8px 12px 10px" }}>
+                                <button
+                                  type="button"
+                                  className={styles.tinyBtn}
+                                  onClick={() => {
+                                    setShowDiffSha(commit.sha);
+                                    void loadDiffIfNeeded(commit.sha);
+                                  }}
+                                >
+                                  Show technical diff
+                                </button>
+                              </div>
+                            ) : diffErr ? (
+                              <div className={styles.diffErrorRow} role="alert" data-testid="activity-diff-error">
+                                <span>Could not load diff: {diffErr}</span>
+                                <button
+                                  type="button"
+                                  className={styles.tinyBtn}
+                                  onClick={() => void loadDiffIfNeeded(commit.sha, true)}
+                                >
+                                  Retry diff
+                                </button>
+                              </div>
+                            ) : (
+                              <pre className={styles.diffPre}>
+                                {diffsBySha[commit.sha]
+                                  ? renderDiffLines(diffsBySha[commit.sha])
+                                  : "Loading diff…"}
+                              </pre>
+                            )}
+                          </>
+                        );
+                      }}
+                    />
+                  </>
+                )}
+              </section>
+
+              {/* Section 3B: OKF v0.3 Knowledge Health & Audit Log */}
+              <section className={styles.card} aria-label="Knowledge Health">
+                <div className={styles.cardHead}>
+                  <div>
+                    <h3 className={styles.cardTitle}>
+                      <WebIcon name="shield" size={15} />
+                      <span>Knowledge Health (OKF v0.3)</span>
+                    </h3>
+                    <div className={styles.cardSub}>
+                      {okfValidationLoading && !okfValidation
+                        ? "Checking OKF v0.3 conformance…"
+                        : okfValidationError && !okfValidation
+                          ? "Could not validate knowledge bundle"
+                          : okfValidation
+                            ? `${okfValidation.bundle_version ? `OKF v${okfValidation.bundle_version}` : "Legacy bundle"} · ${okfValidation.files_checked} page(s) checked · ${okfValidation.summary.errors} error(s) · ${okfValidation.summary.warnings} warning(s)`
+                            : "Validate YAML metadata, lifecycle links, and sources."}
+                    </div>
+                  </div>
+                  <div className={styles.inlineForm} style={{ gap: 6 }}>
+                    {files.includes("kg/log.md") && (
+                      <button
+                        type="button"
+                        className={styles.btn}
+                        onClick={() => openPage("kg/log.md")}
+                      >
+                        <WebIcon name="fileText" size={13} />
+                        <span>Knowledge Log</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      disabled={okfValidationLoading}
+                      onClick={() => void loadOkfValidation(activeWs)}
+                    >
+                      <WebIcon name="refresh" size={13} />
+                      <span>{okfValidationLoading ? "Checking…" : "Re-check"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {okfValidationError && (
+                  <div className={styles.activityErrorBox} role="alert">
+                    <div className={styles.activityErrorCopy}>
+                      <div className={styles.dangerRowTitle}>Validation check failed</div>
+                      <p className={styles.cardSub}>{okfValidationError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={() => void loadOkfValidation(activeWs)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {okfValidation && (
+                  <>
+                    <div className={styles.okfHealthSummary}>
+                      {okfValidation.ok &&
+                        !okfValidation.truncated &&
+                        okfValidation.summary.errors === 0 &&
+                        okfValidation.summary.warnings === 0 && (
+                          <span className={styles.okfPillHuman}>OKF v0.3 Valid</span>
+                        )}
+                      {okfValidation.truncated && (
+                        <span className={styles.okfSevWarn}>Partial check (scan limit reached)</span>
+                      )}
+                      {okfValidation.summary.errors > 0 && (
+                        <span className={styles.okfSevError}>
+                          {okfValidation.summary.errors} error{okfValidation.summary.errors === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {okfValidation.summary.warnings > 0 && (
+                        <span className={styles.okfSevWarn}>
+                          {okfValidation.summary.warnings} warning{okfValidation.summary.warnings === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {okfValidation.summary.info > 0 && (
+                        <span className={styles.okfSevInfo}>{okfValidation.summary.info} info</span>
+                      )}
+                      {okfValidation.needs_bundle_upgrade && okfValidation.writable && !activeWs.readOnly && (
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnPrimary}`}
+                          disabled={upgradingCurrentBundle}
+                          onClick={() => void handleUpgradeOkfBundle()}
+                        >
+                          {upgradingCurrentBundle ? "Upgrading…" : "Upgrade to OKF v0.3"}
+                        </button>
+                      )}
+                    </div>
+
+                    {okfValidation.issues.length === 0 ? (
+                      <p className={styles.cardSub}>
+                        {okfValidation.truncated
+                          ? `Checked the first ${okfValidation.files_checked} knowledge page(s) with no issues found; remaining files were skipped due to scan limits.`
+                          : `All ${okfValidation.files_checked} checked knowledge page(s) conform to OKF v0.3.`}
+                      </p>
+                    ) : (
+                      <>
+                        <div className={styles.okfIssueList} role="list" aria-label="OKF conformance issues">
+                          {okfValidation.issues.map((issue, idx) => {
+                            const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
+                            const issueLabel = issue.path
+                              ? devView
+                                ? issue.path
+                                : libraryPageTitle(issue.path)
+                              : "Workspace";
+                            return (
+                              <div
+                                key={`${issue.path}-${issue.code}-${idx}`}
+                                className={styles.okfIssueRow}
+                                role="listitem"
+                              >
+                                <div className={styles.okfIssueBody}>
+                                  <div className={styles.okfIssueHead}>
+                                    <span
+                                      className={
+                                        issue.severity === "error"
+                                          ? styles.okfSevError
+                                          : issue.severity === "warning"
+                                            ? styles.okfSevWarn
+                                            : styles.okfSevInfo
+                                      }
+                                    >
+                                      {issue.severity}
+                                    </span>
+                                    {canOpenIssue ? (
+                                      <button
+                                        type="button"
+                                        className={styles.okfSourceLink}
+                                        title={issue.path}
+                                        onClick={() => openPage(issue.path)}
+                                      >
+                                        {issueLabel}
+                                      </button>
+                                    ) : (
+                                      <span className={styles.okfSourcePlain} title={issue.path || undefined}>
+                                        {issueLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className={styles.okfIssueMsg}>{issue.message}</span>
+                                </div>
+                                {issue.fix_action === "upgrade_bundle" &&
+                                okfValidation.writable &&
+                                !activeWs.readOnly ? (
+                                  <button
+                                    type="button"
+                                    className={styles.tinyBtn}
+                                    disabled={upgradingCurrentBundle}
+                                    onClick={() => void handleUpgradeOkfBundle()}
+                                  >
+                                    Fix
+                                  </button>
+                                ) : canOpenIssue ? (
+                                  <button
+                                    type="button"
+                                    className={styles.tinyBtn}
+                                    onClick={() => openPage(issue.path)}
+                                  >
+                                    {issue.fix_action === "verify_page" ? "Review" : "Open"}
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {okfValidation.issues_truncated && (
+                          <p className={styles.cardSub}>
+                            Showing the first {okfValidation.issues.length} issues. Resolve top issues and click
+                            Re-check to inspect the rest.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+
+                {activeWs.kind !== "global" && (
+                  <div className={styles.okfBundleBox}>
+                    <div className={styles.okfBundleHead}>
+                      <div>
+                        <h4 className={styles.okfBundleTitle}>Portable OKF v0.3 Bundle</h4>
+                        <div className={styles.cardSub}>
+                          Export or import .zip bundles compatible with Obsidian, Claude Code, and OKF tools.
+                        </div>
+                      </div>
+                      <div className={styles.okfBundleBar}>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={exportingCurrentBundle || importingCurrentBundle}
+                          aria-busy={exportingCurrentBundle}
+                          onClick={() => void handleExportOkfBundle()}
+                        >
+                          <WebIcon name="download" size={13} />
+                          <span>{exportingCurrentBundle ? "Exporting…" : "Export OKF (.zip)"}</span>
+                        </button>
+                        {canImportOkfBundle && (
+                          <>
+                            <input
+                              ref={okfImportInputRef}
+                              type="file"
+                              accept=".zip,application/zip,application/x-zip-compressed"
+                              aria-label="Import OKF zip bundle"
+                              hidden
+                              tabIndex={-1}
+                              onChange={(e) => void handleImportOkfZipChange(e)}
+                            />
+                            <button
+                              type="button"
+                              className={styles.btn}
+                              disabled={importingCurrentBundle}
+                              aria-busy={importingCurrentBundle}
+                              onClick={() => okfImportInputRef.current?.click()}
+                            >
+                              <WebIcon name="upload" size={13} />
+                              <span>{importingCurrentBundle ? "Importing…" : "Import OKF (.zip)"}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className={styles.okfBundleOptions}>
+                      <LucianCheckbox
+                        checked={okfExportAll}
+                        disabled={exportingCurrentBundle || importingCurrentBundle}
+                        onChange={(e) => setOkfExportAll(e.target.checked)}
+                      >
+                        Include all space pages
+                      </LucianCheckbox>
+                      {canImportOkfBundle && (
+                        <LucianCheckbox
+                          checked={okfImportOverwrite}
+                          disabled={importingCurrentBundle}
+                          onChange={(e) => setOkfImportOverwrite(e.target.checked)}
+                        >
+                          Overwrite existing pages on import
+                        </LucianCheckbox>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Section 4: Collapsible GitHub Sync (Advanced) */}
+              {activeWs.kind !== "global" && (
+                <section className={styles.card} aria-label="GitHub Sync">
+                  <div className={styles.accordionHead}>
+                    <h3 className={styles.accordionHeading}>
+                      <button
+                        type="button"
+                        className={styles.accordionBtn}
+                        aria-expanded={advancedSyncOpen}
+                        aria-controls="github-sync-panel"
+                        aria-describedby="github-sync-desc"
+                        onClick={() => setAdvancedSyncOpen((v) => !v)}
+                      >
+                        <span className={styles.cardTitle}>
+                          <WebIcon name="github" size={15} />
+                          <span>GitHub Sync</span>
+                          <span className={styles.syncCardTag}>Advanced</span>
+                        </span>
+                        <WebIcon name={advancedSyncOpen ? "chevronUp" : "chevronDown"} size={15} />
+                      </button>
+                    </h3>
+                    <p id="github-sync-desc" className={styles.cardSub}>
+                      {remoteStatus?.has_home
+                        ? `Connected to ${remoteStatus.url} (${remoteStatus.ahead} ahead / ${remoteStatus.behind} behind)`
+                        : "Optional: back up or sync this space with a GitHub repository."}
+                    </p>
+                  </div>
+
+                  {advancedSyncOpen && (
+                    <div id="github-sync-panel" className={styles.accordionBody}>
+                      <div className={styles.inlineForm}>
+                        <span className={styles.wsTag}>
+                          {gitToken.set ? `GitHub connected (${gitToken.masked})` : "No GitHub token"}
+                        </span>
+                        {onOpenGitHubSettings && (
+                          <button type="button" className={styles.btn} onClick={onOpenGitHubSettings}>
+                            <span>Manage GitHub token</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {remoteStatus?.has_home ? (
+                        <div className={styles.inlineForm}>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(async () => {
+                                const r = await pullWorkspace({ slug: activeWs.slug });
+                                await loadGitAndSync(activeWs);
+                                await loadTreeAndMeta(activeWs, true);
+                                setNotice(
+                                  r.updated
+                                    ? `Pulled latest updates from GitHub (${r.head_sha.slice(0, 7)}).`
+                                    : "Already up to date with GitHub.",
+                                );
+                              })
+                            }
+                          >
+                            <WebIcon name="download" size={13} />
+                            <span>Pull from GitHub</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnPrimary}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(async () => {
+                                const r = await pushWorkspace({ slug: activeWs.slug });
+                                await loadGitAndSync(activeWs);
+                                setNotice(`Pushed updates to GitHub (${r.head_sha.slice(0, 7)}).`);
+                              })
+                            }
+                          >
+                            <WebIcon name="upload" size={13} />
+                            <span>Push to GitHub</span>
+                          </button>
+                          {remoteStatus.url && (
+                            <a
+                              href={remoteStatus.url.replace(/\.git$/, "")}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={styles.btn}
+                            >
+                              <WebIcon name="externalLink" size={13} />
+                              <span>Open repository</span>
+                            </a>
+                          )}
+                        </div>
+                      ) : (
+                        <form
+                          className={styles.inlineForm}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!publishRepoName.trim()) return;
+                            void runAction(async () => {
+                              const r = await publishWorkspace(
+                                publishRepoName.trim(),
+                                publishPrivate,
+                                undefined,
+                                undefined,
+                                activeWs.slug,
+                              );
+                              await loadGitAndSync(activeWs);
+                              setNotice(`Published to ${r.repo_url}`);
+                            });
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className={styles.input}
+                            style={{ maxWidth: 260 }}
+                            aria-label="GitHub repository name"
+                            placeholder="tina-knowledge"
+                            value={publishRepoName}
+                            onChange={(e) => setPublishRepoName(e.target.value)}
+                          />
+                          <LucianCheckbox
+                            checked={publishPrivate}
+                            disabled={busy}
+                            onChange={(e) => setPublishPrivate(e.target.checked)}
+                          >
+                            Private repository
+                          </LucianCheckbox>
+                          <button
+                            type="submit"
+                            className={`${styles.btn} ${styles.btnPrimary}`}
+                            disabled={busy || !publishRepoName.trim()}
+                          >
+                            <WebIcon name="github" size={13} />
+                            <span>Publish to GitHub</span>
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Section 5 (Conditional): Archived Spaces */}
+              {archivedSpaces.length > 0 && (
+                <section
+                  ref={archivedSectionRef}
+                  className={styles.card}
+                  aria-label="Archived spaces"
+                >
+                  <div className={styles.cardHead}>
+                    <div>
+                      <h3 className={styles.cardTitle}>
+                        <WebIcon name="rotateCcw" size={15} />
+                        <span>Archived Spaces</span>
+                      </h3>
+                      <p className={styles.cardSub}>
+                        Archived private spaces are hidden from your sidebar and paused from Tina access. Restore a space
+                        to continue using it, or delete it permanently.
+                      </p>
+                    </div>
+                    <span className={styles.wsTag}>{archivedSpaces.length}</span>
+                  </div>
+
+                  <div className={styles.archivedList}>
+                    {archivedSpaces.map((entry) => (
+                      <div key={entry.slotSlug} className={styles.archivedRow}>
+                        <div className={styles.archivedMeta}>
+                          <span className={styles.dangerRowTitle}>{entry.name}</span>
+                          {devView && <span className={styles.sha}>{entry.slotSlug}</span>}
+                        </div>
+                        <div className={styles.archivedActions}>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            disabled={busy}
+                            onClick={() => handleRestoreArchivedSpace(entry)}
+                          >
+                            <WebIcon name="rotateCcw" size={13} />
+                            <span>Restore</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnDanger}`}
+                            disabled={busy}
+                            onClick={() =>
+                              openLifecycleModal({
+                                action: "delete",
+                                kind: "archived",
+                                slug: entry.slotSlug,
+                                name: entry.name,
+                                rawName: entry.rawName,
+                              })
+                            }
+                          >
+                            <WebIcon name="trash" size={13} />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Section 6 (Bottom anchor): Space Lifecycle & Danger Zone */}
+              {activeWs.kind !== "global" && (
+                <section
+                  className={`${styles.card} ${activeWs.kind !== "personal" ? styles.cardDanger : ""}`}
+                  aria-label={activeWs.kind === "personal" ? "Space lifecycle" : "Danger Zone"}
+                >
+                  <div className={styles.cardHead}>
+                    <div>
+                      <h3 className={styles.cardTitle}>
+                        <WebIcon
+                          name={activeWs.kind === "personal" ? "shield" : "alertTriangle"}
+                          size={15}
+                        />
+                        <span>{activeWs.kind === "personal" ? "Space Lifecycle" : "Danger Zone"}</span>
+                      </h3>
+                      <p className={styles.cardSub}>
+                        {activeWs.kind === "personal"
+                          ? "Manage archiving and permanent deletion rules for this space."
+                          : activeWs.kind === "shared"
+                            ? "Manage team access, leave this space, or permanently delete it."
+                            : "Archive this space to hide it without losing data, or permanently delete it."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {activeWs.kind === "personal" && (
+                    <div className={styles.protectedNotice}>
+                      <WebIcon name="info" size={15} />
+                      <div>
+                        <div className={styles.dangerRowTitle}>Default personal space cannot be deleted</div>
+                        <p className={styles.cardSub}>
+                          My Space is your baseline personal library and is protected from archiving or deletion.
+                          Additional private spaces and team spaces can be archived, unshared, left, or deleted anytime.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeWs.kind === "extra" && activeWs.slotSlug && (
+                    <div className={styles.dangerList}>
+                      <div className={styles.dangerRow}>
+                        <div className={styles.dangerRowMeta}>
+                          <div className={styles.dangerRowTitle}>Archive space</div>
+                          <p className={styles.cardSub}>
+                            Hide this space from your library and pause Tina access while keeping all pages and
+                            history. Restore or delete it anytime under Archived Spaces.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={busy}
+                          onClick={() => handleArchiveSpace(activeWs)}
+                        >
+                          <WebIcon name="pause" size={13} />
+                          <span>Archive space</span>
+                        </button>
+                      </div>
+
+                      <div className={styles.dangerRow}>
+                        <div className={styles.dangerRowMeta}>
+                          <div className={styles.dangerRowTitle}>Delete space</div>
+                          <p className={styles.cardSub}>
+                            Permanently remove &ldquo;{activeWs.name}&rdquo; along with all pages, uploaded files, and
+                            version history. This cannot be undone.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnDanger}`}
+                          disabled={busy}
+                          onClick={() =>
+                            openLifecycleModal({
+                              action: "delete",
+                              kind: "extra",
+                              slug: activeWs.slotSlug!,
+                              name: activeWs.name,
+                              rawName: activeWs.rawName,
+                            })
+                          }
+                        >
+                          <WebIcon name="trash" size={13} />
+                          <span>Delete space</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeWs.kind === "shared" && activeWs.slug && (
+                    <div className={styles.dangerList}>
+                      {activeWs.role === "owner" ? (
+                        <>
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Stop sharing (Convert to Private)</div>
+                              <p className={styles.cardSub}>
+                                Revoke access for all teammates and move this space back into your private spaces. All
+                                pages and history stay intact.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={styles.btn}
+                              disabled={busy}
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "unshare",
+                                  workspaceId: activeWs.slug!,
+                                  name: activeWs.name,
+                                  rawName: activeWs.rawName,
+                                })
+                              }
+                            >
+                              <WebIcon name="user" size={13} />
+                              <span>Stop sharing</span>
+                            </button>
+                          </div>
+
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Leave space</div>
+                              <p className={styles.cardSub}>
+                                {canOwnerLeaveShared
+                                  ? "Remove yourself from this team space. Other owners and members keep access."
+                                  : "You are the sole owner of this space. Add another owner in Settings → Team before leaving, or stop sharing / delete it instead."}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={styles.btn}
+                              disabled={busy || !canOwnerLeaveShared}
+                              title={
+                                canOwnerLeaveShared
+                                  ? "Remove yourself from this team space"
+                                  : "Assign another owner before leaving, or stop sharing / delete this space"
+                              }
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "leave",
+                                  workspaceId: activeWs.slug!,
+                                  name: activeWs.name,
+                                })
+                              }
+                            >
+                              <WebIcon name="logout" size={13} />
+                              <span>Leave space</span>
+                            </button>
+                          </div>
+
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Delete team space</div>
+                              <p className={styles.cardSub}>
+                                Immediately revoke access for all teammates and permanently delete &ldquo;
+                                {activeWs.name}&rdquo; including all pages, uploaded files, and version history.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnDanger}`}
+                              disabled={busy}
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "delete",
+                                  kind: "shared",
+                                  slug: activeWs.slug!,
+                                  name: activeWs.name,
+                                  rawName: activeWs.rawName,
+                                })
+                              }
+                            >
+                              <WebIcon name="trash" size={13} />
+                              <span>Delete space</span>
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Leave space</div>
+                              <p className={styles.cardSub}>
+                                Remove yourself from &ldquo;{activeWs.name}&rdquo;. Other teammates keep access and no
+                                pages are deleted.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnDanger}`}
+                              disabled={busy}
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "leave",
+                                  workspaceId: activeWs.slug!,
+                                  name: activeWs.name,
+                                })
+                              }
+                            >
+                              <WebIcon name="logout" size={13} />
+                              <span>Leave space</span>
+                            </button>
+                          </div>
+
+                          <div className={styles.protectedNotice}>
+                            <WebIcon name="info" size={15} />
+                            <p className={styles.cardSub}>
+                              Only a space owner can stop sharing or permanently delete a team space.
+                            </p>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
+          </div>
+        );
+
   return (
     <div
       className={`${styles.shell} ${dragActive ? styles.dropActive : ""}`}
@@ -3245,7 +4359,7 @@ export function KnowledgeView({
         <LucianUploadDropOverlay workspaceName={activeWs.name} />
       )}
 
-      {layoutMode === "objects" && activeTab === "documents" && !fullPageReader && activeWs ? (
+      {layoutMode === "objects" && !fullPageReader && activeWs ? (
         <OkfObjectWorkspace
           workspaceKey={`${activeWs.id}:${activeWs.slug ?? ""}`}
           okfStatus={okfStatus}
@@ -3253,7 +4367,7 @@ export function KnowledgeView({
           titleOverrides={workspaceTitleOverrides}
           writable={!activeWs.readOnly && activeWs.kind !== "global"}
           activeRecordPath={selectedPath}
-          activeMode="objects"
+          activeMode={activeTab === "graph" ? "graph" : activeTab === "sync" ? "sync" : "objects"}
           initialObjectId={activeObjectId}
           memoryTopicCount={memoryData?.total_topics ?? 0}
           healthIssueCount={okfValidation?.summary.errors ?? 0}
@@ -3263,6 +4377,7 @@ export function KnowledgeView({
           bulkStatusMessage={bulkOkfStatus}
           verifyingPath={quickVerifyingPath}
           onObjectChange={setActiveObjectId}
+          onReturnToObjects={() => setActiveTab("documents")}
           sidebarHeaderSlot={
             <LucianSpaceSwitcher
               open={wsMenuOpen}
@@ -3591,15 +4706,104 @@ export function KnowledgeView({
               }
             })();
           }}
+          onQuickPatchCell={handleQuickPatchTableCell}
           onOpenGraph={() => {
             if (!confirmDiscardDraft()) return;
+            setEditing(false);
+            setSelectedPath(null);
             setActiveTab("graph");
           }}
           onOpenSync={() => {
             if (!confirmDiscardDraft()) return;
+            setEditing(false);
+            setSelectedPath(null);
             setActiveTab("sync");
           }}
           onToggleDevView={() => switchLayoutMode("classic")}
+          renderGraph={({ onOpenMobileSidebar }) => (
+            <div className={okfWsStyles.surfaceWrap} data-testid="okf-graph-view">
+              <div className={okfWsStyles.toolbar}>
+                <div className={okfWsStyles.toolbarHead}>
+                  <div className={okfWsStyles.toolbarTitleGroup}>
+                    <button
+                      type="button"
+                      className={`${okfWsStyles.ghostBtn} ${okfWsStyles.mobileMenuBtn}`}
+                      onClick={onOpenMobileSidebar}
+                      aria-label="Open objects navigation"
+                    >
+                      <WebIcon name="sidebar" size={14} />
+                    </button>
+                    <span className={okfWsStyles.objectGlyph}>
+                      <WebIcon name="graph" size={14} />
+                    </span>
+                    <h2 className={okfWsStyles.objectTitle}>Graph</h2>
+                  </div>
+                  <div className={okfWsStyles.toolbarActions}>
+                    <button
+                      type="button"
+                      className={`${okfWsStyles.ghostBtn} ${copilotOpen ? okfWsStyles.ghostBtnActive : ""}`}
+                      aria-pressed={copilotOpen}
+                      onClick={() => setCopilotOpen((v) => !v)}
+                    >
+                      <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
+                      <span>Ask Tina</span>
+                    </button>
+                    {!activeWs.readOnly && activeWs.kind !== "global" && (
+                      <button
+                        type="button"
+                        className={okfWsStyles.primaryBtn}
+                        onClick={() => {
+                          setNewDocCustomEntityType(null);
+                          setNewDocKind("project");
+                          setNewDocOpen(true);
+                        }}
+                      >
+                        <WebIcon name="plus" size={14} />
+                        <span>New Page</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className={okfWsStyles.embeddedPane}>{graphPanel}</div>
+            </div>
+          )}
+          renderSync={({ onOpenMobileSidebar }) => (
+            <div className={okfWsStyles.surfaceWrap} data-testid="okf-sync-view">
+              <div className={okfWsStyles.toolbar}>
+                <div className={okfWsStyles.toolbarHead}>
+                  <div className={okfWsStyles.toolbarTitleGroup}>
+                    <button
+                      type="button"
+                      className={`${okfWsStyles.ghostBtn} ${okfWsStyles.mobileMenuBtn}`}
+                      onClick={onOpenMobileSidebar}
+                      aria-label="Open objects navigation"
+                    >
+                      <WebIcon name="sidebar" size={14} />
+                    </button>
+                    <span className={okfWsStyles.objectGlyph}>
+                      <WebIcon name="settings" size={14} />
+                    </span>
+                    <h2 className={okfWsStyles.objectTitle}>Activity &amp; Settings</h2>
+                    <span className={okfWsStyles.headDivider} aria-hidden="true" />
+                    <span className={okfWsStyles.sourceMeta}>{activeWs.name}</span>
+                  </div>
+                  <div className={okfWsStyles.toolbarActions}>
+                    <button
+                      type="button"
+                      className={`${okfWsStyles.ghostBtn} ${copilotOpen ? okfWsStyles.ghostBtnActive : ""}`}
+                      aria-pressed={copilotOpen}
+                      onClick={() => setCopilotOpen((v) => !v)}
+                    >
+                      <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
+                      <span>Ask Tina</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className={`${okfWsStyles.embeddedPane} ${okfWsStyles.embeddedPaneSync}`}>{syncPanel}</div>
+            </div>
+          )}
           renderMemoryInbox={({ onOpenMobileSidebar, onSelectObject }) => (
             <OkfMemoryInbox
               memoryData={memoryData}
@@ -4980,1053 +6184,10 @@ export function KnowledgeView({
         )}
 
         {/* ── VIEW 2: CONNECTIONS MAP ── */}
-        {activeTab === "graph" && activeWs && (
-          <KnowledgeGraphCanvas
-            activeSpaceId={activeWs.id}
-            slug={activeWs.slug}
-            workspaceName={activeWs.name}
-            availableSpaces={workspaces.map((w) => ({ id: w.id, slug: w.slug, name: w.name }))}
-            isReadOnly={activeWs.readOnly}
-            devView={devView}
-            copilotOpen={copilotOpen}
-            externalRefreshKey={graphRefreshKey}
-            onOpenDocument={(path, wsId) => openPage(path, wsId)}
-            onAskTina={(prompt) => {
-              setCopilotSeedPrompt(prompt);
-              setCopilotOpen(true);
-            }}
-            onCreateEntity={() => {
-              setNewDocKind("project");
-              setNewDocOpen(true);
-            }}
-          />
-        )}
+        {graphPanel}
 
         {/* ── VIEW 3: ACTIVITY & SETTINGS ── */}
-        {activeTab === "sync" && activeWs && (
-          <div className={styles.syncScroll}>
-            <div className={styles.syncGrid}>
-              {activeWs.kind !== "global" ? (
-                <>
-                  {/* Card 1: Space Info & AI Access */}
-                  <section className={styles.card}>
-                    <div className={styles.cardHead}>
-                      <div>
-                        <h3 className={styles.cardTitle}>
-                          <WebIcon name="sliders" size={15} />
-                          <span>Space Settings</span>
-                        </h3>
-                        <p className={styles.cardSub}>
-                          Describe what belongs in this space so Tina organizes notes and answers accurately.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className={styles.settingToggleRow}>
-                      <div>
-                        <div className={styles.settingLabel}>Let Tina read this space</div>
-                        <div className={styles.cardSub}>
-                          When on, Tina automatically searches pages here during meetings and chat.
-                        </div>
-                      </div>
-                      <LucianSwitch
-                        checked={activeWs.mounted}
-                        disabled={busy}
-                        ariaLabel="Let Tina read this space"
-                        onChange={() => void handleToggleMount(activeWs)}
-                      />
-                    </div>
-
-                    <form
-                      className={styles.inlineForm}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void runAction(async () => {
-                          const saved = await writeWorkspacePurpose(
-                            purposeDraft,
-                            activeWs.slug ? { slug: activeWs.slug } : undefined,
-                          );
-                          setPurpose(saved);
-                        }, "Saved space description.");
-                      }}
-                    >
-                      <input
-                        type="text"
-                        className={styles.input}
-                        style={{ flex: 1, minWidth: 220 }}
-                        aria-label="Space description"
-                        placeholder="e.g., Product roadmap, team notes, and weekly decisions"
-                        value={purposeDraft}
-                        onChange={(e) => setPurposeDraft(e.target.value)}
-                      />
-                      <button type="submit" className={styles.btn} disabled={busy}>
-                        Save description
-                      </button>
-                    </form>
-
-                    {activeWs.kind !== "shared" && activeWs.slotSlug && (
-                      <form
-                        className={styles.inlineForm}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void runAction(async () => {
-                            await renameWorkspace(activeWs.slotSlug!, renameDraft.trim());
-                            await loadWorkspaces();
-                          }, "Space renamed.");
-                        }}
-                      >
-                        <input
-                          type="text"
-                          className={styles.input}
-                          style={{ maxWidth: 260 }}
-                          aria-label="Space name"
-                          value={renameDraft}
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                        />
-                        <button type="submit" className={styles.btn} disabled={busy}>
-                          Rename space
-                        </button>
-                      </form>
-                    )}
-                  </section>
-
-                  {/* Section 2: Share with Team */}
-                  <section className={styles.card}>
-                    <div className={styles.cardHead}>
-                      <div>
-                        <h3 className={styles.cardTitle}>
-                          <WebIcon name="users" size={15} />
-                          <span>Share with Team</span>
-                        </h3>
-                        <p className={styles.cardSub}>
-                          {activeWs.kind === "personal"
-                            ? "My Space is your personal private library. Create a Team Space or an additional Private Space to invite teammates."
-                            : "Invite teammates to read, edit, and collaborate on pages in this space."}
-                        </p>
-                      </div>
-                      {activeWs.kind === "shared" && spaceMembers.length > 0 && (
-                        <span className={`${styles.wsTag} ${styles.wsTagShared}`}>
-                          {spaceMembers.length} {spaceMembers.length === 1 ? "member" : "members"}
-                        </span>
-                      )}
-                    </div>
-
-                    {activeWs.kind === "personal" ? (
-                      <div className={styles.inlineForm}>
-                        <button
-                          type="button"
-                          className={styles.btn}
-                          disabled={busy}
-                          onClick={() => {
-                            setNewWsShared(true);
-                            setCreateWsOpen(true);
-                          }}
-                        >
-                          <WebIcon name="plus" size={13} />
-                          <span>Create team space</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <div className={styles.inlineForm}>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(async () => {
-                                let wsId = activeWs.kind === "shared" ? activeWs.slug! : null;
-                                if (!wsId && activeWs.slotSlug) {
-                                  const promoted = await shareEnableWorkspace(activeWs.slotSlug);
-                                  wsId = promoted.workspace_id;
-                                  await loadWorkspaces();
-                                  setSelectedWsId(`shared:${wsId}`);
-                                }
-                                if (!wsId) return;
-                                const minted = await mintInvite({
-                                  workspace_id: wsId,
-                                  role: "contributor",
-                                  mode: "open",
-                                  expires_in_sec: 7 * 86400,
-                                  max_uses: 25,
-                                });
-                                const origin = typeof window !== "undefined" ? window.location.origin : "";
-                                setInviteLink(`${origin}/?invite=${encodeURIComponent(minted.token)}`);
-                              }, "Share invite link created (valid 7 days).")
-                            }
-                          >
-                            <WebIcon name="share" size={13} />
-                            <span>Create share link</span>
-                          </button>
-                        </div>
-
-                        {inviteLink && (
-                          <LucianCopyInvite
-                            value={inviteLink}
-                            copied={inviteCopied}
-                            ariaLabel="Share invite link"
-                            onClick={() => {
-                              void copyTextToClipboard(inviteLink).then((ok) => {
-                                if (!ok) {
-                                  setInviteCopied(false);
-                                  setError(
-                                    "Could not copy automatically. Select the invite link field and copy it manually.",
-                                  );
-                                  return;
-                                }
-                                setError(null);
-                                setInviteCopied(true);
-                                setNotice("Copied invite link to clipboard.");
-                                if (inviteCopyTimerRef.current) window.clearTimeout(inviteCopyTimerRef.current);
-                                inviteCopyTimerRef.current = window.setTimeout(() => {
-                                  inviteCopyTimerRef.current = 0;
-                                  setInviteCopied(false);
-                                }, 2000);
-                              });
-                            }}
-                          />
-                        )}
-                      </>
-                    )}
-                  </section>
-                </>
-              ) : (
-                <section className={styles.card}>
-                  <h3 className={styles.cardTitle}>
-                    <WebIcon name="bookOpen" size={15} />
-                    <span>Templates &amp; Guides (View only)</span>
-                  </h3>
-                  <p className={styles.cardSub}>
-                    This built-in library contains shared handbooks and templates managed by your organization. Tina
-                    reads these guides automatically across every space.
-                  </p>
-                </section>
-              )}
-
-              {/* Section 3: Recent Activity (4 states: loading, error, empty, full) */}
-              <section className={styles.card} aria-label="Recent Activity">
-                <div className={styles.cardHead}>
-                  <div>
-                    <h3 className={styles.cardTitle}>
-                      <WebIcon name="clock" size={15} />
-                      <span>Recent Activity</span>
-                    </h3>
-                    <div className={styles.cardSub}>
-                      {gitLoading && !gitState ? (
-                        "Checking recent updates…"
-                      ) : gitError && !gitState ? (
-                        "Could not load recent updates"
-                      ) : gitState ? (
-                        devView ? (
-                          <span className={styles.syncMetaRow}>
-                            <span className={styles.sha}>{gitState.branch}</span>
-                            <span>{gitState.commits.length} recent commit(s)</span>
-                          </span>
-                        ) : (
-                          `${gitState.commits.length} recent update(s) saved in this space`
-                        )
-                      ) : (
-                        "Checking recent updates…"
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={gitLoading}
-                    onClick={() => void loadGitAndSync(activeWs)}
-                  >
-                    <WebIcon name="refresh" size={13} />
-                    <span>{gitLoading ? "Refreshing…" : "Refresh"}</span>
-                  </button>
-                </div>
-
-                {!gitState && !gitError ? (
-                  <LucianSkeletonList count={3} variant="row" label="Loading recent updates" />
-                ) : gitError && !gitState ? (
-                  <div className={styles.activityErrorBox} role="alert" data-testid="activity-error-state">
-                    <div className={styles.activityErrorCopy}>
-                      <div className={styles.dangerRowTitle}>Unable to load activity history</div>
-                      <p className={styles.cardSub}>{gitError}</p>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      onClick={() => void loadGitAndSync(activeWs)}
-                    >
-                      <WebIcon name="refresh" size={13} />
-                      <span>Retry</span>
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    {gitError && (
-                      <div className={styles.activityErrorBox} role="alert" data-testid="activity-refresh-error">
-                        <div className={styles.activityErrorCopy}>
-                          <div className={styles.dangerRowTitle}>Could not refresh latest updates</div>
-                          <p className={styles.cardSub}>{gitError}</p>
-                        </div>
-                        <button
-                          type="button"
-                          className={styles.btn}
-                          disabled={gitLoading}
-                          onClick={() => void loadGitAndSync(activeWs)}
-                        >
-                          <WebIcon name="refresh" size={13} />
-                          <span>Retry</span>
-                        </button>
-                      </div>
-                    )}
-                    <LucianActivityChangelog
-                      key={activeWs.id}
-                      commits={gitState?.commits ?? []}
-                      expandedSha={expandedSha}
-                      devView={devView}
-                      onToggleCommit={(sha) => void handleToggleCommitRow(sha)}
-                      emptySlot={
-                        <div className={styles.activityEmptyWrap}>
-                          <LucianEmptyState
-                            testId="activity-empty-state"
-                            title="No saved updates yet"
-                            description="Pages you create, edit, or upload in this space will appear on this timeline."
-                            actionLabel={activeWs.readOnly ? "Browse documents" : "Create a page"}
-                            onAction={() => {
-                              if (activeWs.readOnly) {
-                                setActiveTab("documents");
-                              } else {
-                                setNewDocKind("wiki");
-                                setNewDocOpen(true);
-                              }
-                            }}
-                          />
-                        </div>
-                      }
-                      renderExpandedBody={(commit) => {
-                        const diffVisible = devView || showDiffSha === commit.sha;
-                        const diffErr = diffErrorsBySha[commit.sha];
-                        return (
-                          <>
-                            {commit.files && commit.files.length > 0 && (
-                              <div className={styles.chipRow} style={{ padding: "8px 12px", marginTop: 0 }}>
-                                {commit.files.map((fp) => (
-                                  <button
-                                    key={fp}
-                                    type="button"
-                                    className={styles.chip}
-                                    onClick={() => openPage(fp)}
-                                  >
-                                    {devView ? fp : friendlyPageTitle(fp)}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                            {!diffVisible ? (
-                              <div style={{ padding: "8px 12px 10px" }}>
-                                <button
-                                  type="button"
-                                  className={styles.tinyBtn}
-                                  onClick={() => {
-                                    setShowDiffSha(commit.sha);
-                                    void loadDiffIfNeeded(commit.sha);
-                                  }}
-                                >
-                                  Show technical diff
-                                </button>
-                              </div>
-                            ) : diffErr ? (
-                              <div className={styles.diffErrorRow} role="alert" data-testid="activity-diff-error">
-                                <span>Could not load diff: {diffErr}</span>
-                                <button
-                                  type="button"
-                                  className={styles.tinyBtn}
-                                  onClick={() => void loadDiffIfNeeded(commit.sha, true)}
-                                >
-                                  Retry diff
-                                </button>
-                              </div>
-                            ) : (
-                              <pre className={styles.diffPre}>
-                                {diffsBySha[commit.sha]
-                                  ? renderDiffLines(diffsBySha[commit.sha])
-                                  : "Loading diff…"}
-                              </pre>
-                            )}
-                          </>
-                        );
-                      }}
-                    />
-                  </>
-                )}
-              </section>
-
-              {/* Section 3B: OKF v0.3 Knowledge Health & Audit Log */}
-              <section className={styles.card} aria-label="Knowledge Health">
-                <div className={styles.cardHead}>
-                  <div>
-                    <h3 className={styles.cardTitle}>
-                      <WebIcon name="shield" size={15} />
-                      <span>Knowledge Health (OKF v0.3)</span>
-                    </h3>
-                    <div className={styles.cardSub}>
-                      {okfValidationLoading && !okfValidation
-                        ? "Checking OKF v0.3 conformance…"
-                        : okfValidationError && !okfValidation
-                          ? "Could not validate knowledge bundle"
-                          : okfValidation
-                            ? `${okfValidation.bundle_version ? `OKF v${okfValidation.bundle_version}` : "Legacy bundle"} · ${okfValidation.files_checked} page(s) checked · ${okfValidation.summary.errors} error(s) · ${okfValidation.summary.warnings} warning(s)`
-                            : "Validate YAML metadata, lifecycle links, and sources."}
-                    </div>
-                  </div>
-                  <div className={styles.inlineForm} style={{ gap: 6 }}>
-                    {files.includes("kg/log.md") && (
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        onClick={() => openPage("kg/log.md")}
-                      >
-                        <WebIcon name="fileText" size={13} />
-                        <span>Knowledge Log</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      disabled={okfValidationLoading}
-                      onClick={() => void loadOkfValidation(activeWs)}
-                    >
-                      <WebIcon name="refresh" size={13} />
-                      <span>{okfValidationLoading ? "Checking…" : "Re-check"}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {okfValidationError && (
-                  <div className={styles.activityErrorBox} role="alert">
-                    <div className={styles.activityErrorCopy}>
-                      <div className={styles.dangerRowTitle}>Validation check failed</div>
-                      <p className={styles.cardSub}>{okfValidationError}</p>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      onClick={() => void loadOkfValidation(activeWs)}
-                    >
-                      Retry
-                    </button>
-                  </div>
-                )}
-
-                {okfValidation && (
-                  <>
-                    <div className={styles.okfHealthSummary}>
-                      {okfValidation.ok &&
-                        !okfValidation.truncated &&
-                        okfValidation.summary.errors === 0 &&
-                        okfValidation.summary.warnings === 0 && (
-                          <span className={styles.okfPillHuman}>OKF v0.3 Valid</span>
-                        )}
-                      {okfValidation.truncated && (
-                        <span className={styles.okfSevWarn}>Partial check (scan limit reached)</span>
-                      )}
-                      {okfValidation.summary.errors > 0 && (
-                        <span className={styles.okfSevError}>
-                          {okfValidation.summary.errors} error{okfValidation.summary.errors === 1 ? "" : "s"}
-                        </span>
-                      )}
-                      {okfValidation.summary.warnings > 0 && (
-                        <span className={styles.okfSevWarn}>
-                          {okfValidation.summary.warnings} warning{okfValidation.summary.warnings === 1 ? "" : "s"}
-                        </span>
-                      )}
-                      {okfValidation.summary.info > 0 && (
-                        <span className={styles.okfSevInfo}>{okfValidation.summary.info} info</span>
-                      )}
-                      {okfValidation.needs_bundle_upgrade && okfValidation.writable && !activeWs.readOnly && (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnPrimary}`}
-                          disabled={upgradingCurrentBundle}
-                          onClick={() => void handleUpgradeOkfBundle()}
-                        >
-                          {upgradingCurrentBundle ? "Upgrading…" : "Upgrade to OKF v0.3"}
-                        </button>
-                      )}
-                    </div>
-
-                    {okfValidation.issues.length === 0 ? (
-                      <p className={styles.cardSub}>
-                        {okfValidation.truncated
-                          ? `Checked the first ${okfValidation.files_checked} knowledge page(s) with no issues found; remaining files were skipped due to scan limits.`
-                          : `All ${okfValidation.files_checked} checked knowledge page(s) conform to OKF v0.3.`}
-                      </p>
-                    ) : (
-                      <>
-                        <div className={styles.okfIssueList} role="list" aria-label="OKF conformance issues">
-                          {okfValidation.issues.map((issue, idx) => {
-                            const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
-                            const issueLabel = issue.path
-                              ? devView
-                                ? issue.path
-                                : libraryPageTitle(issue.path)
-                              : "Workspace";
-                            return (
-                              <div
-                                key={`${issue.path}-${issue.code}-${idx}`}
-                                className={styles.okfIssueRow}
-                                role="listitem"
-                              >
-                                <div className={styles.okfIssueBody}>
-                                  <div className={styles.okfIssueHead}>
-                                    <span
-                                      className={
-                                        issue.severity === "error"
-                                          ? styles.okfSevError
-                                          : issue.severity === "warning"
-                                            ? styles.okfSevWarn
-                                            : styles.okfSevInfo
-                                      }
-                                    >
-                                      {issue.severity}
-                                    </span>
-                                    {canOpenIssue ? (
-                                      <button
-                                        type="button"
-                                        className={styles.okfSourceLink}
-                                        title={issue.path}
-                                        onClick={() => openPage(issue.path)}
-                                      >
-                                        {issueLabel}
-                                      </button>
-                                    ) : (
-                                      <span className={styles.okfSourcePlain} title={issue.path || undefined}>
-                                        {issueLabel}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className={styles.okfIssueMsg}>{issue.message}</span>
-                                </div>
-                                {issue.fix_action === "upgrade_bundle" &&
-                                okfValidation.writable &&
-                                !activeWs.readOnly ? (
-                                  <button
-                                    type="button"
-                                    className={styles.tinyBtn}
-                                    disabled={upgradingCurrentBundle}
-                                    onClick={() => void handleUpgradeOkfBundle()}
-                                  >
-                                    Fix
-                                  </button>
-                                ) : canOpenIssue ? (
-                                  <button
-                                    type="button"
-                                    className={styles.tinyBtn}
-                                    onClick={() => openPage(issue.path)}
-                                  >
-                                    {issue.fix_action === "verify_page" ? "Review" : "Open"}
-                                  </button>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                        {okfValidation.issues_truncated && (
-                          <p className={styles.cardSub}>
-                            Showing the first {okfValidation.issues.length} issues. Resolve top issues and click
-                            Re-check to inspect the rest.
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
-
-                {activeWs.kind !== "global" && (
-                  <div className={styles.okfBundleBox}>
-                    <div className={styles.okfBundleHead}>
-                      <div>
-                        <h4 className={styles.okfBundleTitle}>Portable OKF v0.3 Bundle</h4>
-                        <div className={styles.cardSub}>
-                          Export or import .zip bundles compatible with Obsidian, Claude Code, and OKF tools.
-                        </div>
-                      </div>
-                      <div className={styles.okfBundleBar}>
-                        <button
-                          type="button"
-                          className={styles.btn}
-                          disabled={exportingCurrentBundle || importingCurrentBundle}
-                          aria-busy={exportingCurrentBundle}
-                          onClick={() => void handleExportOkfBundle()}
-                        >
-                          <WebIcon name="download" size={13} />
-                          <span>{exportingCurrentBundle ? "Exporting…" : "Export OKF (.zip)"}</span>
-                        </button>
-                        {canImportOkfBundle && (
-                          <>
-                            <input
-                              ref={okfImportInputRef}
-                              type="file"
-                              accept=".zip,application/zip,application/x-zip-compressed"
-                              aria-label="Import OKF zip bundle"
-                              hidden
-                              tabIndex={-1}
-                              onChange={(e) => void handleImportOkfZipChange(e)}
-                            />
-                            <button
-                              type="button"
-                              className={styles.btn}
-                              disabled={importingCurrentBundle}
-                              aria-busy={importingCurrentBundle}
-                              onClick={() => okfImportInputRef.current?.click()}
-                            >
-                              <WebIcon name="upload" size={13} />
-                              <span>{importingCurrentBundle ? "Importing…" : "Import OKF (.zip)"}</span>
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div className={styles.okfBundleOptions}>
-                      <LucianCheckbox
-                        checked={okfExportAll}
-                        disabled={exportingCurrentBundle || importingCurrentBundle}
-                        onChange={(e) => setOkfExportAll(e.target.checked)}
-                      >
-                        Include all space pages
-                      </LucianCheckbox>
-                      {canImportOkfBundle && (
-                        <LucianCheckbox
-                          checked={okfImportOverwrite}
-                          disabled={importingCurrentBundle}
-                          onChange={(e) => setOkfImportOverwrite(e.target.checked)}
-                        >
-                          Overwrite existing pages on import
-                        </LucianCheckbox>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              {/* Section 4: Collapsible GitHub Sync (Advanced) */}
-              {activeWs.kind !== "global" && (
-                <section className={styles.card} aria-label="GitHub Sync">
-                  <div className={styles.accordionHead}>
-                    <h3 className={styles.accordionHeading}>
-                      <button
-                        type="button"
-                        className={styles.accordionBtn}
-                        aria-expanded={advancedSyncOpen}
-                        aria-controls="github-sync-panel"
-                        aria-describedby="github-sync-desc"
-                        onClick={() => setAdvancedSyncOpen((v) => !v)}
-                      >
-                        <span className={styles.cardTitle}>
-                          <WebIcon name="github" size={15} />
-                          <span>GitHub Sync</span>
-                          <span className={styles.syncCardTag}>Advanced</span>
-                        </span>
-                        <WebIcon name={advancedSyncOpen ? "chevronUp" : "chevronDown"} size={15} />
-                      </button>
-                    </h3>
-                    <p id="github-sync-desc" className={styles.cardSub}>
-                      {remoteStatus?.has_home
-                        ? `Connected to ${remoteStatus.url} (${remoteStatus.ahead} ahead / ${remoteStatus.behind} behind)`
-                        : "Optional: back up or sync this space with a GitHub repository."}
-                    </p>
-                  </div>
-
-                  {advancedSyncOpen && (
-                    <div id="github-sync-panel" className={styles.accordionBody}>
-                      <div className={styles.inlineForm}>
-                        <span className={styles.wsTag}>
-                          {gitToken.set ? `GitHub connected (${gitToken.masked})` : "No GitHub token"}
-                        </span>
-                        {onOpenGitHubSettings && (
-                          <button type="button" className={styles.btn} onClick={onOpenGitHubSettings}>
-                            <span>Manage GitHub token</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {remoteStatus?.has_home ? (
-                        <div className={styles.inlineForm}>
-                          <button
-                            type="button"
-                            className={styles.btn}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(async () => {
-                                const r = await pullWorkspace({ slug: activeWs.slug });
-                                await loadGitAndSync(activeWs);
-                                await loadTreeAndMeta(activeWs, true);
-                                setNotice(
-                                  r.updated
-                                    ? `Pulled latest updates from GitHub (${r.head_sha.slice(0, 7)}).`
-                                    : "Already up to date with GitHub.",
-                                );
-                              })
-                            }
-                          >
-                            <WebIcon name="download" size={13} />
-                            <span>Pull from GitHub</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(async () => {
-                                const r = await pushWorkspace({ slug: activeWs.slug });
-                                await loadGitAndSync(activeWs);
-                                setNotice(`Pushed updates to GitHub (${r.head_sha.slice(0, 7)}).`);
-                              })
-                            }
-                          >
-                            <WebIcon name="upload" size={13} />
-                            <span>Push to GitHub</span>
-                          </button>
-                          {remoteStatus.url && (
-                            <a
-                              href={remoteStatus.url.replace(/\.git$/, "")}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={styles.btn}
-                            >
-                              <WebIcon name="externalLink" size={13} />
-                              <span>Open repository</span>
-                            </a>
-                          )}
-                        </div>
-                      ) : (
-                        <form
-                          className={styles.inlineForm}
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            if (!publishRepoName.trim()) return;
-                            void runAction(async () => {
-                              const r = await publishWorkspace(
-                                publishRepoName.trim(),
-                                publishPrivate,
-                                undefined,
-                                undefined,
-                                activeWs.slug,
-                              );
-                              await loadGitAndSync(activeWs);
-                              setNotice(`Published to ${r.repo_url}`);
-                            });
-                          }}
-                        >
-                          <input
-                            type="text"
-                            className={styles.input}
-                            style={{ maxWidth: 260 }}
-                            aria-label="GitHub repository name"
-                            placeholder="tina-knowledge"
-                            value={publishRepoName}
-                            onChange={(e) => setPublishRepoName(e.target.value)}
-                          />
-                          <LucianCheckbox
-                            checked={publishPrivate}
-                            disabled={busy}
-                            onChange={(e) => setPublishPrivate(e.target.checked)}
-                          >
-                            Private repository
-                          </LucianCheckbox>
-                          <button
-                            type="submit"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            disabled={busy || !publishRepoName.trim()}
-                          >
-                            <WebIcon name="github" size={13} />
-                            <span>Publish to GitHub</span>
-                          </button>
-                        </form>
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
-
-              {/* Section 5 (Conditional): Archived Spaces */}
-              {archivedSpaces.length > 0 && (
-                <section
-                  ref={archivedSectionRef}
-                  className={styles.card}
-                  aria-label="Archived spaces"
-                >
-                  <div className={styles.cardHead}>
-                    <div>
-                      <h3 className={styles.cardTitle}>
-                        <WebIcon name="rotateCcw" size={15} />
-                        <span>Archived Spaces</span>
-                      </h3>
-                      <p className={styles.cardSub}>
-                        Archived private spaces are hidden from your sidebar and paused from Tina access. Restore a space
-                        to continue using it, or delete it permanently.
-                      </p>
-                    </div>
-                    <span className={styles.wsTag}>{archivedSpaces.length}</span>
-                  </div>
-
-                  <div className={styles.archivedList}>
-                    {archivedSpaces.map((entry) => (
-                      <div key={entry.slotSlug} className={styles.archivedRow}>
-                        <div className={styles.archivedMeta}>
-                          <span className={styles.dangerRowTitle}>{entry.name}</span>
-                          {devView && <span className={styles.sha}>{entry.slotSlug}</span>}
-                        </div>
-                        <div className={styles.archivedActions}>
-                          <button
-                            type="button"
-                            className={styles.btn}
-                            disabled={busy}
-                            onClick={() => handleRestoreArchivedSpace(entry)}
-                          >
-                            <WebIcon name="rotateCcw" size={13} />
-                            <span>Restore</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnDanger}`}
-                            disabled={busy}
-                            onClick={() =>
-                              openLifecycleModal({
-                                action: "delete",
-                                kind: "archived",
-                                slug: entry.slotSlug,
-                                name: entry.name,
-                                rawName: entry.rawName,
-                              })
-                            }
-                          >
-                            <WebIcon name="trash" size={13} />
-                            <span>Delete</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* Section 6 (Bottom anchor): Space Lifecycle & Danger Zone */}
-              {activeWs.kind !== "global" && (
-                <section
-                  className={`${styles.card} ${activeWs.kind !== "personal" ? styles.cardDanger : ""}`}
-                  aria-label={activeWs.kind === "personal" ? "Space lifecycle" : "Danger Zone"}
-                >
-                  <div className={styles.cardHead}>
-                    <div>
-                      <h3 className={styles.cardTitle}>
-                        <WebIcon
-                          name={activeWs.kind === "personal" ? "shield" : "alertTriangle"}
-                          size={15}
-                        />
-                        <span>{activeWs.kind === "personal" ? "Space Lifecycle" : "Danger Zone"}</span>
-                      </h3>
-                      <p className={styles.cardSub}>
-                        {activeWs.kind === "personal"
-                          ? "Manage archiving and permanent deletion rules for this space."
-                          : activeWs.kind === "shared"
-                            ? "Manage team access, leave this space, or permanently delete it."
-                            : "Archive this space to hide it without losing data, or permanently delete it."}
-                      </p>
-                    </div>
-                  </div>
-
-                  {activeWs.kind === "personal" && (
-                    <div className={styles.protectedNotice}>
-                      <WebIcon name="info" size={15} />
-                      <div>
-                        <div className={styles.dangerRowTitle}>Default personal space cannot be deleted</div>
-                        <p className={styles.cardSub}>
-                          My Space is your baseline personal library and is protected from archiving or deletion.
-                          Additional private spaces and team spaces can be archived, unshared, left, or deleted anytime.
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {activeWs.kind === "extra" && activeWs.slotSlug && (
-                    <div className={styles.dangerList}>
-                      <div className={styles.dangerRow}>
-                        <div className={styles.dangerRowMeta}>
-                          <div className={styles.dangerRowTitle}>Archive space</div>
-                          <p className={styles.cardSub}>
-                            Hide this space from your library and pause Tina access while keeping all pages and
-                            history. Restore or delete it anytime under Archived Spaces.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className={styles.btn}
-                          disabled={busy}
-                          onClick={() => handleArchiveSpace(activeWs)}
-                        >
-                          <WebIcon name="pause" size={13} />
-                          <span>Archive space</span>
-                        </button>
-                      </div>
-
-                      <div className={styles.dangerRow}>
-                        <div className={styles.dangerRowMeta}>
-                          <div className={styles.dangerRowTitle}>Delete space</div>
-                          <p className={styles.cardSub}>
-                            Permanently remove &ldquo;{activeWs.name}&rdquo; along with all pages, uploaded files, and
-                            version history. This cannot be undone.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnDanger}`}
-                          disabled={busy}
-                          onClick={() =>
-                            openLifecycleModal({
-                              action: "delete",
-                              kind: "extra",
-                              slug: activeWs.slotSlug!,
-                              name: activeWs.name,
-                              rawName: activeWs.rawName,
-                            })
-                          }
-                        >
-                          <WebIcon name="trash" size={13} />
-                          <span>Delete space</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {activeWs.kind === "shared" && activeWs.slug && (
-                    <div className={styles.dangerList}>
-                      {activeWs.role === "owner" ? (
-                        <>
-                          <div className={styles.dangerRow}>
-                            <div className={styles.dangerRowMeta}>
-                              <div className={styles.dangerRowTitle}>Stop sharing (Convert to Private)</div>
-                              <p className={styles.cardSub}>
-                                Revoke access for all teammates and move this space back into your private spaces. All
-                                pages and history stay intact.
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              className={styles.btn}
-                              disabled={busy}
-                              onClick={() =>
-                                openLifecycleModal({
-                                  action: "unshare",
-                                  workspaceId: activeWs.slug!,
-                                  name: activeWs.name,
-                                  rawName: activeWs.rawName,
-                                })
-                              }
-                            >
-                              <WebIcon name="user" size={13} />
-                              <span>Stop sharing</span>
-                            </button>
-                          </div>
-
-                          <div className={styles.dangerRow}>
-                            <div className={styles.dangerRowMeta}>
-                              <div className={styles.dangerRowTitle}>Leave space</div>
-                              <p className={styles.cardSub}>
-                                {canOwnerLeaveShared
-                                  ? "Remove yourself from this team space. Other owners and members keep access."
-                                  : "You are the sole owner of this space. Add another owner in Settings → Team before leaving, or stop sharing / delete it instead."}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              className={styles.btn}
-                              disabled={busy || !canOwnerLeaveShared}
-                              title={
-                                canOwnerLeaveShared
-                                  ? "Remove yourself from this team space"
-                                  : "Assign another owner before leaving, or stop sharing / delete this space"
-                              }
-                              onClick={() =>
-                                openLifecycleModal({
-                                  action: "leave",
-                                  workspaceId: activeWs.slug!,
-                                  name: activeWs.name,
-                                })
-                              }
-                            >
-                              <WebIcon name="logout" size={13} />
-                              <span>Leave space</span>
-                            </button>
-                          </div>
-
-                          <div className={styles.dangerRow}>
-                            <div className={styles.dangerRowMeta}>
-                              <div className={styles.dangerRowTitle}>Delete team space</div>
-                              <p className={styles.cardSub}>
-                                Immediately revoke access for all teammates and permanently delete &ldquo;
-                                {activeWs.name}&rdquo; including all pages, uploaded files, and version history.
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnDanger}`}
-                              disabled={busy}
-                              onClick={() =>
-                                openLifecycleModal({
-                                  action: "delete",
-                                  kind: "shared",
-                                  slug: activeWs.slug!,
-                                  name: activeWs.name,
-                                  rawName: activeWs.rawName,
-                                })
-                              }
-                            >
-                              <WebIcon name="trash" size={13} />
-                              <span>Delete space</span>
-                            </button>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className={styles.dangerRow}>
-                            <div className={styles.dangerRowMeta}>
-                              <div className={styles.dangerRowTitle}>Leave space</div>
-                              <p className={styles.cardSub}>
-                                Remove yourself from &ldquo;{activeWs.name}&rdquo;. Other teammates keep access and no
-                                pages are deleted.
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnDanger}`}
-                              disabled={busy}
-                              onClick={() =>
-                                openLifecycleModal({
-                                  action: "leave",
-                                  workspaceId: activeWs.slug!,
-                                  name: activeWs.name,
-                                })
-                              }
-                            >
-                              <WebIcon name="logout" size={13} />
-                              <span>Leave space</span>
-                            </button>
-                          </div>
-
-                          <div className={styles.protectedNotice}>
-                            <WebIcon name="info" size={15} />
-                            <p className={styles.cardSub}>
-                              Only a space owner can stop sharing or permanently delete a team space.
-                            </p>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
-            </div>
-          </div>
-        )}
+        {syncPanel}
       </section>
         </>
       )}
