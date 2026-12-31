@@ -127,6 +127,19 @@ def build_speak_router(repo: MeetingRepo, publisher: CommandPublisher, playback:
         await publish(meeting, {"action": "speak_stop"})
         return {"accepted": True, "meeting_id": meeting["id"]}
 
+    @router.post("/bots/{platform}/{native_meeting_id}/voice-wake")
+    async def voice_wake(
+        platform: str,
+        native_meeting_id: str,
+        x_user_id: Optional[str] = Header(default=None),
+    ):
+        user_id = _resolve_user_id(x_user_id)
+        meeting = await active_voice_bot(platform, native_meeting_id, user_id)
+        if not (meeting.get("data") or {}).get("voice_agent_enabled"):
+            raise HTTPException(status_code=409, detail="Voice assistant was not enabled when this bot started")
+        await publish(meeting, {"action": "voice_wake"})
+        return {"accepted": True, "meeting_id": meeting["id"]}
+
     @router.get("/bots/{platform}/{native_meeting_id}/speak/{command_id}")
     async def speech_state(platform: str, native_meeting_id: str, command_id: UUID,
                            x_user_id: Optional[str] = Header(default=None)):

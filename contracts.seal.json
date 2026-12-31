@@ -18,7 +18,7 @@
   "core/gateway/contracts/logevent.v1": "ab4b65305aa58f9e385998439062b5145b353ad6918783f168d54fa74c992cea",
   "core/gateway/contracts/ws.v1": "9fd89f5fe27e2d8ca7d7a11e6d3ab0d9c94d3bd37bda61866d91530a3b9e6e4c",
   "core/identity/contracts/identity.v1": "bff18beb068e7a23a568bab0d157df89f78d4deda0f5e432c8c0b0f2024b4276",
-  "core/meetings/contracts/acts.v1": "5c7a16e2de42ed3e261a5eafb47eaf62c2734de3b8626c256a39f6985ac08667",
+  "core/meetings/contracts/acts.v1": "d209124c76f67c7f5191db44b76515fee2f6bd0e6b92c58cb74bdbd016fb737b",
   "core/meetings/contracts/asr-recovery.v1": "80f734978529c57ebb7b559e2d64cf5955f47c2d5c4cd43b4699674db07e43b8",
   "core/meetings/contracts/asr-status.v1": "8801a0443632001147180a1c18300aff56b6238051d944efaf7f0e288095944a",
   "core/meetings/contracts/audio-timeline.v1": "5f19a0ddbdcf0abe461a15bcb4c3f01217c694110d3b52d9a653975614f5548a",

@@ -63,6 +63,13 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/bots/{platform}/{native_meeting_id}/voice-wake",
+      "scopes": [
+        "bot"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/bots/{platform}/{native_meeting_id}/speak/{command_id}",
       "scopes": [
