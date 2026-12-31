@@ -10,6 +10,7 @@ import {
   canDropOnBoardColumn,
   computeTableSummary,
   getObjectDisplayMeta,
+  getPersonAvatarTone,
   getRecordMonogram,
   groupRecordsForBoard,
   type OkfBoardColumnId,
@@ -307,9 +308,20 @@ export function OkfObjectBoard({
                               )}
 
                               <div
-                                className={`${styles.boardCardTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
+                                className={`${styles.boardCardTitle} ${rec.entityType === "person" ? styles.boardCardTitlePerson : ""} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
                               >
-                                {rec.title}
+                                {rec.entityType === "person" && (
+                                  <span
+                                    className={styles.boardPersonAvatar}
+                                    aria-hidden="true"
+                                    data-lead-shape="circle"
+                                    data-avatar-style="orb"
+                                    data-person-tone={getPersonAvatarTone(rec.title)}
+                                  >
+                                    <span className={styles.personOrbSr}>{getRecordMonogram(rec.title)}</span>
+                                  </span>
+                                )}
+                                <span>{rec.title}</span>
                               </div>
 
                               {detail && (
@@ -327,8 +339,10 @@ export function OkfObjectBoard({
                                     className={styles.boardPersonAvatar}
                                     aria-hidden="true"
                                     data-lead-shape="circle"
+                                    data-avatar-style="orb"
+                                    data-person-tone={getPersonAvatarTone(person)}
                                   >
-                                    {getRecordMonogram(person)}
+                                    <span className={styles.personOrbSr}>{getRecordMonogram(person)}</span>
                                   </span>
                                   <span className={styles.boardPersonName} title={person}>
                                     {person}

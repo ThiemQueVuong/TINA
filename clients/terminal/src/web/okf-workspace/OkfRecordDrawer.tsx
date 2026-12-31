@@ -21,6 +21,7 @@ import {
   extractOutgoingRelations,
   getDrawerEditableFields,
   getObjectDisplayMeta,
+  getPersonAvatarTone,
   getRecordMonogram,
   inferEntityTypeFromPath,
   type OkfDrawerFieldDef,
@@ -722,8 +723,12 @@ export function OkfRecordDrawer({
                   ].join(" ")}
                   aria-hidden="true"
                   data-lead-shape={entityType === "person" ? "circle" : entityType === "company" ? "square" : "tile"}
+                  data-avatar-style={entityType === "person" ? "orb" : undefined}
+                  data-person-tone={entityType === "person" ? getPersonAvatarTone(title) : undefined}
                 >
-                  {entityType === "person" || entityType === "company" ? (
+                  {entityType === "person" ? (
+                    <span className={styles.personOrbSr}>{getRecordMonogram(title)}</span>
+                  ) : entityType === "company" ? (
                     getRecordMonogram(title)
                   ) : (
                     <WebIcon name={objectMeta.icon} size={18} />

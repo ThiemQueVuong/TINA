@@ -11,6 +11,7 @@ import {
   countRecordsBySavedView,
   extractOutgoingRelations,
   filterAndSortRecords,
+  getPersonAvatarTone,
   getRecordMonogram,
   getSavedViewsForObject,
   groupRecordsForBoard,
@@ -2168,5 +2169,297 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     } finally {
       document.removeEventListener("keydown", onDocEscape);
     }
+  });
+
+  it("assigns deterministic multi-color avatar tones to People across Table, Board, and Record Panel, and toggles data-bulk/data-checked on selection", () => {
+    const peopleStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: { ...SAMPLE_OKF_STATUS.counts, total_concepts: 3 },
+      counts_by_type: { person: 2, company: 1 },
+      items: [
+        {
+          path: "kg/entities/person/jane-liu.md",
+          title: "Jane Liu",
+          entity_type: "person",
+          trust_tier: "human-reviewed",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: false,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-31T10:00:00Z",
+          sources_count: 1,
+          verified_by: "human/alice",
+          generated_by: "tina-agent",
+          tags: ["champion"],
+          properties: { role: "VP Eng", company: "Acme Corp" },
+        },
+        {
+          path: "kg/entities/person/thanh-quang.md",
+          title: "Thanh Quang",
+          entity_type: "person",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-30T10:00:00Z",
+          sources_count: 0,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: [],
+          properties: { role: "Founder", company: "Tina" },
+        },
+        SAMPLE_OKF_STATUS.items[0], // Acme Corp (company)
+      ],
+    };
+
+    const janeTone = getPersonAvatarTone("Jane Liu");
+    const quangTone = getPersonAvatarTone("Thanh Quang");
+    expect(janeTone).not.toBe(quangTone);
+    expect(getPersonAvatarTone("  jane liu  ")).toBe(janeTone);
+
+    const personDoc = "---\ntype: person\ntitle: Jane Liu\n---\n\n# Jane Liu\n";
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-people-tones"
+        okfStatus={peopleStatus}
+        workspaceFiles={[
+          "kg/entities/person/jane-liu.md",
+          "kg/entities/person/thanh-quang.md",
+          "kg/entities/company/acme.md",
+        ]}
+        writable={true}
+        activeRecordPath="kg/entities/person/jane-liu.md"
+        onOpenRecord={vi.fn()}
+        drawerSlot={
+          <OkfRecordDrawer
+            path="kg/entities/person/jane-liu.md"
+            content={personDoc}
+            loading={false}
+            writable={true}
+            editing={false}
+            draft={personDoc}
+            saveBusy={false}
+            verifyBusy={false}
+            devView={false}
+            commitOnSave={true}
+            commitMsg=""
+            files={["kg/entities/person/jane-liu.md"]}
+            resolveTitle={(p) => p}
+            onDraftChange={vi.fn()}
+            onCommitOnSaveChange={vi.fn()}
+            onCommitMsgChange={vi.fn()}
+            onStartEdit={vi.fn()}
+            onSaveEdit={vi.fn()}
+            onCancelEdit={vi.fn()}
+            onVerify={vi.fn()}
+            onOpenSupersede={vi.fn()}
+            onExpandFullPage={vi.fn()}
+            onClose={vi.fn()}
+            onNavigateDoc={vi.fn()}
+          />
+        }
+      />,
+    );
+
+    // Table People rows carry distinct deterministic orb tones; Company stays neutral (no person-tone)
+    const janeRow = screen.getByTestId("okf-row-kg/entities/person/jane-liu.md");
+    const quangRow = screen.getByTestId("okf-row-kg/entities/person/thanh-quang.md");
+    const acmeRow = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    const janeTableOrb = janeRow.querySelector('[data-lead-shape="circle"]');
+    expect(janeTableOrb?.getAttribute("data-person-tone")).toBe(janeTone);
+    expect(janeTableOrb?.getAttribute("data-avatar-style")).toBe("orb");
+    expect(quangRow.querySelector('[data-lead-shape="circle"]')?.getAttribute("data-person-tone")).toBe(quangTone);
+    expect(acmeRow.querySelector('[data-lead-shape="square"]')?.getAttribute("data-person-tone")).toBeNull();
+    expect(acmeRow.querySelector('[data-lead-shape="square"]')?.getAttribute("data-avatar-style")).toBeNull();
+
+    // Record Panel hero avatar shares the exact same orb style & tone as the table row
+    const drawer = screen.getByTestId("okf-record-drawer");
+    const drawerHeroOrb = drawer.querySelector('[data-lead-shape="circle"]');
+    expect(drawerHeroOrb?.getAttribute("data-person-tone")).toBe(janeTone);
+    expect(drawerHeroOrb?.getAttribute("data-avatar-style")).toBe("orb");
+
+    // Table starts with no bulk flag or checked row, then activates both on selection
+    const table = screen.getByTestId("okf-object-table");
+    expect(table.getAttribute("data-bulk")).toBeNull();
+    expect(janeRow.getAttribute("data-checked")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("okf-select-kg/entities/person/jane-liu.md"));
+    expect(table.getAttribute("data-bulk")).toBe("true");
+    expect(janeRow.getAttribute("data-checked")).toBe("true");
+    expect(quangRow.getAttribute("data-checked")).toBeNull();
+
+    // Clearing selection removes data-bulk and data-checked cleanly
+    fireEvent.click(screen.getByTestId("okf-bulk-clear"));
+    expect(table.getAttribute("data-bulk")).toBeNull();
+    expect(janeRow.getAttribute("data-checked")).toBeNull();
+
+    // Board Person cards carry matching person avatar tones
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    const janeCard = screen.getByTestId("okf-board-card-kg/entities/person/jane-liu.md");
+    expect(janeCard.querySelector('[data-lead-shape="circle"]')?.getAttribute("data-person-tone")).toBe(janeTone);
+
+    // Table renders Arc UI-style Trust pills and inline 3D pearl orbs on Owner cells
+    fireEvent.click(screen.getByTestId("okf-layout-table"));
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    const companyRow = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    expect(companyRow.querySelector('[data-pill-tone="human-reviewed"]')?.textContent).toBe("Human-reviewed");
+    const ownerOrb = companyRow.querySelector('[data-avatar-style="orb"]');
+    expect(ownerOrb?.getAttribute("data-person-tone")).toBe(getPersonAvatarTone("Alice"));
+  });
+
+  it("normalizes underscore task_status into info pill and keeps deprecated task status quiet", () => {
+    const taskStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: { ...SAMPLE_OKF_STATUS.counts, total_concepts: 2 },
+      counts_by_type: { task: 2 },
+      items: [
+        {
+          path: "kg/entities/task/t-progress.md",
+          title: "Evaluate weekly",
+          entity_type: "task",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-31T08:00:00Z",
+          sources_count: 0,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: [],
+          properties: { task_status: "in_progress", assignee: "Thanh Quang" },
+        },
+        {
+          path: "kg/entities/task/t-old.md",
+          title: "Legacy check",
+          entity_type: "task",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-30T08:00:00Z",
+          sources_count: 0,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: [],
+          properties: { task_status: "deprecated" },
+        },
+      ],
+    };
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-task-pills"
+        okfStatus={taskStatus}
+        workspaceFiles={["kg/entities/task/t-progress.md", "kg/entities/task/t-old.md"]}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("okf-nav-object-task"));
+    const progressRow = screen.getByTestId("okf-row-kg/entities/task/t-progress.md");
+    expect(progressRow.querySelector('[data-pill-tone="in-progress"]')?.textContent).toBe("in_progress");
+    const oldRow = screen.getByTestId("okf-row-kg/entities/task/t-old.md");
+    expect(oldRow.querySelector('[data-pill-tone="neutral"]')).toBeNull();
+    expect(oldRow.textContent).toContain("deprecated");
+  });
+
+  it("wires TanStack Table pagination (25 / 50 / All), persisted Density toggle (Normal / Compact), and Skeleton loading rows", () => {
+    const manyItems = Array.from({ length: 30 }, (_, idx) => ({
+      path: `kg/entities/note/note-${idx + 1}.md`,
+      title: `Note ${idx + 1}`,
+      entity_type: "note",
+      trust_tier: idx % 2 === 0 ? ("human-reviewed" as const) : ("unverified" as const),
+      lifecycle_status: "stable" as const,
+      stale: false,
+      stale_malformed: false,
+      contested: false,
+      verified_before_last_change: false,
+      needs_review: idx % 2 !== 0,
+      superseded_by: null,
+      stale_after: null,
+      updated_at: `2026-12-${String(30 - (idx % 28)).padStart(2, "0")}T10:00:00Z`,
+      sources_count: 0,
+      verified_by: idx % 2 === 0 ? "human/alice" : null,
+      generated_by: "tina-agent",
+      tags: [],
+      properties: {},
+    }));
+    const manyStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: { ...SAMPLE_OKF_STATUS.counts, total_concepts: 30 },
+      counts_by_type: { note: 30 },
+      items: manyItems,
+    };
+
+    const { rerender } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-tanstack"
+        okfStatus={manyStatus}
+        workspaceFiles={manyItems.map((i) => i.path)}
+        writable={true}
+        isLoading={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    // Skeleton rows keep table header intact & disable select-all while loading
+    expect(screen.getByTestId("okf-table-skeleton")).toBeTruthy();
+    expect((screen.getByTestId("okf-select-all") as HTMLInputElement).disabled).toBe(true);
+
+    // Once loaded, TanStack pagination displays 25 rows on page 1 and reconciles range
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-tanstack"
+        okfStatus={manyStatus}
+        workspaceFiles={manyItems.map((i) => i.path)}
+        writable={true}
+        isLoading={false}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("okf-table-skeleton")).toBeNull();
+    expect(screen.getByTestId("okf-table-footer").textContent).toContain("1–25 of 30");
+    expect(screen.getByTestId("okf-pagination")).toBeTruthy();
+    expect(screen.getAllByTestId(/^okf-row-/).length).toBe(25);
+
+    // Advance to page 2 -> shows remaining 5 rows
+    fireEvent.click(screen.getByTestId("okf-page-2"));
+    expect(screen.getByTestId("okf-table-footer").textContent).toContain("26–30 of 30");
+    expect(screen.getAllByTestId(/^okf-row-/).length).toBe(5);
+
+    // Switching page size to All shows all 30 rows in one view
+    fireEvent.click(screen.getByTestId("okf-page-size-all"));
+    expect(screen.getAllByTestId(/^okf-row-/).length).toBe(30);
+
+    // Density toggle switches data-density & persists to localStorage
+    const table = screen.getByTestId("okf-object-table");
+    expect(table.getAttribute("data-density")).toBe("normal");
+    fireEvent.click(screen.getByTestId("okf-density-compact"));
+    expect(table.getAttribute("data-density")).toBe("compact");
+    expect(window.localStorage.getItem("tina.okfWorkspace.density.v1")).toBe("compact");
   });
 });

@@ -11,6 +11,15 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import {
+  flexRender,
+  getCoreRowModel,
+  getPaginationRowModel,
+  useReactTable,
+  type ColumnDef,
+  type PaginationState,
+  type SortingState,
+} from "@tanstack/react-table";
 import { WebIcon } from "../Icons";
 import { safeExternalHttpUrl } from "../knowledgeFriendly";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
@@ -23,12 +32,19 @@ import {
   computeTableSummary,
   formatRecordCellValue,
   getObjectDisplayMeta,
+  getPersonAvatarTone,
   getRecordMonogram,
+  readOkfTableDensity,
+  readOkfTablePageSize,
+  writeOkfTableDensity,
+  writeOkfTablePageSize,
   type OkfColumnId,
   type OkfObjectDef,
   type OkfRecord,
   type OkfSortField,
   type OkfSortSpec,
+  type OkfTableDensity,
+  type OkfTablePageSize,
 } from "./okfWorkspaceModel";
 import styles from "./okfObjectWorkspace.module.css";
 
@@ -115,6 +131,7 @@ export interface OkfObjectTableProps {
   selectedPaths: ReadonlySet<string>;
   activeFilterCount: number;
   writable: boolean;
+  isLoading?: boolean;
   verifyingPath?: string | null;
   bulkBusy?: boolean;
   bulkStatusMessage?: string | null;
@@ -143,12 +160,12 @@ function normalizeDomainHref(raw: string): string | null {
 }
 
 function renderTrustCell(rec: OkfRecord) {
-  const dotClass =
+  const pillClass =
     rec.trustTier === "human-reviewed"
-      ? styles.dotVerified
+      ? styles.pillPositive
       : rec.trustTier === "machine-confirmed"
-        ? styles.dotMachine
-        : styles.dotUnverified;
+        ? styles.pillNeutral
+        : styles.pillInfo;
   const label =
     rec.trustTier === "human-reviewed"
       ? "Human-reviewed"
@@ -156,9 +173,12 @@ function renderTrustCell(rec: OkfRecord) {
         ? "Machine"
         : "Unverified";
   return (
-    <span className={styles.statusToken} title={rec.verifiedBy ? `Verified by ${rec.verifiedBy}` : label}>
-      <span className={`${styles.dot} ${dotClass}`} aria-hidden="true" />
-      <span>{label}</span>
+    <span
+      className={`${styles.tablePill} ${pillClass}`}
+      data-pill-tone={rec.trustTier}
+      title={rec.verifiedBy ? `Verified by ${rec.verifiedBy}` : label}
+    >
+      {label}
     </span>
   );
 }
@@ -166,34 +186,89 @@ function renderTrustCell(rec: OkfRecord) {
 function renderLifecycleCell(rec: OkfRecord) {
   if (rec.contested) {
     return (
-      <span className={styles.statusToken}>
-        <span className={`${styles.dot} ${styles.dotDanger}`} aria-hidden="true" />
-        <span className={styles.staleText}>Contested</span>
+      <span className={`${styles.tablePill} ${styles.pillDanger}`} data-pill-tone="contested">
+        Contested
       </span>
     );
   }
   if (rec.lifecycleStatus === "deprecated") {
-    return (
-      <span className={`${styles.statusToken} ${styles.tdMuted}`}>
-        <span className={`${styles.dot} ${styles.dotDeprecated}`} aria-hidden="true" />
-        <span>Deprecated</span>
-      </span>
-    );
+    return <span className={styles.lifecycleQuiet}>Deprecated</span>;
   }
   if (rec.lifecycleStatus === "draft") {
     return (
-      <span className={styles.statusToken}>
-        <span className={`${styles.dot} ${styles.dotDraft}`} aria-hidden="true" />
-        <span>Draft</span>
+      <span className={`${styles.tablePill} ${styles.pillWarn}`} data-pill-tone="draft">
+        Draft
       </span>
     );
   }
-  return (
-    <span className={styles.statusToken}>
-      <span className={`${styles.dot} ${styles.dotVerified}`} aria-hidden="true" />
-      <span>Stable</span>
-    </span>
-  );
+  return <span className={styles.lifecycleStable}>Stable</span>;
+}
+
+function renderSemanticCellContent(colId: OkfColumnId, rawVal: string) {
+  if (rawVal === "—") {
+    return <span className={styles.cellEditValue}>{rawVal}</span>;
+  }
+  if (colId === "owner" || colId === "assignee") {
+    return (
+      <span className={styles.cellPersonChip}>
+        <span
+          className={styles.cellPersonOrb}
+          aria-hidden="true"
+          data-lead-shape="circle"
+          data-avatar-style="orb"
+          data-person-tone={getPersonAvatarTone(rawVal)}
+        />
+        <span className={styles.cellEditValue}>{rawVal}</span>
+      </span>
+    );
+  }
+  const norm = rawVal.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  if (colId === "task_status") {
+    if (norm === "deprecated") {
+      return <span className={styles.lifecycleQuiet}>{rawVal}</span>;
+    }
+    const toneClass =
+      norm === "done"
+        ? styles.pillPositive
+        : norm === "in-progress"
+          ? styles.pillInfo
+          : norm === "blocked"
+            ? styles.pillDanger
+            : styles.pillNeutral;
+    const toneKey =
+      norm === "done"
+        ? "done"
+        : norm === "in-progress"
+          ? "in-progress"
+          : norm === "blocked"
+            ? "blocked"
+            : "neutral";
+    return <span className={`${styles.tablePill} ${toneClass}`} data-pill-tone={toneKey}>{rawVal}</span>;
+  }
+  if (colId === "decision_status") {
+    if (norm === "deprecated" || norm === "superseded") {
+      return <span className={styles.lifecycleQuiet}>{rawVal}</span>;
+    }
+    const toneClass =
+      norm === "contested"
+        ? styles.pillDanger
+        : norm === "accepted" || norm === "approved" || norm === "decided"
+          ? styles.pillPositive
+          : norm === "proposed" || norm === "draft"
+            ? styles.pillWarn
+            : styles.pillNeutral;
+    return <span className={`${styles.tablePill} ${toneClass}`}>{rawVal}</span>;
+  }
+  if (colId === "priority") {
+    const toneClass =
+      norm === "high"
+        ? styles.pillDanger
+        : norm === "medium"
+          ? styles.pillWarn
+          : styles.pillNeutral;
+    return <span className={`${styles.tablePill} ${toneClass}`}>{rawVal}</span>;
+  }
+  return <span className={styles.cellEditValue}>{rawVal}</span>;
 }
 
 function renderNameLead(rec: OkfRecord) {
@@ -203,8 +278,10 @@ function renderNameLead(rec: OkfRecord) {
         className={`${styles.nameLeadMonogram} ${styles.nameLeadPerson}`}
         aria-hidden="true"
         data-lead-shape="circle"
+        data-avatar-style="orb"
+        data-person-tone={getPersonAvatarTone(rec.title)}
       >
-        {getRecordMonogram(rec.title)}
+        <span className={styles.personOrbSr}>{getRecordMonogram(rec.title)}</span>
       </span>
     );
   }
@@ -222,10 +299,27 @@ function renderNameLead(rec: OkfRecord) {
   const meta = getObjectDisplayMeta(rec.entityType);
   return (
     <span className={styles.nameLeadIcon} aria-hidden="true">
-      <WebIcon name={meta.icon} size={13} />
+      <WebIcon name={meta.icon} size={15} />
     </span>
   );
 }
+
+const SKELETON_ROW_WIDTHS = [
+  "72%",
+  "58%",
+  "80%",
+  "64%",
+  "76%",
+  "54%",
+  "69%",
+  "61%",
+] as const;
+
+const PAGE_SIZE_OPTIONS: ReadonlyArray<{ value: OkfTablePageSize; label: string }> = [
+  { value: 25, label: "25" },
+  { value: 50, label: "50" },
+  { value: "all", label: "All" },
+];
 
 export function OkfObjectTable({
   activeObject,
@@ -238,6 +332,7 @@ export function OkfObjectTable({
   selectedPaths,
   activeFilterCount,
   writable,
+  isLoading = false,
   verifyingPath = null,
   bulkBusy = false,
   bulkStatusMessage = null,
@@ -258,6 +353,7 @@ export function OkfObjectTable({
   onBulkDeprecate,
 }: OkfObjectTableProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const edgeWrapRef = useRef<HTMLDivElement | null>(null);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -265,16 +361,82 @@ export function OkfObjectTable({
   const [confirmBulkDeprecate, setConfirmBulkDeprecate] = useState(false);
   const [draggingCol, setDraggingCol] = useState<OkfColumnId | null>(null);
   const [liveDragWidth, setLiveDragWidth] = useState<number | null>(null);
+  const [density, setDensity] = useState<OkfTableDensity>(() => readOkfTableDensity());
+  const [pageSizePref, setPageSizePref] = useState<OkfTablePageSize>(() => readOkfTablePageSize());
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: 25,
+  });
+  const [lastLoading, setLastLoading] = useState(isLoading);
+  const [revealRows, setRevealRows] = useState(false);
+  if (lastLoading !== isLoading) {
+    setLastLoading(isLoading);
+    setRevealRows(!isLoading);
+  }
   const [activeEditor, setActiveEditor] = useState<{
     path: string;
     colId: OkfColumnId;
     rect: { top: number; bottom: number; left: number; width: number };
     triggerEl: HTMLButtonElement | null;
   } | null>(null);
+  const activeEditorRef = useRef(activeEditor);
+  activeEditorRef.current = activeEditor;
   const [cellDraft, setCellDraft] = useState("");
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [cellFeedback, setCellFeedback] = useState<string | null>(null);
-  const { progress, syncScrollFade } = useScrollFade(scrollRef, `${activeObject.id}:${rows.length}`);
+  const { progress, syncScrollFade } = useScrollFade(
+    scrollRef,
+    `${activeObject.id}:${rows.length}:${pagination.pageIndex}:${density}:${isLoading}`,
+  );
+
+  // Sync effective TanStack pagination size when user toggles 25 / 50 / All or row count changes
+  const effectivePageSize = pageSizePref === "all" ? Math.max(1, rows.length) : pageSizePref;
+  useEffect(() => {
+    setPagination((prev) => {
+      const maxPage = Math.max(0, Math.ceil(rows.length / effectivePageSize) - 1);
+      const nextIndex = Math.min(prev.pageIndex, maxPage);
+      if (prev.pageSize === effectivePageSize && prev.pageIndex === nextIndex) return prev;
+      return { pageIndex: nextIndex, pageSize: effectivePageSize };
+    });
+  }, [effectivePageSize, rows.length]);
+
+  useEffect(() => {
+    setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
+  }, [activeObject.id, sort.field, sort.dir]);
+
+  // Zero-rerender horizontal overflow edge fade + sticky Name shadow (BoardUI Table pattern)
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const wrap = edgeWrapRef.current;
+    if (!scroller || !wrap) return;
+    const updateEdges = () => {
+      const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+      const left = Math.max(0, Math.min(max, Math.abs(scroller.scrollLeft)));
+      const right = Math.max(0, max - left);
+      wrap.toggleAttribute("data-scrolled-x", left > 2);
+      wrap.toggleAttribute("data-overflow-right", right > 2);
+    };
+    updateEdges();
+    scroller.addEventListener("scroll", updateEdges, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateEdges) : null;
+    ro?.observe(scroller);
+    if (scroller.firstElementChild) ro?.observe(scroller.firstElementChild);
+    return () => {
+      scroller.removeEventListener("scroll", updateEdges);
+      ro?.disconnect();
+    };
+  }, [visibleColumns, density, rows.length, isLoading]);
+
+  const handleDensityChange = (next: OkfTableDensity) => {
+    setDensity(next);
+    writeOkfTableDensity(next);
+  };
+
+  const handlePageSizeChange = (next: OkfTablePageSize) => {
+    setPageSizePref(next);
+    writeOkfTablePageSize(next);
+    setPagination({ pageIndex: 0, pageSize: next === "all" ? Math.max(1, rows.length) : next });
+  };
 
   useEffect(() => {
     return () => {
@@ -327,7 +489,8 @@ export function OkfObjectTable({
   ) => {
     e.stopPropagation();
     const btn = e.currentTarget;
-    if (activeEditor && activeEditor.path === rec.path && activeEditor.colId === colId) {
+    const current = activeEditorRef.current;
+    if (current && current.path === rec.path && current.colId === colId) {
       closeCellEditor(false);
       return;
     }
@@ -365,10 +528,261 @@ export function OkfObjectTable({
     }
   };
 
-  const visiblePaths = rows.map((r) => r.path);
-  const selectedInView = visiblePaths.filter((p) => selectedPaths.has(p));
-  const allSelected = visiblePaths.length > 0 && selectedInView.length === visiblePaths.length;
-  const someSelected = selectedInView.length > 0 && !allSelected;
+  const sortingState = useMemo<SortingState>(
+    () => [{ id: sort.field, desc: sort.dir === "desc" }],
+    [sort.field, sort.dir],
+  );
+
+  const rowSelectionState = useMemo<Record<string, boolean>>(() => {
+    const out: Record<string, boolean> = {};
+    selectedPaths.forEach((p) => {
+      out[p] = true;
+    });
+    return out;
+  }, [selectedPaths]);
+
+  const columnDefs = useMemo<ColumnDef<OkfRecord>[]>(() => {
+    return visibleColumns.map((colId) => {
+      const col = OKF_COLUMNS[colId];
+      return {
+        id: colId,
+        header: () => col.label,
+        enableSorting: Boolean(col.sortable),
+        cell: ({ row, table: tbl }) => {
+          const rec = row.original;
+          const meta = tbl.options.meta as {
+            writable: boolean;
+            verifyingPath: string | null;
+            activeEditor: { path: string; colId: OkfColumnId } | null;
+            savingCellKey: string | null;
+            openCellEditor: (e: ReactMouseEvent<HTMLButtonElement>, r: OkfRecord, c: OkfColumnId) => void;
+            onQuickVerify?: (path: string) => void;
+            onRequestDeprecate?: (path: string) => void;
+            onQuickPatchCell?: (patch: OkfCellPatch) => Promise<boolean>;
+            onOpenRecord: (path: string) => void;
+          };
+          if (colId === "name") {
+            const canQuickVerify =
+              Boolean(meta.onQuickVerify) &&
+              meta.writable &&
+              rec.lifecycleStatus !== "deprecated" &&
+              (rec.trustTier !== "human-reviewed" ||
+                rec.contested ||
+                rec.stale ||
+                rec.verifiedBeforeLastChange);
+            const isVerifying = meta.verifyingPath === rec.path;
+            return (
+              <div className={styles.nameCellInner}>
+                {renderNameLead(rec)}
+                <span
+                  className={`${styles.nameCellTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
+                  title={rec.title}
+                >
+                  {rec.title}
+                </span>
+                <span className={`${styles.nameRowActions} ${isVerifying ? styles.nameRowActionsVisible : ""}`}>
+                  {canQuickVerify && (
+                    <button
+                      type="button"
+                      className={styles.rowQuickVerifyBtn}
+                      disabled={isVerifying}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        meta.onQuickVerify?.(rec.path);
+                      }}
+                      aria-label={`Verify ${rec.title}`}
+                      data-testid={`okf-row-verify-${rec.path}`}
+                    >
+                      <WebIcon name="check" size={11} />
+                      <span>{isVerifying ? "Verifying…" : "Verify"}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.openRowBtn}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      meta.onOpenRecord(rec.path);
+                    }}
+                    aria-label={`Open ${rec.title}`}
+                  >
+                    Open
+                  </button>
+                </span>
+              </div>
+            );
+          }
+          if (colId === "trust") {
+            const canEditTrust =
+              meta.writable &&
+              rec.lifecycleStatus !== "deprecated" &&
+              Boolean(meta.onQuickVerify || meta.onRequestDeprecate);
+            const isOpen = meta.activeEditor?.path === rec.path && meta.activeEditor.colId === "trust";
+            const isBusy = meta.verifyingPath === rec.path;
+            return canEditTrust ? (
+              <button
+                type="button"
+                className={`${styles.cellEditBtn} ${styles.cellEditBtnFit} ${isOpen ? styles.cellEditBtnActive : ""}`}
+                aria-haspopup="dialog"
+                aria-expanded={isOpen}
+                disabled={isBusy}
+                onClick={(e) => meta.openCellEditor(e, rec, "trust")}
+                data-testid={`okf-cell-edit-trust-${rec.path}`}
+              >
+                {isBusy ? <span className={styles.cellSavingText}>Verifying…</span> : renderTrustCell(rec)}
+              </button>
+            ) : (
+              renderTrustCell(rec)
+            );
+          }
+          if (colId === "lifecycle") {
+            return renderLifecycleCell(rec);
+          }
+          if (colId === "stale_after") {
+            const isOpen = meta.activeEditor?.path === rec.path && meta.activeEditor.colId === "stale_after";
+            const isSaving = meta.savingCellKey === `${rec.path}:stale_after`;
+            const labelText = isSaving
+              ? "Saving…"
+              : rec.staleMalformed
+                ? "Invalid date"
+                : rec.staleAfter
+                  ? (rec.stale ? `${rec.staleAfter} · overdue` : rec.staleAfter)
+                  : "—";
+            return meta.writable && meta.onQuickPatchCell ? (
+              <button
+                type="button"
+                className={`${styles.cellEditBtn} ${styles.tdTabular} ${isOpen ? styles.cellEditBtnActive : ""}`}
+                aria-haspopup="dialog"
+                aria-expanded={isOpen}
+                aria-label={`Edit review date for ${rec.title}`}
+                disabled={isSaving}
+                onClick={(e) => meta.openCellEditor(e, rec, "stale_after")}
+                data-testid={`okf-cell-edit-stale_after-${rec.path}`}
+              >
+                <span className={isSaving ? styles.cellSavingText : undefined}>{labelText}</span>
+              </button>
+            ) : (
+              labelText
+            );
+          }
+          if (colId === "sources") {
+            return rec.sourcesCount;
+          }
+          if (colId === "tags") {
+            return rec.tags.length > 0 ? (
+              <span className={styles.tagRow}>
+                {rec.tags.slice(0, 3).map((tag) => (
+                  <span key={tag} className={styles.tagItem}>{tag}</span>
+                ))}
+              </span>
+            ) : (
+              <span className={styles.tdMuted}>—</span>
+            );
+          }
+          if (colId === "domain") {
+            const rawDomain = formatRecordCellValue(rec, colId);
+            const href = normalizeDomainHref(rawDomain);
+            return href ? (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.cellLink}
+                title={`Open ${rawDomain}`}
+                onClick={(e) => e.stopPropagation()}
+                data-testid={`okf-domain-link-${rec.path}`}
+              >
+                <span className={styles.cellLinkText}>{rawDomain}</span>
+                <WebIcon name="externalLink" size={11} className={styles.cellLinkIcon} />
+              </a>
+            ) : (
+              rawDomain
+            );
+          }
+          if (colId === "email") {
+            const rawEmail = formatRecordCellValue(rec, colId);
+            const isValidEmail = SIMPLE_EMAIL_RE.test(rawEmail);
+            return isValidEmail ? (
+              <a
+                href={`mailto:${rawEmail}`}
+                className={styles.cellLink}
+                title={`Email ${rawEmail}`}
+                onClick={(e) => e.stopPropagation()}
+                data-testid={`okf-email-link-${rec.path}`}
+              >
+                <span className={styles.cellLinkText}>{rawEmail}</span>
+              </a>
+            ) : (
+              rawEmail
+            );
+          }
+          const rawVal = formatRecordCellValue(rec, colId);
+          const isTabular = colId === "updated" || colId === "date" || colId === "due";
+          const isFitPill = (colId === "task_status" || colId === "priority") && rawVal !== "—";
+          const inlineSpec = INLINE_CELL_SPECS[colId];
+          if (inlineSpec && meta.writable && meta.onQuickPatchCell) {
+            const isOpen = meta.activeEditor?.path === rec.path && meta.activeEditor.colId === colId;
+            const isSaving = meta.savingCellKey === `${rec.path}:${colId}`;
+            return (
+              <button
+                type="button"
+                className={`${styles.cellEditBtn} ${isFitPill ? styles.cellEditBtnFit : ""} ${isTabular ? styles.tdTabular : ""} ${isOpen ? styles.cellEditBtnActive : ""}`}
+                aria-haspopup="dialog"
+                aria-expanded={isOpen}
+                aria-label={`Edit ${inlineSpec.label} for ${rec.title}`}
+                disabled={isSaving}
+                onClick={(e) => meta.openCellEditor(e, rec, colId)}
+                data-testid={`okf-cell-edit-${colId}-${rec.path}`}
+              >
+                {isSaving ? (
+                  <span className={styles.cellSavingText}>Saving…</span>
+                ) : (
+                  renderSemanticCellContent(colId, rawVal)
+                )}
+              </button>
+            );
+          }
+          return renderSemanticCellContent(colId, rawVal);
+        },
+      };
+    });
+  }, [visibleColumns]);
+
+  const table = useReactTable({
+    data: rows as OkfRecord[],
+    columns: columnDefs,
+    getRowId: (rec) => rec.path,
+    meta: {
+      writable,
+      verifyingPath,
+      activeEditor,
+      savingCellKey,
+      openCellEditor,
+      onQuickVerify,
+      onRequestDeprecate,
+      onQuickPatchCell,
+      onOpenRecord,
+    },
+    state: {
+      sorting: sortingState,
+      rowSelection: rowSelectionState,
+      pagination,
+    },
+    manualSorting: true,
+    enableRowSelection: true,
+    autoResetPageIndex: false,
+    onPaginationChange: setPagination,
+    getCoreRowModel: getCoreRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+  });
+
+  const pageRows = table.getRowModel().rows;
+  const totalPages = table.getPageCount();
+  const visiblePaths = pageRows.map((r) => r.original.path);
+  const selectedInView = rows.filter((r) => selectedPaths.has(r.path)).map((r) => r.path);
+  const selectedOnPage = visiblePaths.filter((p) => selectedPaths.has(p));
+  const allSelected = visiblePaths.length > 0 && selectedOnPage.length === visiblePaths.length;
+  const someSelected = selectedOnPage.length > 0 && !allSelected;
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -510,7 +924,18 @@ export function OkfObjectTable({
     }
   };
 
-  if (rows.length === 0) {
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 1) return [] as number[];
+    const pages: number[] = [];
+    const maxButtons = 5;
+    let start = Math.max(0, pagination.pageIndex - 2);
+    const end = Math.min(totalPages - 1, start + maxButtons - 1);
+    start = Math.max(0, end - maxButtons + 1);
+    for (let i = start; i <= end; i += 1) pages.push(i);
+    return pages;
+  }, [totalPages, pagination.pageIndex]);
+
+  if (!isLoading && rows.length === 0) {
     return (
       <div className={styles.emptyState} data-testid="okf-table-empty">
         <WebIcon name={activeObject.icon} size={22} />
@@ -549,9 +974,12 @@ export function OkfObjectTable({
 
   const effectiveTotalInObject = typeof totalInObject === "number" ? totalInObject : rows.length;
   const isFilteredView = activeFilterCount > 0 || summary.total !== effectiveTotalInObject;
+  const showPagination = !isLoading && (totalPages > 1 || rows.length > 25);
+  const rangeStart = rows.length === 0 ? 0 : pagination.pageIndex * pagination.pageSize + 1;
+  const rangeEnd = Math.min(rows.length, (pagination.pageIndex + 1) * pagination.pageSize);
 
   return (
-    <div className={styles.surfaceWrap}>
+    <div className={styles.surfaceWrap} aria-busy={isLoading || undefined}>
       {(selectedInView.length > 0 || bulkStatusMessage) && (
         <div className={styles.bulkBar} data-testid="okf-bulk-bar" role="region" aria-label="Selected record actions">
           <div className={styles.bulkMeta}>
@@ -623,6 +1051,7 @@ export function OkfObjectTable({
         </div>
       )}
 
+      <div ref={edgeWrapRef} className={styles.tableEdgeWrap}>
       <ScrollArea
         orientation="both"
         className={styles.surfaceWrap}
@@ -637,6 +1066,7 @@ export function OkfObjectTable({
         <table
             className={styles.table}
             style={{ width: "100%", minWidth: totalTableWidth }}
+            data-density={density}
             data-bulk={selectedInView.length > 0 ? "true" : undefined}
             data-testid="okf-object-table"
           >
@@ -654,333 +1084,193 @@ export function OkfObjectTable({
               })}
             </colgroup>
             <thead>
-              <tr>
-                <th scope="col" className={`${styles.th} ${styles.thStickyCheck}`}>
-                  <input
-                    ref={selectAllRef}
-                    type="checkbox"
-                    className={styles.checkbox}
-                    checked={allSelected}
-                    onChange={() => onToggleSelectAll(visiblePaths)}
-                    aria-label="Select all visible records"
-                    data-testid="okf-select-all"
-                  />
-                </th>
-                {visibleColumns.map((colId) => {
-                  const col = OKF_COLUMNS[colId];
-                  const colWidth = getColWidth(colId);
-                  const isFluidName = colId === "name" && !hasCustomNameWidth && draggingCol !== "name";
-                  const isSorted = col.sortable && sort.field === col.sortable;
-                  return (
-                    <th
-                      key={colId}
-                      scope="col"
-                      style={isFluidName ? { minWidth: colWidth } : { width: colWidth, minWidth: colWidth }}
-                      className={`${styles.th} ${col.sticky ? styles.thStickyName : ""} ${col.align === "right" ? styles.thAlignRight : ""}`}
-                      aria-sort={isSorted ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
-                    >
-                      {col.sortable ? (
-                        <button
-                          type="button"
-                          className={styles.thSortBtn}
-                          onClick={() => onToggleSort(col.sortable!)}
-                          data-testid={`okf-col-sort-${colId}`}
-                        >
-                          <span>{col.label}</span>
-                          {isSorted && (
-                            <WebIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={12} />
-                          )}
-                        </button>
-                      ) : (
-                        col.label
-                      )}
-                      {onResizeColumn && (
-                        <div
-                          role="separator"
-                          aria-orientation="vertical"
-                          aria-label={`Resize ${col.label} column`}
-                          aria-valuemin={MIN_COLUMN_WIDTH}
-                          aria-valuemax={MAX_COLUMN_WIDTH}
-                          aria-valuenow={colWidth}
-                          tabIndex={0}
-                          title="Drag to resize · Double-click to reset"
-                          className={`${styles.colResizeHandle} ${draggingCol === colId ? styles.colResizeHandleActive : ""}`}
-                          onPointerDown={(e) => startColumnResize(e, colId)}
-                          onDoubleClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            onResetColumnWidth?.(colId);
-                          }}
-                          onKeyDown={(e) => handleResizeKeyDown(e, colId)}
-                          onClick={(e) => e.stopPropagation()}
-                          data-testid={`okf-col-resize-${colId}`}
-                        />
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
+              {table.getHeaderGroups().map((headerGroup) => (
+                <tr key={headerGroup.id}>
+                  <th scope="col" className={`${styles.th} ${styles.thStickyCheck}`}>
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      className={styles.checkbox}
+                      checked={!isLoading && allSelected}
+                      disabled={isLoading}
+                      onChange={() => onToggleSelectAll(visiblePaths)}
+                      aria-label="Select all visible records"
+                      data-testid="okf-select-all"
+                    />
+                  </th>
+                  {headerGroup.headers.map((header) => {
+                    const colId = header.column.id as OkfColumnId;
+                    const col = OKF_COLUMNS[colId];
+                    const colWidth = getColWidth(colId);
+                    const isFluidName = colId === "name" && !hasCustomNameWidth && draggingCol !== "name";
+                    const isSorted = col.sortable && sort.field === col.sortable;
+                    return (
+                      <th
+                        key={header.id}
+                        scope="col"
+                        style={isFluidName ? { minWidth: colWidth } : { width: colWidth, minWidth: colWidth }}
+                        className={`${styles.th} ${col.sticky ? styles.thStickyName : ""} ${col.align === "right" ? styles.thAlignRight : ""}`}
+                        aria-sort={isSorted ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
+                      >
+                        {col.sortable ? (
+                          <button
+                            type="button"
+                            className={styles.thSortBtn}
+                            disabled={isLoading}
+                            onClick={() => onToggleSort(col.sortable!)}
+                            data-testid={`okf-col-sort-${colId}`}
+                          >
+                            <span>{flexRender(header.column.columnDef.header, header.getContext())}</span>
+                            {isSorted && (
+                              <WebIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={12} />
+                            )}
+                          </button>
+                        ) : (
+                          flexRender(header.column.columnDef.header, header.getContext())
+                        )}
+                        {onResizeColumn && (
+                          <div
+                            role="separator"
+                            aria-orientation="vertical"
+                            aria-label={`Resize ${col.label} column`}
+                            aria-valuemin={MIN_COLUMN_WIDTH}
+                            aria-valuemax={MAX_COLUMN_WIDTH}
+                            aria-valuenow={colWidth}
+                            tabIndex={0}
+                            title="Drag to resize · Double-click to reset"
+                            className={`${styles.colResizeHandle} ${draggingCol === colId ? styles.colResizeHandleActive : ""}`}
+                            onPointerDown={(e) => startColumnResize(e, colId)}
+                            onDoubleClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onResetColumnWidth?.(colId);
+                            }}
+                            onKeyDown={(e) => handleResizeKeyDown(e, colId)}
+                            onClick={(e) => e.stopPropagation()}
+                            data-testid={`okf-col-resize-${colId}`}
+                          />
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              ))}
             </thead>
-            <tbody>
-              {rows.map((rec) => {
-                const isSelected = selectedPaths.has(rec.path);
-                const isActive = activeRecordPath === rec.path;
-                return (
-                  <tr
-                    key={rec.path}
-                    tabIndex={0}
-                    data-okf-nav-item="row"
-                    className={`${styles.tr} ${isSelected ? styles.trSelected : ""} ${isActive ? styles.trActive : ""}`}
-                    onClick={() => onOpenRecord(rec.path)}
-                    onKeyDown={(e) => handleRowKeyDown(e, rec.path)}
-                    data-testid={`okf-row-${rec.path}`}
-                  >
-                    <td
-                      className={`${styles.td} ${styles.tdStickyCheck}`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <input
-                        type="checkbox"
-                        className={styles.checkbox}
-                        checked={isSelected}
-                        onChange={() => onToggleSelect(rec.path)}
-                        aria-label={`Select ${rec.title}`}
-                        data-testid={`okf-select-${rec.path}`}
-                      />
+            <tbody data-testid={isLoading ? "okf-table-skeleton" : undefined}>
+              {isLoading ? (
+                SKELETON_ROW_WIDTHS.map((barW, idx) => (
+                  <tr key={`skeleton-${idx}`} className={styles.skeletonRow} aria-hidden="true">
+                    <td className={`${styles.td} ${styles.tdStickyCheck}`}>
+                      <span className={styles.skeletonBox} />
                     </td>
                     {visibleColumns.map((colId) => {
+                      const col = OKF_COLUMNS[colId];
                       if (colId === "name") {
-                        const canQuickVerify =
-                          Boolean(onQuickVerify) &&
-                          writable &&
-                          rec.lifecycleStatus !== "deprecated" &&
-                          (rec.trustTier !== "human-reviewed" ||
-                            rec.contested ||
-                            rec.stale ||
-                            rec.verifiedBeforeLastChange);
-                        const isVerifying = verifyingPath === rec.path;
                         return (
                           <td key={colId} className={`${styles.td} ${styles.tdStickyName}`}>
                             <div className={styles.nameCellInner}>
-                              {renderNameLead(rec)}
-                              <span
-                                className={`${styles.nameCellTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
-                                title={rec.title}
-                              >
-                                {rec.title}
-                              </span>
-                              <span className={`${styles.nameRowActions} ${isVerifying ? styles.nameRowActionsVisible : ""}`}>
-                                {canQuickVerify && (
-                                  <button
-                                    type="button"
-                                    className={styles.rowQuickVerifyBtn}
-                                    disabled={isVerifying}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onQuickVerify?.(rec.path);
-                                    }}
-                                    aria-label={`Verify ${rec.title}`}
-                                    data-testid={`okf-row-verify-${rec.path}`}
-                                  >
-                                    <WebIcon name="check" size={11} />
-                                    <span>{isVerifying ? "Verifying…" : "Verify"}</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className={styles.openRowBtn}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onOpenRecord(rec.path);
-                                  }}
-                                  aria-label={`Open ${rec.title}`}
-                                >
-                                  Open
-                                </button>
-                              </span>
+                              <span className={styles.skeletonCircle} />
+                              <span className={styles.skeletonBar} style={{ width: barW }} />
                             </div>
                           </td>
                         );
                       }
-                      if (colId === "trust") {
-                        const canEditTrust =
-                          writable &&
-                          rec.lifecycleStatus !== "deprecated" &&
-                          Boolean(onQuickVerify || onRequestDeprecate);
-                        const isOpen = activeEditor?.path === rec.path && activeEditor.colId === "trust";
-                        const isBusy = verifyingPath === rec.path;
+                      if (colId === "trust" || colId === "task_status" || colId === "priority") {
                         return (
                           <td key={colId} className={styles.td}>
-                            {canEditTrust ? (
-                              <button
-                                type="button"
-                                className={`${styles.cellEditBtn} ${isOpen ? styles.cellEditBtnActive : ""}`}
-                                aria-haspopup="dialog"
-                                aria-expanded={isOpen}
-                                disabled={isBusy}
-                                onClick={(e) => openCellEditor(e, rec, "trust")}
-                                data-testid={`okf-cell-edit-trust-${rec.path}`}
-                              >
-                                {isBusy ? <span className={styles.cellSavingText}>Verifying…</span> : renderTrustCell(rec)}
-                              </button>
-                            ) : (
-                              renderTrustCell(rec)
-                            )}
-                          </td>
-                        );
-                      }
-                      if (colId === "lifecycle") {
-                        return <td key={colId} className={styles.td}>{renderLifecycleCell(rec)}</td>;
-                      }
-                      if (colId === "stale_after") {
-                        const isOpen = activeEditor?.path === rec.path && activeEditor.colId === "stale_after";
-                        const isSaving = savingCellKey === `${rec.path}:stale_after`;
-                        const labelText = isSaving
-                          ? "Saving…"
-                          : rec.staleMalformed
-                            ? "Invalid date"
-                            : rec.staleAfter
-                              ? (rec.stale ? `${rec.staleAfter} · overdue` : rec.staleAfter)
-                              : "—";
-                        return (
-                          <td
-                            key={colId}
-                            className={`${styles.td} ${styles.tdTabular} ${rec.stale || rec.staleMalformed ? styles.staleText : rec.staleAfter ? "" : styles.tdMuted}`}
-                            title={rec.staleMalformed && rec.staleAfter ? `Malformed stale_after: ${rec.staleAfter}` : undefined}
-                          >
-                            {writable && onQuickPatchCell ? (
-                              <button
-                                type="button"
-                                className={`${styles.cellEditBtn} ${styles.tdTabular} ${isOpen ? styles.cellEditBtnActive : ""}`}
-                                aria-haspopup="dialog"
-                                aria-expanded={isOpen}
-                                aria-label={`Edit review date for ${rec.title}`}
-                                disabled={isSaving}
-                                onClick={(e) => openCellEditor(e, rec, "stale_after")}
-                                data-testid={`okf-cell-edit-stale_after-${rec.path}`}
-                              >
-                                <span className={isSaving ? styles.cellSavingText : undefined}>{labelText}</span>
-                              </button>
-                            ) : (
-                              labelText
-                            )}
-                          </td>
-                        );
-                      }
-                      if (colId === "sources") {
-                        return (
-                          <td
-                            key={colId}
-                            className={`${styles.td} ${styles.tdTabular} ${styles.tdAlignRight} ${rec.sourcesCount === 0 ? styles.tdMuted : ""}`}
-                          >
-                            {rec.sourcesCount}
-                          </td>
-                        );
-                      }
-                      if (colId === "tags") {
-                        return (
-                          <td key={colId} className={styles.td}>
-                            {rec.tags.length > 0 ? (
-                              <span className={styles.tagRow}>
-                                {rec.tags.slice(0, 3).map((tag) => (
-                                  <span key={tag} className={styles.tagItem}>{tag}</span>
-                                ))}
-                              </span>
-                            ) : (
-                              <span className={styles.tdMuted}>—</span>
-                            )}
-                          </td>
-                        );
-                      }
-                      if (colId === "domain") {
-                        const rawDomain = formatRecordCellValue(rec, colId);
-                        const href = normalizeDomainHref(rawDomain);
-                        return (
-                          <td key={colId} className={`${styles.td} ${rawDomain === "—" ? styles.tdMuted : ""}`}>
-                            {href ? (
-                              <a
-                                href={href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={styles.cellLink}
-                                title={`Open ${rawDomain}`}
-                                onClick={(e) => e.stopPropagation()}
-                                data-testid={`okf-domain-link-${rec.path}`}
-                              >
-                                <span className={styles.cellLinkText}>{rawDomain}</span>
-                                <WebIcon name="externalLink" size={11} className={styles.cellLinkIcon} />
-                              </a>
-                            ) : (
-                              rawDomain
-                            )}
-                          </td>
-                        );
-                      }
-                      if (colId === "email") {
-                        const rawEmail = formatRecordCellValue(rec, colId);
-                        const isValidEmail = SIMPLE_EMAIL_RE.test(rawEmail);
-                        return (
-                          <td key={colId} className={`${styles.td} ${rawEmail === "—" ? styles.tdMuted : ""}`}>
-                            {isValidEmail ? (
-                              <a
-                                href={`mailto:${rawEmail}`}
-                                className={styles.cellLink}
-                                title={`Email ${rawEmail}`}
-                                onClick={(e) => e.stopPropagation()}
-                                data-testid={`okf-email-link-${rec.path}`}
-                              >
-                                <span className={styles.cellLinkText}>{rawEmail}</span>
-                              </a>
-                            ) : (
-                              rawEmail
-                            )}
-                          </td>
-                        );
-                      }
-                      const rawVal = formatRecordCellValue(rec, colId);
-                      const isTabular = colId === "updated" || colId === "date" || colId === "due";
-                      const inlineSpec = INLINE_CELL_SPECS[colId];
-                      if (inlineSpec && writable && onQuickPatchCell) {
-                        const isOpen = activeEditor?.path === rec.path && activeEditor.colId === colId;
-                        const isSaving = savingCellKey === `${rec.path}:${colId}`;
-                        return (
-                          <td
-                            key={colId}
-                            className={`${styles.td} ${isTabular ? styles.tdTabular : ""} ${rawVal === "—" ? styles.tdMuted : ""}`}
-                            title={rawVal !== "—" ? rawVal : undefined}
-                          >
-                            <button
-                              type="button"
-                              className={`${styles.cellEditBtn} ${isTabular ? styles.tdTabular : ""} ${isOpen ? styles.cellEditBtnActive : ""}`}
-                              aria-haspopup="dialog"
-                              aria-expanded={isOpen}
-                              aria-label={`Edit ${inlineSpec.label} for ${rec.title}`}
-                              disabled={isSaving}
-                              onClick={(e) => openCellEditor(e, rec, colId)}
-                              data-testid={`okf-cell-edit-${colId}-${rec.path}`}
-                            >
-                              <span className={isSaving ? styles.cellSavingText : styles.cellEditValue}>
-                                {isSaving ? "Saving…" : rawVal}
-                              </span>
-                            </button>
+                            <span className={styles.skeletonPill} />
                           </td>
                         );
                       }
                       return (
                         <td
                           key={colId}
-                          className={`${styles.td} ${isTabular ? styles.tdTabular : ""} ${rawVal === "—" ? styles.tdMuted : ""}`}
-                          title={rawVal !== "—" ? rawVal : undefined}
+                          className={`${styles.td} ${col.align === "right" ? styles.tdAlignRight : ""}`}
                         >
-                          {rawVal}
+                          <span
+                            className={styles.skeletonBar}
+                            style={{ width: col.align === "right" ? "34px" : "68%" }}
+                          />
                         </td>
                       );
                     })}
                   </tr>
-                );
-              })}
+                ))
+              ) : (
+                pageRows.map((tableRow) => {
+                  const rec = tableRow.original;
+                  const isSelected = tableRow.getIsSelected();
+                  const isActive = activeRecordPath === rec.path;
+                  return (
+                    <tr
+                      key={rec.path}
+                      tabIndex={0}
+                      data-okf-nav-item="row"
+                      data-checked={isSelected ? "true" : undefined}
+                      className={`${styles.tr} ${revealRows ? styles.trReveal : ""} ${isSelected ? styles.trSelected : ""} ${isActive ? styles.trActive : ""}`}
+                      onClick={() => onOpenRecord(rec.path)}
+                      onKeyDown={(e) => handleRowKeyDown(e, rec.path)}
+                      data-testid={`okf-row-${rec.path}`}
+                    >
+                      <td
+                        className={`${styles.td} ${styles.tdStickyCheck}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          className={styles.checkbox}
+                          checked={isSelected}
+                          onChange={() => onToggleSelect(rec.path)}
+                          aria-label={`Select ${rec.title}`}
+                          data-testid={`okf-select-${rec.path}`}
+                        />
+                      </td>
+                      {tableRow.getVisibleCells().map((cell) => {
+                        const colId = cell.column.id as OkfColumnId;
+                        const col = OKF_COLUMNS[colId];
+                        let tdClass = styles.td;
+                        if (colId === "name") {
+                          tdClass = `${styles.td} ${styles.tdStickyName}`;
+                        } else if (colId === "stale_after") {
+                          tdClass = `${styles.td} ${styles.tdTabular} ${rec.stale || rec.staleMalformed ? styles.staleText : rec.staleAfter ? "" : styles.tdMuted}`;
+                        } else if (colId === "sources") {
+                          tdClass = `${styles.td} ${styles.tdTabular} ${styles.tdAlignRight} ${rec.sourcesCount === 0 ? styles.tdMuted : ""}`;
+                        } else if (colId === "domain" || colId === "email") {
+                          const raw = formatRecordCellValue(rec, colId);
+                          tdClass = `${styles.td} ${raw === "—" ? styles.tdMuted : ""}`;
+                        } else if (colId !== "trust" && colId !== "lifecycle" && colId !== "tags") {
+                          const raw = formatRecordCellValue(rec, colId);
+                          const isTabular = colId === "updated" || colId === "date" || colId === "due";
+                          tdClass = `${styles.td} ${isTabular ? styles.tdTabular : ""} ${raw === "—" ? styles.tdMuted : ""}`;
+                        }
+                        const cellTitle =
+                          colId === "stale_after" && rec.staleMalformed && rec.staleAfter
+                            ? `Malformed stale_after: ${rec.staleAfter}`
+                            : colId !== "name" &&
+                                colId !== "trust" &&
+                                colId !== "lifecycle" &&
+                                colId !== "tags" &&
+                                colId !== "sources" &&
+                                colId !== "domain" &&
+                                colId !== "email" &&
+                                colId !== "stale_after"
+                              ? (() => {
+                                  const raw = formatRecordCellValue(rec, colId);
+                                  return raw !== "—" ? raw : undefined;
+                                })()
+                              : undefined;
+                        return (
+                          <td key={cell.id} className={tdClass} title={cellTitle}>
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })
+              )}
 
-              {onCreateNew && writable && (
+              {!isLoading && onCreateNew && writable && (
                 <tr className={styles.quickAddRow}>
                   <td colSpan={visibleColumns.length + 1} className={styles.quickAddCell}>
                     <button
@@ -998,38 +1288,58 @@ export function OkfObjectTable({
             </tbody>
           </table>
       </ScrollArea>
+      <div className={styles.tableRightFade} aria-hidden="true" />
+      </div>
 
       <footer className={styles.tableFooter} data-testid="okf-table-footer" aria-label="Table summary">
         <div className={styles.tableFooterStats}>
-          <span>
-            {summary.total} {summary.total === 1 ? "record" : "records"}
-          </span>
-          <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-          <span>{summary.verified} verified</span>
-          <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-          <span>{summary.needsReview} needs review</span>
-          {summary.stale > 0 && (
+          {isLoading ? (
+            <span className={styles.skeletonBar} style={{ width: 96 }} />
+          ) : (
             <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span className={styles.tableFooterWarn}>{summary.stale} overdue</span>
-            </>
-          )}
-          {summary.contested > 0 && (
-            <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span className={styles.tableFooterWarn}>{summary.contested} contested</span>
-            </>
-          )}
-          {summary.deprecated > 0 && (
-            <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span>{summary.deprecated} deprecated</span>
-            </>
-          )}
-          {summary.sourcesTotal > 0 && (
-            <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span>{summary.sourcesTotal} {summary.sourcesTotal === 1 ? "source" : "sources"}</span>
+              <span>
+                {totalPages > 1
+                  ? rangeStart === rangeEnd
+                    ? `${rangeStart} of ${summary.total}`
+                    : `${rangeStart}–${rangeEnd} of ${summary.total}`
+                  : `${summary.total} ${summary.total === 1 ? "record" : "records"}`}
+              </span>
+              <span className={styles.tableFooterBreakdowns}>
+                <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                <span>{summary.verified} verified</span>
+                <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                <span>{summary.needsReview} needs review</span>
+                {summary.stale > 0 && (
+                  <>
+                    <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                    <span className={styles.tableFooterWarn}>{summary.stale} overdue</span>
+                  </>
+                )}
+                {summary.contested > 0 && (
+                  <>
+                    <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                    <span className={styles.tableFooterWarn}>{summary.contested} contested</span>
+                  </>
+                )}
+                {summary.deprecated > 0 && (
+                  <>
+                    <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                    <span>{summary.deprecated} deprecated</span>
+                  </>
+                )}
+                {summary.sourcesTotal > 0 && (
+                  <>
+                    <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                    <span>{summary.sourcesTotal} {summary.sourcesTotal === 1 ? "source" : "sources"}</span>
+                  </>
+                )}
+                {isFilteredView && (
+                  <>
+                    <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                    <span>Filtered from {effectiveTotalInObject}</span>
+                  </>
+                )}
+              </span>
             </>
           )}
         </div>
@@ -1039,7 +1349,92 @@ export function OkfObjectTable({
             <span className={styles.cellFooterFeedback} role="status" data-testid="okf-cell-feedback">
               {cellFeedback}
             </span>
-          ) : (
+          ) : null}
+
+          {showPagination && (
+            <nav className={styles.paginationBar} aria-label="Pagination" data-testid="okf-pagination">
+              {totalPages > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className={styles.pageBtn}
+                    disabled={!table.getCanPreviousPage()}
+                    onClick={() => table.previousPage()}
+                    aria-label="Previous page"
+                    data-testid="okf-page-prev"
+                  >
+                    <WebIcon name="chevronRight" size={12} className={styles.pagePrevIcon} />
+                  </button>
+                  {pageNumbers.map((pageIdx) => {
+                    const current = pageIdx === pagination.pageIndex;
+                    return (
+                      <button
+                        key={pageIdx}
+                        type="button"
+                        className={`${styles.pageBtn} ${current ? styles.pageBtnActive : ""}`}
+                        aria-current={current ? "page" : undefined}
+                        onClick={() => table.setPageIndex(pageIdx)}
+                        data-testid={`okf-page-${pageIdx + 1}`}
+                      >
+                        {pageIdx + 1}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={styles.pageBtn}
+                    disabled={!table.getCanNextPage()}
+                    onClick={() => table.nextPage()}
+                    aria-label="Next page"
+                    data-testid="okf-page-next"
+                  >
+                    <WebIcon name="chevronRight" size={12} />
+                  </button>
+                  <span className={styles.footerMiniSep} aria-hidden="true" />
+                </>
+              )}
+              <div className={styles.pageSizeGroup} role="group" aria-label="Rows per page">
+                {PAGE_SIZE_OPTIONS.map((opt) => {
+                  const active = pageSizePref === opt.value;
+                  return (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      className={`${styles.pageSizeBtn} ${active ? styles.pageSizeBtnActive : ""}`}
+                      aria-pressed={active}
+                      onClick={() => handlePageSizeChange(opt.value)}
+                      data-testid={`okf-page-size-${opt.value}`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+          )}
+
+          <div className={styles.densityToggle} role="group" aria-label="Table density" data-testid="okf-density-toggle">
+            <button
+              type="button"
+              className={`${styles.densityBtn} ${density === "normal" ? styles.densityBtnActive : ""}`}
+              aria-pressed={density === "normal"}
+              onClick={() => handleDensityChange("normal")}
+              data-testid="okf-density-normal"
+            >
+              Normal
+            </button>
+            <button
+              type="button"
+              className={`${styles.densityBtn} ${density === "compact" ? styles.densityBtnActive : ""}`}
+              aria-pressed={density === "compact"}
+              onClick={() => handleDensityChange("compact")}
+              data-testid="okf-density-compact"
+            >
+              Compact
+            </button>
+          </div>
+
+          {!cellFeedback && !showPagination && (
             <span className={styles.shortcutHint} aria-hidden="true">
               <kbd className={styles.footerKbd}>/</kbd> Search
               <span className={styles.tableFooterSep}>·</span>
@@ -1052,7 +1447,6 @@ export function OkfObjectTable({
               )}
             </span>
           )}
-          {isFilteredView && <span>Filtered from {effectiveTotalInObject}</span>}
           {hasCustomWidths && onResetAllColumnWidths && (
             <button
               type="button"

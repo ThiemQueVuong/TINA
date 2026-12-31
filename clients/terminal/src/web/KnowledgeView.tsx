@@ -4388,6 +4388,7 @@ export function KnowledgeView({
           bulkBusy={bulkOkfBusy}
           bulkStatusMessage={bulkOkfStatus}
           verifyingPath={quickVerifyingPath}
+          isLoading={libraryLoading}
           onObjectChange={setActiveObjectId}
           onReturnToObjects={() => setActiveTab("documents")}
           sidebarHeaderSlot={

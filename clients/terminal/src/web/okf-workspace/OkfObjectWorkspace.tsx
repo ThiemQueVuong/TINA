@@ -46,6 +46,7 @@ export interface OkfObjectWorkspaceProps {
   bulkBusy?: boolean;
   bulkStatusMessage?: string | null;
   verifyingPath?: string | null;
+  isLoading?: boolean;
   sidebarHeaderSlot?: ReactNode;
   upgradeBannerSlot?: ReactNode;
   alertBannerSlot?: ReactNode;
@@ -140,6 +141,7 @@ export function OkfObjectWorkspace({
   bulkBusy = false,
   bulkStatusMessage = null,
   verifyingPath = null,
+  isLoading = false,
   sidebarHeaderSlot,
   upgradeBannerSlot,
   alertBannerSlot,
@@ -732,6 +734,7 @@ export function OkfObjectWorkspace({
                 selectedPaths={selectedPaths}
                 activeFilterCount={filtered.activeFilterCount}
                 writable={writable}
+                isLoading={isLoading}
                 verifyingPath={verifyingPath}
                 bulkBusy={bulkBusy}
                 bulkStatusMessage={bulkStatusMessage}
