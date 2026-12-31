@@ -157,7 +157,7 @@ export function turnPauseMs(text: string): number {
     || /(?:^|\s)(?:và|nhưng|nếu|vì|để|về|của|phần|giúp tôi|cho tôi|ý tôi là|and|but|because|about|with|i mean)\s*[.!]?$/iu.test(value);
   return unfinished ? 2000 : 0;
 }
-interface Candidate { parts: VoiceHypothesis[]; confirmed: boolean; matches: number; seen: number; started: number; direct?: boolean; acoustic?: boolean; }
+interface Candidate { parts: VoiceHypothesis[]; confirmed: boolean; matches: number; seen: number; started: number; direct?: boolean; acoustic?: boolean; manual?: boolean; }
 const normalizedSpeech = (text: string) => text.normalize('NFKC').trim().replace(/\s+/gu, ' ');
 // KWS receives whole 64 ms capture frames; this is not a speech/word alignment estimate.
 const WAKE_FRAME_MS = 64;
@@ -172,12 +172,22 @@ export interface AcousticWake { channel: number; participant?: string | null; st
 export class VoiceTrigger {
   private candidate?: Candidate;
   private acoustic?: AcousticWake & {started: number};
+  private manual?: { started: number; expires: number; wakeAt: number };
   private after = 0;
   private continuation?: {channel: number; participant?: string | null; expires: number; after: number; speechStarted?: number; recentPlayback?: string[]; echoWindowMs?: number};
   heard?: VoiceHypothesis;
   reason: 'waiting' | 'invalid_asr' | 'stale_asr' | 'name_not_matched' | 'name_unconfirmed' | 'ambiguous_window' | 'other_channel' = 'waiting';
   constructor(private now: () => number = Date.now, private variants: string[] = [], private acousticOnly = false) {}
-  reset(after = this.now(), variants = this.variants) { this.after = after; this.variants = variants; this.candidate = undefined; this.acoustic = undefined; this.heard = undefined; this.continuation = undefined; }
+  reset(after = this.now(), variants = this.variants) { this.after = after; this.variants = variants; this.candidate = undefined; this.acoustic = undefined; this.manual = undefined; this.heard = undefined; this.continuation = undefined; }
+  manualWake(now = this.now(), timeoutMs = 15_000): boolean {
+    if (!Number.isFinite(now) || now <= 0) return false;
+    const clampedTimeout = Math.max(3000, Math.min(30_000, timeoutMs));
+    // Allow 400ms pre-roll slack for pipeline onset rewind + UI->bot transit while rejecting
+    // utterances that ended before the user tapped the orb.
+    this.reset(Math.max(0, now - 400));
+    this.manual = { started: this.now(), expires: this.now() + clampedTimeout, wakeAt: now };
+    return true;
+  }
   wake(value: AcousticWake) {
     if (!Number.isInteger(value.channel) || value.channel < 0 || value.channel >= 65536
         || !Number.isFinite(value.startMs) || !Number.isFinite(value.endMs) || value.endMs <= value.startMs
@@ -228,8 +238,9 @@ export class VoiceTrigger {
   get channel() { return this.candidate?.parts.at(-1)?.channel ?? this.acoustic?.channel; }
   get startMs() { return this.candidate?.parts[0]?.startMs ?? this.acoustic?.startMs; }
   get endMs() { return this.candidate?.parts.at(-1)?.endMs; }
-  get active() { return this.candidate?.confirmed === true || this.acoustic !== undefined; }
-  get pending() { return this.candidate !== undefined || this.acoustic !== undefined; }
+  get active() { return this.candidate?.confirmed === true || this.acoustic !== undefined || this.manual !== undefined; }
+  get pending() { return this.candidate !== undefined || this.acoustic !== undefined || this.manual !== undefined; }
+  get isManual() { return this.manual !== undefined || this.candidate?.manual === true; }
   feed(value: VoiceHypothesis): 'wake' | 'update' | 'ignore' | 'discard' {
     this.reason = 'waiting';
     this.heard = undefined;
@@ -261,34 +272,39 @@ export class VoiceTrigger {
     if (this.acoustic && value.endMs < this.acoustic.endMs - 800) {
       this.reason = 'stale_asr'; return 'ignore';
     }
+    if (this.manual && !this.candidate && value.endMs < this.manual.wakeAt - 200) {
+      this.reason = 'stale_asr'; return 'ignore';
+    }
     let c = this.candidate;
     if (c && (this.expired() || (!this.acousticOnly && !c.confirmed && value.channel !== c.parts[0].channel && invocation(text, this.variants) !== null))) {
       this.candidate = undefined; c = undefined;
     }
     const acoustic = this.acoustic !== undefined;
+    const manual = this.manual !== undefined;
     if (!c) {
-      if (this.acousticOnly && !acoustic && (!this.hasContinuation || value.channel !== this.continuation!.channel
+      if (this.acousticOnly && !acoustic && !manual && (!this.hasContinuation || value.channel !== this.continuation!.channel
           || this.continuation!.participant && value.participant !== this.continuation!.participant)) {
         this.reason = 'name_not_matched'; return 'ignore';
       }
-      const direct = acoustic || invocation(text, this.variants) === null;
+      const direct = acoustic || manual || invocation(text, this.variants) === null;
       const withinPlaybackEchoWindow = this.continuation !== undefined
         && this.now() - this.continuation.after <= (this.continuation.echoWindowMs ?? 5000);
-      if (direct && this.continuation && (
+      if (direct && (this.continuation || manual) && (
         noticeEchoes.has(echoKey(text))
-        || (withinPlaybackEchoWindow && this.continuation.recentPlayback?.some(spoken => isPlaybackEchoText(text, spoken)))
+        || (withinPlaybackEchoWindow && this.continuation?.recentPlayback?.some(spoken => isPlaybackEchoText(text, spoken)))
       )) return 'ignore';
-      if (direct && !acoustic && (!this.continuation || !this.hasContinuation
+      if (direct && !acoustic && !manual && (!this.continuation || !this.hasContinuation
           || value.channel !== this.continuation.channel
           || (this.continuation.participant && value.participant !== this.continuation.participant))) {
         this.reason = 'name_not_matched'; return 'ignore';
       }
       const started = this.continuation?.speechStarted;
       this.continuation = undefined;
-      this.candidate = { parts: [{ ...value, text }], confirmed: value.final, matches: 1, seen: this.now(),
-        started: this.acoustic?.started ?? started ?? this.now(), direct, acoustic };
-      this.reason = value.final ? 'waiting' : 'name_unconfirmed';
-      return value.final ? 'wake' : 'update';
+      const confirmed = value.final || manual;
+      this.candidate = { parts: [{ ...value, text }], confirmed, matches: 1, seen: this.now(),
+        started: this.acoustic?.started ?? this.manual?.started ?? started ?? this.now(), direct, acoustic, manual };
+      this.reason = confirmed ? 'waiting' : 'name_unconfirmed';
+      return confirmed ? 'wake' : 'update';
     }
     const first = c.parts[0], last = c.parts.at(-1)!;
     if (value.channel !== first.channel) { this.reason = 'other_channel'; return 'ignore'; }
@@ -315,6 +331,10 @@ export class VoiceTrigger {
   private discard(reason: 'ambiguous_window' | 'name_not_matched' = 'ambiguous_window'): 'discard' { this.reset(this.now()); this.reason = reason; return 'discard'; }
   private questionText(c: Candidate): string | null {
     const text=c.parts.map(p=>p.text).join(' ').trim();
+    if(c.manual){
+      const stripped=invocation(text,this.variants);
+      return stripped!==null?stripped:text;
+    }
     if(!c.acoustic)return c.direct?text:invocation(text,this.variants);
     const wake=this.acoustic!;
     let offset=0;
@@ -365,7 +385,10 @@ export class VoiceTrigger {
   }
   expired() {
     const c = this.candidate;
-    if (!c) return this.acoustic !== undefined && this.now() - this.acoustic.started > 20_000;
+    if (!c) {
+      if (this.manual !== undefined) return this.now() > this.manual.expires;
+      return this.acoustic !== undefined && this.now() - this.acoustic.started > 20_000;
+    }
     const text = this.questionText(c);
     return this.now() - c.started > (text ? 20_000 : 5000);
   }

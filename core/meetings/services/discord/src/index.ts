@@ -44,6 +44,7 @@ import {
   nativeCombinedVoiceWorkerForEnv,
   nativeTurnWorkerForEnv,
   resolveEchoWindowMsForEnv,
+  resolveKwsWakeThreshold,
   voiceApi,
   voiceAsrReady,
   type OffTheRecordSyncPayload,
@@ -266,6 +267,7 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
           sessionEnv.TINA_VOICE_TURN_SHADOW === '1' && sessionEnv.TINA_VOICE_TURN_CONTROL === '1',
           false,
           resolveEchoWindowMsForEnv(sessionEnv),
+          resolveKwsWakeThreshold(sessionEnv),
         )
       : undefined;
     if (!voice) remoteNoise?.setEnabled(true);
@@ -385,8 +387,8 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
         }
         return;
       }
-      if (['speak', 'speak_stop', 'speech_speak', 'speech_stop'].includes(act.action)) {
-        if (offTheRecord.isActive() && (act.action === 'speak' || act.action === 'speech_speak')) {
+      if (['speak', 'speak_stop', 'speech_speak', 'speech_stop', 'voice_wake'].includes(act.action)) {
+        if (offTheRecord.isActive() && (act.action === 'speak' || act.action === 'speech_speak' || act.action === 'voice_wake')) {
           if (act.action === 'speech_speak') {
             await speechReporter(act.command_id, 'stopped').catch(() => {});
           }
@@ -412,7 +414,7 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
         voice: voicePort,
         lane: proxyLane,
         lifecycle,
-        allowSpeak: Boolean(invocation.voiceAgentEnabled),
+        allowSpeak: Boolean(invocation.voiceAgentEnabled || sessionEnv.TTS_SERVICE_URL?.trim()),
         deliverAudio: (frame) => {
           if (offTheRecord.shouldDropAudio(frame.pcm)) return;
           recorder?.feed(frame.pcm, frame.tsMs);

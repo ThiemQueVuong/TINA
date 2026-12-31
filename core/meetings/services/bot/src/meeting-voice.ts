@@ -878,8 +878,9 @@ export class MeetingVoice {
     if (this.kwsCombined && event.event === 'kws') { this.kwsEvent(event); return; }
     if (event.generation !== this.epoch) return;
     if(event.event==='activity')this.vadShadow?.activity(event);
-    if (event.event === 'state' && event.state === 'LISTENING' && ['OFF', 'QUIET'].includes(this.state)) {
-      this.vadListening = true; this.listen();
+    if (event.event === 'state' && event.state === 'LISTENING') {
+      this.vadListening = true;
+      if (['OFF', 'QUIET'].includes(this.state)) this.listen();
     } else if (event.event === 'activity' && Number.isInteger(event.channel) && typeof event.speech === 'boolean'
         && typeof event.stamp === 'number' && Number.isFinite(event.stamp)) {
       const channel = event.channel as number;
@@ -915,7 +916,7 @@ export class MeetingVoice {
         }
         try { this.requestEndpoint(channel, event.endMs); } catch { /* ASR cadence remains the fallback. */ }
       }
-      if (event.speech && this.state==='CAPTURING' && this.trigger.active && this.trigger.channel !== channel
+      if (event.speech && this.state==='CAPTURING' && this.trigger.active && this.trigger.channel !== undefined && this.trigger.channel !== channel
           && (!this.trigger.caller || !this.separateChannel(this.trigger.caller,channel))) {
         void this.cancel(false, 'ambiguous_audio'); this.log('overlapping_channels');
       }
@@ -997,6 +998,18 @@ export class MeetingVoice {
     } else if (this.trigger.reason === 'name_not_matched') this.diagnose('name_not_matched', heard);
     else if (this.trigger.reason === 'name_unconfirmed') this.diagnose('name_unconfirmed', heard);
     else if (this.trigger.reason === 'stale_asr') this.diagnose('stale_asr');
+    if ((result === 'wake' || result === 'update') && this.state === 'CAPTURING' && this.trigger.isManual && this.timing && this.timing.channel < 0) {
+      this.timing.channel = value.channel;
+      if (!this.requestSpeakerKey && heard.participant) {
+        this.requestSpeakerKey = createHash('sha256').update(`participant:${heard.participant}`).digest('hex');
+      }
+      const activity = this.activity.get(value.channel);
+      if (activity && !activity.speech && typeof activity.endMs === 'number') {
+        this.timing.stages.speech_end ??= activity.endMs;
+        this.timing.stages.vad_detected ??= activity.receivedAtMs;
+        try { this.requestEndpoint(value.channel, activity.endMs); } catch { /* Regular ASR cadence remains available. */ }
+      }
+    }
     if ((result === 'wake' || result === 'update') && this.timing?.channel === value.channel) {
       this.timing.stages.asr_started = value.asrStartedAtMs;
       this.timing.stages.asr_completed = value.asrCompletedAtMs;
@@ -1035,8 +1048,12 @@ export class MeetingVoice {
       }
     }
     if (this.closed || this.state !== 'CAPTURING' || this.processing) return;
-    if (this.trigger.expired()) { void this.cancel(false, 'question_timeout'); this.log('question_timeout'); return; }
-    const activity = this.activity.get(this.trigger.channel!);
+    if (this.trigger.expired()) {
+      const expiredReason = !this.trigger.caller && this.trigger.isManual ? 'no_input' : 'question_timeout';
+      void this.cancel(false, expiredReason); this.log(expiredReason); return;
+    }
+    if (this.trigger.channel === undefined) { this.diagnose('waiting_question'); return; }
+    const activity = this.activity.get(this.trigger.channel);
     if (!activity || activity.speech) { this.diagnose('waiting_speech_end'); return; }
     const observed=this.trigger.question(activity.endMs,true),observedCaller=this.trigger.caller;
     if(observed && observedCaller && activity.endMs!==undefined && this.requestId)
@@ -1361,7 +1378,30 @@ export class MeetingVoice {
         this.finishTiming(outcome); if (this.control('QUIET')) this.setState('QUIET'); this.requestId = undefined; this.processing = false; this.trigger.reset(); this.activity.clear(); }
     }
   }
+  manualWake(): boolean {
+    if (this.closed || !this.worker || this.processing || this.externalSpeaking) return false;
+    if (!['LISTENING', 'QUIET'].includes(this.state)) return false;
+    const now = Date.now();
+    this.waitingCaller = undefined;
+    this.continuationHypotheses = [];
+    this.recent.clear();
+    if (!this.trigger.manualWake(now)) return false;
+    this.requestId = randomUUID();
+    this.requestSpeakerKey = undefined;
+    this.timing = { request_id: this.requestId, channel: -1, stages: {} };
+    this.markTiming('wake_confirmed', now);
+    this.setState('CAPTURING');
+    this.diagnose('waiting_question');
+    if (this.kwsEnabled) {
+      this.kwsLog({ status: 'manual_wake', observed_at_ms: now });
+    }
+    return true;
+  }
   async external(act: Act, handle: (act: Act) => Promise<void>) {
+    if (act.action === 'voice_wake') {
+      this.manualWake();
+      return;
+    }
     if (['speak_stop', 'speech_stop', 'leave'].includes(act.action)) {
       if (await this.cancel()) await handle(act); return;
     }
