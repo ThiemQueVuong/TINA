@@ -514,6 +514,11 @@ services:
       # Concurrency ceilings: live voice sessions, and per-session speaker lanes (LRU beyond it).
       - DISCORD_MAX_SESSIONS=${DISCORD_MAX_SESSIONS:-4}
       - DISCORD_MAX_CHANNELS=${DISCORD_MAX_CHANNELS:-16}
+      # Text-in-Voice chat capture (falls back cleanly without MessageContent intent if disabled on the app).
+      - DISCORD_CHAT_ENABLED=${DISCORD_CHAT_ENABLED:-1}
+      - TINA_VOICE_MODEL_DIR=/models/meeting-voice
+    volumes:
+      - meeting-voice-models:/models/meeting-voice:ro
     healthcheck:
       # node 22 carries a global fetch — no curl/wget in the slim base.
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

@@ -103,6 +103,9 @@ flowchart LR
   transcript_sync -->|"HTTP"| gateway
   meeting_api -->|"HTTP"| discord_connector
   discord_connector -->|"HTTPS"| transcription
+  discord_connector -->|"HTTP"| tts_sidecar
+  discord_connector -->|"HTTP"| meeting_api
+  discord_connector -->|"HTTP/WS"| livekit_agent
   desktop -->|"HTTP"| diarization_worker
   meeting_api -->|"HTTP"| diarization_worker
   desktop -->|"HTTP"| alignment_worker

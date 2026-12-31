@@ -186,7 +186,7 @@
    "unique-id": "discord-connector",
    "node-type": "service",
    "name": "discord-connector",
-   "description": "long-lived Discord voice connector: ONE Gateway session per bot token; joins voice channels as runtime.v1 discord-bot workloads, decodes each speaker's Opus stream, drives the shared gmeet lane -> transcript.v1",
+   "description": "long-lived Discord voice connector: ONE Gateway session per bot token; joins voice channels as runtime.v1 discord-bot workloads with per-session env isolation, decodes each speaker's Opus stream into the shared gmeet lane (HTTP Whisper, LiveKit audio bridge + NS, or TinyASR true-streaming WS -> transcript.v1 with word timestamps), records mixed 16 kHz WAV chunks via recording.v1, supports Meeting Voice Assistant (VAD/KWS + TTS Opus playback via AudioPlayer), Off-the-Record RAM cutoff with SHA-256 receipts, Discord CDN participant avatars, and Text-in-Voice chat capture/send",
    "metadata": [
     {
      "path": "core/meetings/services/discord"
@@ -4117,7 +4117,7 @@
      }
     }
    },
-   "description": "SUBSCRIBE acts.v1 commands; only `leave` is served in this increment",
+   "description": "SUBSCRIBE acts.v1 commands: leave, speak, speak_stop, speech_speak, speech_stop, chat_send, and off_the_record",
    "metadata": [
     {
      "access": "read"
@@ -4159,6 +4159,78 @@
      ]
     }
    }
+  },
+  {
+   "unique-id": "dc-tts-sidecar",
+   "relationship-type": {
+    "connects": {
+     "source": {
+      "node": "discord-connector"
+     },
+     "destination": {
+      "node": "tts-sidecar",
+      "interface": "tts-sidecar-http"
+     }
+    }
+   },
+   "protocol": "HTTP",
+   "description": "Owner-authorized Speak commands and Meeting Voice Assistant replies synthesize 24 kHz mono PCM via TTS_SERVICE_URL/v1/audio/speech, upsample to 48 kHz stereo, encode 20 ms Opus frames, and stream into the Discord voice channel via @discordjs/voice AudioPlayer; speak_stop aborts HTTP and playback.",
+   "metadata": [
+    {
+     "access": "call"
+    }
+   ]
+  },
+  {
+   "unique-id": "dc-native-kws",
+   "relationship-type": {
+    "connects": {
+     "source": {
+      "node": "discord-connector"
+     },
+     "destination": {
+      "node": "voice-engine"
+     }
+    }
+   },
+   "description": "Per-session bounded PCM IPC to local Silero VAD and LiveKit ONNX wakeword children inside the connector container (/opt/tina-voice); supplies voice trigger and turn endpoint events without affecting transcript.",
+   "protocol": "IPC"
+  },
+  {
+   "unique-id": "dc-meeting-api",
+   "relationship-type": {
+    "connects": {
+     "source": {
+      "node": "discord-connector"
+     },
+     "destination": {
+      "node": "meeting-api",
+      "interface": "meeting-api-rest"
+     }
+    }
+   },
+   "protocol": "HTTP",
+   "description": "Session-scoped callbacks for lifecycle.v1, speech.v1 receipts, mixed 16 kHz WAV recording chunk uploads (/internal/recordings/upload), Discord CDN participant avatars, Meeting Voice Assistant preflight/answer/state (/bots/voice/{id}/{session}/*), and Off-the-Record RAM-cutoff SHA-256 receipts (/off-the-record).",
+   "metadata": [
+    {
+     "access": "call"
+    }
+   ]
+  },
+  {
+   "unique-id": "dc-livekit-agent",
+   "relationship-type": {
+    "connects": {
+     "source": {
+      "node": "discord-connector"
+     },
+     "destination": {
+      "node": "livekit-agent"
+     }
+    }
+   },
+   "protocol": "HTTP/WS",
+   "description": "Per-session capability-authenticated LiveKit audio bridge for windowed STT, per-channel DTLN/WebRTC noise suppression, and optional LiveKit Voice Assistant turns; falls back cleanly to direct HTTP/TinyASR STT."
   },
   {
    "unique-id": "desktop-diarization-worker",
