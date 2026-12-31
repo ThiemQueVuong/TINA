@@ -1923,7 +1923,7 @@ def create_app(
                     "/api/workspace/document", "/api/workspace/document/move",
                     "/api/workspace/document/move/preview", "/api/workspace/document/delete",
                     "/api/workspace/document/verify", "/api/workspace/document/supersede",
-                    "/api/workspace/okf/upgrade-bundle",
+                    "/api/workspace/okf/upgrade-bundle", "/api/workspace/okf/memory-promote",
                     "/api/workspace/tasks/sync-meetings",
                 )
                 or re.fullmatch(r"/api/workspace/meetings/[1-9]\d*/sync-tasks", path) is not None
@@ -1955,6 +1955,7 @@ def create_app(
                 or path == "/api/chat"
                 or path == "/api/chat/reset"
                 or path == "/api/workspace/init"
+                or path in ("/api/workspace/okf/memory", "/api/workspace/okf/memory-promote", "/api/workspace/okf/memory-delete")
                 or (request.query_params.get("slug") == "_system")
             )
             include_global = request.query_params.get("slug") == system_mounts.GLOBAL_SLUG
@@ -1987,7 +1988,7 @@ def create_app(
                 s3_store.push_attach_state(subject)
                 targets: list[Path] = [wsr.root / subject]
                 # Workspace writes must not publish a cached copy of the worker's chat history.
-                if path in ("/api/workspace/init", "/api/chat/reset"):
+                if path in ("/api/workspace/init", "/api/chat/reset", "/api/workspace/okf/memory-promote", "/api/workspace/okf/memory-delete"):
                     targets.append(wsr.root / "_system" / subject)
                 att_dir = wsr.root / "_attached" / subject
                 if att_dir.is_dir():
@@ -4441,8 +4442,27 @@ def create_app(
         write_target=_document_write_target,
     )
 
+    def _is_shared_target(request: Request, slug: Optional[str]) -> bool:
+        target = (slug or "").strip()
+        if not target or target in (system_mounts.GLOBAL_SLUG, system_mounts.SYSTEM_SLUG):
+            return False
+        subject = subject_of(request)
+        if target == subject:
+            return False
+        own = active_workspaces(wsr.root, subject)
+        if any(m.slug == target for m in own):
+            return False
+        return membership_mod.is_member(wsr.root, target, subject) is not None
+
     from control_plane.workspace_documents import register as register_workspace_documents
-    register_workspace_documents(app, subject_of, _read_target, _document_write_target, wsr)
+    register_workspace_documents(
+        app,
+        subject_of,
+        _read_target,
+        _document_write_target,
+        wsr,
+        is_shared_target=_is_shared_target,
+    )
 
     @app.post("/api/workspace/tasks/sync-meetings")
     def sync_workspace_meeting_tasks(

@@ -1,0 +1,553 @@
+"use client";
+/** OkfViewToolbar — Twenty-style object header with 1-click Saved View tab strip,
+ *  layout toggle, inline search/filter/sort/column controls, and live reconciled record count. */
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { WebIcon, type WebIconName } from "../Icons";
+import {
+  OKF_COLUMNS,
+  type OkfColumnId,
+  type OkfFilterState,
+  type OkfObjectDef,
+  type OkfSavedView,
+  type OkfSortField,
+  type OkfSortSpec,
+  type OkfViewLayout,
+} from "./okfWorkspaceModel";
+import styles from "./okfObjectWorkspace.module.css";
+
+export interface OkfViewToolbarProps {
+  activeObject: OkfObjectDef;
+  savedViews: readonly OkfSavedView[];
+  viewCounts?: Readonly<Record<string, number>>;
+  activeViewId: string;
+  layout: OkfViewLayout;
+  query: string;
+  filters: OkfFilterState;
+  sort: OkfSortSpec;
+  availableTags: readonly string[];
+  visibleColumns: readonly OkfColumnId[];
+  matchedCount: number;
+  totalInObject: number;
+  activeFilterCount: number;
+  writable: boolean;
+  extraActionsSlot?: ReactNode;
+  onOpenMobileSidebar?: () => void;
+  onSelectView: (view: OkfSavedView) => void;
+  onChangeLayout: (layout: OkfViewLayout) => void;
+  onChangeQuery: (query: string) => void;
+  onChangeFilters: (next: OkfFilterState) => void;
+  onResetFilters: () => void;
+  onChangeSort: (next: OkfSortSpec) => void;
+  onToggleColumn: (colId: OkfColumnId) => void;
+  onResetColumns: () => void;
+  onCreateNew?: (objectDef: OkfObjectDef) => void;
+}
+
+const SORT_OPTIONS: ReadonlyArray<{ value: OkfSortField; label: string }> = [
+  { value: "updated", label: "Updated" },
+  { value: "name", label: "Name" },
+  { value: "stale_after", label: "Review by" },
+  { value: "trust", label: "Trust tier" },
+  { value: "lifecycle", label: "Lifecycle" },
+  { value: "sources", label: "Sources" },
+];
+
+function savedViewIcon(view: OkfSavedView): WebIconName {
+  if (view.layout === "board") return "layers";
+  if (view.filters.review === "contested") return "alertTriangle";
+  if (view.filters.review === "stale") return "clock";
+  if (view.filters.review === "needs_review" || view.id === "needs-review-all") return "listChecks";
+  if (view.filters.trust === "human-reviewed") return "check";
+  return "list";
+}
+
+export function OkfViewToolbar({
+  activeObject,
+  savedViews,
+  viewCounts,
+  activeViewId,
+  layout,
+  query,
+  filters,
+  sort,
+  availableTags,
+  visibleColumns,
+  matchedCount,
+  totalInObject,
+  activeFilterCount,
+  writable,
+  extraActionsSlot,
+  onOpenMobileSidebar,
+  onSelectView,
+  onChangeLayout,
+  onChangeQuery,
+  onChangeFilters,
+  onResetFilters,
+  onChangeSort,
+  onToggleColumn,
+  onResetColumns,
+  onCreateNew,
+}: OkfViewToolbarProps) {
+  const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
+
+  const activeView = savedViews.find((v) => v.id === activeViewId) ?? savedViews[0];
+  const visibleSet = new Set(visibleColumns);
+  const activeSortLabel = SORT_OPTIONS.find((opt) => opt.value === sort.field)?.label ?? "Updated";
+
+  const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const count = savedViews.length;
+    if (count === 0) return;
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % count;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + count) % count;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = count - 1;
+    if (nextIdx < 0) return;
+    e.preventDefault();
+    onSelectView(savedViews[nextIdx]);
+    tabRefs.current[nextIdx]?.focus();
+  };
+
+  const activeFilterChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
+  if (filters.trust !== "all") {
+    const labelMap = {
+      "human-reviewed": "Human-reviewed",
+      "machine-confirmed": "Machine-confirmed",
+      unverified: "Unverified",
+    } as const;
+    activeFilterChips.push({
+      key: "trust",
+      label: `Trust: ${labelMap[filters.trust]}`,
+      onRemove: () => onChangeFilters({ ...filters, trust: "all" }),
+    });
+  }
+  if (filters.lifecycle !== "all") {
+    const labelMap = {
+      stable: "Stable",
+      draft: "Draft",
+      contested: "Contested",
+      deprecated: "Deprecated",
+    } as const;
+    activeFilterChips.push({
+      key: "lifecycle",
+      label: `Lifecycle: ${labelMap[filters.lifecycle]}`,
+      onRemove: () => onChangeFilters({ ...filters, lifecycle: "all" }),
+    });
+  }
+  if (filters.review !== "all") {
+    const labelMap = {
+      needs_review: "Needs review",
+      stale: "Stale / overdue",
+      contested: "Contested",
+    } as const;
+    activeFilterChips.push({
+      key: "review",
+      label: `Review: ${labelMap[filters.review]}`,
+      onRemove: () => onChangeFilters({ ...filters, review: "all" }),
+    });
+  }
+  if (filters.tag.trim()) {
+    activeFilterChips.push({
+      key: "tag",
+      label: `Tag: ${filters.tag.trim()}`,
+      onRemove: () => onChangeFilters({ ...filters, tag: "" }),
+    });
+  }
+  const dropdownFilterCount = activeFilterChips.length;
+
+  const countLabel =
+    activeFilterCount > 0 || matchedCount !== totalInObject
+      ? `Showing ${matchedCount} of ${totalInObject}`
+      : `${totalInObject} ${totalInObject === 1 ? activeObject.singular.toLowerCase() : "records"}`;
+
+  return (
+    <div ref={rootRef} className={styles.toolbar}>
+      <div className={styles.toolbarHead}>
+        <div className={styles.toolbarTitleGroup}>
+          {onOpenMobileSidebar && (
+            <button
+              type="button"
+              className={`${styles.ghostBtn} ${styles.mobileMenuBtn}`}
+              onClick={onOpenMobileSidebar}
+              aria-label="Open objects navigation"
+              data-testid="okf-mobile-sidebar-toggle"
+            >
+              <WebIcon name="sidebar" size={14} />
+            </button>
+          )}
+          <span className={styles.objectGlyph}>
+            <WebIcon name={activeObject.icon} size={14} />
+          </span>
+          <h2 className={styles.objectTitle}>{activeObject.label}</h2>
+        </div>
+
+        <div className={styles.toolbarActions}>
+          <div className={styles.segmented} role="group" aria-label="View layout">
+            <button
+              type="button"
+              className={`${styles.segmentedBtn} ${layout === "table" ? styles.segmentedBtnActive : ""}`}
+              aria-pressed={layout === "table"}
+              onClick={() => onChangeLayout("table")}
+              data-testid="okf-layout-table"
+            >
+              <WebIcon name="list" size={13} />
+              <span>Table</span>
+            </button>
+            <button
+              type="button"
+              className={`${styles.segmentedBtn} ${layout === "board" ? styles.segmentedBtnActive : ""}`}
+              aria-pressed={layout === "board"}
+              onClick={() => onChangeLayout("board")}
+              data-testid="okf-layout-board"
+            >
+              <WebIcon name="layers" size={13} />
+              <span>Board</span>
+            </button>
+          </div>
+
+          {extraActionsSlot}
+
+          {onCreateNew && (
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              disabled={!writable}
+              title={writable ? `Create a new ${activeObject.singular}` : "This space is read-only"}
+              onClick={() => onCreateNew(activeObject)}
+              data-testid="okf-new-record-btn"
+            >
+              <WebIcon name="plus" size={14} />
+              <span>New {activeObject.singular}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {savedViews.length > 1 && (
+        <div
+          className={styles.viewTabsRow}
+          role="tablist"
+          aria-label="Saved views"
+          data-testid="okf-view-switcher"
+        >
+          {savedViews.map((view, idx) => {
+            const selected = view.id === activeView?.id;
+            const tabCount = view.layout === "table" && viewCounts ? viewCounts[view.id] : undefined;
+            return (
+              <button
+                key={view.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
+                onClick={() => onSelectView(view)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                data-testid={`okf-saved-view-${view.id}`}
+              >
+                <span className={styles.viewTabIcon}>
+                  <WebIcon name={savedViewIcon(view)} size={13} />
+                </span>
+                <span>{view.label}</span>
+                {typeof tabCount === "number" && (
+                  <span className={styles.viewTabCount}>{tabCount}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className={styles.toolbarSub}>
+        <div className={styles.toolbarControls}>
+          <div className={styles.inlineSearchWrap}>
+            <span className={styles.inlineSearchIcon}>
+              <WebIcon name="search" size={13} />
+            </span>
+            <input
+              type="text"
+              className={styles.inlineSearch}
+              value={query}
+              onChange={(e) => onChangeQuery(e.target.value)}
+              placeholder={`Search ${activeObject.label.toLowerCase()}…`}
+              aria-label={`Search ${activeObject.label}`}
+              data-testid="okf-table-search"
+            />
+            {query && (
+              <button
+                type="button"
+                className={styles.sidebarSearchClear}
+                onClick={() => onChangeQuery("")}
+                aria-label="Clear search"
+              >
+                <WebIcon name="close" size={12} />
+              </button>
+            )}
+          </div>
+
+          <div className={styles.menuAnchor}>
+            <button
+              type="button"
+              className={`${styles.ghostBtn} ${openMenu === "filter" || dropdownFilterCount > 0 ? styles.ghostBtnActive : ""}`}
+              aria-haspopup="dialog"
+              aria-expanded={openMenu === "filter"}
+              onClick={() => setOpenMenu((m) => (m === "filter" ? null : "filter"))}
+              data-testid="okf-filter-btn"
+            >
+              <WebIcon name="filter" size={13} />
+              <span>{dropdownFilterCount > 0 ? `Filter · ${dropdownFilterCount}` : "Filter"}</span>
+            </button>
+            {openMenu === "filter" && (
+              <div className={`${styles.popover} ${styles.filterPopover}`} role="dialog" aria-label="Filter records">
+                <div className={styles.popoverHeader}>
+                  <span>Filters</span>
+                  {dropdownFilterCount > 0 && (
+                    <button
+                      type="button"
+                      className={styles.popoverResetLink}
+                      onClick={() => onChangeFilters({ trust: "all", lifecycle: "all", review: "all", tag: "" })}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <label className={styles.filterField}>
+                  <span>Trust tier</span>
+                  <select
+                    className={styles.filterFieldSelect}
+                    aria-label="Filter by trust tier"
+                    value={filters.trust}
+                    onChange={(e) => onChangeFilters({ ...filters, trust: e.target.value as OkfFilterState["trust"] })}
+                    data-testid="okf-filter-trust"
+                  >
+                    <option value="all">All trust tiers</option>
+                    <option value="human-reviewed">Human-reviewed</option>
+                    <option value="machine-confirmed">Machine-confirmed</option>
+                    <option value="unverified">Unverified</option>
+                  </select>
+                </label>
+
+                <label className={styles.filterField}>
+                  <span>Lifecycle</span>
+                  <select
+                    className={styles.filterFieldSelect}
+                    aria-label="Filter by lifecycle"
+                    value={filters.lifecycle}
+                    onChange={(e) =>
+                      onChangeFilters({ ...filters, lifecycle: e.target.value as OkfFilterState["lifecycle"] })
+                    }
+                    data-testid="okf-filter-lifecycle"
+                  >
+                    <option value="all">All lifecycle states</option>
+                    <option value="stable">Stable</option>
+                    <option value="draft">Draft</option>
+                    <option value="contested">Contested</option>
+                    <option value="deprecated">Deprecated</option>
+                  </select>
+                </label>
+
+                <label className={styles.filterField}>
+                  <span>Review status</span>
+                  <select
+                    className={styles.filterFieldSelect}
+                    aria-label="Filter by review state"
+                    value={filters.review}
+                    onChange={(e) =>
+                      onChangeFilters({ ...filters, review: e.target.value as OkfFilterState["review"] })
+                    }
+                    data-testid="okf-filter-review"
+                  >
+                    <option value="all">All review states</option>
+                    {activeObject.id !== "needs_review" && <option value="needs_review">Needs review</option>}
+                    <option value="stale">Stale / overdue</option>
+                    <option value="contested">Contested</option>
+                  </select>
+                </label>
+
+                {availableTags.length > 0 && (
+                  <label className={styles.filterField}>
+                    <span>Tag</span>
+                    <select
+                      className={styles.filterFieldSelect}
+                      aria-label="Filter by tag"
+                      value={filters.tag}
+                      onChange={(e) => onChangeFilters({ ...filters, tag: e.target.value })}
+                      data-testid="okf-filter-tag"
+                    >
+                      <option value="">All tags</option>
+                      {availableTags.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className={styles.menuAnchor}>
+            <button
+              type="button"
+              className={`${styles.ghostBtn} ${openMenu === "sort" ? styles.ghostBtnActive : ""}`}
+              aria-haspopup="menu"
+              aria-expanded={openMenu === "sort"}
+              onClick={() => setOpenMenu((m) => (m === "sort" ? null : "sort"))}
+              data-testid="okf-sort-btn"
+            >
+              <WebIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={13} />
+              <span>Sort: {activeSortLabel}</span>
+            </button>
+            {openMenu === "sort" && (
+              <div className={styles.popover} role="menu" aria-label="Sort records">
+                <div className={styles.popoverHeader}>Sort by</div>
+                <div className={styles.sortDirRow} role="group" aria-label="Sort direction">
+                  <button
+                    type="button"
+                    className={`${styles.sortDirBtn} ${sort.dir === "asc" ? styles.sortDirBtnActive : ""}`}
+                    aria-pressed={sort.dir === "asc"}
+                    onClick={() => onChangeSort({ ...sort, dir: "asc" })}
+                    data-testid="okf-sort-asc"
+                  >
+                    <WebIcon name="chevronUp" size={12} />
+                    <span>Asc</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sortDirBtn} ${sort.dir === "desc" ? styles.sortDirBtnActive : ""}`}
+                    aria-pressed={sort.dir === "desc"}
+                    onClick={() => onChangeSort({ ...sort, dir: "desc" })}
+                    data-testid="okf-sort-desc"
+                  >
+                    <WebIcon name="chevronDown" size={12} />
+                    <span>Desc</span>
+                  </button>
+                </div>
+                {SORT_OPTIONS.map((opt) => {
+                  const selected = sort.field === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      className={`${styles.popoverItem} ${selected ? styles.popoverItemActive : ""}`}
+                      onClick={() => {
+                        onChangeSort({
+                          field: opt.value,
+                          dir: selected ? sort.dir : opt.value === "name" || opt.value === "stale_after" ? "asc" : "desc",
+                        });
+                        setOpenMenu(null);
+                      }}
+                      data-testid={`okf-sort-opt-${opt.value}`}
+                    >
+                      <span>{opt.label}</span>
+                      {selected && <WebIcon name="check" size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {layout === "table" && (
+            <div className={styles.menuAnchor}>
+              <button
+                type="button"
+                className={`${styles.ghostBtn} ${openMenu === "columns" ? styles.ghostBtnActive : ""}`}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "columns"}
+                onClick={() => setOpenMenu((m) => (m === "columns" ? null : "columns"))}
+                data-testid="okf-columns-btn"
+              >
+                <WebIcon name="sliders" size={13} />
+                <span>Columns</span>
+              </button>
+              {openMenu === "columns" && (
+                <div className={`${styles.popover} ${styles.popoverRight}`} role="menu" aria-label="Visible columns">
+                  <div className={styles.popoverHeader}>
+                    <span>Columns</span>
+                    <button type="button" className={styles.popoverResetLink} onClick={onResetColumns}>
+                      Reset
+                    </button>
+                  </div>
+                  {activeObject.availableColumns.map((colId) => {
+                    const col = OKF_COLUMNS[colId];
+                    const isLocked = colId === "name";
+                    return (
+                      <div key={colId} className={styles.popoverItem}>
+                        <label className={styles.popoverCheckLabel}>
+                          <input
+                            type="checkbox"
+                            className={styles.checkbox}
+                            checked={visibleSet.has(colId)}
+                            disabled={isLocked}
+                            onChange={() => onToggleColumn(colId)}
+                          />
+                          <span>{col.label}</span>
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeFilterChips.map((chip) => (
+            <span key={chip.key} className={styles.filterChip} data-testid={`okf-active-chip-${chip.key}`}>
+              <span>{chip.label}</span>
+              <button
+                type="button"
+                className={styles.filterChipRemove}
+                onClick={chip.onRemove}
+                aria-label={`Remove ${chip.label} filter`}
+              >
+                <WebIcon name="close" size={11} />
+              </button>
+            </span>
+          ))}
+
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              className={styles.ghostBtn}
+              onClick={onResetFilters}
+              data-testid="okf-reset-filters"
+            >
+              <WebIcon name="close" size={12} />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+
+        <div className={styles.reconciledTotal} data-testid="okf-reconciled-count" aria-live="polite">
+          {countLabel}
+        </div>
+      </div>
+    </div>
+  );
+}

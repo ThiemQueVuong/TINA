@@ -67,6 +67,12 @@ describe("workspace pilot", () => {
       expect(pilotRouteEnabled("workspace/okf/import", "DELETE")).toBe(false);
       expect(pilotRouteEnabled("workspace/okf/search", "GET")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/okf/search", "POST")).toBe(false);
+      expect(pilotRouteEnabled("workspace/okf/memory", "GET")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/okf/memory", "POST")).toBe(false);
+      expect(pilotRouteEnabled("workspace/okf/memory-promote", "POST")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/okf/memory-promote", "GET")).toBe(false);
+      expect(pilotRouteEnabled("workspace/okf/memory-delete", "POST")).toBe(["wiki", "routines"].includes(stage));
+      expect(pilotRouteEnabled("workspace/okf/memory-delete", "DELETE")).toBe(false);
       expect(pilotRouteEnabled("workspace/okf", "DELETE")).toBe(false);
       expect(pilotRouteEnabled("workspace/okf/unknown")).toBe(false);
       expect(pilotRouteEnabled("workspace/okf/validate/extra")).toBe(false);

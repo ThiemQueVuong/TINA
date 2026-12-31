@@ -594,6 +594,15 @@ export interface WorkspaceOkfStatusItem {
   verified_before_last_change: boolean;
   needs_review: boolean;
   superseded_by: string | null;
+  title?: string | null;
+  entity_type?: string;
+  stale_after?: string | null;
+  updated_at?: string | null;
+  sources_count?: number;
+  verified_by?: string | null;
+  generated_by?: string | null;
+  tags?: string[];
+  properties?: Record<string, string>;
 }
 
 export interface WorkspaceOkfStatus {
@@ -611,6 +620,7 @@ export interface WorkspaceOkfStatus {
     deprecated: number;
     draft: number;
   };
+  counts_by_type?: Record<string, number>;
   items: WorkspaceOkfStatusItem[];
   truncated: boolean;
 }
@@ -619,6 +629,15 @@ export async function readWorkspaceOkfStatus(opts?: { slug?: string }): Promise<
   const qs = opts?.slug ? `?slug=${encodeURIComponent(opts.slug)}` : "";
   const raw = await getJson<Partial<WorkspaceOkfStatus>>(`/api/workspace/okf/status${qs}`);
   if (!raw || !Array.isArray(raw.items)) return null;
+  const countsByType: Record<string, number> = {};
+  if (raw.counts_by_type && typeof raw.counts_by_type === "object" && !Array.isArray(raw.counts_by_type)) {
+    for (const [k, v] of Object.entries(raw.counts_by_type)) {
+      const n = Number(v);
+      if (typeof k === "string" && k.trim() && Number.isFinite(n) && n >= 0) {
+        countsByType[k.trim().toLowerCase()] = Math.floor(n);
+      }
+    }
+  }
   return {
     bundle_version: typeof raw.bundle_version === "string" ? raw.bundle_version : null,
     needs_bundle_upgrade: Boolean(raw.needs_bundle_upgrade),
@@ -634,6 +653,7 @@ export async function readWorkspaceOkfStatus(opts?: { slug?: string }): Promise<
       deprecated: Number(raw.counts?.deprecated ?? 0),
       draft: Number(raw.counts?.draft ?? 0),
     },
+    counts_by_type: countsByType,
     items: raw.items,
     truncated: Boolean(raw.truncated),
   };
@@ -941,4 +961,173 @@ export async function uploadWorkspaceFiles(
     method: "POST",
     body: form,
   });
+}
+
+// ── Strands Memory Inbox → OKF v0.3 Bridge Client ───────────────────────────
+
+export interface WorkspaceMemoryTopic {
+  topic: string;
+  title: string;
+  bullets: string[];
+  bullet_count: number;
+  updated_at: string | null;
+  private_only: boolean;
+  source_uri: string;
+}
+
+export interface WorkspaceMemoryList {
+  available: boolean;
+  store_scope: string;
+  total_topics: number;
+  total_bullets: number;
+  topics: WorkspaceMemoryTopic[];
+  truncated: boolean;
+}
+
+export interface MemoryPromoteRequest {
+  topic: string;
+  slug?: string | null;
+  path?: string | null;
+  title?: string | null;
+  concept_type?: string;
+  fact_filter?: string | null;
+  bullets?: string[] | null;
+  stale_after_days?: number;
+  archive_from_memory?: boolean;
+  commit?: boolean;
+}
+
+export interface MemoryPromoteResult {
+  promoted: boolean;
+  workspace: string;
+  path: string;
+  title: string;
+  concept_type: string;
+  trust_tier: "unverified";
+  lifecycle_status: "draft";
+  stale_after: string;
+  bullets_promoted: number;
+  archived_from_memory: boolean;
+  archive_error: string | null;
+  remaining_bullets: number;
+  log_updated: boolean;
+  commit: string | null;
+  commit_error: string | null;
+}
+
+export interface MemoryDeleteResult {
+  topic: string;
+  deleted_topic: boolean;
+  removed_bullets: number;
+  remaining_bullets: number;
+}
+
+export async function listWorkspaceMemory(): Promise<WorkspaceMemoryList> {
+  const endpoint = "/api/workspace/okf/memory";
+  const raw = await getJson<Partial<WorkspaceMemoryList> | null>(endpoint);
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.topics)) {
+    return {
+      available: false,
+      store_scope: "none",
+      total_topics: 0,
+      total_bullets: 0,
+      topics: [],
+      truncated: false,
+    };
+  }
+  const topics: WorkspaceMemoryTopic[] = [];
+  for (const item of raw.topics) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Partial<WorkspaceMemoryTopic>;
+    if (typeof rec.topic !== "string" || !rec.topic.trim()) continue;
+    const bullets = Array.isArray(rec.bullets)
+      ? rec.bullets.filter((b): b is string => typeof b === "string" && b.trim().length > 0)
+      : [];
+    topics.push({
+      topic: rec.topic.trim(),
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : rec.topic.trim(),
+      bullets,
+      bullet_count: Number.isFinite(Number(rec.bullet_count)) ? Math.max(0, Math.floor(Number(rec.bullet_count))) : bullets.length,
+      updated_at: typeof rec.updated_at === "string" ? rec.updated_at : null,
+      private_only: Boolean(rec.private_only),
+      source_uri: typeof rec.source_uri === "string" ? rec.source_uri : `tina-memory://workspace-memory/${rec.topic.trim()}.md`,
+    });
+  }
+  const totalBullets = Number.isFinite(Number(raw.total_bullets))
+    ? Math.max(0, Math.floor(Number(raw.total_bullets)))
+    : topics.reduce((sum, t) => sum + t.bullet_count, 0);
+  return {
+    available: Boolean(raw.available ?? true),
+    store_scope: typeof raw.store_scope === "string" ? raw.store_scope : "none",
+    total_topics: topics.length,
+    total_bullets: totalBullets,
+    topics,
+    truncated: Boolean(raw.truncated),
+  };
+}
+
+export async function promoteWorkspaceMemory(req: MemoryPromoteRequest): Promise<MemoryPromoteResult> {
+  const endpoint = "/api/workspace/okf/memory-promote";
+  const payload: Record<string, unknown> = {
+    topic: req.topic.trim(),
+    stale_after_days: req.stale_after_days ?? 90,
+    archive_from_memory: req.archive_from_memory ?? false,
+    commit: req.commit ?? true,
+  };
+  if (req.slug) payload.slug = req.slug;
+  if (req.path && req.path.trim()) payload.path = req.path.trim();
+  if (req.title && req.title.trim()) payload.title = req.title.trim();
+  if (req.concept_type && req.concept_type.trim()) payload.concept_type = req.concept_type.trim().toLowerCase();
+  if (req.fact_filter && req.fact_filter.trim()) payload.fact_filter = req.fact_filter.trim();
+  if (Array.isArray(req.bullets)) payload.bullets = req.bullets;
+  const raw = await getJson<Partial<MemoryPromoteResult> | null>(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!raw || typeof raw !== "object" || raw.promoted !== true || typeof raw.path !== "string" || !raw.path.trim()) {
+    throw new ApiError(200, "Malformed memory promotion response from server.", endpoint);
+  }
+  return {
+    promoted: true,
+    workspace: typeof raw.workspace === "string" ? raw.workspace : "personal",
+    path: raw.path.trim(),
+    title: typeof raw.title === "string" ? raw.title : raw.path.trim(),
+    concept_type: typeof raw.concept_type === "string" ? raw.concept_type : "concept",
+    trust_tier: "unverified",
+    lifecycle_status: "draft",
+    stale_after: typeof raw.stale_after === "string" ? raw.stale_after : "",
+    bullets_promoted: Number.isFinite(Number(raw.bullets_promoted)) ? Math.max(0, Math.floor(Number(raw.bullets_promoted))) : 0,
+    archived_from_memory: Boolean(raw.archived_from_memory),
+    archive_error: typeof raw.archive_error === "string" ? raw.archive_error : null,
+    remaining_bullets: Number.isFinite(Number(raw.remaining_bullets)) ? Math.max(0, Math.floor(Number(raw.remaining_bullets))) : 0,
+    log_updated: Boolean(raw.log_updated),
+    commit: typeof raw.commit === "string" ? raw.commit : null,
+    commit_error: typeof raw.commit_error === "string" ? raw.commit_error : null,
+  };
+}
+
+export async function deleteWorkspaceMemory(req: {
+  topic: string;
+  bullets?: string[] | null;
+}): Promise<MemoryDeleteResult> {
+  const endpoint = "/api/workspace/okf/memory-delete";
+  const payload: Record<string, unknown> = {
+    topic: req.topic.trim(),
+  };
+  if (req.bullets !== undefined) payload.bullets = req.bullets;
+  const raw = await getJson<Partial<MemoryDeleteResult> | null>(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!raw || typeof raw !== "object" || typeof raw.topic !== "string" || typeof raw.deleted_topic !== "boolean") {
+    throw new ApiError(200, "Malformed memory deletion response from server.", endpoint);
+  }
+  return {
+    topic: raw.topic,
+    deleted_topic: raw.deleted_topic,
+    removed_bullets: Number.isFinite(Number(raw.removed_bullets)) ? Math.max(0, Math.floor(Number(raw.removed_bullets))) : 0,
+    remaining_bullets: Number.isFinite(Number(raw.remaining_bullets)) ? Math.max(0, Math.floor(Number(raw.remaining_bullets))) : 0,
+  };
 }

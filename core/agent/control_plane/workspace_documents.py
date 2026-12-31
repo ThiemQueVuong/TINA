@@ -10,9 +10,9 @@ import json
 import difflib
 import zipfile
 import zlib
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Callable, Literal
 
 from fastapi import HTTPException, Query, Request
 from fastapi.responses import Response
@@ -42,6 +42,164 @@ from shared.okf import (
 
 _VERIFIABLE_ROOTS = frozenset({'kg', 'wiki', 'notes', 'sources', 'concepts', 'docs'})
 _CLOSING_FM_BYTES_RE = re.compile(rb'\n---[ \t]*\n')
+_ENTITY_SLUG_RE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
+_CTRL_WS_RE = re.compile(r'[\x00-\x1f\x7f]+')
+_ISO_DATE_PREFIX_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:$|[T\s])')
+_CREDENTIAL_TOKEN_RE = re.compile(
+    r'(?:\b(?:sk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|'
+    r'AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{12,}|'
+    r'AIza[0-9A-Za-z_-]{35,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,})\b|'
+    r'\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*)',
+)
+_OBJECT_PROPERTY_KEYS = (
+    'domain',
+    'website',
+    'industry',
+    'company',
+    'organization',
+    'role',
+    'email',
+    'owner',
+    'assignee',
+    'priority',
+    'due',
+    'due_date',
+    'date',
+    'phase',
+    'stage',
+    'x-tina-decision-status',
+    'task_status',
+    'status',
+    'participants',
+)
+
+
+def _clean_ui_scalar(raw: Any, *, max_len: int = 120) -> str | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, datetime):
+        return raw.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') if raw.tzinfo else raw.strftime('%Y-%m-%dT%H:%M:%SZ')
+    if isinstance(raw, date):
+        return raw.isoformat()
+    if isinstance(raw, (int, float)):
+        return str(raw)
+    if isinstance(raw, str):
+        cleaned = _CTRL_WS_RE.sub(' ', raw).strip()
+        cleaned = re.sub(r'\s+', ' ', cleaned)
+        return cleaned[:max_len] if cleaned else None
+    return None
+
+
+def _clean_iso_timestamp(raw: Any) -> str | None:
+    val = _clean_ui_scalar(raw, max_len=40)
+    if not val or not _ISO_DATE_PREFIX_RE.match(val):
+        return None
+    return val
+
+
+def _scrub_memory_secrets(text: str) -> str:
+    """Scrub active runtime env secrets AND common credential token patterns from memory text."""
+    from llm.http_client import redact_secrets, runtime_env_secrets
+
+    if not text:
+        return ''
+    cleaned = redact_secrets(text, runtime_env_secrets())
+    return _CREDENTIAL_TOKEN_RE.sub('[redacted]', cleaned)
+
+
+def _unlink_regular_nofollow(store_dir: Path, fname: str) -> None:
+    """Unlink a regular non-symlink file inside ``store_dir`` via ``dir_fd`` with ``O_NOFOLLOW``."""
+    dir_fd = os.open(store_dir, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    try:
+        try:
+            st = os.lstat(fname, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(st.st_mode):
+            raise HTTPException(400, 'Invalid memory topic file.')
+        os.unlink(fname, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _extract_object_item_fields(
+    fm: dict[str, Any],
+    *,
+    rel_posix: str,
+    meta: Any,
+    mtime_iso: str,
+) -> dict[str, Any]:
+    """Extract compact, bounded Twenty-style Object table fields from already-parsed OKF frontmatter."""
+    parts = Path(rel_posix).parts
+    entity_type = 'note'
+    if rel_posix.startswith('kg/entities/') and len(parts) >= 4:
+        cand = parts[2].strip().lower()
+        entity_type = cand if _ENTITY_SLUG_RE.fullmatch(cand) else 'entity'
+    elif isinstance(fm.get('type'), str) and _ENTITY_SLUG_RE.fullmatch(fm['type'].strip().lower()):
+        entity_type = fm['type'].strip().lower()
+    elif rel_posix.startswith('kg/concepts/'):
+        entity_type = 'concept'
+
+    title = _clean_ui_scalar(fm.get('title'), max_len=160) or _clean_ui_scalar(fm.get('name'), max_len=160)
+
+    updated_at = (
+        _clean_iso_timestamp(fm.get('updated'))
+        or _clean_iso_timestamp(fm.get('updated_at'))
+        or _clean_iso_timestamp(meta.generated_at)
+        or mtime_iso
+    )
+
+    verified_by: str | None = None
+    if getattr(meta, 'current_verifications', None):
+        last_v = meta.current_verifications[-1]
+        if isinstance(last_v, dict):
+            verified_by = _clean_ui_scalar(last_v.get('by'), max_len=80)
+
+    raw_tags = fm.get('tags')
+    tags: list[str] = []
+    if isinstance(raw_tags, list):
+        for t in raw_tags:
+            val = _clean_ui_scalar(t, max_len=40)
+            if val and val not in tags:
+                tags.append(val)
+            if len(tags) >= 5:
+                break
+    elif isinstance(raw_tags, str) and raw_tags.strip():
+        for chunk in raw_tags.split(','):
+            val = _clean_ui_scalar(chunk, max_len=40)
+            if val and val not in tags:
+                tags.append(val)
+            if len(tags) >= 5:
+                break
+
+    props: dict[str, str] = {}
+    for key in _OBJECT_PROPERTY_KEYS:
+        if key not in fm:
+            continue
+        raw_val = fm.get(key)
+        if key == 'participants' and isinstance(raw_val, list):
+            names = [v for v in (_clean_ui_scalar(x, max_len=40) for x in raw_val) if v]
+            if names:
+                preview = ', '.join(names[:3])
+                if len(names) > 3:
+                    preview = f'{preview} +{len(names) - 3}'
+                props[key] = preview[:120]
+            continue
+        val = _clean_ui_scalar(raw_val, max_len=120)
+        if val is not None:
+            props[key] = val
+
+    return {
+        'title': title,
+        'entity_type': entity_type,
+        'stale_after': meta.stale_after,
+        'updated_at': updated_at,
+        'sources_count': len(meta.sources),
+        'verified_by': verified_by,
+        'generated_by': _clean_ui_scalar(meta.generated_by, max_len=80),
+        'tags': tags,
+        'properties': props,
+    }
 
 
 def _read_regular_nofollow(base: Path, rel_path: str, *, max_bytes: int) -> tuple[str, bytes | None]:
@@ -148,6 +306,26 @@ class OkfBundleUpgrade(BaseModel):
     commit: bool = True
 
 
+class OkfMemoryPromote(BaseModel):
+    model_config = {'extra': 'forbid'}
+    topic: str = Field(min_length=1, max_length=80, pattern=r'^[^\x00-\x1f\x7f/\\]+$')
+    slug: str | None = Field(default=None, max_length=80)
+    path: str | None = Field(default=None, max_length=500, pattern=r'^[^\x00-\x1f\x7f]+$')
+    title: str | None = Field(default=None, max_length=160)
+    concept_type: str = Field(default='concept', pattern=r'^[a-z][a-z0-9_-]{0,31}$')
+    fact_filter: str | None = Field(default=None, max_length=200)
+    bullets: list[str] | None = Field(default=None, max_length=100)
+    stale_after_days: int = Field(default=90, ge=1, le=365)
+    archive_from_memory: bool = False
+    commit: bool = True
+
+
+class OkfMemoryDelete(BaseModel):
+    model_config = {'extra': 'forbid'}
+    topic: str = Field(min_length=1, max_length=80, pattern=r'^[^\x00-\x1f\x7f/\\]+$')
+    bullets: list[str] | None = Field(default=None, max_length=100)
+
+
 class DocumentMove(DocumentChange):
     destination: str = Field(min_length=1, max_length=500, pattern=r'^[^\x00-\x1f\x7f]+$')
     update_links: bool = False
@@ -184,7 +362,15 @@ def validate_content(path, content):
             raise HTTPException(422, 'Invalid Wiki entity frontmatter; existing files were kept') from exc
 
 
-def register(app, subject_of, read_target, private_write_target, reader):
+def register(
+    app,
+    subject_of,
+    read_target,
+    private_write_target,
+    reader,
+    *,
+    is_shared_target: Callable[[Request, str | None], bool] | None = None,
+):
     def target_for(base, path):
         raw = base / path
         target = reader._workspace_child(base, path)
@@ -747,6 +933,7 @@ def register(app, subject_of, read_target, private_write_target, reader):
         needs_bundle_upgrade = bool(has_kg and not is_okf_version_at_least(bundle_version, (0, 3)))
 
         items = []
+        counts_by_type: dict[str, int] = {}
         counts = {
             'total_concepts': 0,
             'human_reviewed': 0,
@@ -815,8 +1002,10 @@ def register(app, subject_of, read_target, private_write_target, reader):
                         continue
                     try:
                         with os.fdopen(fd, 'rb') as stream:
-                            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                            st = os.fstat(stream.fileno())
+                            if not stat.S_ISREG(st.st_mode):
                                 continue
+                            mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
                             raw = stream.read(4096)
                             if (
                                 len(raw) == 4096
@@ -876,6 +1065,15 @@ def register(app, subject_of, read_target, private_write_target, reader):
                     if meta.lifecycle_status == 'draft':
                         counts['draft'] += 1
 
+                    obj_fields = _extract_object_item_fields(
+                        fm,
+                        rel_posix=rel_posix,
+                        meta=meta,
+                        mtime_iso=mtime_iso,
+                    )
+                    etype = obj_fields['entity_type']
+                    counts_by_type[etype] = counts_by_type.get(etype, 0) + 1
+
                     item = {
                         'path': rel_posix,
                         'trust_tier': meta.trust_tier,
@@ -886,6 +1084,7 @@ def register(app, subject_of, read_target, private_write_target, reader):
                         'verified_before_last_change': verified_before_last_change,
                         'needs_review': needs_review,
                         'superseded_by': meta.superseded_by,
+                        **obj_fields,
                     }
                     if meta.lifecycle_status == 'unknown' and meta.raw_status:
                         item['raw_status'] = meta.raw_status
@@ -898,6 +1097,7 @@ def register(app, subject_of, read_target, private_write_target, reader):
             'needs_bundle_upgrade': needs_bundle_upgrade,
             'writable': writable,
             'counts': counts,
+            'counts_by_type': counts_by_type,
             'items': items,
             'truncated': truncated,
         }
@@ -1662,3 +1862,401 @@ def register(app, subject_of, read_target, private_write_target, reader):
                 raise HTTPException(503, 'Could not import OKF bundle; retry shortly') from exc
 
         return await run_in_threadpool(_apply_okf_import)
+
+    # ── Strands Memory Inbox → OKF v0.3 Bridge REST APIs ──────────────────────
+    _MEMORY_MAX_TOPICS = 60
+    _MEMORY_MAX_FILE_BYTES = 200_000
+    _MEMORY_RAW_STEM_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,49}$')
+
+    def _resolve_memory_store(request: Request) -> tuple[Path | None, str]:
+        """Resolve the caller's own Strands long-term memory directory (`_system` preferred, personal fallback).
+
+        Strictly scoped to the authenticated subject (never honors a caller-supplied shared slug).
+        """
+        from llm.strands_harness.memory import workspace_memory_dir
+
+        candidates: list[tuple[str, Path]] = []
+        seen_resolved: set[str] = set()
+        for scope, slug_arg in (('_system', '_system'), ('personal', None)):
+            try:
+                root = read_target(request, slug_arg)
+            except HTTPException:
+                continue
+            try:
+                key = str(root.resolve())
+            except OSError:
+                continue
+            if key in seen_resolved:
+                continue
+            seen_resolved.add(key)
+            candidates.append((scope, root))
+
+        first_existing: tuple[Path, str] | None = None
+        for scope, root in candidates:
+            mem_dir = workspace_memory_dir(root, create=False)
+            if mem_dir is None or not mem_dir.is_dir():
+                continue
+            if first_existing is None:
+                first_existing = (mem_dir, scope)
+            try:
+                if any(
+                    entry.is_file(follow_symlinks=False) and entry.name.endswith('.md') and not entry.name.startswith('.')
+                    for entry in os.scandir(mem_dir)
+                ):
+                    return mem_dir, scope
+            except OSError:
+                continue
+        if first_existing is not None:
+            return first_existing
+        return None, 'none'
+
+    def _resolve_memory_topic_file(store_dir: Path, raw_topic: str) -> tuple[str, str]:
+        """Return ``(topic_slug, filename)`` matching an existing regular `.md` file under ``store_dir``."""
+        from llm.strands_harness.memory import normalize_memory_topic_slug
+
+        slug = normalize_memory_topic_slug(raw_topic)
+        tried: list[tuple[str, str]] = []
+        if slug:
+            tried.append((slug, f'{slug}.md'))
+        raw_stem = str(raw_topic or '').strip().lower().removesuffix('.md')
+        if _MEMORY_RAW_STEM_RE.fullmatch(raw_stem) and raw_stem != slug:
+            tried.append((raw_stem, f'{raw_stem}.md'))
+        if not tried:
+            raise HTTPException(422, 'Invalid memory topic slug.')
+        for cand_slug, fname in tried:
+            status, _ = _read_regular_nofollow(store_dir, fname, max_bytes=_MEMORY_MAX_FILE_BYTES)
+            if status == 'ok':
+                return cand_slug, fname
+            if status == 'symlink':
+                raise HTTPException(400, 'Invalid memory topic file.')
+        raise HTTPException(404, f"Memory topic '{tried[0][0]}' not found.")
+
+    @app.get('/api/workspace/okf/memory')
+    def list_okf_memory(request: Request):
+        """List the authenticated user's Strands long-term memory topics for the Memory Inbox UI."""
+        from llm.strands_harness.memory import (
+            OKF_MEMORY_SOURCE_SCHEME,
+            PRIVATE_ONLY_MEMORY_STEMS,
+            clean_memory_single_line,
+            parse_memory_bullets,
+        )
+
+        # Ensure caller is authorized to read their personal workspace before reading memory.
+        read_target(request, None)
+        store_dir, store_scope = _resolve_memory_store(request)
+        if store_dir is None:
+            return {
+                'available': True,
+                'store_scope': store_scope,
+                'total_topics': 0,
+                'total_bullets': 0,
+                'topics': [],
+                'truncated': False,
+            }
+
+        topics: list[dict[str, Any]] = []
+        total_bullets = 0
+        truncated = False
+        try:
+            entries = sorted(os.scandir(store_dir), key=lambda e: e.name)
+        except OSError:
+            entries = []
+
+        for entry in entries:
+            name = entry.name
+            if not name.endswith('.md') or name.startswith('.'):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if len(topics) >= _MEMORY_MAX_TOPICS:
+                truncated = True
+                break
+            status, raw = _read_regular_nofollow(store_dir, name, max_bytes=_MEMORY_MAX_FILE_BYTES)
+            if status != 'ok' or raw is None:
+                continue
+            try:
+                st = os.lstat(store_dir / name)
+                updated_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            except OSError:
+                updated_at = None
+            text = _scrub_memory_secrets(raw.decode('utf-8', errors='replace'))
+            heading, bullets = parse_memory_bullets(text)
+            topic_slug = Path(name).stem.lower()
+            title = clean_memory_single_line(heading, max_len=160) or topic_slug.replace('-', ' ').title()
+            total_bullets += len(bullets)
+            topics.append({
+                'topic': topic_slug,
+                'title': title,
+                'bullets': bullets,
+                'bullet_count': len(bullets),
+                'updated_at': updated_at,
+                'private_only': topic_slug in PRIVATE_ONLY_MEMORY_STEMS,
+                'source_uri': f'{OKF_MEMORY_SOURCE_SCHEME}{topic_slug}.md',
+            })
+
+        topics.sort(key=lambda t: (t.get('updated_at') or '', t['topic']), reverse=True)
+        return {
+            'available': True,
+            'store_scope': store_scope,
+            'total_topics': len(topics),
+            'total_bullets': total_bullets,
+            'topics': topics,
+            'truncated': truncated,
+        }
+
+    @app.post('/api/workspace/okf/memory-promote')
+    def promote_okf_memory(request: Request, body: OkfMemoryPromote):
+        """Promote selected Strands memory facts into a spec-compliant OKF v0.3 draft page."""
+        from llm.openui_prompt import contains_openui_fence
+        from llm.strands_harness.memory import (
+            ENTITY_CONCEPT_TYPES,
+            PRIVATE_ONLY_MEMORY_STEMS,
+            build_promoted_okf_markdown,
+            canonical_topic_slug,
+            clean_memory_single_line,
+            memory_store_write_lock,
+            normalize_bullet_for_dedup,
+            parse_memory_bullets,
+            select_memory_bullets,
+        )
+
+        target_base = private_write_target(request, body.slug)
+        subject = str(subject_of(request))
+        store_dir, _ = _resolve_memory_store(request)
+        if store_dir is None:
+            raise HTTPException(404, 'No long-term memory store exists yet for this account.')
+
+        topic_slug, fname = _resolve_memory_topic_file(store_dir, body.topic)
+        target_is_shared = bool(is_shared_target(request, body.slug)) if is_shared_target is not None else False
+        if target_is_shared and topic_slug in PRIVATE_ONLY_MEMORY_STEMS:
+            raise HTTPException(
+                403,
+                "Personal 'user-preferences' memory cannot be promoted into a shared workspace; choose your private workspace instead.",
+            )
+
+        status, raw = _read_regular_nofollow(store_dir, fname, max_bytes=_MEMORY_MAX_FILE_BYTES)
+        if status != 'ok' or raw is None:
+            raise HTTPException(404, f"Memory topic '{topic_slug}' not found.")
+        raw_text = _scrub_memory_secrets(raw.decode('utf-8', errors='replace'))
+        if contains_openui_fence(raw_text):
+            raise HTTPException(422, 'Promoted content cannot contain ```openui or ```openui-widget blocks.')
+
+        topic_heading, all_bullets = parse_memory_bullets(raw_text)
+        if not all_bullets:
+            raise HTTPException(422, f"Memory topic '{topic_slug}' contains no durable facts to promote.")
+
+        if body.bullets is not None:
+            if not body.bullets:
+                raise HTTPException(422, 'Select at least one memory fact to promote.')
+            wanted_norms = {normalize_bullet_for_dedup(b) for b in body.bullets if isinstance(b, str) and b.strip()}
+            selected_bullets = [b for b in all_bullets if normalize_bullet_for_dedup(b) in wanted_norms]
+            if not selected_bullets:
+                raise HTTPException(400, 'None of the requested bullets matched facts in this memory topic.')
+        else:
+            selected_pairs = select_memory_bullets(all_bullets, (body.fact_filter or '').strip())
+            if not selected_pairs:
+                raise HTTPException(400, 'No facts in this memory topic matched the filter.')
+            selected_bullets = [b for _, b in selected_pairs]
+
+        raw_title = clean_memory_single_line(body.title, max_len=160)
+        title = raw_title or clean_memory_single_line(topic_heading, max_len=160) or topic_slug.replace('-', ' ').title()
+        raw_concept_type = body.concept_type.strip().lower()
+
+        if body.path and body.path.strip():
+            rel_path = Path(body.path.strip().lstrip('/')).as_posix()
+            if not editable(rel_path) or Path(rel_path).parts[0] not in _VERIFIABLE_ROOTS:
+                raise HTTPException(400, 'path must be an allowed Markdown path under kg/, wiki/, notes/, sources/, concepts/, or docs/.')
+            if rel_path.startswith('kg/entities/') and len(Path(rel_path).parts) < 4:
+                raise HTTPException(422, 'Entity paths under kg/entities/ must include an entity type folder (kg/entities/<type>/<slug>.md).')
+        else:
+            file_slug = canonical_topic_slug(raw_title) if raw_title else topic_slug
+            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', file_slug):
+                file_slug = topic_slug
+            if file_slug in ('index', 'log'):
+                file_slug = f'{file_slug}-notes'
+            if raw_concept_type in ENTITY_CONCEPT_TYPES:
+                rel_path = f'kg/entities/{raw_concept_type}/{file_slug}.md'
+            else:
+                rel_path = f'kg/concepts/{file_slug}.md'
+
+        if is_reserved_okf_path(rel_path):
+            raise HTTPException(422, f"Cannot promote memory onto reserved OKF file '{rel_path}'.")
+
+        doc_text, stale_after, effective_concept_type = build_promoted_okf_markdown(
+            topic_slug=topic_slug,
+            topic_heading=topic_heading,
+            rel_path=rel_path,
+            title=title,
+            concept_type=raw_concept_type,
+            bullets=selected_bullets,
+            stale_after_days=body.stale_after_days,
+        )
+        doc_text = _scrub_memory_secrets(doc_text)
+        if contains_openui_fence(doc_text):
+            raise HTTPException(422, 'Promoted content cannot contain ```openui or ```openui-widget blocks.')
+        doc_bytes = doc_text.encode('utf-8')
+        validate_content(rel_path, doc_bytes)
+
+        log_updated = False
+        commit_sha: str | None = None
+        commit_error: str | None = None
+        try:
+            with workspace_write_lock(target_base):
+                resolved_base = target_base.resolve()
+                target = target_for(resolved_base, rel_path)
+                if target.exists() or target.is_symlink():
+                    raise HTTPException(409, f"Destination '{rel_path}' already exists; choose a different path or title.")
+                cur = resolved_base
+                for part in Path(rel_path).parts[:-1]:
+                    cur = cur / part
+                    if cur.is_symlink() or (cur.exists() and not cur.is_dir()):
+                        raise HTTPException(400, 'Parent path conflicts with an existing file or symlink.')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(target, doc_bytes, create=True)
+                if rel_path.startswith('kg/'):
+                    log_updated = record_okf_log(
+                        resolved_base,
+                        action='Created',
+                        target_path=rel_path,
+                        actor=human_actor(subject),
+                        detail=f"promoted from memory topic '{topic_slug}'",
+                    )
+                if body.commit:
+                    from llm.ports import commit_workspace_paths
+                    commit_paths = [rel_path, 'kg/log.md'] if log_updated else [rel_path]
+                    try:
+                        commit_sha = commit_workspace_paths(
+                            resolved_base,
+                            commit_paths,
+                            message=f"Promote memory '{topic_slug}' to {rel_path}",
+                            author=(f'TINA User {subject}', f'{subject}@tina.local'),
+                        )
+                    except Exception:
+                        commit_error = 'Promoted OKF page saved, but local Git commit failed. No remote was changed.'
+        except FileExistsError as exc:
+            raise HTTPException(409, f"Destination '{rel_path}' already exists; choose a different path or title.") from exc
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, 'Workspace is busy. Retry shortly.') from exc
+        except HTTPException:
+            raise
+        except OSError as exc:
+            raise HTTPException(503, 'Could not write promoted OKF document; retry shortly.') from exc
+
+        archived = False
+        archive_error: str | None = None
+        remaining_count = len(all_bullets)
+        if body.archive_from_memory:
+            promoted_norms = {normalize_bullet_for_dedup(b) for b in selected_bullets}
+            try:
+                with memory_store_write_lock(store_dir):
+                    fresh_store, _ = _resolve_memory_store(request)
+                    if fresh_store is None or fresh_store.resolve() != store_dir.resolve():
+                        raise OSError('Memory store changed during archival.')
+                    st2, fresh_raw = _read_regular_nofollow(store_dir, fname, max_bytes=_MEMORY_MAX_FILE_BYTES)
+                    if st2 == 'ok' and fresh_raw is not None:
+                        fresh_heading, fresh_bullets = parse_memory_bullets(
+                            _scrub_memory_secrets(fresh_raw.decode('utf-8', errors='replace'))
+                        )
+                        remaining = [b for b in fresh_bullets if normalize_bullet_for_dedup(b) not in promoted_norms]
+                        remaining_count = len(remaining)
+                        if not remaining:
+                            _unlink_regular_nofollow(store_dir, fname)
+                        else:
+                            leaf = store_dir / fname
+                            if leaf.is_symlink():
+                                raise OSError('Refusing to overwrite symlink memory topic.')
+                            header = f"# {fresh_heading or topic_slug.replace('-', ' ').title()}"
+                            updated_mem = '\n'.join([header, *(f'- {b}' for b in remaining)]) + '\n'
+                            atomic_write(leaf, updated_mem.encode('utf-8'))
+                        archived = True
+            except (WorkspaceBusyError, HTTPException, OSError):
+                archive_error = 'Promoted page created, but archiving from hidden memory could not complete.'
+
+        return {
+            'promoted': True,
+            'workspace': (body.slug or '').strip() or 'personal',
+            'path': rel_path,
+            'title': title,
+            'concept_type': effective_concept_type,
+            'trust_tier': 'unverified',
+            'lifecycle_status': 'draft',
+            'stale_after': stale_after,
+            'bullets_promoted': len(selected_bullets),
+            'archived_from_memory': archived,
+            'archive_error': archive_error,
+            'remaining_bullets': remaining_count,
+            'log_updated': log_updated,
+            'commit': commit_sha,
+            'commit_error': commit_error,
+        }
+
+    @app.post('/api/workspace/okf/memory-delete')
+    def delete_okf_memory(request: Request, body: OkfMemoryDelete):
+        """Delete a Strands memory topic or specific facts from the authenticated user's private memory store."""
+        from llm.strands_harness.memory import (
+            memory_store_write_lock,
+            normalize_bullet_for_dedup,
+            parse_memory_bullets,
+        )
+
+        # Require write authorization on the caller's own personal workspace.
+        private_write_target(request, None)
+        if body.bullets is not None and not body.bullets:
+            raise HTTPException(422, 'Provide at least one bullet to delete, or omit bullets to remove the whole topic.')
+
+        store_dir, _ = _resolve_memory_store(request)
+        if store_dir is None:
+            raise HTTPException(404, 'No long-term memory store exists yet for this account.')
+        topic_slug, fname = _resolve_memory_topic_file(store_dir, body.topic)
+
+        try:
+            with memory_store_write_lock(store_dir):
+                fresh_store, _ = _resolve_memory_store(request)
+                if fresh_store is None or fresh_store.resolve() != store_dir.resolve():
+                    raise HTTPException(409, 'Memory store changed; retry shortly.')
+                st, raw = _read_regular_nofollow(store_dir, fname, max_bytes=_MEMORY_MAX_FILE_BYTES)
+                if st != 'ok' or raw is None:
+                    raise HTTPException(404, f"Memory topic '{topic_slug}' not found.")
+                heading, bullets = parse_memory_bullets(_scrub_memory_secrets(raw.decode('utf-8', errors='replace')))
+                if body.bullets is None:
+                    _unlink_regular_nofollow(store_dir, fname)
+                    return {
+                        'topic': topic_slug,
+                        'deleted_topic': True,
+                        'removed_bullets': len(bullets),
+                        'remaining_bullets': 0,
+                    }
+                target_norms = {normalize_bullet_for_dedup(b) for b in body.bullets if isinstance(b, str) and b.strip()}
+                remaining = [b for b in bullets if normalize_bullet_for_dedup(b) not in target_norms]
+                removed = len(bullets) - len(remaining)
+                if removed == 0:
+                    raise HTTPException(404, 'None of the specified facts were found in this memory topic.')
+                if not remaining:
+                    _unlink_regular_nofollow(store_dir, fname)
+                    return {
+                        'topic': topic_slug,
+                        'deleted_topic': True,
+                        'removed_bullets': removed,
+                        'remaining_bullets': 0,
+                    }
+                leaf = store_dir / fname
+                if leaf.is_symlink():
+                    raise HTTPException(400, 'Invalid memory topic file.')
+                header = f"# {heading or topic_slug.replace('-', ' ').title()}"
+                updated_mem = '\n'.join([header, *(f'- {b}' for b in remaining)]) + '\n'
+                atomic_write(leaf, updated_mem.encode('utf-8'))
+                return {
+                    'topic': topic_slug,
+                    'deleted_topic': False,
+                    'removed_bullets': removed,
+                    'remaining_bullets': len(remaining),
+                }
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, 'Memory store is busy. Retry shortly.') from exc
+        except HTTPException:
+            raise
+        except OSError as exc:
+            raise HTTPException(503, 'Could not update memory store; retry shortly.') from exc

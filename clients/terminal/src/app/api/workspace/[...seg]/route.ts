@@ -6,8 +6,8 @@ import { canUseWorkspacePilot } from "../../auth/workspacePilot";
 
 export const dynamic = "force-dynamic";
 
-const OKF_GET_ROUTES = new Set(["status", "validate", "export", "search"]);
-const OKF_POST_ROUTES = new Set(["upgrade-bundle", "import"]);
+const OKF_GET_ROUTES = new Set(["status", "validate", "export", "search", "memory"]);
+const OKF_POST_ROUTES = new Set(["upgrade-bundle", "import", "memory-promote", "memory-delete"]);
 const BINARY_ZIP_MIME_RE = /^application\/(?:zip|x-zip-compressed|octet-stream)(?:\s*;|$)/i;
 
 /** Meetings-only mode: the workspace KG is an agent surface — refused at the edge (404). */

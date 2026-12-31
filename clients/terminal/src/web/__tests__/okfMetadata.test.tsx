@@ -330,7 +330,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // Open the deprecated document from the library sidebar (humanized from filename `legacy-api.md`)
     const legacyBtn = await screen.findByRole("button", { name: /Legacy Api/i });
@@ -401,7 +401,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     const depBtn = await screen.findByRole("button", { name: /Broken Dep/i });
     fireEvent.click(depBtn);
@@ -563,7 +563,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // 1. Overview shows OKF v0.3 upgrade banner and 1-click upgrade clears it
     const upgradeBtn = await screen.findByRole("button", { name: /Upgrade to OKF v0\.3/i });
@@ -683,7 +683,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return Promise.resolve(json({}));
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // Open Page Alpha and trigger Verify (in-flight)
     fireEvent.click(await screen.findByRole("treeitem", { name: /Page A/i }));
@@ -933,7 +933,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // 1. Open API v1 and inspect OKF sources[] in right context rail
     fireEvent.click(await screen.findByRole("treeitem", { name: /API V1/i }));
@@ -1090,7 +1090,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // Open Activity & Settings -> Knowledge Health card loads /api/workspace/okf/validate
     fireEvent.click(await screen.findByRole("button", { name: /Activity & Settings/i }));
@@ -1256,7 +1256,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // P1-9: Plain note -> set Review by date -> Clear restores clean state without stub frontmatter
     fireEvent.click(await screen.findByRole("treeitem", { name: /Plain Note/i }));
@@ -1459,7 +1459,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     // Open Alpha first so we can prove overwrite import reloads the open document (P0-7)
     fireEvent.click(await screen.findByRole("treeitem", { name: /Alpha/i }));
@@ -1599,7 +1599,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} />);
+    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
     fireEvent.click(await screen.findByRole("treeitem", { name: /Dec Contested/i }));
     await screen.findByRole("heading", { name: "Release API v2" });

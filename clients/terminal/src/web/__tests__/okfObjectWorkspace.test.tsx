@@ -1,0 +1,1475 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { WorkspaceMemoryList, WorkspaceOkfStatus } from "../../surfaces/workspaceApi";
+import {
+  EMPTY_OKF_FILTERS,
+  buildOkfObjectCatalog,
+  buildOkfWorkspaceRecords,
+  canDropOnBoardColumn,
+  computeTableSummary,
+  countRecordsBySavedView,
+  extractOutgoingRelations,
+  filterAndSortRecords,
+  getRecordMonogram,
+  getSavedViewsForObject,
+  groupRecordsForBoard,
+} from "../okf-workspace/okfWorkspaceModel";
+import { OkfObjectWorkspace } from "../okf-workspace/OkfObjectWorkspace";
+import { OkfRecordDrawer, type OkfPropertyPatch } from "../okf-workspace/OkfRecordDrawer";
+import { OkfMemoryInbox } from "../okf-workspace/OkfMemoryInbox";
+import { KnowledgeView } from "../KnowledgeView";
+import { buildNewPageTemplate, parseDocumentClean, upsertFrontmatterList } from "../knowledgeFriendly";
+import { promoteWorkspaceMemory, deleteWorkspaceMemory } from "../../surfaces/workspaceApi";
+
+const SAMPLE_OKF_STATUS: WorkspaceOkfStatus = {
+  bundle_version: "0.3",
+  needs_bundle_upgrade: false,
+  writable: true,
+  counts: {
+    total_concepts: 5,
+    human_reviewed: 2,
+    machine_confirmed: 0,
+    needs_review: 3,
+    unverified: 3,
+    stale: 1,
+    contested: 1,
+    deprecated: 1,
+    draft: 1,
+  },
+  counts_by_type: { company: 2, decision: 2, vendor: 1 },
+  items: [
+    {
+      path: "kg/entities/company/acme.md",
+      title: "Acme Corp",
+      entity_type: "company",
+      trust_tier: "human-reviewed",
+      lifecycle_status: "stable",
+      stale: false,
+      stale_malformed: false,
+      contested: false,
+      verified_before_last_change: false,
+      needs_review: false,
+      superseded_by: null,
+      stale_after: "2027-06-01",
+      updated_at: "2026-12-28T10:00:00Z",
+      sources_count: 2,
+      verified_by: "human/alice",
+      generated_by: "tina-agent",
+      tags: ["enterprise", "tier-1"],
+      properties: { domain: "acme.io", industry: "SaaS", owner: "Alice" },
+    },
+    {
+      path: "kg/entities/company/beta.md",
+      title: "Beta Labs",
+      entity_type: "company",
+      trust_tier: "unverified",
+      lifecycle_status: "draft",
+      stale: true,
+      stale_malformed: false,
+      contested: false,
+      verified_before_last_change: false,
+      needs_review: true,
+      superseded_by: null,
+      stale_after: "2026-11-01",
+      updated_at: "2026-12-20T09:00:00Z",
+      sources_count: 1,
+      verified_by: null,
+      generated_by: "tina-agent",
+      tags: ["pilot"],
+      properties: { domain: "betalabs.dev", industry: "AI", owner: "Bob" },
+    },
+    {
+      path: "kg/entities/decision/pricing-v2.md",
+      title: "Pricing V2 Rollout",
+      entity_type: "decision",
+      trust_tier: "unverified",
+      lifecycle_status: "stable",
+      stale: false,
+      stale_malformed: false,
+      contested: true,
+      verified_before_last_change: false,
+      needs_review: true,
+      superseded_by: null,
+      stale_after: "2027-01-15",
+      updated_at: "2026-12-29T11:00:00Z",
+      sources_count: 3,
+      verified_by: null,
+      generated_by: "tina-agent",
+      tags: ["pricing"],
+      properties: { owner: "Carol", "x-tina-decision-status": "contested" },
+    },
+    {
+      path: "kg/entities/decision/pricing-v1.md",
+      title: "Pricing V1 Legacy",
+      entity_type: "decision",
+      trust_tier: "human-reviewed",
+      lifecycle_status: "deprecated",
+      stale: false,
+      stale_malformed: false,
+      contested: false,
+      verified_before_last_change: false,
+      needs_review: false,
+      superseded_by: "kg/entities/decision/pricing-v2.md",
+      stale_after: null,
+      updated_at: "2026-10-01T08:00:00Z",
+      sources_count: 1,
+      verified_by: "human/alice",
+      generated_by: null,
+      tags: [],
+      properties: { owner: "Alice" },
+    },
+    {
+      path: "kg/entities/vendor/floci-cloud.md",
+      title: "Floci Cloud",
+      entity_type: "vendor",
+      trust_tier: "unverified",
+      lifecycle_status: "stable",
+      stale: false,
+      stale_malformed: false,
+      contested: false,
+      verified_before_last_change: false,
+      needs_review: true,
+      superseded_by: null,
+      stale_after: "2027-03-01",
+      updated_at: "2026-12-25T15:00:00Z",
+      sources_count: 0,
+      verified_by: null,
+      generated_by: "tina-agent",
+      tags: ["infra"],
+      properties: { owner: "Ops" },
+    },
+  ],
+  truncated: false,
+};
+
+const SAMPLE_FILES = [
+  "kg/index.md",
+  "kg/log.md",
+  "CLAUDE.md",
+  "kg/entities/company/acme.md",
+  "kg/entities/company/beta.md",
+  "kg/entities/decision/pricing-v2.md",
+  "kg/entities/decision/pricing-v1.md",
+  "kg/entities/vendor/floci-cloud.md",
+  "notes/q4-kickoff.md",
+];
+
+describe("okfWorkspaceModel (Phase 2 pure model)", () => {
+  it("merges OKF items + plain workspace notes, skips reserved/system files, and discovers custom Objects", () => {
+    const records = buildOkfWorkspaceRecords(SAMPLE_OKF_STATUS, SAMPLE_FILES);
+    expect(records.map((r) => r.path).sort()).toEqual([
+      "kg/entities/company/acme.md",
+      "kg/entities/company/beta.md",
+      "kg/entities/decision/pricing-v1.md",
+      "kg/entities/decision/pricing-v2.md",
+      "kg/entities/vendor/floci-cloud.md",
+      "notes/q4-kickoff.md",
+    ]);
+
+    const catalog = buildOkfObjectCatalog(records);
+    expect(catalog.counts.all).toBe(6);
+    expect(catalog.counts.company).toBe(2);
+    expect(catalog.counts.decision).toBe(2);
+    expect(catalog.counts.vendor).toBe(1);
+    expect(catalog.counts.note).toBe(1);
+    expect(catalog.needsReviewCount).toBe(3);
+
+    const vendorObj = catalog.objects.find((o) => o.id === "vendor");
+    expect(vendorObj).toBeDefined();
+    expect(vendorObj?.label).toBe("Vendors");
+    expect(vendorObj?.isCustom).toBe(true);
+  });
+
+  it("reconciles filtered totals, keeps null stale_after at bottom, and balances Kanban column counts", () => {
+    const records = buildOkfWorkspaceRecords(SAMPLE_OKF_STATUS, SAMPLE_FILES);
+    const filtered = filterAndSortRecords(records, {
+      objectId: "company",
+      query: "beta",
+      filters: EMPTY_OKF_FILTERS,
+      sort: { field: "stale_after", dir: "asc" },
+    });
+    expect(filtered.totalInObject).toBe(2);
+    expect(filtered.matchedCount).toBe(1);
+    expect(filtered.rows[0].title).toBe("Beta Labs");
+
+    const decisionsSorted = filterAndSortRecords(records, {
+      objectId: "decision",
+      query: "",
+      filters: EMPTY_OKF_FILTERS,
+      sort: { field: "stale_after", dir: "asc" },
+    });
+    expect(decisionsSorted.rows.map((r) => r.path)).toEqual([
+      "kg/entities/decision/pricing-v2.md",
+      "kg/entities/decision/pricing-v1.md",
+    ]);
+
+    const allRows = filterAndSortRecords(records, {
+      objectId: "all",
+      query: "",
+      filters: EMPTY_OKF_FILTERS,
+      sort: { field: "updated", dir: "desc" },
+    }).rows;
+    const cols = groupRecordsForBoard(allRows);
+    const sumCols = cols.reduce((acc, c) => acc + c.rows.length, 0);
+    expect(sumCols).toBe(allRows.length);
+    expect(cols.find((c) => c.id === "contested")?.rows.map((r) => r.path)).toEqual([
+      "kg/entities/decision/pricing-v2.md",
+    ]);
+    expect(cols.find((c) => c.id === "deprecated")?.rows.map((r) => r.path)).toEqual([
+      "kg/entities/decision/pricing-v1.md",
+    ]);
+  });
+});
+
+describe("OkfObjectWorkspace (Phase 2 Twenty-style UI)", () => {
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+  });
+
+  it("navigates Objects (including custom Vendors), switches Saved Views, reconciles counts, and toggles Table/Board + Columns", () => {
+    const onOpenRecord = vi.fn();
+    const onQuickVerify = vi.fn();
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="personal"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        memoryTopicCount={3}
+        onOpenRecord={onOpenRecord}
+        onQuickVerify={onQuickVerify}
+      />,
+    );
+
+    // Custom Object `Vendors` and `Memory Inbox` count badge render in sidebar
+    expect(screen.getByTestId("okf-nav-object-vendor").textContent).toContain("Vendors");
+    expect(screen.getByTestId("okf-nav-object-memory").textContent).toContain("3");
+
+    // Switch to Companies -> shows Domain / Industry / Owner columns
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("2 records");
+    const table = screen.getByTestId("okf-object-table");
+    expect(within(table).getByText("acme.io")).toBeTruthy();
+    expect(within(table).getByText("betalabs.dev")).toBeTruthy();
+
+    // Filter with search -> count reconciles to `Showing 1 of 2`
+    fireEvent.change(screen.getByTestId("okf-table-search"), { target: { value: "acme" } });
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 1 of 2");
+    fireEvent.click(screen.getByTestId("okf-reset-filters"));
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("2 records");
+
+    // Enable optional `Sources` column via Columns popover
+    fireEvent.click(screen.getByTestId("okf-columns-btn"));
+    const sourcesCheckbox = screen.getByLabelText("Sources") as HTMLInputElement;
+    expect(sourcesCheckbox.checked).toBe(false);
+    fireEvent.click(sourcesCheckbox);
+    expect(screen.getByTestId("okf-col-sort-sources")).toBeTruthy();
+
+    // Click row -> opens record
+    fireEvent.click(screen.getByTestId("okf-row-kg/entities/company/acme.md"));
+    expect(onOpenRecord).toHaveBeenCalledWith("kg/entities/company/acme.md");
+
+    // Switch to Decisions -> use Saved View `Contested` -> then switch to Board & quick-verify
+    fireEvent.click(screen.getByTestId("okf-nav-object-decision"));
+    fireEvent.click(screen.getByTestId("okf-view-switcher"));
+    fireEvent.click(screen.getByTestId("okf-saved-view-contested"));
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 1 of 2");
+
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    expect(screen.getByTestId("okf-object-board")).toBeTruthy();
+    expect(screen.getByTestId("okf-board-count-contested").textContent).toBe("1");
+    fireEvent.click(screen.getByTestId("okf-board-verify-kg/entities/decision/pricing-v2.md"));
+    expect(onQuickVerify).toHaveBeenCalledWith("kg/entities/decision/pricing-v2.md");
+  });
+
+  it("supports multi-row selection, excludes deprecated records from Bulk Verify, and prunes hidden selections on filter", () => {
+    const onBulkVerify = vi.fn();
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="personal"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onBulkVerify={onBulkVerify}
+      />,
+    );
+
+    // Go to Decisions (1 contested + 1 deprecated)
+    fireEvent.click(screen.getByTestId("okf-nav-object-decision"));
+    fireEvent.click(screen.getByTestId("okf-select-all"));
+    const bulkBar = screen.getByTestId("okf-bulk-bar");
+    expect(bulkBar.textContent).toContain("2 selected");
+    expect(screen.getByTestId("okf-bulk-verify").textContent).toContain("Verify (1)");
+
+    fireEvent.click(screen.getByTestId("okf-bulk-verify"));
+    expect(onBulkVerify).toHaveBeenCalledWith(["kg/entities/decision/pricing-v2.md"]);
+
+    // Filtering out pricing-v1 prunes it from active selection automatically
+    fireEvent.change(screen.getByTestId("okf-table-search"), { target: { value: "Rollout" } });
+    expect(screen.getByTestId("okf-bulk-bar").textContent).toContain("1 selected");
+  });
+});
+
+describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("renders OkfRecordDrawer properties, Sources (including tina-memory://), History, Verify, Expand, and Escape close", () => {
+    const onVerify = vi.fn();
+    const onExpand = vi.fn();
+    const onClose = vi.fn();
+    const onNav = vi.fn();
+    const content = [
+      "---",
+      "type: decision",
+      "id: decision/pricing-v2",
+      "title: Pricing V2 Rollout",
+      "status: contested",
+      "stale_after: 2020-01-01",
+      "owner: Carol",
+      "generated:",
+      "  by: tina-agent/strands-memory-bridge",
+      "  at: 2026-12-28T10:00:00Z",
+      "sources:",
+      "  - resource: tina-memory://workspace-memory/team-conventions.md",
+      "    title: Team conventions (Strands Memory)",
+      "  - resource: https://example.com/pricing",
+      "    title: Pricing Spec",
+      "  - resource: /entities/company/acme.md",
+      "    title: Acme Corp",
+      "---",
+      "",
+      "# Pricing V2 Rollout",
+      "",
+      "Adopt tiered pricing in Q1.",
+    ].join("\n");
+
+    render(
+      <OkfRecordDrawer
+        path="kg/entities/decision/pricing-v2.md"
+        content={content}
+        loading={false}
+        writable={true}
+        editing={false}
+        draft={content}
+        saveBusy={false}
+        verifyBusy={false}
+        devView={false}
+        commitOnSave={true}
+        commitMsg=""
+        files={["kg/entities/decision/pricing-v2.md", "kg/entities/company/acme.md"]}
+        resolveTitle={(p) => p}
+        onDraftChange={vi.fn()}
+        onCommitOnSaveChange={vi.fn()}
+        onCommitMsgChange={vi.fn()}
+        onStartEdit={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onVerify={onVerify}
+        onOpenSupersede={vi.fn()}
+        onExpandFullPage={onExpand}
+        onClose={onClose}
+        onNavigateDoc={onNav}
+      />,
+    );
+
+    const drawer = screen.getByTestId("okf-record-drawer");
+    expect(drawer.textContent).toContain("Pricing V2 Rollout");
+    expect(drawer.textContent).toContain("Contested");
+    expect(drawer.textContent).toContain("Stale");
+    expect(drawer.textContent).toContain("Carol");
+
+    // Verify button works
+    fireEvent.click(screen.getByTestId("okf-drawer-verify"));
+    expect(onVerify).toHaveBeenCalledTimes(1);
+
+    // Sources tab renders tina-memory:// cleanly (no external link), safe https link, and bundle jump
+    fireEvent.click(screen.getByTestId("okf-drawer-tab-sources"));
+    const sourcesBox = screen.getByTestId("okf-drawer-sources");
+    expect(sourcesBox.textContent).toContain("Team conventions (Strands Memory)");
+    expect(within(sourcesBox).getByRole("link", { name: /Pricing Spec/i }).getAttribute("href")).toBe(
+      "https://example.com/pricing",
+    );
+    fireEvent.click(within(sourcesBox).getByRole("button", { name: /Acme Corp/i }));
+    expect(onNav).toHaveBeenCalledWith({ path: "kg/entities/company/acme.md" });
+
+    // History tab renders generated provenance
+    fireEvent.click(screen.getByTestId("okf-drawer-tab-history"));
+    expect(screen.getByTestId("okf-drawer-history").textContent).toContain("tina-agent/strands-memory-bridge");
+
+    // Full page expand & Escape close
+    fireEvent.click(screen.getByTestId("okf-drawer-expand"));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports OkfMemoryInbox private-only fallback on shared spaces, 1-click Promote, and 2-step Delete", async () => {
+    const memoryList: WorkspaceMemoryList = {
+      available: true,
+      store_scope: "_system",
+      total_topics: 2,
+      total_bullets: 3,
+      truncated: false,
+      topics: [
+        {
+          topic: "team-conventions",
+          title: "Team conventions",
+          bullets: ["Every PR passes 14 gates.", "Tag releases on Fridays."],
+          bullet_count: 2,
+          updated_at: "2026-12-30T10:00:00Z",
+          private_only: false,
+          source_uri: "tina-memory://workspace-memory/team-conventions.md",
+        },
+        {
+          topic: "user-preferences",
+          title: "User preferences",
+          bullets: ["Prefer concise Vietnamese bullet points."],
+          bullet_count: 1,
+          updated_at: "2026-12-29T10:00:00Z",
+          private_only: true,
+          source_uri: "tina-memory://workspace-memory/user-preferences.md",
+        },
+      ],
+    };
+
+    const postedBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        postedBodies.push({ url, body });
+        if (url.includes("/api/workspace/okf/memory-promote")) {
+          return new Response(
+            JSON.stringify({
+              promoted: true,
+              workspace: body.slug ? String(body.slug) : "personal",
+              path: "kg/entities/decision/pr-gates.md",
+              title: String(body.title ?? "PR Gates"),
+              concept_type: String(body.concept_type ?? "decision"),
+              trust_tier: "unverified",
+              lifecycle_status: "draft",
+              stale_after: "2027-03-30",
+              bullets_promoted: Array.isArray(body.bullets) ? body.bullets.length : 1,
+              archived_from_memory: Boolean(body.archive_from_memory),
+              archive_error: null,
+              remaining_bullets: 0,
+              log_updated: true,
+              commit: "abc123",
+              commit_error: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ topic: String(body.topic), deleted_topic: true, removed_bullets: 1, remaining_bullets: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const onPromoted = vi.fn();
+    const onOpenPromoted = vi.fn();
+    const onRefresh = vi.fn();
+
+    render(
+      <OkfMemoryInbox
+        memoryData={memoryList}
+        loading={false}
+        targetWorkspaceSlug="eng-team"
+        targetWorkspaceName="Engineering Team"
+        targetWorkspaceIsShared={true}
+        targetWorkspaceWritable={true}
+        onRefresh={onRefresh}
+        onPromoted={onPromoted}
+        onOpenPromotedDoc={onOpenPromoted}
+      />,
+    );
+
+    expect(screen.getByTestId("okf-memory-count").textContent).toContain("2 topics · 3 facts");
+
+    // Switching to private-only `user-preferences` on a shared workspace automatically targets My Space (slug: null)!
+    fireEvent.click(screen.getByTestId("okf-memory-topic-user-preferences"));
+    expect(screen.getByTestId("okf-memory-private-notice")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("okf-memory-promote-type"), { target: { value: "decision" } });
+    fireEvent.click(screen.getByTestId("okf-memory-promote-submit"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("okf-memory-promoted-banner")).toBeTruthy();
+    });
+    expect(postedBodies[0].url).toContain("/api/workspace/okf/memory-promote");
+    expect(postedBodies[0].body.slug).toBeUndefined();
+    expect(postedBodies[0].body.concept_type).toBe("decision");
+    expect(postedBodies[0].body.archive_from_memory).toBe(true);
+    expect(onPromoted).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("okf-memory-open-promoted"));
+    expect(onOpenPromoted).toHaveBeenCalledWith("kg/entities/decision/pr-gates.md", true);
+
+    // 2-step delete topic
+    fireEvent.click(screen.getByTestId("okf-memory-delete-topic"));
+    fireEvent.click(screen.getByTestId("okf-memory-confirm-delete"));
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+    expect(postedBodies[1].url).toContain("/api/workspace/okf/memory-delete");
+  });
+
+  it("mounts Twenty-style OkfObjectWorkspace by default inside KnowledgeView and opens OkfRecordDrawer on row click", async () => {
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/attached")) return json({ active: null, slots: {} });
+        if (url.includes("/api/workspace/active")) {
+          return json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          });
+        }
+        if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+        if (url.includes("/api/workspace/tree")) return json({ files: SAMPLE_FILES });
+        if (url.includes("/api/workspace/okf/status")) return json(SAMPLE_OKF_STATUS);
+        if (url.includes("/api/workspace/okf/memory")) {
+          return json({
+            available: true,
+            store_scope: "_system",
+            total_topics: 1,
+            total_bullets: 1,
+            truncated: false,
+            topics: [
+              {
+                topic: "team-conventions",
+                title: "Team conventions",
+                bullets: ["Run static gates."],
+                bullet_count: 1,
+                updated_at: "2026-12-30T10:00:00Z",
+                private_only: false,
+                source_uri: "tina-memory://workspace-memory/team-conventions.md",
+              },
+            ],
+          });
+        }
+        if (url.includes("/api/workspace/document")) {
+          return json({
+            content: "---\ntype: company\nid: company/acme\ntitle: Acme Corp\ndomain: acme.io\n---\n\n# Acme Corp\n\nEnterprise customer.",
+            sha256: "b".repeat(64),
+            writable: true,
+          });
+        }
+        if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+        if (url.includes("/api/meetings")) return json({ meetings: [] });
+        return json({});
+      }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+
+    // Default KnowledgeView lands directly in Twenty-style Object Workspace!
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("okf-nav-object-memory").textContent).toContain("1");
+    });
+
+    // Click Companies -> click Acme Corp -> Slide-over OkfRecordDrawer opens!
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    fireEvent.click(await screen.findByTestId("okf-row-kg/entities/company/acme.md"));
+    const drawer = await screen.findByTestId("okf-record-drawer");
+    await waitFor(() => {
+      expect(drawer.textContent).toContain("Enterprise customer.");
+    });
+
+    // Switch to Memory Inbox right from the Twenty sidebar
+    fireEvent.click(screen.getByTestId("okf-nav-object-memory"));
+    expect(await screen.findByTestId("okf-memory-inbox")).toBeTruthy();
+    expect(screen.getByTestId("okf-memory-topic-team-conventions")).toBeTruthy();
+  });
+
+  it("regression (P0/P1/P2 review): Needs Review zero-filter count, custom entity template, modal-safe Escape, Board a11y, custom Object reset, read-only Memory fallback, Arrow keys & API validation", async () => {
+    // P0-3: Custom entity template generates valid kg/entities/<custom>/<slug>.md frontmatter
+    const customTpl = buildNewPageTemplate("wiki", "Floci Cloud", "vendor");
+    expect(customTpl.path).toBe("kg/entities/vendor/floci-cloud.md");
+    expect(customTpl.content).toContain("type: vendor");
+    expect(customTpl.content).toContain("id: vendor/floci-cloud");
+
+    // P0-3 + P1-4 + P1-5 + P2-3: Needs Review has 0 active filters at rest, no nested interactive Board buttons,
+    // ArrowDown moves table row focus, and removing a custom Object resets activeObjectId cleanly.
+    const { rerender } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-1"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onQuickVerify={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("okf-nav-object-needs_review"));
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toBe("3 records");
+    expect(screen.queryByTestId("okf-reset-filters")).toBeNull();
+
+    // P2-3: ArrowDown moves focus from row 0 to row 1
+    const rows = screen.getByTestId("okf-object-table").querySelectorAll("tbody tr");
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    (rows[0] as HTMLElement).focus();
+    fireEvent.keyDown(rows[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rows[1]);
+
+    // P1-4: Board card buttons are NOT nested inside another button / role="button"
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    const verifyBtn = screen.getByTestId("okf-board-verify-kg/entities/decision/pricing-v2.md");
+    expect(verifyBtn.closest('[role="button"]')).toBeNull();
+    expect(verifyBtn.parentElement?.closest("button")).toBeNull();
+
+    // P1-5: Switch to custom `vendor`, then rerender with a space that has no `vendor` -> resets to All Knowledge
+    fireEvent.click(screen.getByTestId("okf-nav-object-vendor"));
+    expect(screen.getByRole("heading", { name: "Vendors" })).toBeTruthy();
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-2"
+        okfStatus={{ ...SAMPLE_OKF_STATUS, items: SAMPLE_OKF_STATUS.items.filter((i) => i.entity_type !== "vendor") }}
+        workspaceFiles={SAMPLE_FILES.filter((f) => !f.includes("vendor"))}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "All Knowledge" })).toBeTruthy();
+    });
+
+    cleanup();
+
+    // P1-3: Escape does NOT close OkfRecordDrawer while a modal dialog is open above it
+    const onDrawerClose = vi.fn();
+    render(
+      <div>
+        <OkfRecordDrawer
+          path="kg/entities/company/acme.md"
+          content="---\ntype: company\nid: company/acme\ntitle: Acme Corp\n---\nBody."
+          loading={false}
+          writable={true}
+          editing={false}
+          draft=""
+          saveBusy={false}
+          verifyBusy={false}
+          devView={false}
+          commitOnSave={true}
+          commitMsg=""
+          files={SAMPLE_FILES}
+          resolveTitle={(p) => p}
+          onDraftChange={vi.fn()}
+          onCommitOnSaveChange={vi.fn()}
+          onCommitMsgChange={vi.fn()}
+          onStartEdit={vi.fn()}
+          onSaveEdit={vi.fn()}
+          onCancelEdit={vi.fn()}
+          onVerify={vi.fn()}
+          onOpenSupersede={vi.fn()}
+          onExpandFullPage={vi.fn()}
+          onClose={onDrawerClose}
+          onNavigateDoc={vi.fn()}
+        />
+        <div role="dialog" aria-modal="true">Modal open</div>
+      </div>,
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onDrawerClose).not.toHaveBeenCalled();
+
+    cleanup();
+
+    // P1-7: Read-only space falls back to My Space (private) in Memory Inbox so Promote stays usable
+    render(
+      <OkfMemoryInbox
+        memoryData={{
+          available: true,
+          store_scope: "_system",
+          total_topics: 1,
+          total_bullets: 1,
+          truncated: false,
+          topics: [{
+            topic: "team-conventions",
+            title: "Team conventions",
+            bullets: ["Always run gates."],
+            bullet_count: 1,
+            updated_at: "2026-12-30T10:00:00Z",
+            private_only: false,
+            source_uri: "tina-memory://workspace-memory/team-conventions.md",
+          }],
+        }}
+        loading={false}
+        targetWorkspaceSlug="_global"
+        targetWorkspaceName="Templates & Guides"
+        targetWorkspaceIsShared={false}
+        targetWorkspaceWritable={false}
+        onRefresh={vi.fn()}
+        onPromoted={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("okf-memory-private-notice").textContent).toContain("read-only");
+    expect((screen.getByTestId("okf-memory-promote-submit") as HTMLButtonElement).disabled).toBe(false);
+
+    // P2-2: Malformed server JSON payloads rejected with ApiError
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ unexpected: true }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    await expect(promoteWorkspaceMemory({ topic: "team-conventions" })).rejects.toThrow(/Malformed memory promotion/);
+    await expect(deleteWorkspaceMemory({ topic: "team-conventions" })).rejects.toThrow(/Malformed memory deletion/);
+  });
+
+  it("regression (Round 2 review): hydrates persisted layout on mount, renders staleMalformed warning, hides redundant Needs Review option, and displays error/notice alerts in Object Workspace", async () => {
+    // P1-1: Seed persisted Board layout for `all` before mount -> must hydrate immediately on mount!
+    window.localStorage.setItem(
+      "tina.okfWorkspace.prefs.v1",
+      JSON.stringify({ all: { viewId: "lifecycle-board", layout: "board" } }),
+    );
+    const malformedStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      items: [
+        {
+          ...SAMPLE_OKF_STATUS.items[0],
+          stale_after: "not-a-date",
+          stale_malformed: true,
+        },
+      ],
+    };
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-r2"
+        okfStatus={malformedStatus}
+        workspaceFiles={["kg/entities/company/acme.md"]}
+        writable={true}
+        activeRecordPath={null}
+        alertBannerSlot={<div role="status" data-testid="r2-alert-slot">Verified Acme Corp.</div>}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    // P0-2: Alert banner slot renders visibly inside Object Workspace
+    expect(screen.getByTestId("r2-alert-slot").textContent).toContain("Verified Acme Corp.");
+
+    // P1-1: Hydrated Board layout directly on initial mount!
+    expect(screen.getByTestId("okf-object-board")).toBeTruthy();
+
+    // P1-3: Switch back to Table -> staleMalformed displays explicit "Invalid date" warning
+    fireEvent.click(screen.getByTestId("okf-layout-table"));
+    expect(screen.getByTestId("okf-object-table").textContent).toContain("Invalid date");
+
+    // P2-1: Switch to Needs Review -> Filter popover review dropdown omits redundant `needs_review` option
+    fireEvent.click(screen.getByTestId("okf-nav-object-needs_review"));
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    const reviewSelect = screen.getByTestId("okf-filter-review") as HTMLSelectElement;
+    const optionValues = Array.from(reviewSelect.options).map((o) => o.value);
+    expect(optionValues).not.toContain("needs_review");
+    expect(optionValues).toContain("stale");
+    expect(optionValues).toContain("contested");
+  });
+
+  it("regression (Round 3 review): 2-step bulk deprecate, verified-row exclusion, async clear, drawer/board staleMalformed + overdue quick-verify, sidebar classic toggle, and KnowledgeView Object preservation", async () => {
+    const onBulkDeprecate = vi.fn(async (_paths: readonly string[]) => {});
+    const onBulkVerify = vi.fn(async (_paths: readonly string[]) => {});
+    const onQuickVerify = vi.fn();
+
+    // Overdue human-reviewed item + fresh human-reviewed item + malformed stale item
+    const r3Status: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      items: [
+        SAMPLE_OKF_STATUS.items[0], // human-reviewed, fresh (Acme Corp)
+        {
+          ...SAMPLE_OKF_STATUS.items[1], // overdue human-reviewed (Beta Labs)
+          trust_tier: "human-reviewed",
+          lifecycle_status: "stable",
+          stale: true,
+          stale_malformed: false,
+          stale_after: "2020-01-01",
+        },
+        {
+          ...SAMPLE_OKF_STATUS.items[4], // malformed stale_after (Floci Cloud)
+          entity_type: "company",
+          path: "kg/entities/company/floci.md",
+          stale: true,
+          stale_malformed: true,
+          stale_after: "bad-date",
+        },
+      ],
+    };
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-r3"
+        okfStatus={r3Status}
+        workspaceFiles={[
+          "kg/entities/company/acme.md",
+          "kg/entities/company/beta.md",
+          "kg/entities/company/floci.md",
+        ]}
+        writable={true}
+        compactDrawer={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onBulkVerify={onBulkVerify}
+        onBulkDeprecate={onBulkDeprecate}
+        onQuickVerify={onQuickVerify}
+        onToggleDevView={vi.fn()}
+      />,
+    );
+
+    // P2-3: Classic file tree toggle does not carry mismatched aria-pressed
+    expect(screen.getByTestId("okf-nav-dev-toggle").getAttribute("aria-pressed")).toBeNull();
+    // P1-1: compactDrawer class applied when Copilot is open
+    expect(screen.getByTestId("okf-object-workspace").className).toContain("workspaceCompactDrawer");
+
+    // P1-5: Select all 3 companies -> Verify excludes already fresh human-reviewed Acme (only 2 need verify),
+    // while Deprecate requires 2-step confirmation before invoking onBulkDeprecate!
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    fireEvent.click(screen.getByTestId("okf-select-all"));
+    expect(screen.getByTestId("okf-bulk-verify").textContent).toContain("Verify (2)");
+    fireEvent.click(screen.getByTestId("okf-bulk-deprecate"));
+    expect(onBulkDeprecate).not.toHaveBeenCalled();
+    expect(screen.getByTestId("okf-bulk-confirm-deprecate")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-bulk-confirm-deprecate"));
+    expect(onBulkDeprecate).toHaveBeenCalledTimes(1);
+    expect(onBulkDeprecate.mock.calls[0][0]).toHaveLength(3);
+
+    // Async bulk completion clears selection automatically
+    await waitFor(() => {
+      expect(screen.queryByTestId("okf-bulk-bar")).toBeNull();
+    });
+
+    // P2-1 (Board): Overdue human-reviewed Beta Labs exposes quick-verify & malformed Floci displays Invalid review date
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    fireEvent.click(screen.getByTestId("okf-board-verify-kg/entities/company/beta.md"));
+    expect(onQuickVerify).toHaveBeenCalledWith("kg/entities/company/beta.md");
+    expect(screen.getByTestId("okf-object-board").textContent).toContain("Invalid review date");
+
+    cleanup();
+
+    // P2-1 (Drawer): Malformed non-scalar stale_after (staleAfter === null, staleMalformed === true) still shows Invalid date
+    render(
+      <OkfRecordDrawer
+        path="kg/entities/company/floci.md"
+        content={"---\ntype: company\nid: company/floci\ntitle: Floci\nstale_after:\n  - 2026-01-01\n---\nBody."}
+        loading={false}
+        writable={true}
+        editing={false}
+        draft=""
+        saveBusy={false}
+        verifyBusy={false}
+        devView={false}
+        commitOnSave={true}
+        commitMsg=""
+        files={["kg/entities/company/floci.md"]}
+        resolveTitle={(p) => p}
+        onDraftChange={vi.fn()}
+        onCommitOnSaveChange={vi.fn()}
+        onCommitMsgChange={vi.fn()}
+        onStartEdit={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onVerify={vi.fn()}
+        onOpenSupersede={vi.fn()}
+        onExpandFullPage={vi.fn()}
+        onClose={vi.fn()}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("okf-record-drawer").textContent).toContain("Invalid date");
+
+    cleanup();
+    window.localStorage.clear();
+
+    // P1-4 + P1-3: KnowledgeView preserves activeObjectId across Full page -> Objects round-trip
+    // and never renders OkfRecordDrawer on uploaded non-Markdown files
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/attached")) return json({ active: null, slots: {} });
+        if (url.includes("/api/workspace/active")) {
+          return json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          });
+        }
+        if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+        if (url.includes("/api/workspace/tree")) return json({ files: [...SAMPLE_FILES, "uploads/spec.pdf"] });
+        if (url.includes("/api/workspace/okf/status")) return json(SAMPLE_OKF_STATUS);
+        if (url.includes("/api/workspace/okf/memory")) {
+          return json({ available: true, store_scope: "_system", total_topics: 0, total_bullets: 0, truncated: false, topics: [] });
+        }
+        if (url.includes("/api/workspace/document")) {
+          return json({
+            content: "---\ntype: company\nid: company/acme\ntitle: Acme Corp\n---\n\n# Acme Corp\n\nBody.",
+            sha256: "c".repeat(64),
+            writable: true,
+          });
+        }
+        if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+        if (url.includes("/api/meetings")) return json({ meetings: [] });
+        return json({});
+      }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+
+    // Pick Companies -> open Acme -> expand to Full page -> return via Objects -> still on Companies!
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    fireEvent.click(await screen.findByTestId("okf-row-kg/entities/company/acme.md"));
+    expect(await screen.findByTestId("okf-record-drawer")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-drawer-expand"));
+    const backBtn = await screen.findByTestId("knowledge-back-to-objects");
+    fireEvent.click(backBtn);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Companies" })).toBeTruthy();
+
+    cleanup();
+    window.localStorage.clear();
+
+    // P1-3: Deep-linking to an uploaded PDF starts in Full page; clicking Objects clears binary selectedPath (never opens OkfRecordDrawer on PDF)
+    render(<KnowledgeView onAskTina={vi.fn()} initialTarget={{ doc: "uploads/spec.pdf" }} />);
+    const backFromPdf = await screen.findByTestId("knowledge-back-to-objects");
+    fireEvent.click(backFromPdf);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+    expect(screen.queryByTestId("okf-record-drawer")).toBeNull();
+  });
+
+  it("regression (Round 4 live Orca taste audit): Filter/Sort popovers with active filter chips, non-nested <section>, and keyboard focus return on drawer close", () => {
+    const onOpenRecord = vi.fn();
+    const { rerender, container } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-r4"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+      />,
+    );
+
+    // V-P1-2: Uses <section> instead of nested <main>
+    expect(container.querySelector("main")).toBeNull();
+    expect(container.querySelector("section[aria-label='All Knowledge workspace']")).toBeTruthy();
+
+    // V-P0-2: Open Filter popover -> pick Human-reviewed -> active chip renders & removes cleanly
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    fireEvent.change(screen.getByTestId("okf-filter-trust"), { target: { value: "human-reviewed" } });
+    expect(screen.getByTestId("okf-filter-btn").textContent).toContain("Filter · 1");
+    const chip = screen.getByTestId("okf-active-chip-trust");
+    expect(chip.textContent).toContain("Trust: Human-reviewed");
+    fireEvent.click(within(chip).getByRole("button", { name: /Remove/i }));
+    expect(screen.queryByTestId("okf-active-chip-trust")).toBeNull();
+
+    // V-P0-2: Sort popover updates field & direction
+    fireEvent.click(screen.getByTestId("okf-sort-btn"));
+    fireEvent.click(screen.getByTestId("okf-sort-opt-name"));
+    expect(screen.getByTestId("okf-sort-btn").textContent).toContain("Sort: Name");
+
+    // V-P1-2: Keyboard focus returns to triggering row when Record Drawer closes
+    const acmeRow = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    acmeRow.focus();
+    fireEvent.keyDown(acmeRow, { key: "Enter" });
+    expect(onOpenRecord).toHaveBeenCalledWith("kg/entities/company/acme.md");
+
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-r4"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        onOpenRecord={onOpenRecord}
+      />,
+    );
+    (document.activeElement as HTMLElement | null)?.blur?.();
+
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-r4"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+      />,
+    );
+    expect(document.activeElement).toBe(acmeRow);
+  });
+
+  it("supports Gói 1 Record Drawer Show Page: Object breadcrumb, Prev/Next stepping, inline property & tag editing, Escape cancels edit before closing, and Relations tab", async () => {
+    // 1. Lossless YAML tags list round-trip
+    const baseDoc = [
+      "---",
+      "type: company",
+      "id: company/acme",
+      "title: Acme Corp",
+      "domain: acme.io",
+      "tags:",
+      "  - enterprise",
+      "---",
+      "",
+      "# Acme Corp",
+      "",
+      "Met with [[Jane Liu]] during [[2026-06-12-acme-intro]].",
+      "Ignore code block: `[[not-a-link]]`.",
+    ].join("\n");
+
+    const withAddedTag = upsertFrontmatterList(baseDoc, "kg/entities/company/acme.md", "tags", [
+      "enterprise",
+      "tier-1",
+    ]);
+    expect(parseDocumentClean(withAddedTag, "kg/entities/company/acme.md").tags).toEqual([
+      "enterprise",
+      "tier-1",
+    ]);
+    const clearedTags = upsertFrontmatterList(withAddedTag, "kg/entities/company/acme.md", "tags", []);
+    expect(parseDocumentClean(clearedTags, "kg/entities/company/acme.md").tags).toEqual([]);
+    expect(clearedTags).toContain("domain: acme.io");
+
+    // 2. Outgoing relations extraction skips inline code and resolves wikilinks
+    const rels = extractOutgoingRelations({
+      body: parseDocumentClean(baseDoc, "kg/entities/company/acme.md").body,
+      path: "kg/entities/company/acme.md",
+      supersededByPath: null,
+      sourceBundlePaths: [],
+      files: [
+        "kg/entities/company/acme.md",
+        "kg/entities/person/jane-liu.md",
+        "kg/entities/meeting/2026-06-12-acme-intro.md",
+      ],
+      resolveTitle: (p) => (p.includes("jane-liu") ? "Jane Liu" : p.includes("acme-intro") ? "Acme intro call" : "Acme Corp"),
+    });
+    expect(rels.map((r) => r.path)).toEqual([
+      "kg/entities/person/jane-liu.md",
+      "kg/entities/meeting/2026-06-12-acme-intro.md",
+    ]);
+
+    // 3. Record Drawer Show Page interactive checks
+    const patches: OkfPropertyPatch[] = [];
+    const onPatchProperty = vi.fn(async (patch: OkfPropertyPatch) => {
+      patches.push(patch);
+      return true;
+    });
+    const onStepRecord = vi.fn();
+    const onNavigateDoc = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <OkfRecordDrawer
+        path="kg/entities/company/acme.md"
+        content={baseDoc}
+        loading={false}
+        writable={true}
+        editing={false}
+        draft={baseDoc}
+        saveBusy={false}
+        verifyBusy={false}
+        devView={false}
+        commitOnSave={true}
+        commitMsg=""
+        files={[
+          "kg/entities/company/acme.md",
+          "kg/entities/person/jane-liu.md",
+          "kg/entities/meeting/2026-06-12-acme-intro.md",
+        ]}
+        backlinks={[
+          { path: "kg/index.md" },
+          { path: "kg/entities/meeting/index.md" },
+          { path: "kg/entities/decision/pricing-v2.md" },
+        ]}
+        prevPath="kg/entities/company/alpha.md"
+        nextPath="kg/entities/company/beta.md"
+        recordIndex={1}
+        recordTotal={3}
+        resolveTitle={(p) =>
+          p.includes("jane-liu")
+            ? "Jane Liu"
+            : p.includes("acme-intro")
+              ? "Acme intro call"
+              : p.includes("pricing-v2")
+                ? "Pricing V2 Rollout"
+                : "Acme Corp"
+        }
+        onDraftChange={vi.fn()}
+        onCommitOnSaveChange={vi.fn()}
+        onCommitMsgChange={vi.fn()}
+        onStartEdit={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onVerify={vi.fn()}
+        onPatchProperty={onPatchProperty}
+        onOpenSupersede={vi.fn()}
+        onExpandFullPage={vi.fn()}
+        onClose={onClose}
+        onNavigateDoc={onNavigateDoc}
+        onStepRecord={onStepRecord}
+      />,
+    );
+
+    // Clean Object breadcrumb + 2/3 stepper
+    const drawer = screen.getByTestId("okf-record-drawer");
+    expect(drawer.textContent).toContain("Companies");
+    expect(screen.getByTestId("okf-drawer-position").textContent).toBe("2/3");
+    fireEvent.click(screen.getByTestId("okf-drawer-next"));
+    expect(onStepRecord).toHaveBeenCalledWith("kg/entities/company/beta.md");
+    fireEvent.keyDown(document, { key: "ArrowUp", altKey: true });
+    expect(onStepRecord).toHaveBeenCalledWith("kg/entities/company/alpha.md");
+
+    // Inline property edit: Escape cancels without closing drawer
+    fireEvent.click(screen.getByTestId("okf-prop-edit-owner"));
+    const ownerInput = screen.getByTestId("okf-prop-input-owner") as HTMLInputElement;
+    fireEvent.change(ownerInput, { target: { value: "Alice" } });
+    fireEvent.keyDown(ownerInput, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onPatchProperty).not.toHaveBeenCalled();
+
+    // Inline property edit: Enter commits patch & shows Saved feedback
+    fireEvent.click(screen.getByTestId("okf-prop-edit-owner"));
+    const ownerInput2 = screen.getByTestId("okf-prop-input-owner") as HTMLInputElement;
+    fireEvent.change(ownerInput2, { target: { value: "Alice" } });
+    fireEvent.keyDown(ownerInput2, { key: "Enter" });
+    await waitFor(() => {
+      expect(onPatchProperty).toHaveBeenCalledWith({ key: "owner", label: "Owner", value: "Alice" });
+      expect(screen.getByTestId("okf-prop-feedback").textContent).toContain("Updated Owner");
+    });
+
+    // Inline tag add + remove
+    fireEvent.click(screen.getByTestId("okf-tag-add"));
+    const tagInput = screen.getByTestId("okf-tag-input") as HTMLInputElement;
+    fireEvent.change(tagInput, { target: { value: "tier-1" } });
+    fireEvent.keyDown(tagInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(onPatchProperty).toHaveBeenCalledWith({
+        key: "tags",
+        label: "Tags",
+        list: ["enterprise", "tier-1"],
+      });
+    });
+
+    // Relations tab shows both outgoing wikilinks (2) and incoming backlinks (1) = 3 total
+    expect(screen.getByTestId("okf-drawer-tab-relations").textContent).toContain("Relations (3)");
+    fireEvent.click(screen.getByTestId("okf-drawer-tab-relations"));
+    const relBox = screen.getByTestId("okf-drawer-relations");
+    expect(relBox.textContent).toContain("Jane Liu");
+    expect(relBox.textContent).toContain("Acme intro call");
+    expect(relBox.textContent).toContain("Pricing V2 Rollout");
+    fireEvent.click(screen.getByTestId("okf-relation-out-kg/entities/person/jane-liu.md"));
+    expect(onNavigateDoc).toHaveBeenCalledWith({ path: "kg/entities/person/jane-liu.md" });
+  });
+
+  it("supports Gói 2 Spreadsheet Table polish: monograms, safe Domain links, persisted column resize, quick-add row, and reconciled footer summary", () => {
+    expect(getRecordMonogram("Acme Corp")).toBe("AC");
+    expect(getRecordMonogram("Jane")).toBe("JA");
+
+    const records = buildOkfWorkspaceRecords(SAMPLE_OKF_STATUS, SAMPLE_FILES);
+    const fullSummary = computeTableSummary(records);
+    expect(fullSummary.total).toBe(6);
+    expect(fullSummary.verified).toBe(2);
+    expect(fullSummary.stale).toBe(1);
+    expect(fullSummary.contested).toBe(1);
+    expect(fullSummary.deprecated).toBe(1);
+
+    const onOpenRecord = vi.fn();
+    const onCreateNew = vi.fn();
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g2"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+        onCreateNew={onCreateNew}
+      />,
+    );
+
+    // Switch to Companies (Acme Corp: acme.io, Beta Labs: betalabs.dev)
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    const table = screen.getByTestId("okf-object-table");
+    expect(table.textContent).toContain("AC");
+    expect(table.textContent).toContain("BL");
+
+    // Domain link opens externally without triggering row open
+    const acmeDomain = screen.getByTestId("okf-domain-link-kg/entities/company/acme.md") as HTMLAnchorElement;
+    expect(acmeDomain.getAttribute("href")).toBe("https://acme.io/");
+    expect(acmeDomain.getAttribute("target")).toBe("_blank");
+    fireEvent.click(acmeDomain);
+    expect(onOpenRecord).not.toHaveBeenCalled();
+
+    // Footer reconciles unfiltered vs filtered totals
+    const footer = screen.getByTestId("okf-table-footer");
+    expect(footer.textContent).toContain("2 records");
+    expect(footer.textContent).toContain("1 verified");
+    expect(footer.textContent).toContain("1 needs review");
+    expect(footer.textContent).toContain("1 overdue");
+    expect(footer.textContent).toContain("3 sources");
+
+    fireEvent.change(screen.getByTestId("okf-table-search"), { target: { value: "beta" } });
+    expect(screen.getByTestId("okf-table-footer").textContent).toContain("1 record");
+    expect(screen.getByTestId("okf-table-footer").textContent).toContain("Filtered from 2");
+    fireEvent.click(screen.getByTestId("okf-reset-filters"));
+
+    // Keyboard column resize persists & Reset widths clears it
+    const nameHandle = screen.getByTestId("okf-col-resize-name");
+    const initialWidth = Number(nameHandle.getAttribute("aria-valuenow"));
+    fireEvent.keyDown(nameHandle, { key: "ArrowRight" });
+    expect(Number(screen.getByTestId("okf-col-resize-name").getAttribute("aria-valuenow"))).toBe(initialWidth + 16);
+    const savedPrefs = JSON.parse(window.localStorage.getItem("tina.okfWorkspace.prefs.v1") || "{}");
+    expect(savedPrefs.company?.columnWidths?.name).toBe(initialWidth + 16);
+    fireEvent.click(screen.getByTestId("okf-reset-col-widths"));
+    expect(Number(screen.getByTestId("okf-col-resize-name").getAttribute("aria-valuenow"))).toBe(initialWidth);
+
+    // Quick-add row invokes onCreateNew for active Object
+    fireEvent.click(screen.getByTestId("okf-table-quick-add"));
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
+    expect(onCreateNew.mock.calls[0][0].id).toBe("company");
+
+    // ArrowDown stops cleanly at last data row (does not crash on quick-add row)
+    const dataRows = screen.getByTestId("okf-object-table").querySelectorAll("tbody tr[tabindex='0']");
+    (dataRows[dataRows.length - 1] as HTMLElement).focus();
+    fireEvent.keyDown(dataRows[dataRows.length - 1], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(dataRows[dataRows.length - 1]);
+  });
+
+  it("supports Gói 3 Kanban Board: honest OKF drop guards, drag-to-Verify/Draft/Deprecate, tags, object badges, quick-add, and reconciled footer", () => {
+    const records = buildOkfWorkspaceRecords(SAMPLE_OKF_STATUS, SAMPLE_FILES);
+    const floci = records.find((r) => r.path.includes("floci-cloud"))!;
+    const acme = records.find((r) => r.path.includes("acme"))!;
+    const legacy = records.find((r) => r.path.includes("pricing-v1"))!;
+
+    // Guard truth table
+    expect(canDropOnBoardColumn(floci, "human-reviewed").allowed).toBe(true);
+    expect(canDropOnBoardColumn(floci, "deprecated").allowed).toBe(true);
+    expect(canDropOnBoardColumn(floci, "draft").allowed).toBe(true);
+    expect(canDropOnBoardColumn(floci, "contested").allowed).toBe(false);
+    expect(canDropOnBoardColumn(acme, "draft").allowed).toBe(false);
+    expect(canDropOnBoardColumn(legacy, "human-reviewed").allowed).toBe(false);
+
+    const onQuickVerify = vi.fn();
+    const onRequestDeprecate = vi.fn();
+    const onSetDraftStatus = vi.fn();
+    const onCreateNew = vi.fn();
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g3"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onQuickVerify={onQuickVerify}
+        onRequestDeprecate={onRequestDeprecate}
+        onSetDraftStatus={onSetDraftStatus}
+        onCreateNew={onCreateNew}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+
+    // All Knowledge board shows object badges, up to 2 tags, Draft quick-add, and reconciled footer
+    const board = screen.getByTestId("okf-object-board");
+    expect(board.textContent).toContain("Company");
+    expect(board.textContent).toContain("enterprise");
+    expect(board.textContent).toContain("tier-1");
+    expect(screen.getByTestId("okf-board-footer").textContent).toContain("6 records");
+
+    // Draft lane quick-add calls onCreateNew
+    fireEvent.click(screen.getByTestId("okf-board-quick-add"));
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
+
+    // Drag unverified Floci Cloud -> Human-reviewed -> calls onQuickVerify
+    const flociCard = screen.getByTestId("okf-board-article-kg/entities/vendor/floci-cloud.md");
+    fireEvent.dragStart(flociCard);
+    expect(screen.getByTestId("okf-board-hint-human-reviewed").textContent).toContain("Drop to verify");
+    expect(screen.getByTestId("okf-board-hint-contested").textContent).toContain("Conflict-derived");
+    fireEvent.dragOver(screen.getByTestId("okf-board-col-human-reviewed"));
+    fireEvent.drop(screen.getByTestId("okf-board-col-human-reviewed"));
+    expect(onQuickVerify).toHaveBeenCalledWith("kg/entities/vendor/floci-cloud.md");
+
+    // Drag Floci Cloud -> Draft -> calls onSetDraftStatus
+    fireEvent.dragStart(flociCard);
+    fireEvent.dragOver(screen.getByTestId("okf-board-col-draft"));
+    fireEvent.drop(screen.getByTestId("okf-board-col-draft"));
+    expect(onSetDraftStatus).toHaveBeenCalledWith("kg/entities/vendor/floci-cloud.md");
+
+    // Drag Floci Cloud -> Deprecated -> calls onRequestDeprecate (opens modal, never silent delete)
+    fireEvent.dragStart(flociCard);
+    fireEvent.dragOver(screen.getByTestId("okf-board-col-deprecated"));
+    fireEvent.drop(screen.getByTestId("okf-board-col-deprecated"));
+    expect(onRequestDeprecate).toHaveBeenCalledWith("kg/entities/vendor/floci-cloud.md");
+
+    // Dragging Floci Cloud -> Contested is cleanly ignored
+    fireEvent.dragStart(flociCard);
+    fireEvent.drop(screen.getByTestId("okf-board-col-contested"));
+    expect(onQuickVerify).toHaveBeenCalledTimes(1);
+    expect(onSetDraftStatus).toHaveBeenCalledTimes(1);
+    expect(onRequestDeprecate).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports Gói 4 compact sidebar & 1-click Saved View tab strip: collapses 0-count Objects, pins active when collapsed, bypasses on search, reconciles tab counts, and supports Arrow keys", () => {
+    const records = buildOkfWorkspaceRecords(SAMPLE_OKF_STATUS, SAMPLE_FILES);
+    const catalog = buildOkfObjectCatalog(records);
+    const allObj = catalog.objects.find((o) => o.id === "all")!;
+    const allCounts = countRecordsBySavedView(records, "all", getSavedViewsForObject(allObj));
+    expect(allCounts).toEqual({
+      "all-table": 6,
+      "needs-review": 3,
+      verified: 2,
+      stale: 1,
+      "lifecycle-board": 6,
+    });
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-g4"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    // Populated Objects visible; 5 zero-count Objects (person, meeting, task, project, concept) folded into More objects
+    expect(screen.getByTestId("okf-nav-object-company")).toBeTruthy();
+    expect(screen.getByTestId("okf-nav-object-decision")).toBeTruthy();
+    expect(screen.getByTestId("okf-nav-object-vendor")).toBeTruthy();
+    expect(screen.queryByTestId("okf-nav-object-person")).toBeNull();
+    expect(screen.queryByTestId("okf-nav-object-task")).toBeNull();
+    const moreToggle = screen.getByTestId("okf-sidebar-more-objects");
+    expect(moreToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(moreToggle.textContent).toContain("5");
+
+    // Searching bypasses collapse immediately and reveals matching 0-count Objects
+    const objSearch = screen.getByLabelText("Filter objects") as HTMLInputElement;
+    fireEvent.change(objSearch, { target: { value: "task" } });
+    expect(screen.getByTestId("okf-nav-object-task")).toBeTruthy();
+    expect(screen.queryByTestId("okf-sidebar-more-objects")).toBeNull();
+    fireEvent.change(objSearch, { target: { value: "" } });
+    expect(screen.queryByTestId("okf-nav-object-task")).toBeNull();
+
+    // Expanding More objects persists in localStorage & stays stable when selecting a 0-count Object
+    fireEvent.click(screen.getByTestId("okf-sidebar-more-objects"));
+    expect(window.localStorage.getItem("tina.okfWorkspace.sidebarMoreObjects.v1")).toBe("1");
+    const panel = document.getElementById("okf-more-objects-panel")!;
+    expect(within(panel).getByTestId("okf-nav-object-task")).toBeTruthy();
+    fireEvent.click(within(panel).getByTestId("okf-nav-object-task"));
+    expect(screen.getByRole("heading", { name: "Tasks" })).toBeTruthy();
+    // Stays inside expanded panel so cursor doesn't jump
+    expect(within(document.getElementById("okf-more-objects-panel")!).getByTestId("okf-nav-object-task")).toBeTruthy();
+
+    // Collapsing More objects pins active `Tasks` above the fold while hiding remaining 4
+    fireEvent.click(screen.getByTestId("okf-sidebar-more-objects"));
+    expect(screen.getByTestId("okf-nav-object-task")).toBeTruthy();
+    expect(screen.queryByTestId("okf-nav-object-person")).toBeNull();
+    expect(screen.getByTestId("okf-sidebar-more-objects").textContent).toContain("4");
+
+    // Switch back to All Knowledge -> 1-click Saved View tablist with live counts & Arrow key nav
+    fireEvent.click(screen.getByTestId("okf-nav-object-all"));
+    const tablist = screen.getByTestId("okf-view-switcher");
+    expect(tablist.getAttribute("role")).toBe("tablist");
+    expect(screen.getByTestId("okf-saved-view-all-table").textContent).toBe("All6");
+    expect(screen.getByTestId("okf-saved-view-needs-review").textContent).toBe("Needs review3");
+    expect(screen.getByTestId("okf-saved-view-verified").textContent).toBe("Verified2");
+    expect(screen.getByTestId("okf-saved-view-stale").textContent).toBe("Stale / overdue1");
+    expect(screen.getByTestId("okf-saved-view-lifecycle-board").textContent).toBe("Lifecycle board");
+
+    // 1-click switches directly to Verified tab and reconciles table count
+    const verifiedTab = screen.getByTestId("okf-saved-view-verified");
+    fireEvent.click(verifiedTab);
+    expect(verifiedTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 2 of 6");
+
+    // ArrowRight moves focus & activates Stale / overdue; End activates Lifecycle board
+    verifiedTab.focus();
+    fireEvent.keyDown(verifiedTab, { key: "ArrowRight" });
+    const staleTab = screen.getByTestId("okf-saved-view-stale");
+    expect(document.activeElement).toBe(staleTab);
+    expect(staleTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("okf-reconciled-count").textContent).toContain("Showing 1 of 6");
+
+    fireEvent.keyDown(staleTab, { key: "End" });
+    expect(screen.getByTestId("okf-object-board")).toBeTruthy();
+
+    // Empty state plain-language copy & Board date labels
+    cleanup();
+    window.localStorage.clear();
+    const meetingOnlyStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: { ...SAMPLE_OKF_STATUS.counts, total_concepts: 1, needs_review: 1, unverified: 1, human_reviewed: 0, stale: 0, contested: 0, deprecated: 0, draft: 0 },
+      counts_by_type: { meeting: 1 },
+      items: [
+        {
+          path: "kg/entities/meeting/2026-06-12-acme-intro.md",
+          title: "Acme intro call",
+          entity_type: "meeting",
+          trust_tier: "unverified",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: true,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-30T10:00:00Z",
+          sources_count: 0,
+          verified_by: null,
+          generated_by: "tina-agent",
+          tags: ["call"],
+          properties: { date: "2026-06-12" },
+        },
+      ],
+    };
+    const { rerender: rerenderCopy } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-empty"
+        okfStatus={{ ...SAMPLE_OKF_STATUS, items: [] }}
+        workspaceFiles={[]}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("okf-table-empty").textContent).toContain("No knowledge pages yet");
+    fireEvent.click(screen.getByTestId("okf-nav-object-needs_review"));
+    expect(screen.getByTestId("okf-table-empty").textContent).toContain("Nothing needs review");
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    expect(screen.getByTestId("okf-board-empty").textContent).toContain("Nothing needs review");
+
+    rerenderCopy(
+      <OkfObjectWorkspace
+        workspaceKey="ws-meeting"
+        okfStatus={meetingOnlyStatus}
+        workspaceFiles={["kg/entities/meeting/2026-06-12-acme-intro.md"]}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+    const meetingCard = screen.getByTestId("okf-board-card-kg/entities/meeting/2026-06-12-acme-intro.md");
+    expect(meetingCard.textContent).toContain("Meeting 2026-06-12");
+    expect(meetingCard.textContent).toContain("Updated 2026-12-30");
+  });
+});

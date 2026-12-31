@@ -1090,3 +1090,66 @@ export function patchYamlFrontmatterField(raw: string, key: string, value: strin
   const afterClose = hadTrailingNewlineAfterClose ? eol : "";
   return `${bom}---${eol}${fmBody}${close}${afterClose}${body}`;
 }
+
+/** Surgically update, insert, or delete a top-level YAML string-list field (e.g. `tags:`) using
+ *  parsed block spans, preserving every other line, comment, BOM, and line ending byte-intact. */
+export function patchYamlFrontmatterList(
+  raw: string,
+  key: string,
+  items: readonly string[],
+): string {
+  const envelope = splitFrontmatter(raw);
+  if (!envelope.hasFrontmatter) return raw;
+
+  const { bom, eol, rawFrontmatter, closingMarker, body } = envelope;
+  const lines = rawFrontmatter === "" ? [] : rawFrontmatter.split(/\r?\n/);
+  const parsed = parseYamlFrontmatter(rawFrontmatter);
+  const keyLower = key.toLowerCase();
+
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const rawItem of items) {
+    const val = rawItem.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!val) continue;
+    const norm = val.toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    cleaned.push(val);
+    if (cleaned.length >= 20) break;
+  }
+
+  const renderBlock = (fieldKey: string): string[] =>
+    cleaned.length > 0 ? [`${fieldKey}:`, ...cleaned.map((item) => `  - ${formatYamlScalar(item)}`)] : [];
+
+  const matches = parsed.fields.filter((f) => f.keyLower === keyLower);
+  const nextLines: string[] = [];
+
+  if (matches.length > 0) {
+    let cursor = 0;
+    for (let mIdx = 0; mIdx < matches.length; mIdx += 1) {
+      const span = matches[mIdx];
+      while (cursor < span.startLine) {
+        nextLines.push(lines[cursor]);
+        cursor += 1;
+      }
+      if (mIdx === 0) {
+        nextLines.push(...renderBlock(span.key));
+      }
+      cursor = span.endLine + 1;
+    }
+    while (cursor < lines.length) {
+      nextLines.push(lines[cursor]);
+      cursor += 1;
+    }
+  } else {
+    nextLines.push(...lines);
+    nextLines.push(...renderBlock(key));
+  }
+
+  const close = closingMarker ?? "---";
+  const fmBody = nextLines.length > 0 ? `${nextLines.join(eol)}${eol}` : "";
+  const hadTrailingNewlineAfterClose =
+    envelope.bodyStartOffset < raw.length || raw.endsWith("\n");
+  const afterClose = hadTrailingNewlineAfterClose ? eol : "";
+  return `${bom}---${eol}${fmBody}${close}${afterClose}${body}`;
+}

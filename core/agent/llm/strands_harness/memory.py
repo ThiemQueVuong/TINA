@@ -2002,3 +2002,18 @@ def build_memory_manager(
         injection=injection_cfg,
     )
     return manager, effective_mode
+
+
+def normalize_bullet_for_dedup(bullet: str) -> str:
+    """Fold diacritics, lowercase, and strip leading bullet markers for content-based archival/dedup."""
+    return re.sub(r"^[-*•]\s*", "", _fold_text(bullet or "")).strip()
+
+
+# Public exports for control_plane Memory Inbox endpoints (single source of truth with Strands bridge).
+PRIVATE_ONLY_MEMORY_STEMS = _PRIVATE_ONLY_MEMORY_STEMS
+ENTITY_CONCEPT_TYPES = _ENTITY_CONCEPT_TYPES
+parse_memory_bullets = _parse_memory_bullets
+select_memory_bullets = _select_memory_bullets
+normalize_memory_topic_slug = _normalize_memory_topic_slug
+canonical_topic_slug = _canonical_topic_slug
+clean_memory_single_line = _clean_single_line

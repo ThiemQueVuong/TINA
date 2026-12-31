@@ -70,7 +70,41 @@ describe("workspace/[...seg] OKF Phase 4D binary proxy & method gates", () => {
       params: Promise.resolve({ seg: ["okf", "status"] }),
     });
     expect(rDelStatus.status).toBe(405);
+
+    const rPostMemory = await POST(new NextRequest("http://localhost:3000/api/workspace/okf/memory", { method: "POST" }), {
+      params: Promise.resolve({ seg: ["okf", "memory"] }),
+    });
+    expect(rPostMemory.status).toBe(405);
+    expect(rPostMemory.headers.get("allow")).toBe("GET");
+
+    const rGetPromote = await GET(new NextRequest("http://localhost:3000/api/workspace/okf/memory-promote"), {
+      params: Promise.resolve({ seg: ["okf", "memory-promote"] }),
+    });
+    expect(rGetPromote.status).toBe(405);
+    expect(rGetPromote.headers.get("allow")).toBe("POST");
+
+    const rDelMemory = await DELETE(new NextRequest("http://localhost:3000/api/workspace/okf/memory-delete", { method: "DELETE" }), {
+      params: Promise.resolve({ seg: ["okf", "memory-delete"] }),
+    });
+    expect(rDelMemory.status).toBe(405);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("proxies GET workspace/okf/memory and POST workspace/okf/memory-promote cleanly", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ available: true, topics: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const rMem = await GET(new NextRequest("http://localhost:3000/api/workspace/okf/memory"), {
+      params: Promise.resolve({ seg: ["okf", "memory"] }),
+    });
+    expect(rMem.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/agent/workspace/okf/memory"),
+      expect.objectContaining({ cache: "no-store" }),
+    );
   });
 
   it("refuses workspace/okf/export with 404 in meetings-only mode", async () => {

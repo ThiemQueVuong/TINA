@@ -1299,6 +1299,316 @@ def test_okf_phase4d_review_regressions(setup):
     assert rt_res.json()["skipped_invalid"] == []
 
 
+def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_path):
+    """Phase 1 (Twenty-style OKF Object Workspace backend):
+    1. Enriched GET /api/workspace/okf/status returns title, entity_type, stale_after, updated_at,
+       sources_count, verified_by, generated_by, tags, safe properties, and counts_by_type (including custom types).
+    2. GET /api/workspace/okf/memory reads _system Strands memory (O_NOFOLLOW, secret-redacted, private_only).
+    3. POST /api/workspace/okf/memory-promote creates OKF v0.3 draft + kg/log.md Created entry + git commit,
+       enforces conflict (409), openui fence (422), fabricated bullet rejection (400), private-only on shared (403),
+       and content-matched archive_from_memory=True.
+    4. POST /api/workspace/okf/memory-delete deletes specific bullets or whole topic and rejects empty bullets=[].
+    """
+    personal = tmp_path / "owner"
+    system_ws = tmp_path / ".system" / "owner"
+    shared_ws = tmp_path / "eng-team"
+    for d in (personal, system_ws, shared_ws):
+        d.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(d)], check=True)
+        subprocess.run(["git", "-C", str(d), "config", "user.email", "owner@tina.local"], check=True)
+        subprocess.run(["git", "-C", str(d), "config", "user.name", "Owner"], check=True)
+
+    (personal / "kg" / "entities" / "company").mkdir(parents=True)
+    (personal / "kg" / "entities" / "vendor").mkdir(parents=True)  # custom entity folder!
+    (personal / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (shared_ws / "kg").mkdir(parents=True)
+    (shared_ws / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: Team KG\n---\n', encoding="utf-8")
+
+    (personal / "kg" / "entities" / "company" / "acme.md").write_text(
+        "---\n"
+        "type: company\n"
+        "id: acme-corp\n"
+        "title: Acme Corp\n"
+        "domain: acme.io\n"
+        "industry: SaaS\n"
+        "owner: Alice\n"
+        "api_secret: should-never-appear-in-properties\n"
+        "tags:\n  - enterprise\n  - strategic\n"
+        "status: stable\n"
+        "stale_after: 2027-06-01\n"
+        "generated:\n  by: tina-agent/v1\n  at: 2026-12-20T10:00:00Z\n"
+        "verified:\n  - by: human/owner\n    at: 2026-12-21T10:00:00Z\n"
+        "sources:\n  - resource: https://acme.io\n    title: Homepage\n"
+        "---\n\n# Acme Corp\n",
+        encoding="utf-8",
+    )
+    (personal / "kg" / "entities" / "vendor" / "floci-cloud.md").write_text(
+        "---\n"
+        "type: vendor\n"
+        "id: floci-cloud\n"
+        "title: Floci Cloud\n"
+        "status: draft\n"
+        "owner: Bob\n"
+        "---\n\n# Floci Cloud\n",
+        encoding="utf-8",
+    )
+
+    reader = WorkspaceReader(str(tmp_path))
+
+    def _read_target(request, slug):
+        if request.headers.get("x-user-id", "owner") != "owner" or slug == "foreign":
+            raise HTTPException(403, "Not yours")
+        if slug == "_system":
+            return system_ws
+        if slug == "eng-team":
+            return shared_ws
+        return personal
+
+    def _write_target(request, slug):
+        if slug == "_system":
+            raise HTTPException(403, "System workspace is read-only here")
+        return _read_target(request, slug)
+
+    app = FastAPI()
+    register(
+        app,
+        lambda _r: "owner",
+        _read_target,
+        _write_target,
+        reader,
+        is_shared_target=lambda _r, slug: (slug or "").strip() == "eng-team",
+    )
+    client = TestClient(app)
+
+    # 1. Enriched GET /api/workspace/okf/status
+    st_res = client.get("/api/workspace/okf/status")
+    assert st_res.status_code == 200
+    st = st_res.json()
+    assert st["counts"]["total_concepts"] == 2
+    assert st["counts_by_type"] == {"company": 1, "vendor": 1}
+    by_path = {item["path"]: item for item in st["items"]}
+    acme = by_path["kg/entities/company/acme.md"]
+    assert acme["title"] == "Acme Corp"
+    assert acme["entity_type"] == "company"
+    assert acme["stale_after"] == "2027-06-01"
+    assert acme["sources_count"] == 1
+    assert acme["verified_by"] == "human/owner"
+    assert acme["generated_by"] == "tina-agent/v1"
+    assert acme["tags"] == ["enterprise", "strategic"]
+    assert acme["properties"]["domain"] == "acme.io"
+    assert acme["properties"]["industry"] == "SaaS"
+    assert acme["properties"]["owner"] == "Alice"
+    assert "api_secret" not in acme["properties"]
+    assert by_path["kg/entities/vendor/floci-cloud.md"]["entity_type"] == "vendor"
+
+    # 2. Empty Memory Inbox before any memory files exist
+    mem_empty = client.get("/api/workspace/okf/memory")
+    assert mem_empty.status_code == 200
+    assert mem_empty.json()["topics"] == []
+    assert mem_empty.json()["total_topics"] == 0
+
+    # Seed Strands memory inside _system/.claude/tina-unified/memory/workspace-memory/
+    mem_dir = system_ws / ".claude" / "tina-unified" / "memory" / "workspace-memory"
+    mem_dir.mkdir(parents=True)
+    (mem_dir / "team-conventions.md").write_text(
+        "# Team conventions\n"
+        "- Gate rule: Every PR passes 14 static gates.\n"
+        "- Release rule: Tag releases on Fridays.\n",
+        encoding="utf-8",
+    )
+    (mem_dir / "user-preferences.md").write_text(
+        "# User preferences\n"
+        "- Prefer concise Vietnamese bullet points.\n",
+        encoding="utf-8",
+    )
+    (mem_dir / "bad-openui.md").write_text(
+        "# Bad\n- ```openui\nwidget\n```\n",
+        encoding="utf-8",
+    )
+    outside = tmp_path / "secret.md"
+    outside.write_text("# Secret\n- leaked", encoding="utf-8")
+    (mem_dir / "symlink-escape.md").symlink_to(outside)
+
+    mem_res = client.get("/api/workspace/okf/memory")
+    assert mem_res.status_code == 200
+    mem = mem_res.json()
+    assert mem["store_scope"] == "_system"
+    topics_by_slug = {t["topic"]: t for t in mem["topics"]}
+    assert "symlink-escape" not in topics_by_slug
+    assert topics_by_slug["user-preferences"]["private_only"] is True
+    assert topics_by_slug["team-conventions"]["private_only"] is False
+    assert topics_by_slug["team-conventions"]["bullet_count"] == 2
+    assert topics_by_slug["team-conventions"]["source_uri"] == "tina-memory://workspace-memory/team-conventions.md"
+
+    # 3. Promote guards: user-preferences blocked on shared workspace (403), openui blocked (422),
+    #    fabricated bullet blocked (400), flat kg/entities blocked (422), reserved path blocked (422).
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "user-preferences", "slug": "eng-team",
+    }).status_code == 403
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "bad-openui",
+    }).status_code == 422
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "team-conventions", "bullets": ["Fabricated fact not in memory"],
+    }).status_code == 400
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "team-conventions", "path": "kg/entities/flat.md",
+    }).status_code == 422
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "team-conventions", "path": "kg/index.md",
+    }).status_code == 422
+
+    # Promote 1 specific bullet from team-conventions into kg/entities/decision/pr-gates.md with archive_from_memory=True
+    pr_res = client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "team-conventions",
+        "title": "PR Static Gates Policy",
+        "concept_type": "decision",
+        "bullets": ["Gate rule: Every PR passes 14 static gates."],
+        "stale_after_days": 60,
+        "archive_from_memory": True,
+        "commit": True,
+    })
+    assert pr_res.status_code == 200
+    pr = pr_res.json()
+    assert pr["promoted"] is True
+    assert pr["path"] == "kg/entities/decision/pr-static-gates-policy.md"
+    assert pr["concept_type"] == "decision"
+    assert pr["trust_tier"] == "unverified"
+    assert pr["lifecycle_status"] == "draft"
+    assert pr["bullets_promoted"] == 1
+    assert pr["archived_from_memory"] is True
+    assert pr["remaining_bullets"] == 1
+    assert pr["log_updated"] is True
+    assert pr["commit"] is not None
+
+    promoted_md = (personal / pr["path"]).read_text(encoding="utf-8")
+    assert "type: decision" in promoted_md
+    assert "tina-memory://workspace-memory/team-conventions.md" in promoted_md
+    assert "Every PR passes 14 static gates." in promoted_md
+    assert "Tag releases on Fridays." not in promoted_md
+    assert "**Created** `kg/entities/decision/pr-static-gates-policy.md`" in (personal / "kg" / "log.md").read_text(encoding="utf-8")
+
+    # Remaining bullet stayed intact in memory!
+    rem_mem = (mem_dir / "team-conventions.md").read_text(encoding="utf-8")
+    assert "Tag releases on Fridays." in rem_mem
+    assert "Every PR passes 14 static gates." not in rem_mem
+
+    # Duplicate target path fails closed with 409
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "team-conventions",
+        "path": pr["path"],
+    }).status_code == 409
+
+    # 4. Delete API: rejects empty bullets=[], removes specific bullet, deletes file when empty
+    assert client.post("/api/workspace/okf/memory-delete", json={
+        "topic": "team-conventions", "bullets": [],
+    }).status_code == 422
+
+    del_last = client.post("/api/workspace/okf/memory-delete", json={
+        "topic": "team-conventions", "bullets": ["Release rule: Tag releases on Fridays."],
+    })
+    assert del_last.status_code == 200
+    assert del_last.json() == {
+        "topic": "team-conventions",
+        "deleted_topic": True,
+        "removed_bullets": 1,
+        "remaining_bullets": 0,
+    }
+    assert not (mem_dir / "team-conventions.md").exists()
+
+    # Delete whole topic directly
+    del_whole = client.post("/api/workspace/okf/memory-delete", json={"topic": "bad-openui"})
+    assert del_whole.status_code == 200
+    assert del_whole.json()["deleted_topic"] is True
+    assert not (mem_dir / "bad-openui.md").exists()
+
+
+def test_okf_object_workspace_review_p0_p1_hardening_regression(monkeypatch, tmp_path):
+    """Regression tests for review P0-1, P1-1, P1-2:
+    - P0-1: Runtime env secrets and token patterns are redacted in GET /memory and POST /memory-promote.
+    - P1-1: POST /memory-promote rejects path='README.md' (outside verifiable knowledge roots).
+    - P1-2: Non-ISO frontmatter `updated: yesterday` falls back to ISO mtime in GET /okf/status.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "custom-runtime-secret-token-998877")
+
+    personal = tmp_path / "owner"
+    system_ws = tmp_path / ".system" / "owner"
+    for d in (personal, system_ws):
+        d.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(d)], check=True)
+        subprocess.run(["git", "-C", str(d), "config", "user.email", "owner@tina.local"], check=True)
+        subprocess.run(["git", "-C", str(d), "config", "user.name", "Owner"], check=True)
+
+    (personal / "kg" / "concepts").mkdir(parents=True)
+    (personal / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
+    (personal / "kg" / "concepts" / "non-iso.md").write_text(
+        "---\ntype: concept\ntitle: Non ISO Updated\nupdated: yesterday\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+
+    mem_dir = system_ws / ".claude" / "tina-unified" / "memory" / "workspace-memory"
+    mem_dir.mkdir(parents=True)
+    (mem_dir / "ops-notes.md").write_text(
+        "# Ops notes\n"
+        "- Never paste custom-runtime-secret-token-998877 or ghp_abcdefghijklmnopqrstuvwxyz123456 into docs.\n"
+        "- Also scrub AIzaSyA1234567890abcdefghijklmnopqrstuvwx, glpat-1234567890abcdefghij, and hf_abcdefghijklmnopqrstuvwxyz.\n",
+        encoding="utf-8",
+    )
+
+    reader = WorkspaceReader(str(tmp_path))
+    app = FastAPI()
+    register(
+        app,
+        lambda _r: "owner",
+        lambda _r, slug: system_ws if slug == "_system" else personal,
+        lambda _r, slug: personal,
+        reader,
+    )
+    client = TestClient(app)
+
+    # P1-2: non-ISO `updated: yesterday` must NOT leak into updated_at; falls back to ISO YYYY-MM-DD...
+    st = client.get("/api/workspace/okf/status").json()
+    non_iso_item = next(i for i in st["items"] if i["path"] == "kg/concepts/non-iso.md")
+    assert non_iso_item["updated_at"].startswith("20")
+    assert non_iso_item["updated_at"] != "yesterday"
+
+    # P0-1 + Round 3 P2-2: GET /memory scrubs runtime env secret AND GitHub/Gemini/GitLab/HF token patterns
+    mem = client.get("/api/workspace/okf/memory").json()
+    all_bullets_text = "\n".join(mem["topics"][0]["bullets"])
+    for leaked in (
+        "custom-runtime-secret-token-998877",
+        "ghp_abcdefghijklmnopqrstuvwxyz123456",
+        "AIzaSyA1234567890abcdefghijklmnopqrstuvwx",
+        "glpat-1234567890abcdefghij",
+        "hf_abcdefghijklmnopqrstuvwxyz",
+    ):
+        assert leaked not in all_bullets_text
+    assert "[redacted]" in all_bullets_text
+
+    # P1-1: README.md rejected on memory-promote (outside _VERIFIABLE_ROOTS)
+    assert client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "ops-notes", "path": "README.md",
+    }).status_code == 400
+
+    # P0-1 + Round 3 P2-2: Promoted OKF markdown also redacts all secrets
+    pr = client.post("/api/workspace/okf/memory-promote", json={
+        "topic": "ops-notes", "title": "Ops Security Rule", "commit": False,
+    })
+    assert pr.status_code == 200
+    written = (personal / pr.json()["path"]).read_text(encoding="utf-8")
+    for leaked in (
+        "custom-runtime-secret-token-998877",
+        "ghp_abcdefghijklmnopqrstuvwxyz123456",
+        "AIzaSyA1234567890abcdefghijklmnopqrstuvwx",
+        "glpat-1234567890abcdefghij",
+        "hf_abcdefghijklmnopqrstuvwxyz",
+    ):
+        assert leaked not in written
+    assert "[redacted]" in written
+
+
+
+
 
 
 

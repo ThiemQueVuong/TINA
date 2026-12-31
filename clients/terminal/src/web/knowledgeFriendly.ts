@@ -7,10 +7,12 @@ import {
   parseFrontmatterDocument,
   parseYamlFrontmatter,
   patchYamlFrontmatterField,
+  patchYamlFrontmatterList,
   splitFrontmatter,
   yamlAsLowerMap,
   yamlAsLowerMapList,
   yamlAsString,
+  yamlAsStringList,
 } from "../ui-kit/frontmatter";
 
 export { formatYamlScalar };
@@ -874,6 +876,8 @@ export interface ParsedDocument {
   rawFrontmatter: string;
   fields: Array<[string, string]>;
   fieldMap: Record<string, string>;
+  /** Parsed tag list from frontmatter `tags:` (supports both YAML arrays and comma-separated scalars). */
+  tags: string[];
   /** Parsed Open Knowledge Format (OKF) v0.3 trust, provenance, and lifecycle metadata. */
   okf: OkfDocMetadata;
   body: string;
@@ -895,6 +899,7 @@ export function parseDocumentClean(raw: string, path: string, nowMs?: number): P
 
   const fields: Array<[string, string]> = [];
   const fieldMap: Record<string, string> = {};
+  const tags: string[] = [];
   if (hasFrontmatter) {
     for (const field of docFm.fields) {
       if (typeof field.value === "string") {
@@ -903,7 +908,28 @@ export function parseDocumentClean(raw: string, path: string, nowMs?: number): P
           fields.push([field.key, trimmed]);
           fieldMap[field.keyLower] = trimmed;
         }
+      } else if (field.keyLower === "participants" && Array.isArray(field.value)) {
+        const joined = yamlAsStringList(field.value).join(", ");
+        if (joined) {
+          fields.push([field.key, joined]);
+          fieldMap.participants = joined;
+        }
       }
+    }
+    const rawTags = docFm.dataLower.tags;
+    const seenTags = new Set<string>();
+    const rawList = Array.isArray(rawTags)
+      ? yamlAsStringList(rawTags)
+      : typeof rawTags === "string"
+        ? rawTags.split(",")
+        : [];
+    for (const item of rawList) {
+      const cleaned = item.trim();
+      if (!cleaned) continue;
+      const norm = cleaned.toLowerCase();
+      if (seenTags.has(norm)) continue;
+      seenTags.add(norm);
+      tags.push(cleaned);
     }
   }
 
@@ -954,6 +980,7 @@ export function parseDocumentClean(raw: string, path: string, nowMs?: number): P
     rawFrontmatter,
     fields,
     fieldMap,
+    tags,
     okf,
     body,
     explicitTitle,
@@ -986,6 +1013,32 @@ export function upsertFrontmatterField(raw: string, path: string, key: string, v
   }
   lines.push(`${key}: ${formatYamlScalar(trimmed)}`);
   lines.push("---");
+  return bodyClean ? `${lines.join(eol)}${eol}${eol}${bodyClean}` : `${lines.join(eol)}${eol}`;
+}
+
+/** Patch a YAML string-list field (such as `tags:`), creating minimal frontmatter first if none exists. */
+export function upsertFrontmatterList(
+  raw: string,
+  path: string,
+  key: string,
+  items: readonly string[],
+): string {
+  const env = splitFrontmatter(raw);
+  if (env.hasFrontmatter) {
+    return patchYamlFrontmatterList(raw, key, items);
+  }
+  const cleaned = items.map((x) => x.trim()).filter(Boolean);
+  if (cleaned.length === 0) return raw;
+  const eol = env.eol;
+  const bodyClean = raw.replace(/^\uFEFF/, "").replace(/^\r?\n/, "");
+  const title = (friendlyPageTitle(path, raw) || "Untitled").trim();
+  const lines = [
+    `${env.bom}---`,
+    `title: ${formatYamlScalar(title)}`,
+    `${key}:`,
+    ...cleaned.map((item) => `  - ${formatYamlScalar(item)}`),
+    "---",
+  ];
   return bodyClean ? `${lines.join(eol)}${eol}${eol}${bodyClean}` : `${lines.join(eol)}${eol}`;
 }
 
@@ -1054,13 +1107,49 @@ export function updateCleanDocumentBody(raw: string, path: string, nextBody: str
   return nextBody;
 }
 
-export type NewPageKind = "wiki" | "notes" | "project" | "person" | "task";
+export type NewPageKind = "wiki" | "notes" | "project" | "person" | "task" | "company" | "decision" | "concept" | "meeting";
 
-export function buildNewPageTemplate(kind: NewPageKind, title: string): { path: string; content: string } {
+export function buildNewPageTemplate(
+  kind: NewPageKind,
+  title: string,
+  customEntityType?: string | null,
+): { path: string; content: string } {
   const cleanTitle = title.trim() || "Untitled";
   const slug = slugifyTitle(cleanTitle);
   const nowIso = formatYamlScalar(new Date().toISOString());
 
+  const cleanCustom = (customEntityType || "").trim().toLowerCase();
+  if (cleanCustom && /^[a-z][a-z0-9_-]{0,31}$/.test(cleanCustom)) {
+    return {
+      path: `kg/entities/${cleanCustom}/${slug}.md`,
+      content: `---\nid: ${formatYamlScalar(`${cleanCustom}/${slug}`)}\ntype: ${formatYamlScalar(cleanCustom)}\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Overview\n`,
+    };
+  }
+
+  if (kind === "company") {
+    return {
+      path: `kg/entities/company/${slug}.md`,
+      content: `---\nid: ${formatYamlScalar(`company/${slug}`)}\ntype: company\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Overview\n\n## Key Contacts\n`,
+    };
+  }
+  if (kind === "decision") {
+    return {
+      path: `kg/entities/decision/${slug}.md`,
+      content: `---\nid: ${formatYamlScalar(`decision/${slug}`)}\ntype: decision\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Decision\n\n## Context & Rationale\n`,
+    };
+  }
+  if (kind === "concept") {
+    return {
+      path: `kg/concepts/${slug}.md`,
+      content: `---\ntype: concept\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Summary\n`,
+    };
+  }
+  if (kind === "meeting") {
+    return {
+      path: `kg/entities/meeting/${slug}.md`,
+      content: `---\nid: ${formatYamlScalar(`meeting/${slug}`)}\ntype: meeting\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Summary\n\n## Action Items\n- [ ] \n`,
+    };
+  }
   if (kind === "person") {
     return {
       path: `kg/entities/person/${slug}.md`,

@@ -3216,7 +3216,7 @@ button.okfSourceLink:hover {
 
 .templateCardGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -3224,9 +3224,9 @@ button.okfSourceLink:hover {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
-  padding: 12px 13px;
-  border-radius: 10px;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: 9px;
   border: 1px solid var(--tw-line);
   background: var(--tw-bg);
   color: var(--tw-text-2);
@@ -4273,13 +4273,22 @@ button.okfSourceLink:hover {
   .docScroll {
     padding: 18px 16px 36px;
   }
-  .templateCardGrid {
-    grid-template-columns: 1fr;
-  }
   .dangerRow,
   .archivedRow {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 560px) {
+  .templateCardGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 400px) {
+  .templateCardGrid {
+    grid-template-columns: 1fr;
   }
 }
 
