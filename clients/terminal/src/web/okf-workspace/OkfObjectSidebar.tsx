@@ -168,9 +168,9 @@ export function OkfObjectSidebar({
                 data-testid="okf-nav-graph"
               >
                 <span className={styles.navRowIcon}>
-                  <WebIcon name="network" size={15} />
+                  <WebIcon name="graph" size={15} />
                 </span>
-                <span className={styles.navRowLabel}>Connections Map</span>
+                <span className={styles.navRowLabel}>Graph</span>
               </button>
             )}
           </div>

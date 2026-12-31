@@ -3100,7 +3100,7 @@ export function KnowledgeView({
       },
     ];
     if (activeTab === "graph") {
-      steps.push({ id: "tab:graph", label: "Connections Map" });
+      steps.push({ id: "tab:graph", label: "Graph" });
     } else if (activeTab === "sync") {
       steps.push({ id: "tab:sync", label: "Activity & Settings" });
     } else if (activeTab === "documents" && selectedPath) {
@@ -3868,8 +3868,8 @@ export function KnowledgeView({
                     setMobileRailOpen(false);
                   }}
                 >
-                  <WebIcon name="network" size={14} />
-                  <span className={styles.treeLabel}>Connections Map</span>
+                  <WebIcon name="graph" size={14} />
+                  <span className={styles.treeLabel}>Graph</span>
                   {mappablePageCount > 0 && <span className={styles.treeCount}>{mappablePageCount}</span>}
                 </button>
               </div>

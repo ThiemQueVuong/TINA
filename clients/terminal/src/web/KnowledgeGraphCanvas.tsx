@@ -1050,14 +1050,14 @@ export function KnowledgeGraphCanvas({
       : "Click any card to highlight links · Double-click to open page · Drag background to pan";
 
   return (
-    <section className={styles.graphShell} aria-label="Connections map">
+    <section className={styles.graphShell} aria-label="Graph">
       <div className={styles.graphToolbar}>
         <div className={styles.graphToolbarLeft}>
           <div className={styles.graphSearchBox}>
             <WebIcon name="search" size={13} />
             <input
               type="search"
-              aria-label="Filter connections map"
+              aria-label="Filter graph"
               placeholder="Find page, person, tag…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -1276,7 +1276,7 @@ export function KnowledgeGraphCanvas({
           <button
             type="button"
             className={`${styles.graphToolIconBtn} ${loading ? styles.graphToolSpin : ""}`}
-            aria-label={loading ? "Refreshing connections map" : "Refresh connections map"}
+            aria-label={loading ? "Refreshing graph" : "Refresh graph"}
             title="Refresh map"
             onClick={() => setRefreshKey((k) => k + 1)}
             disabled={loading}
@@ -1302,7 +1302,7 @@ export function KnowledgeGraphCanvas({
 
       {loading ? (
         <div className={styles.emptyState} role="status">
-          <WebIcon name="network" size={26} />
+          <WebIcon name="graph" size={26} />
           <h3>Mapping constellation…</h3>
           <p>
             Scanning pages, people, projects, and links in {allSpaces ? "all your spaces" : workspaceName}.
@@ -1311,7 +1311,7 @@ export function KnowledgeGraphCanvas({
       ) : error ? (
         <div className={styles.emptyState} role="alert">
           <WebIcon name="alertTriangle" size={26} />
-          <h3>Could not load connections map</h3>
+          <h3>Could not load graph</h3>
           <p>{error}</p>
           <button type="button" className={styles.btn} onClick={() => setRefreshKey((k) => k + 1)}>
             Try again
@@ -1319,7 +1319,7 @@ export function KnowledgeGraphCanvas({
         </div>
       ) : !graph.nodes.length ? (
         <div className={styles.emptyState}>
-          <WebIcon name="network" size={28} />
+          <WebIcon name="graph" size={28} />
           <h3>No pages to map yet in {workspaceName}</h3>
           <p>
             {devView
@@ -1389,7 +1389,7 @@ export function KnowledgeGraphCanvas({
                   viewBox={`0 0 ${rawWidth} ${rawHeight}`}
                   style={{ transform: `scale(${columnsZoom})` }}
                   role="img"
-                  aria-label={`${workspaceName} columns connections map with ${visibleNodes.length} items`}
+                  aria-label={`${workspaceName} columns graph with ${visibleNodes.length} items`}
                 >
                   <defs>
                     <marker

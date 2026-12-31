@@ -750,8 +750,8 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByTestId("mdx-doc").textContent).toContain("Welcome to TINA Knowledge Hub");
     });
 
-    // Open Connections Map — defaults to Constellation mode including Pages & #tags
-    fireEvent.click(screen.getByRole("button", { name: /Connections Map/i }));
+    // Open Graph — defaults to Constellation mode including Pages & #tags
+    fireEvent.click(screen.getByRole("button", { name: /^Graph(\s*\d+)?$/i }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Constellation/i }).getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByRole("button", { name: /Alice Nguyen \(Person\)/i })).toBeTruthy();
@@ -772,7 +772,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     // Toggle back to current space and test Columns layout switch
     fireEvent.click(screen.getByLabelText(/Show all spaces/i));
     fireEvent.click(screen.getByRole("button", { name: /^Columns$/i }));
-    expect(await screen.findByRole("img", { name: /columns connections map/i })).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /columns graph/i })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Constellation$/i }));
 
     // Unlinked filter isolates standalone items
@@ -1758,8 +1758,8 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     expect(deleteBtn.disabled).toBe(false);
     fireEvent.click(within(delDialog).getByRole("button", { name: /Cancel/i }));
 
-    // 6. #433 Bouncing SVG checkboxes inside Connections Map Display popover
-    fireEvent.click(screen.getByRole("button", { name: /Connections Map/i }));
+    // 6. #433 Bouncing SVG checkboxes inside Graph Display popover
+    fireEvent.click(screen.getByRole("button", { name: /^Graph(\s*\d+)?$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Display$/i }));
     const displayDialog = screen.getByRole("dialog", { name: /Graph display settings/i });
     const showTagsCheckbox = within(displayDialog).getByLabelText("Show #tags");
@@ -2070,7 +2070,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Connections Map/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Graph(\s*\d+)?$/i }));
     await waitFor(() => {
       expect(screen.getByRole("complementary", { name: "Selected item details" })).toBeTruthy();
       expect(screen.getByRole("button", { name: /Alice Nguyen \(Person\)/i })).toBeTruthy();

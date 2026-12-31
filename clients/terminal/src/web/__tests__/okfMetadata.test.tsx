@@ -580,7 +580,7 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       expect(screen.queryByRole("treeitem", { name: /Acme/i })).toBeNull();
     });
     // Overview table & Connections Map count stay unaffected by sidebar filter
-    expect(screen.getByRole("button", { name: /Connections Map/i }).textContent).toContain("3");
+    expect(screen.getByRole("button", { name: /^Graph(\s*\d+)?$/i }).textContent).toContain("3");
 
     // Switch filter to Needs review (1) -> shows Acme Corp in sidebar, hides Stale Plan in sidebar
     fireEvent.click(screen.getByRole("button", { name: /Needs review \(1\)/i }));

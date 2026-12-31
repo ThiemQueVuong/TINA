@@ -191,7 +191,7 @@ export function WebGlobalSearch({
               id: "act:knowledge",
               group: "Commands",
               label: "Open Knowledge",
-              detail: "My Space, Team Spaces, Templates & Guides, and Connections Map",
+              detail: "My Space, Team Spaces, Templates & Guides, and Graph",
               actionLabel: "Open",
               icon: "bookOpen" as const,
               run: () => {
