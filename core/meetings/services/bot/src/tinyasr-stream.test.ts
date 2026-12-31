@@ -562,6 +562,171 @@ async function testGmeetAndTeamsTrueStreamingBypassesHttpWindowing() {
     inFlightPublished.some((s) => s.completed === true && s.text === 'Đang chờ final thì rớt socket.'),
     true,
   );
+
+  // 9) P1-1 (GMeet): requestEndpoint must NOT fabricate endMs over a stale truncated partial;
+  //    instead it flushes closeTurn() immediately and delivers the complete final covering endMs.
+  const epLive = new MockLiveStream();
+  epLive.closeTurn = async (turn) => {
+    epLive.closedTurns.push(turn);
+    epLive.emit({
+      type: 'final',
+      stream: turn,
+      language: 'vi',
+      text: 'Tina ơi, tổng hợp cuộc họp này cho tôi.',
+      origin_ms: 1_700_008_000_000,
+      end_ms: 1_700_008_002_350, // 150ms before VAD silence end (2500ms)
+    });
+  };
+  const epHyps: Array<{ text: string; final: boolean; endMs: number }> = [];
+  const epPipeline = createBotPipeline(
+    { platform: 'google_meet', meeting_id: 11, connectionId: 'c11' } as any,
+    { publish: async () => {} },
+    {
+      liveStream: epLive,
+      onHypothesis: (h) => epHyps.push({ text: h.text, final: h.final, endMs: h.endMs }),
+    },
+  );
+  const tep = 1_700_008_000_000;
+  for (const offset of [0, 500, 1000, 1500, 2000, 2400]) {
+    epPipeline.feedAudio(0, 'Quang', new Float32Array(1600).fill(0.15), tep + offset);
+  }
+  // Partial lags behind VAD endMs=tep+2500 (only covers through +1800ms, missing tail words)
+  epLive.emit({
+    type: 'partial',
+    stream: 'ch-0:1',
+    language: 'vi',
+    text: 'Tina ơi, tổng hợp cuộc họp',
+    origin_ms: tep,
+    end_ms: tep + 1800,
+  });
+  epPipeline.requestEndpoint?.(0, tep + 2500);
+  // Must have flushed closeTurn instead of fabricating final=true on the truncated partial
+  assert.deepEqual(epLive.closedTurns, ['ch-0:1']);
+  assert.equal(epHyps.some((h) => h.final && h.text === 'Tina ơi, tổng hợp cuộc họp'), false);
+  const fullFinalHyp = epHyps.find((h) => h.final && h.text === 'Tina ơi, tổng hợp cuộc họp này cho tôi.');
+  assert.ok(fullFinalHyp, 'final hypothesis must carry complete untruncated question');
+  assert.ok(fullFinalHyp.endMs >= tep + 2500, 'final hypothesis must cover VAD endpointMs');
+  await epPipeline.stop();
+
+  // 10) P1-3 (GMeet): Continuous monologue >= 18s skips commit split while speech is >350ms ahead,
+  //     soft-splits once speech head is within <=350ms, and ch-0:2 skips 200ms onset rewind (no word dup).
+  const splitLive = new MockLiveStream();
+  const splitPublished: TranscriptSegment[] = [];
+  const splitPipeline = createBotPipeline(
+    { platform: 'google_meet', meeting_id: 12, connectionId: 'c12' } as any,
+    { publish: async (seg) => { splitPublished.push(seg); } },
+    { liveStream: splitLive },
+  );
+  const tsp = 1_700_009_000_000;
+  // Feed continuous audio up to +19.5s (sample-contiguous frames)
+  for (let off = 0; off <= 19_500; off += 500) {
+    splitPipeline.feedAudio(0, 'Quang', new Float32Array(1600).fill(0.15), tsp + off);
+  }
+  // Commit lags 1.1s behind stream head (+18.5s vs +19.6s) -> must NOT chop mid-next-sentence!
+  splitLive.emit({
+    type: 'commit',
+    stream: 'ch-0:1',
+    language: 'vi',
+    text: 'Câu cũ kết thúc sớm hơn đầu audio một giây.',
+    origin_ms: tsp,
+    end_ms: tsp + 18_500,
+  });
+  assert.deepEqual(splitLive.closedTurns, []);
+  // Commit within <=350ms of stream head (+19.5s vs +19.6s) -> soft-splits cleanly
+  splitLive.emit({
+    type: 'commit',
+    stream: 'ch-0:1',
+    language: 'vi',
+    text: 'Đoạn độc thoại kéo dài mười chín giây đã kết thúc một câu hoàn chỉnh.',
+    origin_ms: tsp,
+    end_ms: tsp + 19_500,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(splitLive.closedTurns, ['ch-0:1']);
+  assert.equal(splitPublished.some((s) => s.completed === true && s.speaker_key === 'ch-0:1'), true);
+  // Next continuous audio frame rotates to ch-0:2 WITHOUT 200ms rewind (1600 samples, not 4800!)
+  splitPipeline.feedAudio(0, 'Quang', new Float32Array(1600).fill(0.15), tsp + 19_600);
+  const postSplitFrame = splitLive.fed[splitLive.fed.length - 1];
+  assert.equal(postSplitFrame.turn, 'ch-0:2');
+  assert.equal(postSplitFrame.samples, 1600);
+  await splitPipeline.stop();
+
+  // 10b) Round-2 P1-2: Partial arriving after requestEndpoint (with prior eouEmitted=true) must
+  //      NOT suppress the final=true voice hypothesis covering endpointMs.
+  const raceLive = new MockLiveStream();
+  let releaseRaceFinal!: () => void;
+  raceLive.closeTurn = (turn) => {
+    raceLive.closedTurns.push(turn);
+    return new Promise<void>((resolve) => {
+      releaseRaceFinal = () => {
+        raceLive.emit({
+          type: 'final',
+          stream: turn,
+          language: 'vi',
+          text: 'Tina ơi tóm tắt',
+          origin_ms: 1_700_009_500_000,
+          end_ms: 1_700_009_502_000,
+        });
+        resolve();
+      };
+    });
+  };
+  const raceHyps: Array<{ text: string; final: boolean; endMs: number }> = [];
+  const racePipeline = createBotPipeline(
+    { platform: 'google_meet', meeting_id: 14, connectionId: 'c14' } as any,
+    { publish: async () => {} },
+    { liveStream: raceLive, onHypothesis: (h) => raceHyps.push({ text: h.text, final: h.final, endMs: h.endMs }) },
+  );
+  const trc = 1_700_009_500_000;
+  for (const off of [0, 500, 1000, 1500, 2000]) {
+    racePipeline.feedAudio(0, 'Quang', new Float32Array(1600).fill(0.15), trc + off);
+  }
+  raceLive.emit({ type: 'partial', stream: 'ch-0:1', language: 'vi', text: 'Tina ơi tóm tắt', origin_ms: trc, end_ms: trc + 1800 });
+  raceLive.emit({ type: 'eou', stream: 'ch-0:1', language: 'vi', at: 1.8, at_ms: trc + 1800, p: 0.9 });
+  racePipeline.requestEndpoint?.(0, trc + 2100);
+  // In-flight partial arrives before final and pushes lastEndMs >= 2100 (final: false)
+  raceLive.emit({ type: 'partial', stream: 'ch-0:1', language: 'vi', text: 'Tina ơi tóm tắt', origin_ms: trc, end_ms: trc + 2100 });
+  releaseRaceFinal();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(raceHyps.some((h) => h.final && h.endMs >= trc + 2100), true);
+  await racePipeline.stop();
+
+  // 11) P1-1 + P1-3 (Teams CSRC): requestEndpoint flushes short/lagging live turn without truncating,
+  //     and >= 18s monologue soft-splits on sentence-ending commit to csrc-55:2.
+  const tSplitLive = new MockLiveStream();
+  const tHyps: Array<{ text: string; final: boolean; endMs: number }> = [];
+  const tSplitPipeline = createBotPipeline(
+    { platform: 'teams', meeting_id: 13, connectionId: 'c13' } as any,
+    { publish: async () => {} },
+    {
+      liveStream: tSplitLive,
+      onHypothesis: (h) => tHyps.push({ text: h.text, final: h.final, endMs: h.endMs }),
+    },
+  );
+  const ttm = 1_700_010_000_000;
+  tSplitPipeline.recordTransportEvent?.({ csrc: 55, active: true, tMs: ttm });
+  tSplitPipeline.recordHint('An', ttm);
+  tSplitPipeline.feedMixedAudio(new Float32Array(1600).fill(0.15), ttm);
+  tSplitPipeline.feedMixedAudio(new Float32Array(1600).fill(0.15), ttm + 500);
+  tSplitPipeline.feedMixedAudio(new Float32Array(1600).fill(0.15), ttm + 1000);
+  // Short turn with no partial yet (still in LID wait) -> requestEndpoint must flush closeTurn immediately
+  tSplitPipeline.requestEndpoint?.(0, ttm + 1100);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(tSplitLive.closedTurns, ['csrc-55:1']);
+  assert.equal(tHyps.some((h) => h.final && h.endMs >= ttm + 1100), true);
+  // Next speech opens csrc-55:2 and soft-splits at >= 18s on sentence-ending commit
+  tSplitPipeline.feedMixedAudio(new Float32Array(1600).fill(0.15), ttm + 1500);
+  tSplitLive.emit({
+    type: 'commit',
+    stream: 'csrc-55:2',
+    language: 'vi',
+    text: 'Câu dài trên Teams đã vượt ngưỡng mười tám giây.',
+    origin_ms: ttm + 1500,
+    end_ms: ttm + 20_000,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(tSplitLive.closedTurns, ['csrc-55:1', 'csrc-55:2']);
+  await tSplitPipeline.stop();
 }
 
 await testBinaryEncoding();

@@ -168,6 +168,9 @@ export interface TeamsCsrcGmeetPipelineOptions {
   ownershipSlackMs?: number;
   /** Persist the latest clean GMeet draft if confirmation has not arrived. Default: 4000 ms. */
   persistTimeoutMs?: number;
+  /** Soft-split continuous liveStream monologues once duration reaches this threshold (ms) at an
+   *  EOU or sentence-ending commit. Default: 18000 ms; 0 disables soft-splitting. */
+  liveSoftSplitMs?: number;
   /** GMeet-compatible window tuning. Defaults are identical to Google Meet. */
   buffer?: GmeetCompatibleBufferConfig;
 }
@@ -270,6 +273,7 @@ export class TeamsCsrcGmeetPipeline {
   private readonly ownershipLookbackMs: number;
   private readonly ownershipSlackMs: number;
   private readonly persistTimeoutMs: number;
+  private readonly liveSoftSplitMs: number;
   private readonly ownership = new Map<number, CsrcOwnershipInterval[]>();
   private readonly pendingDrafts = new Map<string, PendingDraft>();
   private readonly promotedDraftIds = new Set<string>();
@@ -296,6 +300,8 @@ export class TeamsCsrcGmeetPipeline {
     lastWords?: Array<{ word: string; start: number; end: number }>;
     eouEmitted: boolean;
     finalEmitted: boolean;
+    endpointMs?: number;
+    closing?: boolean;
   }>();
   private readonly liveFinalWaiters = new Map<string, Array<() => void>>();
   private readonly liveIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -311,6 +317,7 @@ export class TeamsCsrcGmeetPipeline {
     this.ownershipLookbackMs = Math.max(0, options.ownershipLookbackMs ?? 1200);
     this.ownershipSlackMs = Math.max(0, options.ownershipSlackMs ?? 600);
     this.persistTimeoutMs = Math.max(0, options.persistTimeoutMs ?? 4000);
+    this.liveSoftSplitMs = Math.max(0, options.liveSoftSplitMs ?? 18_000);
     this.trackNamer = new TrackNamer({
       selfName: options.selfName,
       // Teams sometimes exposes a media/topic handle — a session subject rather than the human's
@@ -636,6 +643,24 @@ export class TeamsCsrcGmeetPipeline {
       };
       this.lastHypotheses.set(ev.stream, hyp);
       emitHypothesis(hyp);
+      if (
+        ev.type === 'commit'
+        && this.liveSoftSplitMs > 0
+        && /[.!?…]["'”’)\]]*$/u.test(text)
+        && !turn.closing
+      ) {
+        const curTrack = this.tracks.get(turn.csrc);
+        const durMs = endMs - turn.onsetMs;
+        const hardSplitMs = Math.max(this.liveSoftSplitMs * 2.5, 45_000);
+        const speechAheadMs = curTrack ? curTrack.lastAudioMs - endMs : 0;
+        if (
+          curTrack?.key === ev.stream
+          && ((durMs >= this.liveSoftSplitMs && speechAheadMs <= 350) || durMs >= hardSplitMs)
+        ) {
+          this.tracks.delete(turn.csrc);
+          this.closeTurn(ev.stream);
+        }
+      }
       return;
     }
     if (ev.type === 'eou') {
@@ -655,6 +680,15 @@ export class TeamsCsrcGmeetPipeline {
         };
         this.lastHypotheses.set(ev.stream, hyp);
         emitHypothesis(hyp);
+        if (
+          this.liveSoftSplitMs > 0
+          && endMs - turn.onsetMs >= this.liveSoftSplitMs
+          && !turn.closing
+          && this.tracks.get(turn.csrc)?.key === ev.stream
+        ) {
+          this.tracks.delete(turn.csrc);
+          this.closeTurn(ev.stream);
+        }
       }
       return;
     }
@@ -668,17 +702,18 @@ export class TeamsCsrcGmeetPipeline {
       const text = (!rawText && ev.unknown_stream) ? turn.lastText.trim() : rawText;
       const words = this.toTimestampedWords(ev.words) ?? turn.lastWords;
       const endMs = Math.max(turn.onsetMs + 1, ev.end_ms || turn.lastEndMs || this.sourceLastAudioMs.get(ev.stream) || turn.onsetMs);
+      const hypEndMs = turn.endpointMs !== undefined ? Math.max(endMs, turn.endpointMs) : endMs;
       this.pendingDrafts.delete(ev.stream);
       this.promotedDraftIds.delete(turn.segmentId);
       if (text && teamsWindowHallucinationRule(text) === null) {
         this.publish(ev.stream, turn.segmentId, text, turn.onsetMs, endMs, true, lang, words);
-        if (!turn.eouEmitted || text !== turn.lastText) {
+        if (!turn.eouEmitted || text !== turn.lastText || turn.endpointMs !== undefined) {
           emitHypothesis({
             channel: 0,
             speakerKey: ev.stream,
             participant: `csrc:${turn.csrc}`,
             startMs: turn.onsetMs,
-            endMs,
+            endMs: hypEndMs,
             text,
             final: true,
             asrCompletedAtMs: nowMs,
@@ -788,14 +823,15 @@ export class TeamsCsrcGmeetPipeline {
     const targetKey = best.key;
     if (this.options.liveStream) {
       const liveTurn = this.liveTurns.get(targetKey);
-      if (liveTurn && liveTurn.lastText.trim()) {
+      if (!liveTurn || liveTurn.closing) return;
+      if (liveTurn.lastText.trim() && liveTurn.lastEndMs >= endMs - 2) {
         liveTurn.eouEmitted = true;
         const hyp: TeamsVoiceHypothesis = {
           channel: 0,
           speakerKey: targetKey,
           participant: `csrc:${liveTurn.csrc}`,
           startMs: liveTurn.onsetMs,
-          endMs: Math.max(liveTurn.lastEndMs, endMs),
+          endMs: liveTurn.lastEndMs,
           text: liveTurn.lastText,
           final: true,
           asrCompletedAtMs: Date.now(),
@@ -803,7 +839,11 @@ export class TeamsCsrcGmeetPipeline {
         };
         this.lastHypotheses.set(targetKey, hyp);
         try { this.options.onHypothesis?.(hyp); } catch { /* voice observer cannot interrupt transcript */ }
+        return;
       }
+      liveTurn.endpointMs = endMs;
+      this.tracks.delete(liveTurn.csrc);
+      this.closeTurn(targetKey);
       return;
     }
     if (endMs < this.manager.getBufferStartMs(targetKey) - 200) return;
@@ -1021,6 +1061,13 @@ export class TeamsCsrcGmeetPipeline {
 
   private closeTurn(sourceKey: string): void {
     this.clearLiveIdleTimer(sourceKey);
+    if (this.options.liveStream) {
+      const liveTurn = this.liveTurns.get(sourceKey);
+      if (liveTurn) {
+        if (liveTurn.closing) return;
+        liveTurn.closing = true;
+      }
+    }
     const job = (async () => {
       try {
         if (this.options.liveStream) {

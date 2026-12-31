@@ -51,7 +51,8 @@ COPY deploy/transcription/tinyasr/binding.py \
      deploy/transcription/tinyasr/engine.py \
      deploy/transcription/tinyasr/server.py \
      deploy/transcription/tinyasr/install-models.py \
-     deploy/transcription/tinyasr/model-assets.json ./
+     deploy/transcription/tinyasr/model-assets.json \
+     deploy/transcription/tinyasr/custom_words.txt ./
 
 EXPOSE 8000
 CMD ["python", "server.py"]
