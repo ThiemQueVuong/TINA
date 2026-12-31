@@ -432,6 +432,7 @@ export function MeetingSidePanel({
   processedNotes,
   voiceReplies,
   voiceSnapshot,
+  onVoiceMutated,
   meetingStartMs,
   isLive,
   language,
@@ -2075,16 +2076,143 @@ export function MeetingSidePanel({
     void voiceExpiryTick;
     return voiceActivityStatus(voiceSnapshot, Date.now(), !isLive);
   }, [voiceSnapshot, isLive, voiceExpiryTick]);
+  const [voiceOrbBusy, setVoiceOrbBusy] = useState(false);
+  const [voiceOrbOptimistic, setVoiceOrbOptimistic] = useState<"CAPTURING" | "QUIET" | null>(null);
+  const voiceOrbOptimisticTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!voiceOrbOptimistic) return;
+    if (
+      (voiceOrbOptimistic === "CAPTURING" && (voicePhase === "CAPTURING" || voicePhase === "THINKING" || voicePhase === "SPEAKING")) ||
+      (voiceOrbOptimistic === "QUIET" && (voicePhase === "QUIET" || voicePhase === "LISTENING" || voicePhase === "OFF" || voicePhase === "ENDED"))
+    ) {
+      setVoiceOrbOptimistic(null);
+      if (voiceOrbOptimisticTimerRef.current !== undefined) {
+        clearTimeout(voiceOrbOptimisticTimerRef.current);
+        voiceOrbOptimisticTimerRef.current = undefined;
+      }
+    }
+  }, [voiceOrbOptimistic, voicePhase]);
+  useEffect(() => {
+    return () => {
+      if (voiceOrbOptimisticTimerRef.current !== undefined) {
+        clearTimeout(voiceOrbOptimisticTimerRef.current);
+      }
+    };
+  }, []);
+
+  const effectiveVoicePhase: VoiceActivity = voiceOrbOptimistic ?? voicePhase;
+  const botPlatformSlug = meeting?.platform ? platformApiSlug(meeting.platform, "") : "";
+  const canWakeVoiceOrb =
+    isLive &&
+    isVoiceCapablePlatform &&
+    Boolean(meeting?.native_id) &&
+    (effectiveVoicePhase === "LISTENING" || effectiveVoicePhase === "QUIET");
+  const canStopVoiceOrb =
+    isLive &&
+    isVoiceCapablePlatform &&
+    Boolean(meeting?.native_id) &&
+    (effectiveVoicePhase === "CAPTURING" || effectiveVoicePhase === "THINKING" || effectiveVoicePhase === "SPEAKING");
+  const voiceOrbInteractive = canWakeVoiceOrb || canStopVoiceOrb || (!isLive && voiceReplies.length > 0);
+
+  const handleVoiceOrbClick = useCallback(async () => {
+    if (voiceOrbBusy) return;
+    if (isLive && isVoiceCapablePlatform && meeting?.native_id && (canWakeVoiceOrb || canStopVoiceOrb)) {
+      const action = canStopVoiceOrb ? "stop" : "wake";
+      setVoiceOrbBusy(true);
+      const nextOptimistic = action === "wake" ? "CAPTURING" : "QUIET";
+      setVoiceOrbOptimistic(nextOptimistic);
+      if (voiceOrbOptimisticTimerRef.current !== undefined) clearTimeout(voiceOrbOptimisticTimerRef.current);
+      voiceOrbOptimisticTimerRef.current = setTimeout(() => {
+        voiceOrbOptimisticTimerRef.current = undefined;
+        setVoiceOrbOptimistic(null);
+      }, 4500);
+      try {
+        const endpoint =
+          action === "wake"
+            ? `/api/bots/${encodeURIComponent(botPlatformSlug)}/${encodeURIComponent(meeting.native_id)}/voice-wake`
+            : `/api/bots/${encodeURIComponent(botPlatformSlug)}/${encodeURIComponent(meeting.native_id)}/speak`;
+        const res = await fetch(endpoint, { method: action === "wake" ? "POST" : "DELETE" });
+        if (!res.ok) {
+          const detail = (await res.json().catch(() => ({}))) as { detail?: string };
+          setVoiceOrbOptimistic(null);
+          emitWebToast({
+            message:
+              detail.detail ||
+              (action === "wake"
+                ? "Không thể kích hoạt TINA lúc này. Kiểm tra bot đang trong cuộc họp."
+                : "Không thể dừng TINA lúc này."),
+            tone: "error",
+          });
+          return;
+        }
+        onVoiceMutated?.();
+      } catch {
+        setVoiceOrbOptimistic(null);
+        emitWebToast({
+          message:
+            action === "wake"
+              ? "Không kết nối được tới bot để kích hoạt TINA."
+              : "Không kết nối được tới bot để dừng TINA.",
+          tone: "error",
+        });
+      } finally {
+        setVoiceOrbBusy(false);
+      }
+      return;
+    }
+    if (voiceReplies.length > 0) {
+      smartFilter?.onClear();
+      setTinaOnly((v) => !v);
+    }
+  }, [
+    voiceOrbBusy,
+    isLive,
+    isVoiceCapablePlatform,
+    meeting?.native_id,
+    canWakeVoiceOrb,
+    canStopVoiceOrb,
+    botPlatformSlug,
+    onVoiceMutated,
+    voiceReplies.length,
+    smartFilter,
+  ]);
+
   const voiceOrbVisual: { orb: VoiceOrbState; tone: "active" | "think" | "error" | "muted" } =
-    voicePhase === "SPEAKING"
+    effectiveVoicePhase === "SPEAKING"
       ? { orb: "speak", tone: "active" }
-      : voicePhase === "THINKING" || voicePhase === "STARTING" || voicePhase === "CHECKING"
+      : effectiveVoicePhase === "THINKING" || effectiveVoicePhase === "STARTING" || effectiveVoicePhase === "CHECKING"
         ? { orb: "think", tone: "think" }
-        : voicePhase === "LISTENING" || voicePhase === "CAPTURING"
+        : effectiveVoicePhase === "LISTENING" || effectiveVoicePhase === "CAPTURING"
           ? { orb: "listen", tone: "active" }
-          : voicePhase === "ERROR"
+          : effectiveVoicePhase === "ERROR"
             ? { orb: "idle", tone: "error" }
             : { orb: "idle", tone: "muted" };
+  const voiceOrbDisplayLabel =
+    voiceOrbOptimistic === "CAPTURING"
+      ? "Đang nghe câu hỏi"
+      : voiceOrbOptimistic === "QUIET"
+        ? "Đang dừng…"
+        : voiceStatus.label;
+  const voiceOrbDisplaySublabel = canStopVoiceOrb
+    ? effectiveVoicePhase === "SPEAKING"
+      ? "Nhấn quả cầu để ngừng TINA nói"
+      : effectiveVoicePhase === "THINKING"
+        ? "Đang chuẩn bị câu trả lời · Nhấn quả cầu để dừng"
+        : "Đang nghe câu hỏi của bạn · Nhấn quả cầu để hủy"
+    : canWakeVoiceOrb
+      ? "Nhấn quả cầu để hỏi ngay · hoặc gọi “hey TINA” / “TINA ơi”"
+      : voiceReplies.length > 0
+        ? tinaOnly
+          ? "Filtering TINA replies · Click orb to clear"
+          : `${voiceReplies.length} ${voiceReplies.length === 1 ? "reply" : "replies"} · Click orb to filter`
+        : voiceStatus.title;
+  const voiceOrbCueText = canStopVoiceOrb
+    ? effectiveVoicePhase === "CAPTURING"
+      ? "Hủy"
+      : "Dừng"
+    : canWakeVoiceOrb
+      ? "Hỏi ngay"
+      : null;
   const toggleHighlightKey = useCallback((key: string): boolean => {
     const nextVal = !highlightedKeysRef.current[key];
     setHighlightedKeys((cur) => {
@@ -2886,29 +3014,36 @@ export function MeetingSidePanel({
             {((isLive && isVoiceCapablePlatform) || voiceReplies.length > 0) && (
               <div
                 className={styles.voiceOrbStrip}
-                data-phase={voicePhase}
+                data-phase={effectiveVoicePhase}
                 data-tone={voiceOrbVisual.tone}
-                title={voiceStatus.title}
+                data-interactive={voiceOrbInteractive ? "true" : "false"}
+                title={voiceOrbDisplaySublabel}
               >
                 <LucianVoiceOrb
                   state={voiceOrbVisual.orb}
                   size={46}
-                  ariaLabel={`TINA · ${voiceStatus.label}`}
-                  label={`TINA · ${voiceStatus.label}`}
-                  sublabel={
-                    voiceReplies.length > 0
-                      ? tinaOnly
-                        ? "Filtering TINA replies · Click orb to clear"
-                        : `${voiceReplies.length} ${voiceReplies.length === 1 ? "reply" : "replies"} · Click orb to filter`
-                      : voiceStatus.title
+                  ariaLabel={
+                    canStopVoiceOrb
+                      ? `Dừng TINA (${voiceOrbDisplayLabel})`
+                      : canWakeVoiceOrb
+                        ? "Kích hoạt TINA để hỏi ngay"
+                        : `TINA · ${voiceOrbDisplayLabel}`
                   }
-                  onClick={() => {
-                    if (voiceReplies.length > 0) {
-                      smartFilter?.onClear();
-                      setTinaOnly((v) => !v);
-                    }
-                  }}
+                  label={`TINA · ${voiceOrbDisplayLabel}`}
+                  sublabel={voiceOrbDisplaySublabel}
+                  onClick={() => void handleVoiceOrbClick()}
                 />
+                {voiceOrbCueText && (
+                  <button
+                    type="button"
+                    className={`${styles.voiceOrbCue} ${canStopVoiceOrb ? styles.voiceOrbCueStop : ""}`}
+                    disabled={voiceOrbBusy}
+                    aria-label={canStopVoiceOrb ? "Dừng TINA" : "Kích hoạt TINA để hỏi ngay"}
+                    onClick={() => void handleVoiceOrbClick()}
+                  >
+                    {voiceOrbCueText}
+                  </button>
+                )}
               </div>
             )}
 
