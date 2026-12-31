@@ -4460,6 +4460,11 @@ export function KnowledgeView({
             setBulkOkfStatus(null);
             openPage(path);
           }}
+          onCloseRecord={() => {
+            if (!confirmDiscardDraft()) return;
+            setEditing(false);
+            setSelectedPath(null);
+          }}
           onCreateNew={(obj: OkfObjectDef) => {
             const kindMap: Record<string, NewPageKind> = {
               company: "company",

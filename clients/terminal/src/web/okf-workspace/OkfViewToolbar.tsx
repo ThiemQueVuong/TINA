@@ -42,6 +42,8 @@ export interface OkfViewToolbarProps {
   onToggleColumn: (colId: OkfColumnId) => void;
   onResetColumns: () => void;
   onCreateNew?: (objectDef: OkfObjectDef) => void;
+  panelOpen?: boolean;
+  onTogglePanel?: () => void;
 }
 
 const SORT_OPTIONS: ReadonlyArray<{ value: OkfSortField; label: string }> = [
@@ -89,6 +91,8 @@ export function OkfViewToolbar({
   onToggleColumn,
   onResetColumns,
   onCreateNew,
+  panelOpen = false,
+  onTogglePanel,
 }: OkfViewToolbarProps) {
   const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -278,6 +282,20 @@ export function OkfViewToolbar({
             >
               <WebIcon name="plus" size={14} />
               <span>New {activeObject.singular}</span>
+            </button>
+          )}
+
+          {onTogglePanel && (
+            <button
+              type="button"
+              className={`${styles.panelToggleBtn} ${panelOpen ? styles.panelToggleBtnActive : ""}`}
+              aria-pressed={panelOpen}
+              aria-label={panelOpen ? "Close details panel" : "Open details panel"}
+              title={panelOpen ? "Close details panel" : "Open details panel"}
+              onClick={onTogglePanel}
+              data-testid="okf-panel-toggle"
+            >
+              <WebIcon name="panelRight" size={15} />
             </button>
           )}
         </div>

@@ -65,6 +65,7 @@ export interface OkfObjectWorkspaceProps {
     total: number;
   }) => ReactNode;
   onOpenRecord: (path: string) => void;
+  onCloseRecord?: () => void;
   onCreateNew?: (objectDef: OkfObjectDef) => void;
   onBulkVerify?: (paths: readonly string[]) => void | Promise<void>;
   onBulkDeprecate?: (paths: readonly string[]) => void | Promise<void>;
@@ -150,6 +151,7 @@ export function OkfObjectWorkspace({
   drawerSlot,
   renderDrawer,
   onOpenRecord,
+  onCloseRecord,
   onCreateNew,
   onBulkVerify,
   onBulkDeprecate,
@@ -183,7 +185,12 @@ export function OkfObjectWorkspace({
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
+  const lastOpenedPathRef = useRef<string | null>(activeRecordPath);
   const prevRecordPathRef = useRef<string | null>(activeRecordPath);
+
+  useEffect(() => {
+    if (activeRecordPath) lastOpenedPathRef.current = activeRecordPath;
+  }, [activeRecordPath]);
 
   const handleOpenRecordWithFocus = useCallback(
     (path: string) => {
@@ -537,10 +544,32 @@ export function OkfObjectWorkspace({
       }
     : undefined;
 
+  const hasOpenPanel = activeMode === "objects" && activeObject.id !== "memory" && Boolean(activeRecordPath);
+
+  const handleTogglePanel = useCallback(() => {
+    if (activeRecordPath) {
+      onCloseRecord?.();
+      return;
+    }
+    const remembered = lastOpenedPathRef.current;
+    const target =
+      (remembered && filtered.rows.some((r) => r.path === remembered) ? remembered : null) ??
+      filtered.rows[0]?.path ??
+      null;
+    if (target) handleOpenRecordWithFocus(target);
+  }, [activeRecordPath, filtered.rows, handleOpenRecordWithFocus, onCloseRecord]);
+
   return (
     <div
       ref={workspaceRef}
-      className={`${styles.workspace} ${compactDrawer ? styles.workspaceCompactDrawer : ""}`}
+      className={[
+        styles.workspace,
+        compactDrawer ? styles.workspaceCompactDrawer : "",
+        hasOpenPanel && !compactDrawer ? styles.workspacePanelDocked : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      data-panel-open={hasOpenPanel ? "true" : undefined}
       data-testid="okf-object-workspace"
     >
       {mobileSidebarOpen && (
@@ -640,6 +669,16 @@ export function OkfObjectWorkspace({
               onToggleColumn={handleToggleColumn}
               onResetColumns={handleResetColumns}
               onCreateNew={onCreateNew}
+              panelOpen={hasOpenPanel}
+              onTogglePanel={
+                activeRecordPath
+                  ? onCloseRecord
+                    ? handleTogglePanel
+                    : undefined
+                  : filtered.rows.length > 0
+                    ? handleTogglePanel
+                    : undefined
+              }
             />
 
             {layout === "board" ? (

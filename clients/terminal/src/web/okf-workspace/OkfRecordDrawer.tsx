@@ -1,7 +1,7 @@
 "use client";
-/** OkfRecordDrawer — Twenty-style Record Show Page drawer with clean Object breadcrumb,
- *  Prev/Next record stepping, inline click-to-edit OKF properties & tags, Relations tab,
- *  Markdown reading/editing, Sources, and History. */
+/** OkfRecordDrawer — Docked CRM-inspired OKF v0.3 Record Panel with compact utility header,
+ *  monochrome entity lead avatar, quick action strip, flat click-to-edit properties & tags,
+ *  segmented section tabs, Relations, Sources, and time-grouped History feed. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { WebIcon } from "../Icons";
 import { KnowledgeDocEditor } from "../KnowledgeDocEditor";
@@ -20,6 +20,7 @@ import {
   extractOutgoingRelations,
   getDrawerEditableFields,
   getObjectDisplayMeta,
+  getRecordMonogram,
   inferEntityTypeFromPath,
   type OkfDrawerFieldDef,
 } from "./okfWorkspaceModel";
@@ -79,6 +80,98 @@ export interface OkfRecordDrawerProps {
 }
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface HistoryFeedItem {
+  id: string;
+  kind: "verified" | "generated";
+  label: string;
+  actor: string;
+  rawAt: string | null;
+  timeLabel: string;
+  timestampMs: number;
+  bucket: string;
+}
+
+function classifyHistoryBucket(rawAt: string | null): { bucket: string; timestampMs: number; timeLabel: string } {
+  if (!rawAt || !rawAt.trim()) {
+    return { bucket: "Earlier", timestampMs: 0, timeLabel: "—" };
+  }
+  const trimmed = rawAt.trim();
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) {
+    return { bucket: "Earlier", timestampMs: 0, timeLabel: trimmed.slice(0, 16) };
+  }
+  const evDate = new Date(parsedMs);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfEvDay = new Date(evDate.getFullYear(), evDate.getMonth(), evDate.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfEvDay) / 86_400_000);
+  const hasTime = /T\d{2}:\d{2}/.test(trimmed);
+  const timePart = hasTime
+    ? `${String(evDate.getHours()).padStart(2, "0")}:${String(evDate.getMinutes()).padStart(2, "0")}`
+    : "";
+  const datePart = `${evDate.getFullYear()}-${String(evDate.getMonth() + 1).padStart(2, "0")}-${String(evDate.getDate()).padStart(2, "0")}`;
+
+  if (diffDays === 0) {
+    return { bucket: "Today", timestampMs: parsedMs, timeLabel: timePart ? `Today, ${timePart}` : "Today" };
+  }
+  if (diffDays > 0 && diffDays < 7) {
+    return { bucket: "This week", timestampMs: parsedMs, timeLabel: timePart ? `${datePart}, ${timePart}` : datePart };
+  }
+  const monthNames = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  const monthBucket = `${monthNames[evDate.getMonth()]} ${evDate.getFullYear()}`;
+  return { bucket: monthBucket, timestampMs: parsedMs, timeLabel: timePart ? `${datePart}, ${timePart}` : datePart };
+}
+
+function buildRecordSubtitle(
+  entityType: string,
+  singularLabel: string,
+  fieldMap: Readonly<Record<string, string>>,
+  lifecycleStatus: string | undefined,
+  contested: boolean | undefined,
+): string {
+  const norm = (entityType || "").trim().toLowerCase();
+  if (norm === "person") {
+    const role = (fieldMap.role || "").trim();
+    const company = (fieldMap.company || fieldMap.organization || "").trim();
+    if (role && company) return `${role} at ${company}`;
+    if (role) return role;
+    if (company) return company;
+    return singularLabel;
+  }
+  if (norm === "company") {
+    const industry = (fieldMap.industry || "").trim();
+    const domain = (fieldMap.domain || fieldMap.website || "").trim();
+    if (industry && domain) return `${industry} · ${domain}`;
+    return domain || industry || singularLabel;
+  }
+  if (norm === "meeting") {
+    const date = (fieldMap.date || "").trim();
+    return date ? `${singularLabel} · ${date.slice(0, 10)}` : singularLabel;
+  }
+  if (norm === "task") {
+    const status = (fieldMap.task_status || fieldMap.status || "").trim();
+    const priority = (fieldMap.priority || "").trim();
+    if (status && priority) return `${status} · ${priority} priority`;
+    if (status) return status;
+    if (priority) return `${priority} priority`;
+    return singularLabel;
+  }
+  if (norm === "decision") {
+    if (contested) return "Contested decision";
+    if (lifecycleStatus === "deprecated") return "Deprecated decision";
+    if (lifecycleStatus === "draft") return "Draft decision";
+    return "Decision record";
+  }
+  if (norm === "project") {
+    const phase = (fieldMap.phase || fieldMap.stage || "").trim();
+    return phase ? `${singularLabel} · ${phase}` : singularLabel;
+  }
+  return singularLabel;
+}
 
 function normalizeExternalDomainHref(raw: string): string | null {
   const trimmed = raw.trim();
@@ -231,6 +324,63 @@ export function OkfRecordDrawer({
     okf.lifecycleStatus !== "deprecated";
 
   const title = parsed?.displayTitle || friendlyPageTitle(path);
+  const subtitle = useMemo(
+    () =>
+      buildRecordSubtitle(
+        entityType,
+        objectMeta.singular,
+        parsed?.fieldMap ?? {},
+        okf?.lifecycleStatus,
+        okf?.isContested,
+      ),
+    [entityType, objectMeta.singular, parsed?.fieldMap, okf?.lifecycleStatus, okf?.isContested],
+  );
+
+  const historyGroups = useMemo(() => {
+    const events: HistoryFeedItem[] = [];
+    if (okf) {
+      okf.verifiedEvents.forEach((ev, idx) => {
+        const meta = classifyHistoryBucket(ev.at);
+        events.push({
+          id: `v-${idx}-${ev.by}-${ev.at}`,
+          kind: "verified",
+          label: `Verified by ${ev.by}`,
+          actor: ev.by,
+          rawAt: ev.at,
+          timeLabel: meta.timeLabel,
+          timestampMs: meta.timestampMs,
+          bucket: meta.bucket,
+        });
+      });
+      if (okf.generatedBy) {
+        const meta = classifyHistoryBucket(okf.generatedAt ?? null);
+        events.push({
+          id: `g-${okf.generatedBy}-${okf.generatedAt ?? ""}`,
+          kind: "generated",
+          label: `Generated by ${okf.generatedBy}`,
+          actor: okf.generatedBy,
+          rawAt: okf.generatedAt ?? null,
+          timeLabel: meta.timeLabel,
+          timestampMs: meta.timestampMs,
+          bucket: meta.bucket,
+        });
+      }
+    }
+    events.sort((a, b) => b.timestampMs - a.timestampMs);
+    const groups: Array<{ bucket: string; items: HistoryFeedItem[] }> = [];
+    const byBucket = new Map<string, HistoryFeedItem[]>();
+    for (const ev of events) {
+      let bucketList = byBucket.get(ev.bucket);
+      if (!bucketList) {
+        bucketList = [];
+        byBucket.set(ev.bucket, bucketList);
+        groups.push({ bucket: ev.bucket, items: bucketList });
+      }
+      bucketList.push(ev);
+    }
+    return groups;
+  }, [okf]);
+
   const trustLabel =
     okf?.trustTier === "human-reviewed"
       ? "Human-reviewed"
@@ -475,6 +625,7 @@ export function OkfRecordDrawer({
     <aside
       className={styles.drawerBackdrop}
       aria-label={`${title} details`}
+      data-editing={editing ? "true" : undefined}
       data-testid="okf-record-drawer"
     >
       <header className={styles.drawerHeader}>
@@ -511,29 +662,16 @@ export function OkfRecordDrawer({
             </div>
           )}
           <WebIcon name={objectMeta.icon} size={13} />
-          <span>{objectMeta.label}</span>
-          <span className={styles.drawerCrumbSep} aria-hidden="true">/</span>
-          <span className={styles.drawerCrumbTitle}>{title}</span>
+          <span className={styles.drawerCrumbObject}>{objectMeta.label}</span>
         </div>
 
         <div className={styles.drawerHeadActions}>
-          {onAskTina && (
-            <button
-              type="button"
-              className={styles.ghostBtn}
-              onClick={() => onAskTina(`Review and summarize ${path}`)}
-              title="Ask Tina about this page"
-              data-testid="okf-drawer-ask"
-            >
-              <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
-              <span>Ask Tina</span>
-            </button>
-          )}
           <button
             type="button"
-            className={styles.ghostBtn}
+            className={styles.drawerUtilBtn}
             onClick={onExpandFullPage}
             title="Open full-page reader and editor"
+            aria-label="Full page"
             data-testid="okf-drawer-expand"
           >
             <WebIcon name="maximize" size={13} />
@@ -541,9 +679,10 @@ export function OkfRecordDrawer({
           </button>
           <button
             type="button"
-            className={styles.ghostBtn}
+            className={styles.drawerIconBtn}
             onClick={onClose}
             aria-label="Close record drawer"
+            title="Close panel (Esc)"
             data-testid="okf-drawer-close"
           >
             <WebIcon name="close" size={14} />
@@ -564,13 +703,39 @@ export function OkfRecordDrawer({
             </div>
           ) : (
             <>
-              <div className={styles.drawerTitleRow}>
-                <h2 className={styles.drawerTitle}>{title}</h2>
-                <div className={styles.drawerActionStrip}>
+              <div className={styles.drawerHero}>
+                <span
+                  className={[
+                    styles.drawerAvatar,
+                    entityType === "person"
+                      ? styles.drawerAvatarPerson
+                      : entityType === "company"
+                        ? styles.drawerAvatarCompany
+                        : styles.drawerAvatarTile,
+                  ].join(" ")}
+                  aria-hidden="true"
+                  data-lead-shape={entityType === "person" ? "circle" : entityType === "company" ? "square" : "tile"}
+                >
+                  {entityType === "person" || entityType === "company" ? (
+                    getRecordMonogram(title)
+                  ) : (
+                    <WebIcon name={objectMeta.icon} size={18} />
+                  )}
+                </span>
+                <div className={styles.drawerHeroText}>
+                  <h2 className={styles.drawerTitle}>{title}</h2>
+                  <p className={styles.drawerSubtitle} title={devView ? path : subtitle}>
+                    {subtitle}
+                  </p>
+                </div>
+              </div>
+
+              {(canVerify || (writable && !editing) || Boolean(onAskTina) || canDeprecate) && (
+                <div className={styles.drawerActionBar} role="group" aria-label="Record actions">
                   {canVerify && (
                     <button
                       type="button"
-                      className={styles.primaryBtn}
+                      className={`${styles.drawerActionBtn} ${styles.drawerActionBtnPrimary}`}
                       disabled={verifyBusy}
                       onClick={onVerify}
                       data-testid="okf-drawer-verify"
@@ -588,7 +753,7 @@ export function OkfRecordDrawer({
                   {writable && !editing && (
                     <button
                       type="button"
-                      className={styles.ghostBtn}
+                      className={styles.drawerActionBtn}
                       onClick={onStartEdit}
                       data-testid="okf-drawer-edit"
                     >
@@ -596,10 +761,22 @@ export function OkfRecordDrawer({
                       <span>Edit</span>
                     </button>
                   )}
+                  {onAskTina && (
+                    <button
+                      type="button"
+                      className={styles.drawerActionBtn}
+                      onClick={() => onAskTina(`Review and summarize ${path}`)}
+                      title="Ask Tina about this page"
+                      data-testid="okf-drawer-ask"
+                    >
+                      <TinaPetAvatar size={15} state="idle" animated={false} interactive={false} />
+                      <span>Ask Tina</span>
+                    </button>
+                  )}
                   {canDeprecate && (
                     <button
                       type="button"
-                      className={styles.ghostBtn}
+                      className={`${styles.drawerActionBtn} ${styles.drawerActionBtnQuiet}`}
                       onClick={onOpenSupersede}
                       data-testid="okf-drawer-deprecate"
                     >
@@ -607,7 +784,7 @@ export function OkfRecordDrawer({
                     </button>
                   )}
                 </div>
-              </div>
+              )}
 
               {okf?.isContested && (
                 <div className={`${styles.drawerBanner} ${styles.drawerBannerDanger}`} role="status">
@@ -643,23 +820,24 @@ export function OkfRecordDrawer({
               )}
 
               {!editing && (
-                <section className={styles.propCard} aria-label="Document properties">
-                  <div className={styles.propCardHead}>
-                    <span>Properties</span>
-                    {propertyBusy ? (
-                      <span className={styles.sourceMeta} role="status">Saving…</span>
-                    ) : propFeedback ? (
-                      <span
-                        className={propFeedback.kind === "error" ? styles.propSaveError : styles.propSaveState}
-                        role="status"
-                        data-testid="okf-prop-feedback"
-                      >
-                        {propFeedback.text}
-                      </span>
-                    ) : devView ? (
-                      <span className={styles.sourceMeta}>{path}</span>
-                    ) : null}
-                  </div>
+                <section className={styles.propSection} aria-label="Document properties">
+                  {(propertyBusy || propFeedback || devView) && (
+                    <div className={styles.propStatusRow}>
+                      {propertyBusy ? (
+                        <span className={styles.sourceMeta} role="status">Saving…</span>
+                      ) : propFeedback ? (
+                        <span
+                          className={propFeedback.kind === "error" ? styles.propSaveError : styles.propSaveState}
+                          role="status"
+                          data-testid="okf-prop-feedback"
+                        >
+                          {propFeedback.text}
+                        </span>
+                      ) : devView ? (
+                        <span className={styles.sourceMeta} title={path}>{path}</span>
+                      ) : null}
+                    </div>
+                  )}
 
                   <dl className={styles.propGrid}>
                     <dt className={styles.propLabel}>Trust</dt>
@@ -891,7 +1069,7 @@ export function OkfRecordDrawer({
                       onClick={() => setActiveTab("content")}
                       data-testid="okf-drawer-tab-content"
                     >
-                      Content
+                      <span>Content</span>
                     </button>
                     <button
                       type="button"
@@ -901,7 +1079,8 @@ export function OkfRecordDrawer({
                       onClick={() => setActiveTab("relations")}
                       data-testid="okf-drawer-tab-relations"
                     >
-                      Relations ({totalRelationsCount})
+                      <span>Relations</span>{" "}
+                      <span className={styles.drawerTabCount}>{totalRelationsCount}</span>
                     </button>
                     <button
                       type="button"
@@ -911,7 +1090,8 @@ export function OkfRecordDrawer({
                       onClick={() => setActiveTab("sources")}
                       data-testid="okf-drawer-tab-sources"
                     >
-                      Sources ({okf?.sources.length ?? 0})
+                      <span>Sources</span>{" "}
+                      <span className={styles.drawerTabCount}>{okf?.sources.length ?? 0}</span>
                     </button>
                     <button
                       type="button"
@@ -921,7 +1101,10 @@ export function OkfRecordDrawer({
                       onClick={() => setActiveTab("history")}
                       data-testid="okf-drawer-tab-history"
                     >
-                      History ({(okf?.verifiedEvents.length ?? 0) + (okf?.generatedBy ? 1 : 0)})
+                      <span>History</span>{" "}
+                      <span className={styles.drawerTabCount}>
+                        {(okf?.verifiedEvents.length ?? 0) + (okf?.generatedBy ? 1 : 0)}
+                      </span>
                     </button>
                   </div>
 
@@ -1049,26 +1232,29 @@ export function OkfRecordDrawer({
                   )}
 
                   {activeTab === "history" && (
-                    <div data-testid="okf-drawer-history">
-                      <ul className={styles.historyList}>
-                        {okf?.verifiedEvents.map((ev, idx) => (
-                          <li key={`v-${idx}`} className={styles.historyRow}>
-                            <span>Verified by {ev.by}</span>
-                            <span className={styles.sourceMeta}>{ev.at}</span>
-                          </li>
-                        ))}
-                        {okf?.generatedBy && (
-                          <li className={styles.historyRow}>
-                            <span>Generated by {okf.generatedBy}</span>
-                            <span className={styles.sourceMeta}>{okf.generatedAt ?? "—"}</span>
-                          </li>
-                        )}
-                        {(!okf || (okf.verifiedEvents.length === 0 && !okf.generatedBy)) && (
-                          <li className={styles.historyRow}>
-                            <span className={styles.sourceMeta}>No OKF provenance events recorded yet.</span>
-                          </li>
-                        )}
-                      </ul>
+                    <div className={styles.historyFeed} data-testid="okf-drawer-history">
+                      {historyGroups.length === 0 ? (
+                        <p className={styles.emptyCopy}>No OKF provenance events recorded yet.</p>
+                      ) : (
+                        historyGroups.map((group) => (
+                          <div key={group.bucket} className={styles.historyGroup} data-testid={`okf-history-group-${group.bucket}`}>
+                            <div className={styles.historyBucketLabel}>{group.bucket}</div>
+                            <ul className={styles.historyList}>
+                              {group.items.map((ev) => (
+                                <li key={ev.id} className={styles.historyRow}>
+                                  <span className={styles.historyIcon} aria-hidden="true">
+                                    <WebIcon name={ev.kind === "verified" ? "check" : "fileText"} size={13} />
+                                  </span>
+                                  <div className={styles.historyBody}>
+                                    <span className={styles.historyLabel}>{ev.label}</span>
+                                    <span className={styles.sourceMeta}>{ev.timeLabel}</span>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))
+                      )}
                     </div>
                   )}
                 </>
