@@ -15,13 +15,13 @@ import {
 import styles from "./okfObjectWorkspace.module.css";
 
 const PROMOTE_OBJECT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "concept", label: "Concept (kg/concepts/)" },
-  { value: "decision", label: "Decision (kg/entities/decision/)" },
-  { value: "project", label: "Project (kg/entities/project/)" },
-  { value: "company", label: "Company (kg/entities/company/)" },
-  { value: "person", label: "Person (kg/entities/person/)" },
-  { value: "task", label: "Task (kg/entities/task/)" },
-  { value: "meeting", label: "Meeting (kg/entities/meeting/)" },
+  { value: "concept", label: "Concept" },
+  { value: "decision", label: "Decision" },
+  { value: "project", label: "Project" },
+  { value: "company", label: "Company" },
+  { value: "person", label: "Person" },
+  { value: "task", label: "Task" },
+  { value: "meeting", label: "Meeting" },
 ];
 
 const STALE_DAY_OPTIONS = [30, 60, 90, 180] as const;
@@ -182,8 +182,8 @@ export function OkfMemoryInbox({
 
   const countLabel =
     query.trim()
-      ? `Showing ${filteredTopics.length} of ${topics.length} topics · ${matchedBulletsTotal} facts`
-      : `${topics.length} ${topics.length === 1 ? "topic" : "topics"} · ${allBulletsTotal} facts`;
+      ? `${filteredTopics.length} of ${topics.length} topics · ${matchedBulletsTotal} ${matchedBulletsTotal === 1 ? "fact" : "facts"}`
+      : `${topics.length} ${topics.length === 1 ? "topic" : "topics"} · ${allBulletsTotal} ${allBulletsTotal === 1 ? "fact" : "facts"}`;
 
   return (
     <div className={styles.surfaceWrap} data-testid="okf-memory-inbox">
@@ -205,7 +205,7 @@ export function OkfMemoryInbox({
             </span>
             <h2 className={styles.objectTitle}>Memory Inbox</h2>
             <span className={styles.headDivider} aria-hidden="true" />
-            <span className={styles.sourceMeta}>Unverified Strands long-term memory</span>
+            <span className={styles.sourceMeta}>Saved from chats · review before adding</span>
           </div>
 
           <div className={styles.toolbarActions}>
@@ -223,31 +223,29 @@ export function OkfMemoryInbox({
         </div>
 
         <div className={styles.toolbarSub}>
-          <div className={styles.toolbarControls}>
-            <div className={styles.inlineSearchWrap}>
-              <span className={styles.inlineSearchIcon}>
-                <WebIcon name="search" size={13} />
-              </span>
-              <input
-                type="text"
-                className={styles.inlineSearch}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search memory facts…"
-                aria-label="Search memory facts"
-                data-testid="okf-memory-search"
-              />
-              {query && (
-                <button
-                  type="button"
-                  className={styles.sidebarSearchClear}
-                  onClick={() => setQuery("")}
-                  aria-label="Clear memory search"
-                >
-                  <WebIcon name="close" size={12} />
-                </button>
-              )}
-            </div>
+          <div className={styles.memorySearchWrap}>
+            <span className={styles.inlineSearchIcon}>
+              <WebIcon name="search" size={13} />
+            </span>
+            <input
+              type="text"
+              className={styles.memorySearchInput}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search saved facts…"
+              aria-label="Search memory facts"
+              data-testid="okf-memory-search"
+            />
+            {query && (
+              <button
+                type="button"
+                className={styles.sidebarSearchClear}
+                onClick={() => setQuery("")}
+                aria-label="Clear memory search"
+              >
+                <WebIcon name="close" size={12} />
+              </button>
+            )}
           </div>
 
           <div className={styles.reconciledTotal} data-testid="okf-memory-count" aria-live="polite">
@@ -259,9 +257,10 @@ export function OkfMemoryInbox({
       {lastResult && (
         <div className={styles.upgradeStrip} role="status" data-testid="okf-memory-promoted-banner">
           <span>
-            Promoted {lastResult.result.bullets_promoted} fact(s) to{" "}
+            Saved {lastResult.result.bullets_promoted}{" "}
+            {lastResult.result.bullets_promoted === 1 ? "fact" : "facts"} to{" "}
             <strong>{lastResult.result.path}</strong>
-            {lastResult.result.archived_from_memory ? " and archived from hidden memory." : "."}
+            {lastResult.result.archived_from_memory ? " and cleared from inbox." : "."}
             {lastResult.result.archive_error ? ` (${lastResult.result.archive_error})` : ""}
             {lastResult.result.commit_error ? ` (${lastResult.result.commit_error})` : ""}
           </span>
@@ -289,18 +288,18 @@ export function OkfMemoryInbox({
 
       {loading && !memoryData ? (
         <div className={styles.emptyState}>
-          <p className={styles.emptyCopy}>Loading long-term memory topics…</p>
+          <p className={styles.emptyCopy}>Loading saved facts…</p>
         </div>
       ) : filteredTopics.length === 0 ? (
         <div className={styles.emptyState} data-testid="okf-memory-empty">
           <WebIcon name="memory" size={22} />
           <h3 className={styles.emptyTitle}>
-            {query.trim() ? "No matching memory facts" : "Memory Inbox is clear"}
+            {query.trim() ? "No matching facts" : "Memory Inbox is clear"}
           </h3>
           <p className={styles.emptyCopy}>
             {query.trim()
-              ? "Try a broader search term to inspect all saved Strands memory topics."
-              : "Durable conventions and preferences captured by Ask Tina appear here for promotion into OKF v0.3."}
+              ? "Try a shorter keyword to search across saved topics."
+              : "Facts remembered from your conversations appear here so you can review and save them as workspace pages."}
           </p>
           {query.trim() && (
             <button type="button" className={styles.ghostBtn} onClick={() => setQuery("")}>
@@ -332,11 +331,11 @@ export function OkfMemoryInbox({
                       data-testid={`okf-memory-topic-${topic.topic}`}
                     >
                       <div className={styles.memoryTopicHead}>
-                        <span>{topic.title}</span>
+                        <span className={styles.memoryTopicTitle}>{topic.title}</span>
                         <span className={styles.navRowCount}>{topic.bullet_count}</span>
                       </div>
                       <div className={styles.memoryTopicSub}>
-                        <span>{topic.private_only ? "Private only" : topic.topic}</span>
+                        <span>{topic.private_only ? "Private only" : "Workspace candidate"}</span>
                         <span>{topic.updated_at ? topic.updated_at.slice(0, 10) : "—"}</span>
                       </div>
                     </button>
@@ -353,15 +352,23 @@ export function OkfMemoryInbox({
               contentClassName={styles.memoryDetailContent}
               data-testid="okf-memory-detail"
             >
-              <div className={styles.drawerTitleRow}>
-                <div>
+              <div className={styles.memoryDetailHeader}>
+                <div className={styles.memoryDetailHeading}>
                   <h3 className={styles.drawerTitle}>{activeTopic.title}</h3>
-                  <div className={styles.sourceMeta} title={activeTopic.source_uri}>
-                    Source: {activeTopic.topic}.md · {checkedBullets.size} of {activeTopic.bullet_count} facts selected
+                  <div className={styles.memoryDetailMeta} title={activeTopic.source_uri}>
+                    <span>
+                      {checkedBullets.size} of {activeTopic.bullet_count} selected
+                    </span>
+                    {activeTopic.private_only && (
+                      <span className={styles.memoryPrivatePill}>Private only</span>
+                    )}
+                    {activeTopic.updated_at && (
+                      <span>Updated {activeTopic.updated_at.slice(0, 10)}</span>
+                    )}
                   </div>
                 </div>
 
-                <div className={styles.drawerActionStrip}>
+                <div className={styles.memoryDetailActions}>
                   {confirmDeleteTopic ? (
                     <>
                       <button
@@ -371,7 +378,7 @@ export function OkfMemoryInbox({
                         onClick={() => void handleDeleteWholeTopic()}
                         data-testid="okf-memory-confirm-delete"
                       >
-                        Confirm delete topic
+                        Confirm delete
                       </button>
                       <button
                         type="button"
@@ -385,7 +392,7 @@ export function OkfMemoryInbox({
                   ) : (
                     <button
                       type="button"
-                      className={styles.dangerBtn}
+                      className={styles.memoryQuietDangerBtn}
                       disabled={busy}
                       onClick={() => setConfirmDeleteTopic(true)}
                       data-testid="okf-memory-delete-topic"
@@ -402,36 +409,38 @@ export function OkfMemoryInbox({
                   const checked = checkedBullets.has(bullet);
                   return (
                     <li key={`${activeTopic.topic}-${idx}`} className={styles.bulletRow}>
-                      <input
-                        type="checkbox"
-                        className={styles.checkbox}
-                        checked={checked}
-                        onChange={() => toggleBullet(bullet)}
-                        aria-label={`Select fact ${idx + 1}`}
-                      />
-                      <span>{bullet}</span>
+                      <label className={styles.bulletLabel}>
+                        <input
+                          type="checkbox"
+                          className={styles.checkbox}
+                          checked={checked}
+                          onChange={() => toggleBullet(bullet)}
+                          aria-label={`Select fact ${idx + 1}`}
+                        />
+                        <span>{bullet}</span>
+                      </label>
                     </li>
                   );
                 })}
               </ul>
 
-              <section className={styles.promoteCard} aria-label="Promote memory to OKF">
-                <div className={styles.memoryTopicHead}>
-                  <span>Promote to OKF v0.3 draft</span>
-                  <span className={styles.sourceMeta}>Target: {effectiveWorkspaceLabel}</span>
+              <section className={styles.promoteCard} aria-label="Save facts as draft page">
+                <div className={styles.promoteHead}>
+                  <h4 className={styles.promoteTitle}>Save as draft page</h4>
+                  <span className={styles.sourceMeta}>Destination: {effectiveWorkspaceLabel}</span>
                 </div>
 
                 {personalFallback && (
-                  <div className={styles.sourceMeta} data-testid="okf-memory-private-notice">
+                  <div className={styles.memoryNotice} data-testid="okf-memory-private-notice">
                     {privateOnlyFallback
-                      ? "Personal preferences stay private — promoting automatically targets My Space instead of the shared space."
-                      : `${targetWorkspaceName} is read-only — promoting automatically targets My Space (private).`}
+                      ? "Personal preferences stay private, so this saves to My Space instead of the shared space."
+                      : `${targetWorkspaceName} is read-only, so this saves to My Space (private).`}
                   </div>
                 )}
 
                 <div className={styles.promoteGrid}>
                   <label className={`${styles.fieldGroup} ${styles.fieldGroupFull}`}>
-                    <span>Page title</span>
+                    <span>Title</span>
                     <input
                       type="text"
                       className={styles.textInput}
@@ -443,33 +452,41 @@ export function OkfMemoryInbox({
                   </label>
 
                   <label className={styles.fieldGroup}>
-                    <span>Target Object</span>
-                    <select
-                      className={styles.selectControl}
-                      style={{ height: 31 }}
-                      value={conceptType}
-                      onChange={(e) => setConceptType(e.target.value)}
-                      data-testid="okf-memory-promote-type"
-                    >
-                      {PROMOTE_OBJECT_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
+                    <span>Object</span>
+                    <div className={styles.memorySelectWrap}>
+                      <select
+                        className={styles.memorySelect}
+                        value={conceptType}
+                        onChange={(e) => setConceptType(e.target.value)}
+                        data-testid="okf-memory-promote-type"
+                      >
+                        {PROMOTE_OBJECT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                      <span className={styles.memorySelectChevron} aria-hidden="true">
+                        <WebIcon name="chevronDown" size={13} />
+                      </span>
+                    </div>
                   </label>
 
                   <label className={styles.fieldGroup}>
-                    <span>Review due (stale_after)</span>
-                    <select
-                      className={styles.selectControl}
-                      style={{ height: 31 }}
-                      value={staleDays}
-                      onChange={(e) => setStaleDays(Number(e.target.value))}
-                      data-testid="okf-memory-promote-stale"
-                    >
-                      {STALE_DAY_OPTIONS.map((d) => (
-                        <option key={d} value={d}>In {d} days</option>
-                      ))}
-                    </select>
+                    <span>Review in</span>
+                    <div className={styles.memorySelectWrap}>
+                      <select
+                        className={styles.memorySelect}
+                        value={staleDays}
+                        onChange={(e) => setStaleDays(Number(e.target.value))}
+                        data-testid="okf-memory-promote-stale"
+                      >
+                        {STALE_DAY_OPTIONS.map((d) => (
+                          <option key={d} value={d}>{d} days</option>
+                        ))}
+                      </select>
+                      <span className={styles.memorySelectChevron} aria-hidden="true">
+                        <WebIcon name="chevronDown" size={13} />
+                      </span>
+                    </div>
                   </label>
                 </div>
 
@@ -481,7 +498,7 @@ export function OkfMemoryInbox({
                     onChange={(e) => setArchiveAfter(e.target.checked)}
                     data-testid="okf-memory-promote-archive"
                   />
-                  <span>Archive promoted facts from hidden memory after creating the OKF page</span>
+                  <span>Remove from inbox after saving</span>
                 </label>
 
                 <div className={styles.promoteFooter}>
@@ -505,8 +522,8 @@ export function OkfMemoryInbox({
                     <WebIcon name="check" size={13} />
                     <span>
                       {busy
-                        ? "Promoting…"
-                        : `Promote ${checkedBullets.size} ${checkedBullets.size === 1 ? "fact" : "facts"} to OKF`}
+                        ? "Saving…"
+                        : `Save ${checkedBullets.size} ${checkedBullets.size === 1 ? "fact" : "facts"} as draft`}
                     </span>
                   </button>
                 </div>

@@ -165,10 +165,10 @@
 @keyframes u271-p {
   from {
     transform: scale(.6);
-    opacity: .9;
+    opacity: .45;
   }
   to {
-    transform: scale(1.5);
+    transform: scale(1.45);
     opacity: 0;
   }
 }
@@ -250,11 +250,11 @@
 .u271-nw {
   margin-left: auto;
   padding: 2px 8px;
-  border-radius: 4px;
-  background: var(--ux-ink);
-  color: var(--ux-surface);
-  font-size: 10px;
-  font-weight: 700;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ux-ink) 8%, transparent);
+  color: var(--ux-ink-2);
+  font-size: 10.5px;
+  font-weight: 550;
 }
 
 .u271-msg {

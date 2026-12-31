@@ -498,6 +498,8 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     );
 
     expect(screen.getByTestId("okf-memory-count").textContent).toContain("2 topics · 3 facts");
+    expect(screen.getByText("Save as draft page")).toBeTruthy();
+    expect(screen.queryByText(/Strands|OKF v0\.3|stale_after/i)).toBeNull();
 
     // Switching to private-only `user-preferences` on a shared workspace automatically targets My Space (slug: null)!
     fireEvent.click(screen.getByTestId("okf-memory-topic-user-preferences"));
@@ -2461,5 +2463,72 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     fireEvent.click(screen.getByTestId("okf-density-compact"));
     expect(table.getAttribute("data-density")).toBe("compact");
     expect(window.localStorage.getItem("tina.okfWorkspace.density.v1")).toBe("compact");
+  });
+
+  it("folds long Board lanes after 12 cards and supports Group by Trust / Object / Priority", () => {
+    window.localStorage.removeItem("tina.okfWorkspace.boardGroupBy.v1");
+    const boardItems: WorkspaceOkfStatus["items"] = Array.from({ length: 15 }, (_, idx) => ({
+      path: idx < 10 ? `notes/note-${idx}.md` : `kg/entities/task/task-${idx}.md`,
+      title: idx < 10 ? `Note ${idx}` : `Task ${idx}`,
+      entity_type: idx < 10 ? "note" : "task",
+      trust_tier: "unverified" as const,
+      lifecycle_status: "stable" as const,
+      stale: false,
+      stale_malformed: false,
+      contested: false,
+      verified_before_last_change: false,
+      needs_review: true,
+      superseded_by: null,
+      stale_after: null,
+      updated_at: "2026-12-30T10:00:00Z",
+      sources_count: 0,
+      verified_by: null,
+      generated_by: "tina-agent",
+      tags: [],
+      properties: idx >= 10 ? ({ priority: idx % 2 === 0 ? "high" : "low" } as Record<string, string>) : {},
+    }));
+    const boardStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      counts: { ...SAMPLE_OKF_STATUS.counts, total_concepts: 15 },
+      counts_by_type: { note: 10, task: 5 },
+      items: boardItems,
+    };
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-board-group"
+        okfStatus={boardStatus}
+        workspaceFiles={boardItems.map((i) => i.path)}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Board view" }));
+
+    // Unverified lane has 15 cards -> folds to 12 initially with "Show 3 more"
+    expect(screen.getAllByTestId(/^okf-board-card-/).length).toBe(12);
+    const expandBtn = screen.getByTestId("okf-board-expand-unverified");
+    expect(expandBtn.textContent).toBe("Show 3 more");
+    fireEvent.click(expandBtn);
+    expect(screen.getAllByTestId(/^okf-board-card-/).length).toBe(15);
+    expect(screen.getByTestId("okf-board-expand-unverified").textContent).toBe("Show less");
+    expect(screen.getByTestId("okf-board-footer").textContent).toContain("Drag cards to Verify");
+
+    // Switch to Object grouping -> splits cleanly into Notes & Docs (10) and Tasks (5)
+    fireEvent.click(screen.getByTestId("okf-board-group-object"));
+    expect(screen.getByTestId("okf-board-count-note").textContent).toBe("10");
+    expect(screen.getByTestId("okf-board-count-task").textContent).toBe("5");
+    expect(window.localStorage.getItem("tina.okfWorkspace.boardGroupBy.v1")).toBe("object");
+    expect(screen.getByTestId("okf-board-footer").textContent).toContain("Switch to Trust grouping to drag cards");
+
+    // Switch to Priority grouping -> shows High (3), Low (2), No priority (10)
+    fireEvent.click(screen.getByTestId("okf-board-group-priority"));
+    expect(screen.getByTestId("okf-board-count-high").textContent).toBe("3");
+    expect(screen.getByTestId("okf-board-count-low").textContent).toBe("2");
+    expect(screen.getByTestId("okf-board-count-none").textContent).toBe("10");
+
+    window.localStorage.removeItem("tina.okfWorkspace.boardGroupBy.v1");
   });
 });

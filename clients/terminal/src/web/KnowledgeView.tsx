@@ -3379,57 +3379,69 @@ export function KnowledgeView({
                       />
                     </div>
 
-                    <form
-                      className={styles.inlineForm}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void runAction(async () => {
-                          const saved = await writeWorkspacePurpose(
-                            purposeDraft,
-                            activeWs.slug ? { slug: activeWs.slug } : undefined,
-                          );
-                          setPurpose(saved);
-                        }, "Saved space description.");
-                      }}
-                    >
-                      <input
-                        type="text"
-                        className={styles.input}
-                        style={{ flex: 1, minWidth: 220 }}
-                        aria-label="Space description"
-                        placeholder="e.g., Product roadmap, team notes, and weekly decisions"
-                        value={purposeDraft}
-                        onChange={(e) => setPurposeDraft(e.target.value)}
-                      />
-                      <button type="submit" className={styles.btn} disabled={busy}>
-                        Save description
-                      </button>
-                    </form>
+                    <div className={styles.settingsFieldList}>
+                      {activeWs.kind !== "shared" && activeWs.slotSlug && (
+                        <form
+                          className={styles.settingsFieldGroup}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void runAction(async () => {
+                              await renameWorkspace(activeWs.slotSlug!, renameDraft.trim());
+                              await loadWorkspaces();
+                            }, "Space renamed.");
+                          }}
+                        >
+                          <label htmlFor="okf-space-name" className={styles.settingsFieldLabel}>
+                            Name
+                          </label>
+                          <div className={styles.settingsFieldRow}>
+                            <input
+                              id="okf-space-name"
+                              type="text"
+                              className={styles.input}
+                              aria-label="Space name"
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                            />
+                            <button type="submit" className={`${styles.btn} ${styles.settingsFieldBtn}`} disabled={busy}>
+                              Rename
+                            </button>
+                          </div>
+                        </form>
+                      )}
 
-                    {activeWs.kind !== "shared" && activeWs.slotSlug && (
                       <form
-                        className={styles.inlineForm}
+                        className={styles.settingsFieldGroup}
                         onSubmit={(e) => {
                           e.preventDefault();
                           void runAction(async () => {
-                            await renameWorkspace(activeWs.slotSlug!, renameDraft.trim());
-                            await loadWorkspaces();
-                          }, "Space renamed.");
+                            const saved = await writeWorkspacePurpose(
+                              purposeDraft,
+                              activeWs.slug ? { slug: activeWs.slug } : undefined,
+                            );
+                            setPurpose(saved);
+                          }, "Saved space description.");
                         }}
                       >
-                        <input
-                          type="text"
-                          className={styles.input}
-                          style={{ maxWidth: 260 }}
-                          aria-label="Space name"
-                          value={renameDraft}
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                        />
-                        <button type="submit" className={styles.btn} disabled={busy}>
-                          Rename space
-                        </button>
+                        <label htmlFor="okf-space-description" className={styles.settingsFieldLabel}>
+                          Description
+                        </label>
+                        <div className={styles.settingsFieldRow}>
+                          <input
+                            id="okf-space-description"
+                            type="text"
+                            className={styles.input}
+                            aria-label="Space description"
+                            placeholder="e.g., Product roadmap, team notes, and weekly decisions"
+                            value={purposeDraft}
+                            onChange={(e) => setPurposeDraft(e.target.value)}
+                          />
+                          <button type="submit" className={`${styles.btn} ${styles.settingsFieldBtn}`} disabled={busy}>
+                            Save
+                          </button>
+                        </div>
                       </form>
-                    )}
+                    </div>
                   </section>
 
                   {/* Section 2: Share with Team */}
@@ -3562,10 +3574,12 @@ export function KnowledgeView({
                         devView ? (
                           <span className={styles.syncMetaRow}>
                             <span className={styles.sha}>{gitState.branch}</span>
-                            <span>{gitState.commits.length} recent commit(s)</span>
+                            <span>
+                              {gitState.commits.length} recent {gitState.commits.length === 1 ? "commit" : "commits"}
+                            </span>
                           </span>
                         ) : (
-                          `${gitState.commits.length} recent update(s) saved in this space`
+                          `${gitState.commits.length} recent ${gitState.commits.length === 1 ? "update" : "updates"} saved in this space`
                         )
                       ) : (
                         "Checking recent updates…"

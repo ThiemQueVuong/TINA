@@ -10,6 +10,7 @@ export type OkfTrustTier = "human-reviewed" | "machine-confirmed" | "unverified"
 export type OkfLifecycleStatus = "draft" | "stable" | "deprecated" | "unknown";
 export type OkfViewLayout = "table" | "board";
 export type OkfBoardColumnId = "draft" | "unverified" | "human-reviewed" | "contested" | "deprecated";
+export type OkfBoardGroupBy = "trust" | "object" | "priority";
 
 export type OkfObjectId =
   | "all"
@@ -128,6 +129,14 @@ export interface OkfRecord {
 export interface OkfBoardColumn {
   id: OkfBoardColumnId;
   label: string;
+  rows: OkfRecord[];
+}
+
+export interface OkfBoardLane {
+  id: string;
+  label: string;
+  icon?: WebIconName;
+  tone?: "draft" | "unverified" | "human-reviewed" | "contested" | "deprecated" | "high" | "medium" | "low" | "neutral";
   rows: OkfRecord[];
 }
 
@@ -673,6 +682,52 @@ export function groupRecordsForBoard(rows: readonly OkfRecord[]): OkfBoardColumn
   }));
 }
 
+export function groupRecordsForBoardBy(
+  rows: readonly OkfRecord[],
+  groupBy: OkfBoardGroupBy,
+): OkfBoardLane[] {
+  if (groupBy === "trust") {
+    return groupRecordsForBoard(rows).map((col) => ({
+      id: col.id,
+      label: col.label,
+      tone: col.id,
+      rows: col.rows,
+    }));
+  }
+
+  if (groupBy === "priority") {
+    const order = [
+      { id: "high", label: "High", tone: "high" as const },
+      { id: "medium", label: "Medium", tone: "medium" as const },
+      { id: "low", label: "Low", tone: "low" as const },
+      { id: "none", label: "No priority", tone: "neutral" as const },
+    ];
+    const buckets = new Map<string, OkfRecord[]>(order.map((o) => [o.id, []]));
+    for (const rec of rows) {
+      const raw = (rec.properties.priority || "").trim().toLowerCase();
+      const key = raw === "high" || raw === "medium" || raw === "low" ? raw : "none";
+      buckets.get(key)!.push(rec);
+    }
+    return order
+      .map((o) => ({ id: o.id, label: o.label, tone: o.tone, rows: buckets.get(o.id) ?? [] }))
+      .filter((lane) => lane.id !== "none" || lane.rows.length > 0);
+  }
+
+  const byType = new Map<string, OkfRecord[]>();
+  for (const rec of rows) {
+    const key = rec.entityType || "note";
+    const list = byType.get(key);
+    if (list) list.push(rec);
+    else byType.set(key, [rec]);
+  }
+  return Array.from(byType.entries())
+    .map(([type, items]) => {
+      const meta = getObjectDisplayMeta(type);
+      return { id: type, label: meta.label, icon: meta.icon, tone: "neutral" as const, rows: items };
+    })
+    .sort((a, b) => b.rows.length - a.rows.length || a.label.localeCompare(b.label));
+}
+
 export function canDropOnBoardColumn(
   rec: OkfRecord,
   targetCol: OkfBoardColumnId,
@@ -857,9 +912,30 @@ const PREFS_STORAGE_KEY = "tina.okfWorkspace.prefs.v1";
 const MORE_OBJECTS_STORAGE_KEY = "tina.okfWorkspace.sidebarMoreObjects.v1";
 const TABLE_DENSITY_STORAGE_KEY = "tina.okfWorkspace.density.v1";
 const TABLE_PAGE_SIZE_STORAGE_KEY = "tina.okfWorkspace.pageSize.v1";
+const BOARD_GROUP_BY_STORAGE_KEY = "tina.okfWorkspace.boardGroupBy.v1";
 
 export type OkfTableDensity = "normal" | "compact";
 export type OkfTablePageSize = 25 | 50 | "all";
+
+export function readOkfBoardGroupBy(): OkfBoardGroupBy {
+  if (typeof window === "undefined") return "trust";
+  try {
+    const raw = window.localStorage.getItem(BOARD_GROUP_BY_STORAGE_KEY);
+    if (raw === "object" || raw === "priority") return raw;
+    return "trust";
+  } catch {
+    return "trust";
+  }
+}
+
+export function writeOkfBoardGroupBy(groupBy: OkfBoardGroupBy): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BOARD_GROUP_BY_STORAGE_KEY, groupBy);
+  } catch {
+    // Ignore storage quota or private-mode failures cleanly
+  }
+}
 
 export function readOkfTableDensity(): OkfTableDensity {
   if (typeof window === "undefined") return "normal";

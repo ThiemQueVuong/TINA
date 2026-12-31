@@ -3253,6 +3253,36 @@ button.okfSourceLink:hover {
   flex-wrap: wrap;
 }
 
+.settingsFieldList {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settingsFieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settingsFieldLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+}
+
+.settingsFieldRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.settingsFieldBtn {
+  min-width: 88px;
+  justify-content: center;
+}
+
 /* ── Modals & Visual Template Cards ──────────────────────────────────── */
 .modalBackdrop {
   position: fixed;
