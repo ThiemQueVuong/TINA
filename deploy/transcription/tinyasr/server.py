@@ -276,7 +276,7 @@ def create_app(
         val = raw_scope.strip()
         if not val:
             return None
-        if not (1 <= len(val) <= 64) or not all(c.isalnum() or c in '_.:-' for c in val):
+        if not (1 <= len(val) <= 64) or not all(c.isascii() and (c.isalnum() or c in '_.:-') for c in val):
             raise ValueError('Invalid custom words scope')
         return val
 
@@ -452,7 +452,8 @@ def create_app(
         try:
             default_scope: str | None = _parse_scope(websocket.query_params.get('scope'))
         except ValueError:
-            default_scope = None
+            await websocket.close(code=1008)
+            return
         started_mono = time.monotonic()
         chunks_received = 0
 
@@ -586,20 +587,27 @@ def create_app(
                     if cmd == 'ping':
                         await websocket.send_json({'type': 'pong', 'ts': ctrl.get('ts', int(time.time() * 1000))})
                     elif cmd == 'config':
+                        next_language = default_language
+                        reset_sticky = False
                         lang_val = ctrl.get('language')
                         if isinstance(lang_val, str):
                             try:
-                                default_language = normalize_language(lang_val, engine.runtime.languages)
-                                sticky_language = None
+                                next_language = normalize_language(lang_val, engine.runtime.languages)
+                                reset_sticky = True
                             except ValueError as exc:
                                 await websocket.send_json({'type': 'error', 'code': 'bad_language', 'detail': str(exc)})
                                 continue
+                        next_scope = default_scope
                         if 'scope' in ctrl:
                             try:
-                                default_scope = _parse_scope(ctrl.get('scope'))
+                                next_scope = _parse_scope(ctrl.get('scope'))
                             except ValueError as exc:
                                 await websocket.send_json({'type': 'error', 'code': 'bad_scope', 'detail': str(exc)})
                                 continue
+                        default_language = next_language
+                        if reset_sticky:
+                            sticky_language = None
+                        default_scope = next_scope
                         ctx_val = ctrl.get('context')
                         if isinstance(ctx_val, dict):
                             default_context = ctx_val
@@ -611,16 +619,6 @@ def create_app(
                         stream_id = ctrl.get('stream')
                         if not isinstance(stream_id, str) or not (1 <= len(stream_id) <= 128):
                             await websocket.send_json({'type': 'error', 'code': 'bad_stream', 'detail': 'Invalid stream id'})
-                            continue
-                        if stream_id in turns:
-                            _drop_turn(stream_id)
-                        if len(turns) >= MAX_STREAMS_PER_CONN:
-                            await websocket.send_json({
-                                'type': 'error',
-                                'stream': stream_id,
-                                'code': 'too_many_streams',
-                                'detail': f'Maximum {MAX_STREAMS_PER_CONN} active streams per connection',
-                            })
                             continue
                         raw_origin = ctrl.get('origin_ms')
                         if raw_origin is None:
@@ -645,6 +643,14 @@ def create_app(
                                 continue
                         else:
                             scope_val = default_scope
+                        if stream_id not in turns and len(turns) >= MAX_STREAMS_PER_CONN:
+                            await websocket.send_json({
+                                'type': 'error',
+                                'stream': stream_id,
+                                'code': 'too_many_streams',
+                                'detail': f'Maximum {MAX_STREAMS_PER_CONN} active streams per connection',
+                            })
+                            continue
                         try:
                             turn = engine.create_turn(
                                 stream_id,
@@ -658,6 +664,8 @@ def create_app(
                         except ValueError as exc:
                             await websocket.send_json({'type': 'error', 'stream': stream_id, 'code': 'bad_language', 'detail': str(exc)})
                             continue
+                        if stream_id in turns:
+                            _drop_turn(stream_id)
                         turns[stream_id] = turn
                         app.state.ws_active_streams += 1
                     elif cmd == 'end':

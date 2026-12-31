@@ -911,6 +911,7 @@ class TinyAsrEngine:
         return ', '.join(words) if words else None
 
     def set_extra_custom_words(self, raw_words: Sequence[str], *, scope: str = 'default') -> dict[str, int]:
+        norm_scope = scope.strip() if isinstance(scope, str) and scope.strip() else 'default'
         cleaned: list[str] = []
         seen: set[str] = set()
         for item in raw_words:
@@ -924,12 +925,12 @@ class TinyAsrEngine:
             cleaned.append(term[:128])
         with self._custom_words_lock:
             if cleaned:
-                self._custom_words_by_scope[scope] = cleaned
-                self._custom_words_by_scope.move_to_end(scope)
+                self._custom_words_by_scope[norm_scope] = cleaned
+                self._custom_words_by_scope.move_to_end(norm_scope)
                 while len(self._custom_words_by_scope) > MAX_CUSTOM_WORD_SCOPES:
                     self._custom_words_by_scope.popitem(last=False)
             else:
-                self._custom_words_by_scope.pop(scope, None)
+                self._custom_words_by_scope.pop(norm_scope, None)
             total = len(cleaned) + len(self._base_custom_words)
         return {'extra_count': len(cleaned), 'total_custom_words': total}
 

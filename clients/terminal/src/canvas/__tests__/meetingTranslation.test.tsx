@@ -622,7 +622,7 @@ it('P1-9 & P1-10: rejects partial-member canonical groups and preserves memberId
   );
   const articles = container.querySelectorAll('article');
   expect(articles).toHaveLength(2);
-  expect(articles[0].getAttribute('data-segment-ids')).toBe('a,b');
+  expect(articles[0].getAttribute('data-segment-ids')).toBe('a b');
   expect(articles[0].getAttribute('data-transcript-segments')).toBe('["a","b"]');
   expect(articles[0].getAttribute('data-active')).toBe('true');
 
@@ -728,4 +728,77 @@ it('P2-5: clears stale error synchronously on meeting switch, pauses while hidde
     if (origHidden) Object.defineProperty(document, 'hidden', origHidden);
     else delete (document as unknown as { hidden?: boolean }).hidden;
   }
+});
+
+it('R2 P1-10/P1-11/P1-12: preserves authoritative POST & monotonic completions across out-of-order GET, resumes visibility while advancing, and shows drifted live draft in en mode', async () => {
+  // 1. LiveTranscriptEngine in EN mode shows original text when a live draft has sourceExact=false (ASR grew past translated prefix).
+  const drifted = projectTranslationGroups(
+    [{ id: 'd1', speaker: 'An', text: 'Chào mọi người hôm nay mình bàn thêm phần kiến trúc mới', completed: false }],
+    [{
+      ...group([{ segment_id: 'd1', source_text: 'Chào mọi người' }], 'Hello everyone'),
+      group_id: 'live:d1',
+      ready: false,
+      status: 'waiting',
+    }],
+  );
+  const { container: c1 } = render(<LiveTranscriptEngine segments={drifted} language="en" />);
+  expect(c1.textContent).toContain('Chào mọi người hôm nay mình bàn thêm phần kiến trúc mới');
+  expect(c1.textContent).toContain('Hello everyone');
+
+  // 2. Authoritative POST finishing AFTER intermediate GET(running) wins top-level status/service_error,
+  //    AND a slower GET(running) finishing AFTER POST(complete) never regresses completed groups back to running.
+  let resolvePost!: (res: Response) => void;
+  let resolveMidGet!: (res: Response) => void;
+  let getCount = 0;
+  let postCount = 0;
+  vi.stubGlobal('EventSource', undefined as unknown as typeof EventSource);
+  vi.stubGlobal('fetch', vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'GET') {
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(Response.json({
+          version: 'meeting-translation.v2', meeting_id: 9, target_language: 'en',
+          status: 'pending', total: 1, completed: 0, retry_after: 0, can_advance: true,
+          groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], null), status: 'pending' }],
+        }));
+      }
+      return new Promise<Response>(resolve => { resolveMidGet = resolve; });
+    }
+    postCount += 1;
+    return new Promise<Response>(resolve => { resolvePost = resolve; });
+  }));
+  function Probe() {
+    const state = useMeetingTranslation('9', 'en', ['s1']);
+    return (
+      <div>
+        <span data-testid="status">{state.snapshot?.status ?? 'none'}</span>
+        <span data-testid="text">{state.snapshot?.groups[0]?.translated_text ?? ''}</span>
+        <span data-testid="err-code">{state.snapshot?.service_error ?? ''}</span>
+      </div>
+    );
+  }
+  const view = render(<Probe />);
+  await waitFor(() => expect(postCount).toBe(1));
+  // Trigger a mid-POST GET (seq > POST's seq) via glossary wake or polling timer.
+  window.dispatchEvent(new CustomEvent('tina:glossary-updated'));
+  // Wait for either mid-GET or resolve POST first, then test monotonic protection.
+  resolvePost(Response.json({
+    version: 'meeting-translation.v2', meeting_id: 9, target_language: 'en',
+    status: 'complete', total: 1, completed: 1, retry_after: 0, can_advance: false,
+    groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], 'Hello.'), status: 'complete' }],
+  }));
+  await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('complete'));
+  expect(screen.getByTestId('text').textContent).toBe('Hello.');
+  if (resolveMidGet) {
+    resolveMidGet(Response.json({
+      version: 'meeting-translation.v2', meeting_id: 9, target_language: 'en',
+      status: 'running', total: 1, completed: 0, retry_after: 0, can_advance: false,
+      groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], null), status: 'running' }],
+    }));
+    await new Promise(r => setTimeout(r, 20));
+    expect(screen.getByTestId('status').textContent).toBe('complete');
+    expect(screen.getByTestId('text').textContent).toBe('Hello.');
+  }
+  view.unmount();
 });

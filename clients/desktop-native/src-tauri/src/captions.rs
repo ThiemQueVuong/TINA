@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::time::Duration;
 use tungstenite::{client::IntoClientRequest, Message};
@@ -22,8 +22,9 @@ const GATEWAY: &str = "ws://127.0.0.1:8056/ws";
 const TRANSLATE_URL: &str = "http://127.0.0.1:8057/dictation/translate";
 const READ_TIMEOUT: Duration = Duration::from_millis(800);
 const RECONNECT: Duration = Duration::from_millis(1500);
-const TRANSLATE_POLL: Duration = Duration::from_millis(250);
-const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(20);
+const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_TRANSLATE_CHARS: usize = 10_000;
+const CONSECUTIVE_FAILURE_PAUSE: u32 = 2;
 const MAX_SEGMENTS: usize = 400;
 static NEXT_SEGMENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -52,17 +53,31 @@ pub struct Segment {
     pub translation: Option<CaptionTranslation>,
 }
 
+#[derive(Default)]
+struct TranslationState {
+    stopped: bool,
+    target_language: Option<String>,
+    gen: u64,
+    error: Option<String>,
+    consecutive_failures: u32,
+    failed: HashSet<(u64, String, String)>,
+}
+
+enum TranslateFailure {
+    ImmediatePause(String),
+    SegmentFailed(String),
+}
+
 pub struct Captions {
     stop: AtomicBool,
     connected: AtomicBool,
     error: Mutex<Option<String>>,
-    translation_error: Mutex<Option<String>>,
-    failed_translations: Mutex<HashSet<(u64, String)>>,
     translating_id: AtomicU64,
-    translation_gen: AtomicU64,
+    // Lock ordering: always acquire `translation` before `segments` (never reverse).
+    translation: Mutex<TranslationState>,
+    translate_cv: Condvar,
     segments: Mutex<Vec<Segment>>,
     pending: Mutex<Vec<Segment>>,
-    target_language: Mutex<Option<String>>,
 }
 
 impl Captions {
@@ -74,13 +89,11 @@ impl Captions {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             error: Mutex::new(None),
-            translation_error: Mutex::new(None),
-            failed_translations: Mutex::new(HashSet::new()),
             translating_id: AtomicU64::new(0),
-            translation_gen: AtomicU64::new(0),
+            translation: Mutex::new(TranslationState::default()),
+            translate_cv: Condvar::new(),
             segments: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
-            target_language: Mutex::new(None),
         });
         let worker = state.clone();
         std::thread::Builder::new()
@@ -97,82 +110,128 @@ impl Captions {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        {
+            let mut tr = self.translation.lock().unwrap();
+            tr.stopped = true;
+        }
+        self.translate_cv.notify_all();
     }
 
     pub fn set_target_language(&self, language: Option<String>) {
-        let mut target = self.target_language.lock().unwrap();
-        if *target == language {
-            return;
+        {
+            let mut tr = self.translation.lock().unwrap();
+            if tr.target_language == language {
+                return;
+            }
+            tr.target_language = language;
+            tr.gen = tr.gen.wrapping_add(1);
+            tr.error = None;
+            tr.consecutive_failures = 0;
+            tr.failed.clear();
+            self.translating_id.store(0, Ordering::Relaxed);
+            let mut segments = self.segments.lock().unwrap();
+            for segment in segments.iter_mut() {
+                segment.translation = None;
+            }
         }
-        *target = language;
-        self.translation_gen.fetch_add(1, Ordering::Relaxed);
-        self.translating_id.store(0, Ordering::Relaxed);
-        *self.translation_error.lock().unwrap() = None;
-        self.failed_translations.lock().unwrap().clear();
-        for segment in self.segments.lock().unwrap().iter_mut() {
-            segment.translation = None;
-        }
+        self.translate_cv.notify_all();
     }
 
     pub fn retry_translations(&self) {
-        self.translation_gen.fetch_add(1, Ordering::Relaxed);
-        self.translating_id.store(0, Ordering::Relaxed);
-        *self.translation_error.lock().unwrap() = None;
-        self.failed_translations.lock().unwrap().clear();
+        {
+            let mut tr = self.translation.lock().unwrap();
+            tr.gen = tr.gen.wrapping_add(1);
+            tr.error = None;
+            tr.consecutive_failures = 0;
+            tr.failed.clear();
+            self.translating_id.store(0, Ordering::Relaxed);
+        }
+        self.translate_cv.notify_all();
     }
 
-    fn next_untranslated(&self) -> Option<(u64, String, String, u64)> {
-        let target = self.target_language.lock().unwrap().clone()?;
-        if !supports_translation_language(&target) {
-            return None;
-        }
-        if self.translation_error.lock().unwrap().is_some() {
-            return None;
-        }
-        let gen = self.translation_gen.load(Ordering::Relaxed);
-        let failed = self.failed_translations.lock().unwrap();
-        let segments = self.segments.lock().unwrap();
-        let start = segments.len().saturating_sub(20);
-        for seg in &segments[start..] {
-            if seg.id == 0 || seg.text.trim().is_empty() {
-                continue;
+    fn wait_next_untranslated(&self) -> Option<(u64, String, String, u64)> {
+        let mut tr = self.translation.lock().unwrap();
+        loop {
+            if tr.stopped || self.stop.load(Ordering::Relaxed) {
+                self.translating_id.store(0, Ordering::Relaxed);
+                return None;
             }
-            if seg
-                .translation
-                .as_ref()
-                .map(|t| t.target_language == target)
-                .unwrap_or(false)
-            {
-                continue;
+            if tr.error.is_none() {
+                if let Some(target) = tr.target_language.clone() {
+                    if supports_translation_language(&target) {
+                        let gen = tr.gen;
+                        let segments = self.segments.lock().unwrap();
+                        let start = segments.len().saturating_sub(20);
+                        let mut picked = None;
+                        let mut oversized = Vec::new();
+                        for seg in &segments[start..] {
+                            if seg.id == 0 || seg.text.trim().is_empty() {
+                                continue;
+                            }
+                            if seg
+                                .translation
+                                .as_ref()
+                                .map(|t| t.target_language == target)
+                                .unwrap_or(false)
+                            {
+                                continue;
+                            }
+                            let fail_key = (seg.id, target.clone(), seg.text.clone());
+                            if tr.failed.contains(&fail_key) {
+                                continue;
+                            }
+                            if seg.text.chars().count() > MAX_TRANSLATE_CHARS {
+                                oversized.push(fail_key);
+                                continue;
+                            }
+                            picked = Some((seg.id, seg.text.clone(), target.clone(), gen));
+                            break;
+                        }
+                        drop(segments);
+                        for key in oversized {
+                            tr.failed.insert(key);
+                        }
+                        if picked.is_some() {
+                            return picked;
+                        }
+                    }
+                }
             }
-            if failed.contains(&(seg.id, target.clone())) {
-                continue;
-            }
-            return Some((seg.id, seg.text.clone(), target, gen));
+            self.translating_id.store(0, Ordering::Relaxed);
+            tr = self.translate_cv.wait(tr).unwrap();
         }
-        None
     }
 
     fn run_translator(self: Arc<Self>) {
         let agent = ureq::AgentBuilder::new().timeout(TRANSLATE_TIMEOUT).build();
-        while !self.stop.load(Ordering::Relaxed) {
-            let Some((id, source_text, target, gen)) = self.next_untranslated() else {
-                self.translating_id.store(0, Ordering::Relaxed);
-                std::thread::sleep(TRANSLATE_POLL);
-                continue;
-            };
+        while let Some((id, source_text, target, gen)) = self.wait_next_untranslated() {
             self.translating_id.store(id, Ordering::Relaxed);
-            let outcome = (|| -> Result<String, String> {
-                let response = agent
+            let outcome = (|| -> Result<String, TranslateFailure> {
+                let response = match agent
                     .post(TRANSLATE_URL)
                     .send_json(json!({
                         "text": source_text,
                         "target_language": target,
-                    }))
-                    .map_err(|_| {
-                        "Live translation is unavailable. Check TINA Agent and model settings."
-                            .to_string()
-                    })?;
+                    })) {
+                    Ok(resp) => resp,
+                    Err(ureq::Error::Status(code, _)) if matches!(code, 401 | 403 | 404 | 429) => {
+                        return Err(TranslateFailure::ImmediatePause(
+                            "Live translation is unavailable. Check TINA Agent and model settings."
+                                .to_string(),
+                        ));
+                    }
+                    Err(ureq::Error::Status(code, _)) if matches!(code, 400 | 413 | 422) => {
+                        return Err(TranslateFailure::SegmentFailed(
+                            "Live translation could not translate this segment.".to_string(),
+                        ));
+                    }
+                    Err(_) => {
+                        return Err(TranslateFailure::SegmentFailed(
+                            "Live translation is unavailable. Check TINA Agent and model settings."
+                                .to_string(),
+                        ));
+                    }
+                };
                 use std::io::Read;
                 let mut reader = response.into_reader();
                 let mut encoded = Vec::new();
@@ -180,30 +239,60 @@ impl Captions {
                     .by_ref()
                     .take(256 * 1024)
                     .read_to_end(&mut encoded)
-                    .map_err(|_| "Live translation returned an invalid response.".to_string())?;
-                let body: Value = serde_json::from_slice(&encoded)
-                    .map_err(|_| "Live translation returned an invalid response.".to_string())?;
+                    .map_err(|_| {
+                        TranslateFailure::SegmentFailed(
+                            "Live translation returned an invalid response.".to_string(),
+                        )
+                    })?;
+                let body: Value = serde_json::from_slice(&encoded).map_err(|_| {
+                    TranslateFailure::SegmentFailed(
+                        "Live translation returned an invalid response.".to_string(),
+                    )
+                })?;
                 body["translated_text"]
                     .as_str()
                     .map(str::trim)
                     .filter(|text| !text.is_empty() && text.chars().count() <= 50_000)
                     .map(str::to_string)
-                    .ok_or_else(|| "Live translation returned an invalid response.".to_string())
+                    .ok_or_else(|| {
+                        TranslateFailure::SegmentFailed(
+                            "Live translation returned an invalid response.".to_string(),
+                        )
+                    })
             })();
             self.translating_id.store(0, Ordering::Relaxed);
-            if self.stop.load(Ordering::Relaxed)
-                || self.translation_gen.load(Ordering::Relaxed) != gen
-            {
+            let mut tr = self.translation.lock().unwrap();
+            if tr.stopped || self.stop.load(Ordering::Relaxed) || tr.gen != gen {
                 continue;
             }
             match outcome {
                 Ok(translated) => {
-                    self.set_translation(id, &source_text, &target, translated);
-                    *self.translation_error.lock().unwrap() = None;
+                    tr.consecutive_failures = 0;
+                    tr.error = None;
+                    if tr.target_language.as_deref() == Some(target.as_str()) {
+                        let mut segments = self.segments.lock().unwrap();
+                        if let Some(segment) = segments
+                            .iter_mut()
+                            .find(|segment| segment.id == id && segment.text == source_text)
+                        {
+                            segment.translation = Some(CaptionTranslation {
+                                target_language: target,
+                                text: translated,
+                            });
+                        }
+                    }
                 }
-                Err(message) => {
-                    self.failed_translations.lock().unwrap().insert((id, target));
-                    *self.translation_error.lock().unwrap() = Some(message);
+                Err(TranslateFailure::ImmediatePause(message)) => {
+                    tr.failed.insert((id, target, source_text));
+                    tr.consecutive_failures = CONSECUTIVE_FAILURE_PAUSE;
+                    tr.error = Some(message);
+                }
+                Err(TranslateFailure::SegmentFailed(message)) => {
+                    tr.failed.insert((id, target, source_text));
+                    tr.consecutive_failures = tr.consecutive_failures.saturating_add(1);
+                    if tr.consecutive_failures >= CONSECUTIVE_FAILURE_PAUSE {
+                        tr.error = Some(message);
+                    }
                 }
             }
         }
@@ -217,7 +306,8 @@ impl Captions {
         target_language: &str,
         text: String,
     ) -> bool {
-        if self.target_language.lock().unwrap().as_deref() != Some(target_language) {
+        let tr = self.translation.lock().unwrap();
+        if tr.target_language.as_deref() != Some(target_language) {
             return false;
         }
         let mut segments = self.segments.lock().unwrap();
@@ -236,9 +326,23 @@ impl Captions {
 
     /// Rolling snapshot for the UI. `limit` caps the confirmed lines returned.
     pub fn snapshot(&self, limit: usize) -> Value {
-        let target_language = self.target_language.lock().unwrap().clone();
+        let tr = self.translation.lock().unwrap();
+        let target_language = tr.target_language.clone();
+        let translation_error = tr.error.clone();
         let segments = self.segments.lock().unwrap();
         let start = segments.len().saturating_sub(limit.max(1));
+        let slice = &segments[start..];
+        let failed_ids: Vec<u64> = match target_language.as_deref() {
+            Some(target) => slice
+                .iter()
+                .filter(|seg| tr.failed.contains(&(seg.id, target.to_string(), seg.text.clone())))
+                .map(|seg| seg.id)
+                .collect(),
+            None => Vec::new(),
+        };
+        let segments_json = serde_json::to_value(slice).unwrap_or_else(|_| json!([]));
+        drop(segments);
+        drop(tr);
         let pending = self
             .pending
             .lock()
@@ -251,10 +355,11 @@ impl Captions {
         json!({
             "connected": self.connected.load(Ordering::Relaxed),
             "error": self.error.lock().unwrap().clone(),
-            "translation_error": self.translation_error.lock().unwrap().clone(),
+            "translation_error": translation_error,
             "translating_id": if translating > 0 { Value::from(translating) } else { Value::Null },
             "native_translator": true,
-            "segments": &segments[start..],
+            "failed_ids": failed_ids,
+            "segments": segments_json,
             "pending": pending,
             "target_language": target_language,
         })
@@ -324,6 +429,8 @@ impl Captions {
         if frame["type"] != "transcript" {
             return;
         }
+        let mut wake_translator = false;
+        let mut min_kept_id = 0u64;
         if let Some(items) = frame["confirmed"].as_array() {
             let mut segments = self.segments.lock().unwrap();
             for item in items {
@@ -342,19 +449,30 @@ impl Captions {
                         segment.id = existing.id;
                         if existing.text == segment.text {
                             segment.translation = existing.translation.clone();
+                        } else {
+                            wake_translator = true;
                         }
                         *existing = segment;
                     }
                     None => {
                         segment.id = NEXT_SEGMENT_ID.fetch_add(1, Ordering::Relaxed);
                         segments.push(segment);
+                        wake_translator = true;
                     }
                 }
             }
             if segments.len() > MAX_SEGMENTS {
                 let drop = segments.len() - MAX_SEGMENTS / 2;
                 segments.drain(..drop);
+                min_kept_id = segments.first().map(|s| s.id).unwrap_or(0);
             }
+        }
+        if min_kept_id > 0 {
+            let mut tr = self.translation.lock().unwrap();
+            tr.failed.retain(|(id, _, _)| *id >= min_kept_id);
+        }
+        if wake_translator {
+            self.translate_cv.notify_all();
         }
         if let Some(items) = frame["pending"].as_array() {
             let mut pending = self.pending.lock().unwrap();
@@ -393,13 +511,11 @@ mod tests {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             error: Mutex::new(None),
-            translation_error: Mutex::new(None),
-            failed_translations: Mutex::new(HashSet::new()),
             translating_id: AtomicU64::new(0),
-            translation_gen: AtomicU64::new(0),
+            translation: Mutex::new(TranslationState::default()),
+            translate_cv: Condvar::new(),
             segments: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
-            target_language: Mutex::new(None),
         }
     }
 

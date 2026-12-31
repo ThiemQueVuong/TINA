@@ -85,17 +85,48 @@ export function speakerConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Spea
   };
 }
 
+function shouldSendAsrScope(serviceUrl: string, model?: string): boolean {
+  if (model && /tinyasr/i.test(model)) return true;
+  try {
+    const parsed = new URL(serviceUrl);
+    const host = parsed.hostname.toLowerCase();
+    // Only send tenant X-TINA-ASR-Scope to internal/self-hosted/TinyASR endpoints (never leak to third-party custom STT APIs).
+    if (
+      host === 'localhost'
+      || host === '127.0.0.1'
+      || host === '::1'
+      || host === '[::1]'
+      || host === 'tinyasr'
+      || host === 'livekit-agent'
+      || host === 'host.docker.internal'
+      || !host.includes('.')
+      || host.endsWith('.internal')
+      || host.endsWith('.local')
+      || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 /** The real stt.v1 round-trip, closed over the invocation's language and optional LiveKit window bridge. */
 function transcribeFrom(inv: LaneInvocation, windowRequest?: TranscriptionWindowRequest): DiscordTranscribeFn {
   if (inv.transcribeEnabled === false || !inv.transcriptionServiceUrl) {
     return async () => ({ text: '', language: inv.language ?? 'en', duration: 0, segments: [] });
   }
+  const model = inv.transcriptionModel ?? undefined;
+  const asrScope = shouldSendAsrScope(inv.transcriptionServiceUrl, model)
+    ? asrScopeFromMeetingToken(inv.token)
+    : undefined;
   const client = new TranscriptionClient({
     source: 'meeting-bot',
     serviceUrl: inv.transcriptionServiceUrl,
     apiToken: inv.transcriptionServiceToken,
-    model: inv.transcriptionModel ?? undefined,
-    asrScope: asrScopeFromMeetingToken(inv.token),
+    model,
+    asrScope,
     ...(windowRequest ? { windowRequest } : {}),
   });
   const language = inv.language ?? undefined;

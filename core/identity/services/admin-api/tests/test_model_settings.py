@@ -633,3 +633,54 @@ def test_unconfigured_tinyasr_omitted_from_runtime_counts(client):
     assert runtime["account"]["backend"] is None
     assert runtime["account"]["enabled"] is True
 
+
+def test_r2_url_hardening_and_internal_transcription_resolve_asr_scope(client, monkeypatch):
+    import hashlib
+
+    h = _internal()
+    monkeypatch.setenv("TINA_TINYASR_URL", "http://tinyasr:8000")
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "tinyasr-env-secret")
+
+    # Malformed URLs (bare ?/#, empty userinfo, out-of-range port, bare metadata host) must return 422 (never 500).
+    for bad in (
+        "https://asr.example.test/v1?",
+        "https://asr.example.test/v1#",
+        "https://:@asr.example.test/v1",
+        "https://asr.example.test:99999/v1",
+        "http://metadata/latest/meta-data",
+    ):
+        resp = client.put("/internal/settings/transcription", headers=h, json={"funasr_url": bad})
+        assert resp.status_code == 422, (bad, resp.status_code, resp.text)
+
+    uid, tok = _user_token(client, email="resolve-scope@example.test")
+    # Resolve for TinyASR includes deterministic u-<sha256(uid)[:16]> asr_scope.
+    resolved = client.post(
+        "/internal/transcription/resolve",
+        headers=h,
+        json={"user_id": uid},
+    )
+    assert resolved.status_code == 200, resolved.text
+    expected_scope = "u-" + hashlib.sha256(str(uid).encode("utf-8")).hexdigest()[:16]
+    assert resolved.json()["asr_scope"] == expected_scope
+
+    # Switching user to external custom STT omits asr_scope so tenant hash never leaks to third parties.
+    upd = client.put(
+        "/user/transcription",
+        headers={"X-API-Key": tok},
+        json={
+            "backend": "custom",
+            "custom_url": "https://api.openai.com/v1/audio/transcriptions",
+            "custom_token": "sk-user-custom",
+            "custom_model": "whisper-1",
+        },
+    )
+    assert upd.status_code == 200, upd.text
+    resolved_custom = client.post(
+        "/internal/transcription/resolve",
+        headers=h,
+        json={"user_id": uid},
+    )
+    assert resolved_custom.status_code == 200, resolved_custom.text
+    assert not resolved_custom.json().get("asr_scope")
+
+

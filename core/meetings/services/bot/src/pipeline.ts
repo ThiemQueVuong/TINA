@@ -564,6 +564,33 @@ function createMixedBotPipeline(
   };
 }
 
+function shouldSendAsrScope(serviceUrl: string, model?: string): boolean {
+  if (model && /tinyasr/i.test(model)) return true;
+  try {
+    const parsed = new URL(serviceUrl);
+    const host = parsed.hostname.toLowerCase();
+    // Only send tenant X-TINA-ASR-Scope to internal/self-hosted/TinyASR endpoints (never leak to third-party custom STT APIs).
+    if (
+      host === 'localhost'
+      || host === '127.0.0.1'
+      || host === '::1'
+      || host === '[::1]'
+      || host === 'tinyasr'
+      || host === 'livekit-agent'
+      || host === 'host.docker.internal'
+      || !host.includes('.')
+      || host.endsWith('.internal')
+      || host.endsWith('.local')
+      || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 /** Build the real STT transcribe closure from invocation.v1 — language baked into the call so
  *  the lane never knows about config. transcribeEnabled=false ⇒ a no-op transcribe (the engine
  *  still runs turn gating but emits empty text; recording-only meetings need no STT). */
@@ -572,6 +599,9 @@ export function createTranscribe(inv: Invocation, options: { maxRetries?: number
     return async () => ({ text: '', language: inv.language ?? 'en', duration: 0, segments: [] });
   }
   const model = inv.transcriptionModel ?? undefined;
+  const asrScope = shouldSendAsrScope(inv.transcriptionServiceUrl, model)
+    ? asrScopeFromMeetingToken(inv.token)
+    : undefined;
   const client = new TranscriptionClient({
     source: 'meeting-bot',
     maxRetries: options.maxRetries,
@@ -580,7 +610,7 @@ export function createTranscribe(inv: Invocation, options: { maxRetries?: number
     apiToken: inv.transcriptionServiceToken,
     model,
     supportsPrompt: model ? !/gipformer/i.test(model) : true,
-    asrScope: asrScopeFromMeetingToken(inv.token),
+    asrScope,
   });
   const language = inv.language ?? undefined;
   return (pcm, prompt, timing) => client.transcribe(pcm, language, prompt, timing);

@@ -118,7 +118,7 @@ function render(state){
     status.hidden=!notice;
     status.textContent=notice;
   }
-  if(retryBtn)retryBtn.hidden=!translationError;
+  if(retryBtn)retryBtn.hidden=Boolean(error)||!translationError;
 }
 
 async function poll(){

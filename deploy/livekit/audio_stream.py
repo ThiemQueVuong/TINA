@@ -130,6 +130,8 @@ def add_stream_route(router,authorize,recognize,slots):
                         headers['X-ASR-Capture-Ms']=str(capture)
                     if norm_priority is not None:
                         headers['X-ASR-Priority']=norm_priority
+                    if isinstance(target, dict) and target.get('asr_scope'):
+                        headers['X-TINA-ASR-Scope']=target['asr_scope']
                     result,reply_headers=await recognize(target,pcm,fields,headers)
                     try:
                         await authorize(mid,session,token)
@@ -309,6 +311,10 @@ def add_tinyasr_stream_route(router, authorize, *, ws_connect=None):
                 raise HTTPException(503, 'TinyASR bridge capacity exceeded')
             connections.add(slot)
             upstream_url = _tinyasr_ws_url(target['url'])
+            pinned_scope = (target.get('asr_scope') or '').strip()
+            if pinned_scope:
+                sep = '&' if '?' in upstream_url else '?'
+                upstream_url = f'{upstream_url}{sep}scope={pinned_scope}'
             upstream_headers = {'Authorization': 'Bearer ' + target['token']} if target.get('token') else {}
             upstream_cm = connect_fn(
                 upstream_url,
@@ -340,6 +346,18 @@ def add_tinyasr_stream_route(router, authorize, *, ws_connect=None):
                 if raw_text is not None:
                     if len(raw_text.encode('utf-8')) > _MAX_TINYASR_TEXT_BYTES:
                         raise ValueError('Control frame exceeds bound')
+                    # Enforce tenant scope from the signed capability token on every control frame
+                    # so a compromised bot cannot spoof another user's custom-word scope.
+                    try:
+                        ctrl = json.loads(raw_text)
+                    except ValueError:
+                        ctrl = None
+                    if isinstance(ctrl, dict) and ctrl.get('type') in ('config', 'start'):
+                        if pinned_scope:
+                            ctrl['scope'] = pinned_scope
+                        else:
+                            ctrl.pop('scope', None)
+                        raw_text = json.dumps(ctrl, ensure_ascii=False, separators=(',', ':'))
                     await upstream_ws.send(raw_text)
         except (WebSocketDisconnect, websockets.exceptions.WebSocketException, HTTPException, TimeoutError, ValueError, RuntimeError, OSError):
             pass

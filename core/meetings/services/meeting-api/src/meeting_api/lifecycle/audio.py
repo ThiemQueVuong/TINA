@@ -15,9 +15,11 @@ def audio_key():
     return hmac.new(secret.encode(),b'tina-livekit-server:v1','sha256').hexdigest().encode()
 
 
-def issue_audio_capability(mid, session, url, token, model):
-    payload=base64.urlsafe_b64encode(json.dumps({'meeting':mid,'session':session,'url':url,
-        'token':token or '', 'model':model or ''},separators=(',',':')).encode()).decode().rstrip('=')
+def issue_audio_capability(mid, session, url, token, model, *, asr_scope=''):
+    body = {'meeting': mid, 'session': session, 'url': url, 'token': token or '', 'model': model or ''}
+    if isinstance(asr_scope, str) and asr_scope.strip():
+        body['asr_scope'] = asr_scope.strip()[:64]
+    payload = base64.urlsafe_b64encode(json.dumps(body, separators=(',', ':')).encode()).decode().rstrip('=')
     if len(payload)>7000: raise ValueError('ASR configuration exceeds audio capability bound')
     return payload+'.'+hmac.new(audio_key(),b'tina-audio.v1:'+payload.encode(),'sha256').hexdigest()
 

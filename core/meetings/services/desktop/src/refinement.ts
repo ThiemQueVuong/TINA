@@ -40,7 +40,7 @@ export class TranscriptRefiner {
       items: doc.segments.map(s => ({ segment_id: s.segment_id, expected_revision: s.revision, state: 'pending' })) };
     this.journal.saveRefinement(job); this.active = job;
     const client = new TranscriptionClient({ serviceUrl: config.url, apiToken: config.token, model: config.model,
-      requestTimeoutMs: 30000, maxRetries: 0 });
+      asrScope: config.asrScope, requestTimeoutMs: 30000, maxRetries: 0 });
     this.task = this.run({ ...meeting, segments: meeting.segments.map(s => ({ ...s })) }, job, client).catch(() => {
       job.status = 'failed'; job.error = 'Refinement could not be saved; the original transcript is unchanged.';
       try { this.journal.saveRefinement(job); } catch { /* storage fault remains visible in the returned job */ }

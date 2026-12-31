@@ -62,3 +62,38 @@ def test_audio_key_prefers_explicit_livekit_secret(monkeypatch):
     payload, sig = token.rsplit('.', 1)
     expected = hmac.new(b'shared-livekit-secret', b'tina-audio.v1:' + payload.encode(), 'sha256').hexdigest()
     assert sig == expected
+
+
+async def test_r2_p0_2_audio_capability_binds_asr_scope_for_tinyasr_and_omits_for_external_stt(monkeypatch):
+    import base64
+    import hashlib
+
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'synthetic-internal-key')
+    monkeypatch.setenv('TINA_LIVEKIT_AUDIO', '1')
+    monkeypatch.setenv('LIVEKIT_AGENT_URL', 'http://agents:8090')
+    monkeypatch.setenv('TRANSCRIPTION_MODEL', 'TelegramMessenger/TinyASR')
+    repo, runtime = InMemoryMeetingRepo(), FakeRuntimeClient()
+    await request_bot(
+        repo, runtime, user_id=7, platform='google_meet', native_meeting_id='scope-tiny',
+        transcribe_enabled=True, voice_agent_enabled=False, token_secret='synthetic-meeting-key',
+    )
+    tok = runtime.specs[0]['env']['TINA_AUDIO_BRIDGE_TOKEN']
+    payload = tok.rsplit('.', 1)[0]
+    body = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+    expected_scope = 'u-' + hashlib.sha256(b'7').hexdigest()[:16]
+    assert body['asr_scope'] == expected_scope
+
+    # External third-party STT must NOT receive tenant asr_scope in the signed capability.
+    monkeypatch.setenv('TRANSCRIPTION_SERVICE_URL', 'https://api.openai.com/v1/audio/transcriptions')
+    monkeypatch.setenv('TRANSCRIPTION_SERVICE_TOKEN', 'sk-external')
+    monkeypatch.setenv('TRANSCRIPTION_MODEL', 'whisper-1')
+    repo2, runtime2 = InMemoryMeetingRepo(), FakeRuntimeClient()
+    await request_bot(
+        repo2, runtime2, user_id=7, platform='google_meet', native_meeting_id='scope-ext',
+        transcribe_enabled=True, voice_agent_enabled=False, token_secret='synthetic-meeting-key',
+    )
+    tok2 = runtime2.specs[0]['env']['TINA_AUDIO_BRIDGE_TOKEN']
+    payload2 = tok2.rsplit('.', 1)[0]
+    body2 = json.loads(base64.urlsafe_b64decode(payload2 + '=' * (-len(payload2) % 4)))
+    assert 'asr_scope' not in body2
+

@@ -197,6 +197,8 @@ test("P1-5, P1-6 & P1-16: live translation queue clears queued keys on error, pr
     latestCapture: { meeting: "m-1", running: true, live_translation: true, translation_target: "en" },
     liveTranslationGen: 0,
     liveTranslationBusy: false,
+    liveActionError: "",
+    liveNativeError: "",
     liveTranslationQueue: [],
     liveTranslationQueued: new Set(),
     liveTranslationDone: new Set(),
@@ -222,4 +224,69 @@ test("P1-5, P1-6 & P1-16: live translation queue clears queued keys on error, pr
   assert.equal(ctx.liveTranslationQueued.size, 0, "dropped queue items must not remain leaked in liveTranslationQueued");
   assert.equal(elements["live-translation-error"].hidden, false);
   assert.equal(elements["live-translation-retry"].hidden, false);
+});
+
+test("R2 P1-15/P1-16/P1-17/P2-4: live meter scales via transform, native error isolation, failed_ids display, Condvar Rust translator & overlay sync", () => {
+  const appSrc = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const cssSrc = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  const subCss = readFileSync(new URL("./subtitles.css", import.meta.url), "utf8");
+  const subJs = readFileSync(new URL("./subtitles.js", import.meta.url), "utf8");
+  const captionsRs = readFileSync(new URL("../src-tauri/src/captions.rs", import.meta.url), "utf8");
+  const captureRs = readFileSync(new URL("../src-tauri/src/capture.rs", import.meta.url), "utf8");
+  const mainRs = readFileSync(new URL("../src-tauri/src/main.rs", import.meta.url), "utf8");
+  const overlayRs = readFileSync(new URL("../src-tauri/src/overlay.rs", import.meta.url), "utf8");
+
+  // P1-15: .live-meter > span uses width: 100% + scaleX(0) so transform: scaleX(...) is actually visible.
+  assert.match(cssSrc, /\.live-meter\s*>\s*span\s*\{[^}]*width:\s*100%[^}]*transform:\s*scaleX\(0\)[^}]*transform-origin:\s*left center/);
+
+  // P1-16: Rust Captions uses Condvar (no 250ms idle polling), skips >10k chars, exposes failed_ids, and capture.rs locks translation_target across init.
+  assert.match(captionsRs, /translate_cv:\s*Condvar/);
+  assert.match(captionsRs, /MAX_TRANSLATE_CHARS:\s*usize\s*=\s*10_000/);
+  assert.match(captionsRs, /"failed_ids":\s*failed_ids/);
+  assert.match(captureRs, /let target_guard = shared\.translation_target\.lock\(\)\.unwrap\(\);/);
+
+  // P1-17 & P2-4: liveActionError survives 1s refresh() native polling, finally guards liveTranslationGen,
+  // subtitles.css styles .status-bar, subtitles.js hides #retrySub on WS error, overlay.rs syncs payload.subtitles,
+  // and main.rs caption_snapshot None branch includes native_translator/failed_ids.
+  assert.match(appSrc, /if\(liveTranslationGen===gen\)liveTranslationQueued\.delete\(item\.key\)/);
+  assert.match(appSrc, /nativeFailedIds\.has\(segment\.id\)/);
+  assert.match(subCss, /\.status-bar\s*\{[^}]*display:\s*flex/);
+  assert.match(subJs, /if\(retryBtn\)retryBtn\.hidden=Boolean\(error\)\|\|!translationError;/);
+  assert.match(overlayRs, /"captions"\s*=>[\s\S]{0,650}obj\.insert\("subtitles"\.into\(\),\s*json!\(next\)\)/);
+  assert.match(mainRs, /"native_translator":\s*true[\s\S]{0,80}"failed_ids":\s*\[\]/);
+
+  // Behavioral check: liveActionError is NOT wiped by healthy native_translator snapshot,
+  // and stopping capture clears native error + Retry button.
+  const sliceStart = appSrc.indexOf("function liveTranslationKey(");
+  const sliceEnd = appSrc.indexOf("function renderLiveCaptions(");
+  const elements = {
+    "live-translation-error": { textContent: "Export failed", hidden: false },
+    "live-translation-retry": { hidden: false },
+  };
+  const ctx = {
+    liveTarget: "en",
+    latestCapture: { meeting: "m-2", running: true, live_translation: true, translation_target: "en" },
+    liveTranslationGen: 0,
+    liveTranslationBusy: false,
+    liveActionError: "Export failed",
+    liveNativeError: "",
+    liveTranslationQueue: [],
+    liveTranslationQueued: new Set(),
+    liveTranslationDone: new Set(),
+    liveTranslationFailed: new Set(),
+    $: (id) => elements[id],
+    invoke: async () => {},
+  };
+  vm.runInNewContext(appSrc.slice(sliceStart, sliceEnd), ctx);
+  ctx.queueLiveTranslations(ctx.latestCapture, { native_translator: true, translation_error: null, segments: [] });
+  assert.equal(elements["live-translation-error"].hidden, false, "liveActionError must survive healthy native refresh");
+  assert.equal(elements["live-translation-retry"].hidden, true);
+  // Stopping session clears native error & hides Retry even when no liveActionError is set.
+  ctx.liveActionError = "";
+  ctx.liveNativeError = "Stale error";
+  elements["live-translation-error"].hidden = false;
+  elements["live-translation-retry"].hidden = false;
+  ctx.queueLiveTranslations({ meeting: "m-2", running: false, live_translation: true, translation_target: "en" }, { native_translator: true });
+  assert.equal(elements["live-translation-error"].hidden, true);
+  assert.equal(elements["live-translation-retry"].hidden, true);
 });

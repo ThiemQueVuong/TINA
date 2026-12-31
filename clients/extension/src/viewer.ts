@@ -182,7 +182,7 @@ function syncFailedBotState(): void {
         : undefined));
     clearAutoRetryPoll();
   }
-  if (latest && TERMINAL_MEETING_STATUSES.has(latest.status) && latest.status !== 'failed') {
+  if (latest && TERMINAL_MEETING_STATUSES.has(latest.status.toLowerCase()) && latest.status.toLowerCase() !== 'failed') {
     sendBotState = null;
     clearAutoRetryPoll();
   }
@@ -404,7 +404,9 @@ function updateDestinations(): void {
 
 function stopCurrentWatch(clear = false): number {
   scope++;
-  stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} }); translation = null; translationError = false;
+  stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
+  activeTranslationMeetingId = null;
+  translation = null; translationError = false;
   lastConfirmedDigest = '';
   stopWatching(); stopWatching = noopBotTranscriptHandle(); voiceActivityView.reset();
   if (otrPollTimer) { clearInterval(otrPollTimer); otrPollTimer = null; }
@@ -423,17 +425,24 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
   $('meetingMeta').textContent = `${meeting.platform.replace(/_/g, ' ')}, ${meeting.status}`;
   renderSendBot();
   $('emptyStateText').textContent = 'Waiting for transcript text…';
+  let terminalBanner: string | null = null;
+  let terminalFailed = false;
   const onUpdate = (rows: TranscriptSegment[], status: string, voice: VoiceReply[] = [], activity?: unknown) => {
     if (token !== scope || !selected || currentKey(selected) !== currentKey(meeting)) return;
-    let transitionedToTerminal = false;
-    if (!TERMINAL_MEETING_STATUSES.has(meeting.status) && TERMINAL_MEETING_STATUSES.has(status)) {
-      transitionedToTerminal = true;
+    const prevStatus = meeting.status.toLowerCase();
+    const nextStatus = status.toLowerCase();
+    if (!TERMINAL_MEETING_STATUSES.has(prevStatus) && TERMINAL_MEETING_STATUSES.has(nextStatus)) {
       meeting = { ...meeting, status };
       selected = meeting;
       meetings = meetings.map(row => currentKey(row) === currentKey(meeting) ? { ...row, status } : row);
       if (otrPollTimer) { clearInterval(otrPollTimer); otrPollTimer = null; }
       const key = `${meeting.platform}|${meeting.nativeMeetingId}`;
-      if (status === 'failed' && !meeting.shared) failBot(key);
+      if (nextStatus === 'failed' && !meeting.shared) failBot(key);
+      syncFailedBotState();
+      terminalFailed = nextStatus === 'failed';
+      terminalBanner = terminalFailed
+        ? 'The bot failed — showing saved transcript.'
+        : 'Meeting ended — showing saved transcript.';
       $('meetingMeta').textContent = `${meeting.platform.replace(/_/g, ' ')}, ${status}`;
       renderMeetings();
     }
@@ -447,20 +456,22 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
       lastConfirmedDigest = liveDigest;
       stopTranslation.nudge();
     }
-    if (meeting.platform === 'google_meet' || meeting.platform === 'teams') {
-      voiceActivityView.update(activity, ['completed','failed','stopped','ended','past'].includes(status));
+    const isVoicePlatform = meeting.platform === 'google_meet' || meeting.platform === 'teams';
+    if (isVoicePlatform) {
+      voiceActivityView.update(activity, TERMINAL_MEETING_STATUSES.has(nextStatus));
     }
     const otrSnap = (activity && typeof activity === 'object') ? (activity as { off_the_record?: { active?: boolean } }).off_the_record : undefined;
     if (otrSnap && typeof otrSnap.active === 'boolean' && Date.now() >= otrGraceUntilMs && !isOtrBusy()) {
       otrActive = otrSnap.active;
     }
     renderOtrButton(status);
+    if (TERMINAL_MEETING_STATUSES.has(nextStatus) && (!isVoicePlatform || (TERMINAL_MEETING_STATUSES.has(prevStatus) && activity !== undefined))) {
+      stopWatching(); stopWatching = noopBotTranscriptHandle();
+    }
     renderTranscript(
-      transitionedToTerminal
-        ? (status === 'failed' ? 'The bot failed — showing saved transcript.' : 'Meeting ended — showing saved transcript.')
-        : (status === 'active' ? 'Live transcript' : 'Saved transcript'),
+      terminalBanner ?? (nextStatus === 'active' ? 'Live transcript' : 'Saved transcript'),
     );
-    setStatus(transitionedToTerminal && status === 'failed' ? 'Bot failed' : 'Connected', transitionedToTerminal && status === 'failed' ? 'error' : 'ready');
+    setStatus(terminalFailed ? 'Bot failed' : 'Connected', terminalFailed ? 'error' : 'ready');
   };
   const onError = (message: string, denied: boolean) => {
     if (token !== scope) return;

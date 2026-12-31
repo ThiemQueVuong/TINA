@@ -1081,4 +1081,75 @@ def test_tinyasr_ws_proxy_handles_upstream_websocket_exceptions_cleanly(monkeypa
                 ws.receive_text()
 
 
+async def test_r2_p0_2_livekit_enforces_signed_asr_scope_on_http_and_tinyasr_ws(bridge, monkeypatch):
+    import audio_stream
+    from fastapi import APIRouter
+
+    # 1. HTTP /transcriptions forwards signed X-TINA-ASR-Scope from capability.
+    client, _state, calls = bridge
+    scoped_cap = token(asr_scope='u-0123456789abcdef')
+    res = await recognize(client, cap=scoped_cap)
+    assert res.status_code == 200
+    asr_req = [r for r in calls if r.url.host == 'asr'][-1]
+    assert asr_req.headers.get('x-tina-asr-scope') == 'u-0123456789abcdef'
+
+    # 2. /tinyasr WS appends ?scope= to upstream URL and overwrites spoofed client scope in config/start frames.
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    sent_to_upstream = []
+    connect_calls = []
+
+    class _FakeWS:
+        def __init__(self):
+            self.q = asyncio.Queue()
+
+        async def __aenter__(self):
+            await self.q.put(json.dumps({'type': 'ready', 'protocol': 'tinyasr-ws-v1'}))
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, payload):
+            sent_to_upstream.append(payload)
+
+        async def close(self):
+            await self.q.put(None)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.q.get()
+            if item is None:
+                raise StopAsyncIteration
+            return item
+
+    async def authorize(mid, session, tok):
+        from audio import capability
+        return capability(tok, mid, session), {'current': True}
+
+    app = FastAPI()
+    router = APIRouter()
+    audio_stream.add_tinyasr_stream_route(
+        router, authorize, ws_connect=lambda url, **kw: (connect_calls.append((url, kw)), _FakeWS())[1],
+    )
+    app.include_router(router)
+
+    ws_cap = token(url='http://tinyasr:8000', token='upstream-secret', model='tinyasr', asr_scope='u-0123456789abcdef')
+    with TestClient(app) as tc:
+        with tc.websocket_connect('/audio/1/session-a/tinyasr', subprotocols=['tina-audio-v1', 'cap.' + ws_cap]) as ws:
+            assert ws.receive_json()['type'] == 'ready'
+            # Spoofed client tries to read another tenant's scope u-victim!
+            ws.send_text(json.dumps({'type': 'config', 'language': 'vi', 'scope': 'u-victim'}))
+            ws.send_text(json.dumps({'type': 'start', 'stream': 'ch-0:1', 'origin_ms': 1000, 'scope': 'u-victim'}))
+
+    assert 'scope=u-0123456789abcdef' in connect_calls[0][0]
+    forwarded_ctrl = [json.loads(m) for m in sent_to_upstream if isinstance(m, str)]
+    cfg_msg = next(m for m in forwarded_ctrl if m.get('type') == 'config')
+    start_msg = next(m for m in forwarded_ctrl if m.get('type') == 'start')
+    assert cfg_msg['scope'] == 'u-0123456789abcdef'
+    assert start_msg['scope'] == 'u-0123456789abcdef'
+
+
+
 

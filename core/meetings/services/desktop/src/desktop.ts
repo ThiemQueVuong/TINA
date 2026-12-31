@@ -704,7 +704,7 @@ export async function startDesktop(opts: DesktopOptions = {}): Promise<Desktop> 
       return;
     }
     if (ws.readyState !== WebSocket.OPEN) return;
-    const txClient = selected.url ? new TranscriptionClient({ source: 'extension', serviceUrl: selected.url, apiToken: selected.token, model: selected.model, sampleRate: SAMPLE_RATE, maxSpeechDurationSec: 15 }) : null;
+    const txClient = selected.url ? new TranscriptionClient({ source: 'extension', serviceUrl: selected.url, apiToken: selected.token, model: selected.model, asrScope: selected.asrScope, sampleRate: SAMPLE_RATE, maxSpeechDurationSec: 15 }) : null;
     const clientSession = url.searchParams.get('client_session') || '';
     const acknowledgeAudio = url.searchParams.get('audio_ack') === AUDIO_ACK_MODE;
     let captureSession: string;

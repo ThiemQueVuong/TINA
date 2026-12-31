@@ -470,14 +470,35 @@ def _mask_secret(secret: Optional[str]) -> Optional[str]:
     return "********" + (secret[-4:] if len(secret) > 8 else "")
 
 
-def _is_blocked_metadata_host(host: str) -> bool:
+def _is_obfuscated_numeric_host(host: str) -> bool:
+    parts = host.split(".")
+    if not parts:
+        return False
+    if len(parts) == 1:
+        p = parts[0]
+        if p.isdigit() or p.startswith(("0x", "0X")):
+            return True
+    if all(p.startswith(("0x", "0X")) or (p.isdigit() and (len(p) == 1 or p.startswith("0"))) for p in parts):
+        if any(p.startswith(("0x", "0X")) or (len(p) > 1 and p.startswith("0")) for p in parts):
+            return True
+    return False
+
+
+def _is_blocked_metadata_host(host: str, *, block_private: bool = False) -> bool:
     import ipaddress
     import socket
 
     h = (host or "").strip().rstrip(".").lower()
     if not h:
         return True
-    if h in ("metadata.google.internal", "metadata.goog", "instance-data", "169.254.169.254"):
+    if h in ("metadata", "metadata.google.internal", "metadata.goog", "instance-data", "169.254.169.254"):
+        return True
+    if _is_obfuscated_numeric_host(h):
+        return True
+    if block_private and (
+        h in ("localhost", "localhost.localdomain", "host.docker.internal", "gateway.docker.internal")
+        or h.endswith((".internal", ".local", ".localhost", ".svc", ".cluster.local"))
+    ):
         return True
     ip_obj = None
     try:
@@ -491,6 +512,8 @@ def _is_blocked_metadata_host(host: str) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
     if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+        return True
+    if block_private and (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved):
         return True
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in ipaddress.ip_network("fd00:ec2::254/128"):
         return True
@@ -546,16 +569,32 @@ def _validate_config_fields(update: dict, *, kind: str) -> dict:
                                 detail="region must be a lowercase AWS region name")
         if field in ("base_url", "url", "funasr_url", "sherpa_url", "tinyasr_url"):
             parsed = urlparse(value)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must be an http(s) URL")
-            if field in ("base_url", "funasr_url", "sherpa_url", "tinyasr_url") and (parsed.query or parsed.fragment):
+            try:
+                _ = parsed.port
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"{field} has an invalid port") from exc
+            if field in ("base_url", "funasr_url", "sherpa_url", "tinyasr_url") and (
+                parsed.query or parsed.fragment or "?" in value or "#" in value
+            ):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must not include query parameters or fragments")
-            if field == "url" and parsed.fragment:
+            if field == "url" and (parsed.fragment or "#" in value):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must not include fragments")
-            if _is_blocked_metadata_host(parsed.hostname):
+            block_private = bool(
+                kind in ("model_prefs", "transcription_prefs")
+                and os.environ.get("TINA_REQUIRE_GATEWAY_IDENTITY", "").strip().lower() in ("1", "true", "yes")
+            )
+            if _is_blocked_metadata_host(parsed.hostname, block_private=block_private):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} points to a blocked metadata or link-local address")
         cleaned[field] = value
@@ -1864,15 +1903,24 @@ def create_app() -> FastAPI:
         if not isinstance(token, str) or len(token) > 2048:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid capture credential")
         prefs = {}
+        asr_scope = ""
         if token:
             identity = await validate_token(request, {"token": token}, db)
             if not set(identity["scopes"]) & {"bot", "tx", "legacy"}:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, detail="A bot or tx API key is required for capture")
-            user = await _load_user(identity["user_id"], db)
+            uid = identity["user_id"]
+            if uid is not None and str(uid).strip():
+                asr_scope = f"u-{hashlib.sha256(str(uid).strip().encode('utf-8')).hexdigest()[:16]}"
+            user = await _load_user(uid, db)
             data = user.data if isinstance(user.data, dict) else {}
             prefs = data.get("transcription_prefs") or {}
         platform = await _platform_setting("transcription", db)
-        return {**_effective_transcription(prefs, platform),
+        effective = _effective_transcription(prefs, platform)
+        eff_backend = str(effective.get("backend") or "").strip().lower()
+        # Only expose tenant ASR scope for TinyASR/internal backends, never third-party custom STT.
+        scoped = asr_scope if eff_backend in ("", "deployment", "tinyasr") else ""
+        return {**effective,
+                **({"asr_scope": scoped} if scoped else {}),
                 "summary": _transcription_summary(prefs, platform)}
 
     # --- internal tier: platform-wide settings (the DB layer under per-user prefs) — written by

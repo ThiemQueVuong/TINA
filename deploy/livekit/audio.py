@@ -119,11 +119,14 @@ def capability(token, mid, session):
         body=json.loads(base64.urlsafe_b64decode(payload+'='*(-len(payload)%4)))
         if not isinstance(body,dict):raise ValueError()
         url=urlsplit(body['url'])
+        asr_scope = body.get('asr_scope', '')
         if (body['meeting']!=mid or body['session']!=session or url.scheme not in ('http','https')
                 or not url.hostname or url.username or url.password or url.query or url.fragment
                 or 'token' not in body or 'model' not in body
                 or not isinstance(body['token'],str) or len(body['token'])>4096
-                or not isinstance(body['model'],str) or len(body['model'])>256):raise ValueError()
+                or not isinstance(body['model'],str) or len(body['model'])>256
+                or not isinstance(asr_scope,str) or len(asr_scope)>64
+                or any(not (c.isascii() and (c.isalnum() or c in '_.:-')) for c in asr_scope)):raise ValueError()
         return body
     except (ValueError,KeyError,TypeError,AttributeError):
         raise HTTPException(403,'Audio capability rejected') from None
@@ -425,6 +428,8 @@ def build_audio_router(http,core):
             headers={k:request.headers[k] for k in ('X-ASR-Request-ID','X-ASR-Source','X-ASR-Capture-Ms') if k in request.headers and len(request.headers[k])<256}
             priority=request.headers.get('X-ASR-Priority','').strip().lower()
             if priority in ('high','normal'):headers['X-ASR-Priority']=priority
+            # Always derive tenant ASR scope from the signed capability token (never trust client header).
+            if target.get('asr_scope'):headers['X-TINA-ASR-Scope']=target['asr_scope']
             task=asyncio.create_task(recognize(target,pcm,fields,headers))
             try:
                 while not task.done():

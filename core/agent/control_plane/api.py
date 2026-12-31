@@ -1477,8 +1477,9 @@ def _ssrf_safe_http_transport(*, block_private: bool, limits):
             raise httpcore.ConnectError(f"Could not connect to {clean_host}")
 
     transport = httpx.HTTPTransport(limits=limits)
-    if hasattr(transport, "_pool") and hasattr(transport._pool, "_network_backend"):
-        transport._pool._network_backend = _SSRFSafeSyncBackend()
+    if not (hasattr(transport, "_pool") and hasattr(transport._pool, "_network_backend")):
+        raise RuntimeError("SSRF-safe HTTP transport requires httpcore _pool._network_backend")
+    transport._pool._network_backend = _SSRFSafeSyncBackend()
     return transport
 
 
@@ -1751,7 +1752,7 @@ def _direct_translate_completion(
             comp = GeminiCompletion(
                 base_url=base_url,
                 api_key=api_key,
-                model=model,
+                model=model or "",
                 timeout=req_timeout,
                 client=_pooled_translate_http_client(block_private=block_private_base),
                 temperature=0.0 if draft else 0.2,
@@ -1770,7 +1771,7 @@ def _direct_translate_completion(
                 comp = OpenAICompatCompletion(
                     base_url=base_url,
                     api_key=api_key,
-                    model=model,
+                    model=model or "",
                     timeout=req_timeout,
                     client=_pooled_translate_http_client(block_private=block_private_base),
                     temperature=0.0 if draft else 0.2,
@@ -1778,7 +1779,7 @@ def _direct_translate_completion(
                     **extra_kwargs,
                 )
             except TypeError:
-                comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
+                comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model or "", timeout=req_timeout)
     elif provider == "openai-responses":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.openai.com/v1").strip()
         api_key = (
@@ -3706,12 +3707,14 @@ def create_app(
         opener = _ur.build_opener(_NoRedirectHandler())
 
         def _drain() -> None:
+            released = False
             try:
                 while True:
                     with _asr_sync_lock:
                         fallback_terms = _asr_sync_pending.pop(subject, None)
                         if fallback_terms is None:
                             _asr_sync_active.discard(subject)
+                            released = True
                             return
                     try:
                         live_terms = fallback_terms
@@ -3774,8 +3777,9 @@ def create_app(
                             _asr_sync_retry_after[subject] = time.monotonic() + _ASR_SYNC_FAILURE_BACKOFF_S
                         logger.warning("TinyASR custom-words sync error for scope=%s: %s", scope, type(exc).__name__)
             finally:
-                with _asr_sync_lock:
-                    _asr_sync_active.discard(subject)
+                if not released:
+                    with _asr_sync_lock:
+                        _asr_sync_active.discard(subject)
 
         threading.Thread(target=_drain, name="tina-asr-glossary-sync", daemon=True).start()
 

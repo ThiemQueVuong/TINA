@@ -76,12 +76,17 @@ class OpenAICompatCompletion:
                  max_tokens: Optional[int] = None,
                  reasoning_effort: Optional[str] = None,
                  disable_thinking: bool = False) -> None:
-        self._base = (base_url or os.environ.get("TINA_LLM_BASE_URL")
-                      or os.environ.get("ANTHROPIC_BASE_URL") or "").rstrip("/")
-        self._key = (api_key or os.environ.get("TINA_LLM_API_KEY")
-                     or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-                     or os.environ.get("ANTHROPIC_API_KEY") or "")
-        self._model = model or os.environ.get("TINA_LLM_MODEL") or ""
+        self._base = (
+            base_url if base_url is not None
+            else (os.environ.get("TINA_LLM_BASE_URL") or os.environ.get("ANTHROPIC_BASE_URL") or "")
+        ).rstrip("/")
+        self._key = (
+            api_key if api_key is not None
+            else (os.environ.get("TINA_LLM_API_KEY")
+                  or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                  or os.environ.get("ANTHROPIC_API_KEY") or "")
+        )
+        self._model = model if model is not None else (os.environ.get("TINA_LLM_MODEL") or "")
         self._owns_client = client is None
         self._timeout = timeout
         self._client = client if client is not None else httpx.Client(timeout=timeout, transport=transport)

@@ -76,7 +76,7 @@ export class AsrRecovery {
     const { samples, missing } = this.journal.readSamples(job.meeting, job.session, job.source, job.start_sample, job.end_sample);
     if (!samples || missing.length) throw new Error('Recovery audio range unavailable');
     const client = new TranscriptionClient({ serviceUrl: config.url, apiToken: config.token, model: config.model,
-      requestTimeoutMs: 15000, maxRetries: 0, sampleRate: 16000, maxSpeechDurationSec: 15 });
+      asrScope: config.asrScope, requestTimeoutMs: 15000, maxRetries: 0, sampleRate: 16000, maxSpeechDurationSec: 15 });
     const segments: TranscriptSegment[] = [];
     let failure: unknown;
     // A mixed source cannot prove a person's identity. Keep it unknown rather than guess from text.

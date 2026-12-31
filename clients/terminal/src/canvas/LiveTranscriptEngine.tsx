@@ -218,7 +218,7 @@ export function LiveTranscriptEngine({
       {displaySegments.map((segment, index) => {
         const translated = segment.translation?.text;
         const draft = segment.completed === false;
-        const originalVisible = language === "bilingual" || !translated;
+        const originalVisible = language === "bilingual" || !translated || (draft && segment.translation?.sourceExact === false);
         let pendingTranslation = draft ? "Chờ đoạn nói hoàn tất…" : translationPaused ? "Chưa dịch được · bản gốc vẫn được giữ" : segment.translation?.ready ? "Đang dịch…" : "Đang gom câu…";
         if (!draft && segment.translation?.status === "failed") pendingTranslation = "Chưa dịch được đoạn này · bấm Thử lại";
         if (!draft && segment.translation?.status === "retrying") pendingTranslation = "Đoạn này đang chờ thử lại…";
@@ -233,7 +233,7 @@ export function LiveTranscriptEngine({
         const translationReady = Boolean(
           translated && segment.translation?.ready !== false && segment.translation?.status !== "waiting",
         );
-        return <article data-segment-ids={memberIds.join(",") || undefined} data-transcript-segments={JSON.stringify(memberIds)} tabIndex={-1} className={styles.turn} data-active={active} key={segment.translation?.groupId ?? segment.id ?? index}>
+        return <article data-segment-ids={memberIds.join(" ") || undefined} data-transcript-segments={JSON.stringify(memberIds)} tabIndex={-1} className={styles.turn} data-active={active} key={segment.translation?.groupId ?? segment.id ?? index}>
           {head(segment.speaker, segment.tsMs)}
           {originalVisible && <div className={styles.original} data-draft={draft}>
             {playable ? <button type="button" onClick={() => onSegmentClick?.(playableId!)} aria-label="Play transcript segment"

@@ -162,6 +162,7 @@ async def test_get_meeting_memory_lock_free_read_and_for_update_write_path(monke
     class _FakeCol:
         def __eq__(self, _other): return self
         def asc(self): return self
+        def desc(self): return ('desc', self)
 
     class _FakeModel:
         id = _FakeCol()
@@ -174,9 +175,15 @@ async def test_get_meeting_memory_lock_free_read_and_for_update_write_path(monke
             self.target = target
             self.for_update = False
             self.populate_existing = False
+            self.descending = False
+            self.limit_n = None
         def where(self, *_a): return self
-        def order_by(self, *_a): return self
-        def limit(self, _n): return self
+        def order_by(self, *cols):
+            self.descending = any(isinstance(c, tuple) and c[0] == 'desc' for c in cols)
+            return self
+        def limit(self, n):
+            self.limit_n = n
+            return self
         def with_for_update(self):
             self.for_update = True
             return self
@@ -221,7 +228,12 @@ async def test_get_meeting_memory_lock_free_read_and_for_update_write_path(monke
         async def execute(self, stmt):
             is_meeting = stmt.target is fake_models.Meeting
             ops.append(('meeting' if is_meeting else 'transcriptions', stmt.for_update, stmt.populate_existing))
-            return _FakeResult([meeting_row] if is_meeting else transcription_rows)
+            if is_meeting:
+                return _FakeResult([meeting_row])
+            rows = list(reversed(transcription_rows)) if stmt.descending else list(transcription_rows)
+            if stmt.limit_n is not None:
+                rows = rows[:stmt.limit_n]
+            return _FakeResult(rows)
         async def rollback(self):
             ops.append(('rollback', False, False))
         async def commit(self):
@@ -254,4 +266,13 @@ async def test_get_meeting_memory_lock_free_read_and_for_update_write_path(monke
     assert ('rollback', False, False) in ops
     assert ('meeting', True, True) in ops
     assert ('commit', False, False) in ops
+
+    # 4. R2 P1-4: tail_limit returns only the trailing N segments without mutating stored canonical_transcript.
+    ops.clear()
+    tailed = await store.get_meeting_memory(7, 1, tail_limit=1)
+    assert tailed is not None
+    assert [s['segment_id'] for s in tailed['canonical']['segments']] == ['s2']
+    assert len(meeting_row.data['canonical_transcript']['segments']) == 2
+    assert ('commit', False, False) not in ops
+
 

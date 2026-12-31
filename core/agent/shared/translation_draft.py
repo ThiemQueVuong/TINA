@@ -93,16 +93,21 @@ class GoogleDraftTranslator:
         self._sleeper = sleeper
         self._min_spacing = (0.0 if opener is not None else _GOOGLE_MIN_SPACING_SECONDS) if min_spacing is None else max(0.0, float(min_spacing))
         self._lock = threading.Lock()
+        self._backoff_cond = threading.Condition(self._lock)
         self._request_lock = threading.Lock()
         self._backoff_until = 0.0
+        self._backoff_gen = 0
         self._rate_limit_streak = 0
         self._network_failures = 0
         self._down = False
         self._last_request_at = 0.0
         self._http: httpx.Client | None = None
 
-    def _note_succeeded(self) -> None:
+    def _note_succeeded(self, launch_gen: int | None = None) -> None:
         with self._lock:
+            # Never let a stale in-flight 200 erase a newer 429/unreachable cooldown.
+            if launch_gen is not None and launch_gen != self._backoff_gen:
+                return
             self._rate_limit_streak = 0
             self._network_failures = 0
             self._backoff_until = 0.0
@@ -114,21 +119,25 @@ class GoogleDraftTranslator:
             idx = min(self._rate_limit_streak, len(_GOOGLE_RATE_LIMIT_PAUSES) - 1)
             pause = _GOOGLE_RATE_LIMIT_PAUSES[idx]
             self._rate_limit_streak += 1
+            self._backoff_gen += 1
             # Cicada GoogleHealth: 429 pauses without marking Google as network-down.
             self._backoff_until = max(self._backoff_until, now + pause)
             streak = self._rate_limit_streak
+            self._backoff_cond.notify_all()
         logger.warning("google draft translator rate-limited status=429 streak=%d pause=%.1fs", streak, pause)
 
     def _note_unreachable(self, *, status: int | str = "error", error: str = "none") -> None:
         now = self._clock()
         with self._lock:
             self._network_failures += 1
+            self._backoff_gen += 1
             failures = self._network_failures
             down = False
             if self._network_failures >= _GOOGLE_DOWN_AFTER:
                 self._down = True
                 self._backoff_until = max(self._backoff_until, now + _GOOGLE_NETWORK_PAUSE_SECONDS)
                 down = True
+                self._backoff_cond.notify_all()
         logger.warning(
             "google draft translator failed status=%s error=%s failures=%d down=%s",
             status, error, failures, down,
@@ -168,26 +177,40 @@ class GoogleDraftTranslator:
     def _fetch_raw(self, query_text: str, *, source: str = "auto", target: str = "en") -> str | None:
         # Reserve the next paced launch slot under _request_lock, then release the lock BEFORE
         # sleeping or performing up to 4s of network I/O so slow requests never stall peers.
+        # Cap queued pacing wait at 1.0s so a burst never parks Starlette's sync threadpool.
         wait_s = 0.0
         with self._request_lock:
             now = self._clock()
             with self._lock:
                 if now < self._backoff_until:
                     return None
+                launch_gen = self._backoff_gen
             if self._min_spacing > 0.0 and self._last_request_at > 0.0:
                 next_slot = self._last_request_at + self._min_spacing
                 if next_slot > now:
                     wait_s = next_slot - now
+                    if wait_s > 1.0:
+                        return None
                     self._last_request_at = next_slot
                 else:
                     self._last_request_at = now
             else:
                 self._last_request_at = now
         if wait_s > 0.0:
-            self._sleeper(wait_s)
-            with self._lock:
-                if self._clock() < self._backoff_until:
-                    return None
+            if self._sleeper is time.sleep:
+                with self._lock:
+                    if self._clock() < self._backoff_until:
+                        return None
+                    self._backoff_cond.wait(timeout=wait_s)
+                    if self._clock() < self._backoff_until:
+                        return None
+                    launch_gen = self._backoff_gen
+            else:
+                self._sleeper(wait_s)
+                with self._lock:
+                    if self._clock() < self._backoff_until:
+                        return None
+                    launch_gen = self._backoff_gen
         params = {
             "client": "gtx",
             "sl": source or "auto",
@@ -225,7 +248,7 @@ class GoogleDraftTranslator:
             else:
                 self._note_unreachable(status=status, error="HTTPStatus")
             return None
-        self._note_succeeded()
+        self._note_succeeded(launch_gen)
         try:
             root = json.loads(body)
         except ValueError:
@@ -295,8 +318,10 @@ class GoogleDraftTranslator:
             has_non_vi_latin = any(_ASCII_LATIN_WORD_RE.search(cleaned[i]) for i in other_idx)
             if vi_idx and other_idx and has_non_vi_latin:
                 vi_out = self._translate_batch_single([cleaned[i] for i in vi_idx], source="vi", target=target)
+                if vi_out is None:
+                    return None
                 other_out = self._translate_batch_single([cleaned[i] for i in other_idx], source="auto", target=target)
-                if vi_out is None or other_out is None:
+                if other_out is None:
                     return None
                 merged = [""] * len(cleaned)
                 for idx, val in zip(vi_idx, vi_out):

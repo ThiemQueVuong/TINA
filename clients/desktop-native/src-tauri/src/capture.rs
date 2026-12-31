@@ -876,8 +876,10 @@ mod macos {
         // back to polling GET /transcripts.
         if !shared.dictation {
             let captions = crate::captions::Captions::start(id.clone());
-            captions.set_target_language(shared.translation_target.lock().unwrap().clone());
+            let target_guard = shared.translation_target.lock().unwrap();
+            captions.set_target_language(target_guard.clone());
             *shared.captions.lock().unwrap() = Some(captions);
+            drop(target_guard);
         }
         let display = content
             .displays()

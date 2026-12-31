@@ -8,6 +8,7 @@
  *  meeting pipeline). Returns `{ text, words }` — word timestamps drive the client's
  *  LocalAgreement confirm/trim. The bearer token stays server-side.
  */
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { AUTH_COOKIE } from "../auth/adminApi";
@@ -22,7 +23,7 @@ const MAX_BYTES = 25 * 1024 * 1024; // ~13 min of 16 kHz WAV — far beyond any 
 interface UpstreamWord { word?: string; start?: number; end?: number }
 interface UpstreamSegment { text?: string; words?: UpstreamWord[] }
 
-async function selectedTranscription(): Promise<{ url: string; token: string; backend?: string; model?: string }> {
+async function selectedTranscription(): Promise<{ url: string; token: string; backend?: string; model?: string; asrScope?: string }> {
   const user = await currentUser();
   if (!user.ok) {
     // A deployment key without a login cookie has no per-user preference; retain its env default.
@@ -48,14 +49,18 @@ async function selectedTranscription(): Promise<{ url: string; token: string; ba
   if (["funasr", "sherpa", "tinyasr", "custom"].includes(backend ?? "") && !transcription.url) {
     throw new Error(`The selected ${backend} ASR backend is not configured`);
   }
+  const userScope = user.userId
+    ? `u-${createHash("sha256").update(String(user.userId).trim()).digest("hex").slice(0, 16)}`
+    : undefined;
+  const scoped = backend && backend !== "tinyasr" && backend !== "deployment" ? undefined : userScope;
   if (transcription.url) {
-    return { url: transcription.url, token: transcription.token ?? "", backend, model: transcription.model };
+    return { url: transcription.url, token: transcription.token ?? "", backend, model: transcription.model, asrScope: scoped };
   }
   if (backend && backend !== "deployment") throw new Error("The selected ASR backend is unavailable");
 
   const url = (process.env.TRANSCRIPTION_SERVICE_URL ?? "").replace(/\/+$/, "");
   if (!url) throw new Error("No deployment transcription endpoint is configured");
-  return { url, token: process.env.TRANSCRIPTION_SERVICE_TOKEN ?? "", backend: "deployment", model: process.env.TRANSCRIPTION_MODEL };
+  return { url, token: process.env.TRANSCRIPTION_SERVICE_TOKEN ?? "", backend: "deployment", model: process.env.TRANSCRIPTION_MODEL, asrScope: userScope };
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
@@ -94,6 +99,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (captureMs != null && Number.isFinite(Number(captureMs)) && Number(captureMs) >= 0 && Number(captureMs) <= 3_600_000) {
     headers["X-ASR-Capture-Ms"] = captureMs;
   }
+  if (transcription.asrScope) headers["X-TINA-ASR-Scope"] = transcription.asrScope;
   if (transcription.token) headers.Authorization = `Bearer ${transcription.token}`;
 
   try {

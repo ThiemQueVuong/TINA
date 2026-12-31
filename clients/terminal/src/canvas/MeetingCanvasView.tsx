@@ -186,20 +186,19 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
     const reveal=(event:Event)=>{if((event as CustomEvent).detail?.meetingId===dialogMeetingId){setOverride(false);setSearchQuery('');setSpeakerFilter('');}};
     window.addEventListener(VOICE_SOURCE_REVEAL,reveal);return()=>window.removeEventListener(VOICE_SOURCE_REVEAL,reveal);
   },[dialogMeetingId]);
-  const [language, setLanguage] = useState<TranscriptLanguage>(() => {
-    if (typeof window === "undefined") return "bilingual";
+  const [language, setLanguage] = useState<TranscriptLanguage>("bilingual");
+  useEffect(() => {
     try {
       const saved = window.localStorage.getItem("tina.web.transcriptLanguage");
-      if (saved === "vi" || saved === "en" || saved === "bilingual") return saved;
+      if (saved === "vi" || saved === "en" || saved === "bilingual") setLanguage(saved);
     } catch { /* ignore storage error */ }
-    return "bilingual";
-  });
-  useEffect(() => {
-    if (typeof window === "undefined") return;
+  }, []);
+  const updateLanguage = (next: TranscriptLanguage) => {
+    setLanguage(next);
     try {
-      window.localStorage.setItem("tina.web.transcriptLanguage", language);
+      window.localStorage.setItem("tina.web.transcriptLanguage", next);
     } catch { /* ignore storage error */ }
-  }, [language]);
+  };
   const canvasDraftDigest = transcript.segments
     .filter((segment) => segment.completed === false && !!segment.id)
     .slice(-4)
@@ -373,7 +372,7 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
   useLayoutEffect(() => {
     if (!sourceJump) return;
     const blocks = transcriptContentRef.current?.querySelectorAll<HTMLElement>('[data-segment-ids]') ?? [];
-    const block = Array.from(blocks).find(element => (element.dataset.segmentIds || '').split(/\s+/).includes(sourceJump));
+    const block = Array.from(blocks).find(element => (element.dataset.segmentIds || '').split(/[\s,]+/).includes(sourceJump));
     if (block) {
       block.tabIndex = -1;
       block.focus({ preventScroll: true });
@@ -493,7 +492,7 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
               <option value="">All speakers</option>
               {speakerOptions.map((speaker) => <option key={speaker} value={speaker}>{speaker}</option>)}
             </select>
-            <TranslationControls language={language} onChange={setLanguage} snapshot={translation.snapshot}
+            <TranslationControls language={language} onChange={updateLanguage} snapshot={translation.snapshot}
               error={translation.error} onRetry={translation.retry} disabled={!translation.valid} />
           </div>
 

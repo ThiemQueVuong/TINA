@@ -615,6 +615,7 @@ function clearWatchers(): void {
   retryTimer = undefined;
   stopWatching(); stopWatching = noopBotTranscriptHandle();
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
+  activeTranslationMeetingId = null;
   lastConfirmedDigest = '';
   speakerLinkRequest?.abort(); speakerLinkRequest = null;
   speakerLinkKey = ''; speakerLinks.clear(); avatarUrls.clear(); lastAvatarRequest = -Infinity;
@@ -639,7 +640,7 @@ function startTranslation(retry = false): void {
   }
   // Switching between `en` and `bilingual` shares the exact same EN translation stream:
   // keep SSE alive and preserve cached translations so panel + floating subtitle bar never blank out.
-  if (!retry && activeTranslationMeetingId === selected.id) {
+  if (!retry && activeTranslationMeetingId === selected.id && !translationError) {
     render();
     return;
   }

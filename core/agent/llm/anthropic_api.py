@@ -52,12 +52,17 @@ class AnthropicCompletion:
                  client: Optional[httpx.Client] = None,
                  max_tokens: Optional[int] = None,
                  temperature: Optional[float] = None) -> None:
-        self._base = (base_url or os.environ.get("TINA_LLM_BASE_URL")
-                      or _DEFAULT_BASE).rstrip("/")
-        self._key = (api_key or os.environ.get("TINA_LLM_API_KEY")
-                     or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-                     or os.environ.get("ANTHROPIC_API_KEY") or "")
-        self._model = model or os.environ.get("TINA_LLM_MODEL") or ""
+        self._base = (
+            base_url if base_url is not None
+            else (os.environ.get("TINA_LLM_BASE_URL") or _DEFAULT_BASE)
+        ).rstrip("/")
+        self._key = (
+            api_key if api_key is not None
+            else (os.environ.get("TINA_LLM_API_KEY")
+                  or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                  or os.environ.get("ANTHROPIC_API_KEY") or "")
+        )
+        self._model = model if model is not None else (os.environ.get("TINA_LLM_MODEL") or "")
         self._owns_client = client is None
         self._timeout = timeout
         self._client = client if client is not None else httpx.Client(timeout=timeout, transport=transport, follow_redirects=False)
@@ -102,7 +107,8 @@ class AnthropicCompletion:
         try:
             r = self._client.post(url, json=payload, headers=headers, timeout=self._timeout)
         except httpx.HTTPError as exc:
-            raise LLMError(f"completion transport failure against {self._base}: {exc}") from exc
+            detail = str(exc).replace(self._key, "[redacted]") if self._key else str(exc)
+            raise LLMError(f"completion transport failure against {self._base}: {detail}") from exc
         if r.status_code in (401, 403):
             raise LLMAuthError(f"{r.status_code} from {self._base}: {r.text[:300]}", status_code=r.status_code)
         if r.status_code >= 400:

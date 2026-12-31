@@ -274,9 +274,13 @@ def build_router(
             raise HTTPException(422, "Expected snapshot and nonnegative expected_revision")
         return await foundation_result(meeting_id, x_user_id, meeting_uid, body['snapshot'], body['expected_revision'])
 
-    async def memory_view(meeting_id, x_user_id):
+    async def memory_view(meeting_id, x_user_id, *, tail_limit: Optional[int] = None):
         try:
-            result = await store.get_meeting_memory(_resolve_user_id(x_user_id), meeting_id)
+            uid = _resolve_user_id(x_user_id)
+            if tail_limit is not None:
+                result = await store.get_meeting_memory(uid, meeting_id, tail_limit=tail_limit)
+            else:
+                result = await store.get_meeting_memory(uid, meeting_id)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if result is None:
@@ -284,8 +288,12 @@ def build_router(
         return result
 
     @router.get("/transcripts/by-id/{meeting_id}/canonical")
-    async def canonical_transcript(meeting_id: int, x_user_id: Optional[str] = Header(default=None)):
-        return (await memory_view(meeting_id, x_user_id))["canonical"]
+    async def canonical_transcript(
+        meeting_id: int,
+        tail_limit: Optional[int] = Query(default=None, ge=1, le=2000),
+        x_user_id: Optional[str] = Header(default=None),
+    ):
+        return (await memory_view(meeting_id, x_user_id, tail_limit=tail_limit))["canonical"]
 
     @router.post("/internal/meeting-knowledge/{meeting_id}/canonical-selection")
     async def canonical_selection(meeting_id: int, body: CanonicalSelection, request: Request):

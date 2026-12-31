@@ -1037,21 +1037,34 @@ class SqlAlchemyTranscriptStore:
                         "native_meeting_id": meeting.platform_specific_id}
             return project_selection(identity, meeting.data or {}, segments)
 
-    async def get_meeting_memory(self, user_id, meeting_id):
+    async def get_meeting_memory(self, user_id, meeting_id, *, tail_limit: Optional[int] = None):
         import copy
         from sqlalchemy import select
         from .models import Meeting, Transcription
-        from .memory import persist
+        from .memory import canonical, persist
+
+        bounded_tail = int(tail_limit) if isinstance(tail_limit, int) and 1 <= tail_limit <= 2000 else None
 
         async def _load_segments(db):
-            rows = (
-                await db.execute(
-                    select(Transcription)
-                    .where(Transcription.meeting_id == meeting_id)
-                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
-                    .limit(2001)
-                )
-            ).scalars().all()
+            if bounded_tail is not None:
+                rows = (
+                    await db.execute(
+                        select(Transcription)
+                        .where(Transcription.meeting_id == meeting_id)
+                        .order_by(Transcription.start_time.desc(), Transcription.id.desc())
+                        .limit(bounded_tail)
+                    )
+                ).scalars().all()
+                rows = list(reversed(rows))
+            else:
+                rows = (
+                    await db.execute(
+                        select(Transcription)
+                        .where(Transcription.meeting_id == meeting_id)
+                        .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                        .limit(2001)
+                    )
+                ).scalars().all()
             return [
                 {"segment_id": r.segment_id, "start": r.start_time, "end": r.end_time, "text": r.text,
                  "speaker": r.speaker, "session_uid": r.session_uid}
@@ -1076,6 +1089,10 @@ class SqlAlchemyTranscriptStore:
                 "platform": meeting.platform,
                 "native_meeting_id": meeting.platform_specific_id,
             }
+            if bounded_tail is not None:
+                # Sliding tail projection for 2+ hour live translation: read-only, never clobbers
+                # the meeting's full canonical_transcript metadata.
+                return {"canonical": canonical(identity, data, segments, include_words=False), "memory": None}
             result = persist(identity, data, segments)
             if data == (meeting.data or {}):
                 return result

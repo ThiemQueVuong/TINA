@@ -346,6 +346,11 @@ pub async fn action(action: String, app: AppHandle, control: Arc<Control>) -> Re
             }
             let next = !control.subtitles.load(Ordering::Relaxed);
             control.subtitles.store(next, Ordering::Relaxed);
+            if let Ok(mut overlay) = control.overlay.lock() {
+                if let Some(obj) = overlay.payload.as_object_mut() {
+                    obj.insert("subtitles".into(), json!(next));
+                }
+            }
             set_subtitles(&app, next);
             Ok(())
         }

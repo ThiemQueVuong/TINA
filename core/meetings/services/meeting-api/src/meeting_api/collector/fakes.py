@@ -275,14 +275,18 @@ class InMemoryTranscriptStore:
         rows = [meeting["segments"][sid] for sid in set(segment_ids) if sid in meeting["segments"]]
         return project_selection(identity, meeting["data"], rows)
 
-    async def get_meeting_memory(self, user_id, meeting_id):
+    async def get_meeting_memory(self, user_id, meeting_id, *, tail_limit: Optional[int] = None):
         import copy
-        from .memory import persist
+        from .memory import canonical, persist
         meeting = self._meetings.get(meeting_id)
         if not meeting or meeting["user_id"] != user_id or meeting["data"].get("artifact_deletion"):
             return None
-        return copy.deepcopy(persist({"id": meeting_id, "status": meeting["status"], "platform": meeting["platform"], "native_meeting_id": meeting["native_meeting_id"]}, meeting["data"],
-                                    list(meeting["segments"].values())))
+        identity = {"id": meeting_id, "status": meeting["status"], "platform": meeting["platform"], "native_meeting_id": meeting["native_meeting_id"]}
+        rows = list(meeting["segments"].values())
+        if isinstance(tail_limit, int) and 1 <= tail_limit <= 2000:
+            rows = sorted(rows, key=lambda r: (r.get("start", 0), str(r.get("segment_id", ""))))[-tail_limit:]
+            return copy.deepcopy({"canonical": canonical(identity, copy.deepcopy(meeting["data"]), rows, include_words=False), "memory": None})
+        return copy.deepcopy(persist(identity, meeting["data"], rows))
 
     async def processed_notes(self, user_id, meeting_id, *, action='state', payload=None):
         from . import processed_notes as processing

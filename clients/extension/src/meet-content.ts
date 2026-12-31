@@ -217,9 +217,10 @@ function updateSubtitleGhosting(): void {
 }
 
 function onSubtitlePointerMove(event: PointerEvent): void {
-  if (!subtitleBarEnabled || !subtitleHost || disposed || subtitleGhostRaf || subtitleSilenceHidden || meetPresenting || !latestSubtitle) return;
+  if (!subtitleBarEnabled || !subtitleHost || disposed || subtitleSilenceHidden || meetPresenting || !latestSubtitle) return;
   lastPointerX = event.clientX;
   lastPointerY = event.clientY;
+  if (subtitleGhostRaf) return;
   subtitleGhostRaf = requestAnimationFrame(updateSubtitleGhosting);
 }
 
@@ -385,6 +386,7 @@ function renderSubtitleBar(): void {
     if (toastInlineEl) toastInlineEl.hidden = true;
     toastEl.hidden = false;
     toastEl.textContent = meetPresenting ? `${subtitleModeToast} (tạm ẩn khi chia sẻ màn hình)` : subtitleModeToast;
+    bar.removeAttribute('data-ghost');
     bar.hidden = false;
     return;
   }
@@ -727,7 +729,7 @@ function updateRoute(checkPresenting = false): void {
   if (!buttonHost?.isConnected) mountButton();
   else if (launcherPosition === null && buttonHost.parentElement !== launcherParent()) positionLauncher();
   if (!subtitleHost?.isConnected) mountSubtitleBar();
-  if (checkPresenting) refreshPresentingState(true);
+  if (checkPresenting && subtitleBarEnabled) refreshPresentingState(true);
 }
 
 function onStorageChanged(changes: Record<string, chrome.storage.StorageChange>, area: string): void {
@@ -787,6 +789,9 @@ function onPanelMessage(event: MessageEvent): void {
     }
     const rawSub = message.subtitle;
     if (rawSub && typeof rawSub === 'object' && typeof rawSub.stt === 'string' && rawSub.stt.trim()) {
+      const untranslatedTail = typeof rawSub.untranslatedTail === 'string' && rawSub.untranslatedTail.trim()
+        ? rawSub.untranslatedTail.trim().slice(0, 400)
+        : undefined;
       latestSubtitle = {
         stt: rawSub.stt.trim().slice(0, 1000),
         speaker: typeof rawSub.speaker === 'string' ? rawSub.speaker.trim().slice(0, 80) : '',
@@ -794,6 +799,8 @@ function onPanelMessage(event: MessageEvent): void {
           ? rawSub.translation.trim().slice(0, 1000)
           : null,
         isDraft: rawSub.isDraft === true,
+        ...(untranslatedTail ? { untranslatedTail } : {}),
+        ...(rawSub.hasLiveDraft === true ? { hasLiveDraft: true } : {}),
       };
       subtitleSilenceHidden = false;
       resetSubtitleSilenceTimer();

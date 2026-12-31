@@ -14,6 +14,12 @@ interface GlossaryPayload {
 
 const DEFAULT_MAX_TERMS = 64;
 
+type FailedAction =
+  | { kind: "load" }
+  | { kind: "add" }
+  | { kind: "bulk" }
+  | { kind: "remove"; term: string };
+
 export function WordListCard() {
   const [terms, setTerms] = useState<string[]>([]);
   const [maxTerms, setMaxTerms] = useState(DEFAULT_MAX_TERMS);
@@ -23,7 +29,17 @@ export function WordListCard() {
   const [bulkDirty, setBulkDirty] = useState(false);
   const bulkDirtyRef = useRef(false);
   bulkDirtyRef.current = bulkDirty;
-  const lastFailedActionRef = useRef<(() => Promise<void>) | null>(null);
+  const termsRef = useRef(terms);
+  termsRef.current = terms;
+  const maxTermsRef = useRef(maxTerms);
+  maxTermsRef.current = maxTerms;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const bulkTextRef = useRef(bulkText);
+  bulkTextRef.current = bulkText;
+  const lastFailedActionRef = useRef<FailedAction | null>(null);
+  const savingRef = useRef(false);
+  const pendingExternalReloadRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
@@ -32,6 +48,13 @@ export function WordListCard() {
   const [removingTerms, setRemovingTerms] = useState<Set<string>>(() => new Set());
   const mounted = useRef(true);
   const loadSeqRef = useRef(0);
+
+  function flushPendingExternalReload() {
+    if (pendingExternalReloadRef.current && mounted.current && !savingRef.current) {
+      pendingExternalReloadRef.current = false;
+      void loadGlossary();
+    }
+  }
 
   async function loadGlossary() {
     const seq = ++loadSeqRef.current;
@@ -49,7 +72,7 @@ export function WordListCard() {
       if (typeof data.max_terms === "number" && data.max_terms > 0) setMaxTerms(data.max_terms);
     } catch {
       if (mounted.current && loadSeqRef.current === seq) {
-        lastFailedActionRef.current = loadGlossary;
+        lastFailedActionRef.current = { kind: "load" };
         setError("Could not load Word List right now.");
       }
     } finally {
@@ -62,6 +85,10 @@ export function WordListCard() {
     void loadGlossary();
     const onExternalUpdate = (event: Event) => {
       if ((event as CustomEvent<{ source?: string }>).detail?.source === "word-list-card") return;
+      if (savingRef.current) {
+        pendingExternalReloadRef.current = true;
+        return;
+      }
       void loadGlossary();
     };
     window.addEventListener("tina:glossary-updated", onExternalUpdate);
@@ -74,10 +101,16 @@ export function WordListCard() {
   async function persist(
     nextTerms: string[],
     message: string,
-    options: { syncBulk?: boolean; retryAction?: () => Promise<void> } = {},
+    options: { syncBulk?: boolean; failedAction?: FailedAction; lockHeld?: boolean } = {},
   ): Promise<boolean> {
     const syncBulk = options.syncBulk ?? true;
-    setSaving(true);
+    const lockHeld = options.lockHeld ?? false;
+    if (!lockHeld) {
+      if (loading || saving || savingRef.current) return false;
+      savingRef.current = true;
+      setSaving(true);
+      loadSeqRef.current += 1;
+    }
     setError("");
     setStatus("");
     try {
@@ -107,29 +140,39 @@ export function WordListCard() {
       return true;
     } catch (err) {
       if (mounted.current) {
-        lastFailedActionRef.current = options.retryAction ?? (async () => { await persist(nextTerms, message, options); });
+        lastFailedActionRef.current = options.failedAction ?? { kind: "bulk" };
         setError(err instanceof Error ? err.message : "Could not save Word List.");
       }
       return false;
     } finally {
-      if (mounted.current) setSaving(false);
+      if (!lockHeld) {
+        savingRef.current = false;
+        if (mounted.current) {
+          setSaving(false);
+          flushPendingExternalReload();
+        }
+      }
     }
   }
 
   async function commitDraft() {
-    if (loading || saving) return;
-    if (terms.length >= maxTerms) {
-      setStatus(`Word List is full (${maxTerms} terms).`);
+    if (loading || saving || savingRef.current) return;
+    const currentTerms = termsRef.current;
+    const currentMaxTerms = maxTermsRef.current;
+    if (currentTerms.length >= currentMaxTerms) {
+      setStatus(`Word List is full (${currentMaxTerms} terms).`);
       setShakeKey((k) => k + 1);
       return;
     }
-    const added = parseWordListInput(draft, maxTerms);
+    const added = parseWordListInput(draftRef.current, currentMaxTerms);
     if (!added.length) {
       setStatus("Enter a term with 2–64 characters.");
       setShakeKey((k) => k + 1);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
+    loadSeqRef.current += 1;
     setError("");
     setStatus("");
     try {
@@ -146,7 +189,7 @@ export function WordListCard() {
       }
       const data = (await res.json()) as GlossaryPayload;
       if (!mounted.current) return;
-      const saved = Array.isArray(data.terms) ? data.terms : parseWordListInput([...terms, ...added].join("\n"), maxTerms);
+      const saved = Array.isArray(data.terms) ? data.terms : parseWordListInput([...currentTerms, ...added].join("\n"), currentMaxTerms);
       setTerms(saved);
       if (!bulkDirtyRef.current) setBulkText(saved.join("\n"));
       setDraft("");
@@ -160,12 +203,16 @@ export function WordListCard() {
       setStatus(countAdded > 0 ? `Saved ${saved.length} term${saved.length === 1 ? "" : "s"}.` : "Already in Word List.");
     } catch (err) {
       if (mounted.current) {
-        lastFailedActionRef.current = commitDraft;
+        lastFailedActionRef.current = { kind: "add" };
         setError(err instanceof Error ? err.message : "Could not save Word List.");
         setShakeKey((k) => k + 1);
       }
     } finally {
-      if (mounted.current) setSaving(false);
+      savingRef.current = false;
+      if (mounted.current) {
+        setSaving(false);
+        flushPendingExternalReload();
+      }
     }
   }
 
@@ -175,7 +222,10 @@ export function WordListCard() {
   }
 
   async function handleRemove(termToRemove: string) {
-    if (loading || saving) return;
+    if (loading || saving || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    loadSeqRef.current += 1;
     setRemovingTerms((prev) => {
       const nextSet = new Set(prev);
       nextSet.add(termToRemove);
@@ -183,7 +233,7 @@ export function WordListCard() {
     });
     try {
       // Refresh latest glossary first so removing one chip never clobbers concurrent additions from another tab.
-      let baseTerms = terms;
+      let baseTerms = termsRef.current;
       try {
         const fresh = await fetch("/api/translation-glossary", { cache: "no-store" });
         if (fresh.ok) {
@@ -193,35 +243,59 @@ export function WordListCard() {
           }
         }
       } catch { /* fall back to local list */ }
+      if (!mounted.current) return;
       const next = baseTerms.filter((item) => item !== termToRemove);
       await persist(next, `Removed "${termToRemove}".`, {
         syncBulk: !bulkDirtyRef.current,
-        retryAction: () => handleRemove(termToRemove),
+        failedAction: { kind: "remove", term: termToRemove },
+        lockHeld: true,
       });
     } finally {
+      savingRef.current = false;
       if (mounted.current) {
+        setSaving(false);
         setRemovingTerms((prev) => {
           if (!prev.has(termToRemove)) return prev;
           const nextSet = new Set(prev);
           nextSet.delete(termToRemove);
           return nextSet;
         });
+        flushPendingExternalReload();
       }
     }
   }
 
   async function handleBulkSave() {
-    if (loading || saving) return;
-    const rawEntries = bulkText
+    if (loading || saving || savingRef.current) return;
+    const currentBulkText = bulkTextRef.current;
+    const currentMaxTerms = maxTermsRef.current;
+    const rawEntries = currentBulkText
       .split(/[\n,;]+/)
       .map((item) => item.trim())
       .filter(Boolean);
-    const parsed = parseWordListInput(bulkText, maxTerms);
+    const parsed = parseWordListInput(currentBulkText, currentMaxTerms);
     const skipped = Math.max(0, rawEntries.length - parsed.length);
     const msg = skipped > 0
       ? `Saved ${parsed.length} term${parsed.length === 1 ? "" : "s"} (${skipped} duplicate, invalid, or excess entr${skipped === 1 ? "y" : "ies"} skipped).`
       : `Saved ${parsed.length} term${parsed.length === 1 ? "" : "s"}.`;
-    await persist(parsed, msg, { syncBulk: true, retryAction: handleBulkSave });
+    await persist(parsed, msg, { syncBulk: true, failedAction: { kind: "bulk" } });
+  }
+
+  function retryLastAction() {
+    const action = lastFailedActionRef.current;
+    if (!action || action.kind === "load") {
+      void loadGlossary();
+      return;
+    }
+    if (action.kind === "add") {
+      void commitDraft();
+      return;
+    }
+    if (action.kind === "bulk") {
+      void handleBulkSave();
+      return;
+    }
+    void handleRemove(action.term);
   }
 
   return (
@@ -250,7 +324,7 @@ export function WordListCard() {
       {error && (
         <div role="alert" style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid var(--danger)", background: "var(--dangerbg)", color: "var(--danger)", fontSize: 13, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <span>{error}</span>
-          <button type="button" disabled={loading || saving} onClick={() => void (lastFailedActionRef.current ? lastFailedActionRef.current() : loadGlossary())} style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid currentColor", background: "transparent", color: "inherit", cursor: "pointer", fontSize: 12 }}>
+          <button type="button" disabled={loading || saving} onClick={() => retryLastAction()} style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid currentColor", background: "transparent", color: "inherit", cursor: "pointer", fontSize: 12 }}>
             Retry
           </button>
         </div>

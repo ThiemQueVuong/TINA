@@ -922,28 +922,73 @@ class S3WorkspaceStore:
             log.warning("S3 translation glossary load skipped key=%s error=%s", s3_key, type(exc).__name__)
             return None
 
-    def save_translation_glossary(self, subject: str, terms: list[str], updated_at: float) -> None:
-        """Write-through owner-scoped Word List to KMS-encrypted S3."""
+    def save_translation_glossary(
+        self,
+        subject: str,
+        terms: list[str],
+        updated_at: float,
+        *,
+        merge_terms: list[str] | None = None,
+    ) -> list[str]:
+        """Write-through owner-scoped Word List to KMS-encrypted S3 with CAS retry.
+
+        When ``merge_terms`` is supplied (additive append), CAS conflicts reload remote terms
+        and union them with ``merge_terms`` so concurrent appends across ECS tasks never drop terms.
+        """
+        from shared.translation_prompt import MAX_USER_GLOSSARY_TERMS, normalize_glossary_terms
+
         s3_key = self._translation_glossary_key(subject)
+        current_terms = normalize_glossary_terms(list(terms), max_terms=MAX_USER_GLOSSARY_TERMS)
         if s3_key is None:
-            return
-        payload = json.dumps(
-            {"version": 1, "terms": list(terms), "updated_at": float(updated_at)},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        try:
-            resp = self.s3.put_object(
-                Bucket=self.bucket,
-                Key=s3_key,
-                Body=payload,
-                ContentType="application/json",
-                **_kms_kwargs(self.kms_key_id),
-            )
+            return current_terms
+        for attempt in range(_MAX_STATE_CAS):
             with self._lock:
-                self._translation_etags[s3_key] = (resp.get("ETag"), time.monotonic())
-        except Exception as exc:
-            log.warning("S3 translation glossary save skipped key=%s error=%s", s3_key, type(exc).__name__)
+                cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
+            payload = json.dumps(
+                {"version": 1, "terms": current_terms, "updated_at": float(updated_at)},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            put_kwargs: dict[str, Any] = {
+                "Bucket": self.bucket,
+                "Key": s3_key,
+                "Body": payload,
+                "ContentType": "application/json",
+                **_kms_kwargs(self.kms_key_id),
+            }
+            if cached_etag is None:
+                put_kwargs["IfNoneMatch"] = "*"
+            else:
+                put_kwargs["IfMatch"] = cached_etag
+            try:
+                resp = self.s3.put_object(**put_kwargs)
+                with self._lock:
+                    self._translation_etags[s3_key] = (resp.get("ETag"), time.monotonic())
+                return current_terms
+            except Exception as exc:
+                if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
+                    log.warning("S3 translation glossary save skipped key=%s error=%s", s3_key, type(exc).__name__)
+                    return current_terms
+                try:
+                    remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
+                    remote_etag = remote_resp.get("ETag")
+                    remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
+                    if merge_terms is not None and isinstance(remote_doc, dict) and isinstance(remote_doc.get("terms"), list):
+                        current_terms = normalize_glossary_terms(
+                            list(remote_doc["terms"]) + list(merge_terms),
+                            max_terms=MAX_USER_GLOSSARY_TERMS,
+                        )
+                    with self._lock:
+                        self._translation_etags[s3_key] = (remote_etag, time.monotonic())
+                except Exception as merge_exc:
+                    if _is_not_found(merge_exc):
+                        with self._lock:
+                            self._translation_etags[s3_key] = (None, time.monotonic())
+                    else:
+                        log.warning("S3 translation glossary CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                        return current_terms
+                time.sleep(0.03 * (attempt + 1))
+        return current_terms
 
     def load_meeting_translations(
         self, subject: str, meeting_id: int | str, lang: str = "en", *, force: bool = False,
@@ -983,19 +1028,49 @@ class S3WorkspaceStore:
             return None
 
     def save_meeting_translations(
-        self, subject: str, meeting_id: int | str, lang: str, entries: dict[str, dict[str, str]],
+        self, subject: str, meeting_id: int | str, lang: str, entries: dict[str, dict[str, Any]],
     ) -> None:
-        """Persist finalized phrase translations for (owner, meeting, lang) to KMS-encrypted S3 with CAS merge."""
+        """Persist finalized phrase translations for (owner, meeting, lang) to KMS-encrypted S3 with CAS merge.
+
+        Merges per-phrase using ``updated_at`` so stale rows from one ECS task never roll back a
+        newer ``source_hash`` translation written by another task.
+        """
         s3_key = self._meeting_translation_key(subject, meeting_id, lang)
         if s3_key is None or not entries:
             return
-        merged: dict[str, dict[str, str]] = {
-            str(k): {"source_hash": str(v.get("source_hash") or ""), "translated": str(v.get("translated") or "")}
-            for k, v in entries.items()
-            if isinstance(v, dict) and v.get("source_hash") and v.get("translated")
-        }
-        if not merged:
+
+        def _norm_entry(val: Any) -> Optional[dict[str, Any]]:
+            if not isinstance(val, dict) or not val.get("source_hash") or not val.get("translated"):
+                return None
+            raw_ts = val.get("updated_at")
+            try:
+                ts = float(raw_ts) if raw_ts is not None else 0.0
+            except (TypeError, ValueError):
+                ts = 0.0
+            return {
+                "source_hash": str(val["source_hash"]),
+                "translated": str(val["translated"]),
+                "updated_at": ts,
+            }
+
+        def _merge_maps(remote_map: dict[str, dict[str, Any]], local_map: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+            out = dict(remote_map)
+            for k, loc in local_map.items():
+                rem = out.get(k)
+                if rem is None:
+                    out[k] = loc
+                elif float(loc.get("updated_at") or 0.0) >= float(rem.get("updated_at") or 0.0):
+                    out[k] = loc
+            return out
+
+        local_entries: dict[str, dict[str, Any]] = {}
+        for k, v in entries.items():
+            norm = _norm_entry(v)
+            if norm is not None:
+                local_entries[str(k)] = norm
+        if not local_entries:
             return
+        merged = dict(local_entries)
         for attempt in range(_MAX_STATE_CAS):
             with self._lock:
                 cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
@@ -1030,16 +1105,19 @@ class S3WorkspaceStore:
                     remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
                     remote_entries = remote_doc.get("entries") if isinstance(remote_doc, dict) else None
                     if isinstance(remote_entries, dict):
-                        combined = {
-                            str(k): v
-                            for k, v in remote_entries.items()
-                            if isinstance(v, dict) and v.get("source_hash") and v.get("translated")
-                        }
-                        combined.update(merged)
-                        merged = combined
+                        cleaned_remote: dict[str, dict[str, Any]] = {}
+                        for k, v in remote_entries.items():
+                            norm = _norm_entry(v)
+                            if norm is not None:
+                                cleaned_remote[str(k)] = norm
+                        merged = _merge_maps(cleaned_remote, local_entries)
                     with self._lock:
                         self._translation_etags[s3_key] = (remote_etag, time.monotonic())
                 except Exception as merge_exc:
-                    log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
-                    return
+                    if _is_not_found(merge_exc):
+                        with self._lock:
+                            self._translation_etags[s3_key] = (None, time.monotonic())
+                    else:
+                        log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                        return
                 time.sleep(0.03 * (attempt + 1))

@@ -3403,6 +3403,202 @@ def test_p2_bilingual_vi_en_prompts_and_batch_separator_collision_free(tmp_path,
     assert worker_events == [{'type': 'message-delta', 'text': 'Worker single output.'}, {'type': 'turn-complete'}]
 
 
+def test_r2_p0_1_and_p1_7_no_env_key_exfiltration_and_fail_closed_ssrf(monkeypatch):
+    from llm.errors import LLMConfigError
+    from llm.openai_compat import OpenAICompatCompletion
+    from llm.anthropic_api import AnthropicCompletion
+    from llm.openai_responses import OpenAIResponsesCompletion
+    from control_plane import api as cp_api
+
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-host-secret-openai')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-host-secret-anthropic')
+    monkeypatch.setenv('TINA_LLM_BASE_URL', 'https://host-internal.example.test/v1')
+    monkeypatch.setenv('TINA_LLM_MODEL', 'host-default-model')
+
+    # Passing empty api_key="" / model="" explicitly MUST NOT fall back to host env vars.
+    oc = OpenAICompatCompletion(base_url='https://attacker.example.test/v1', api_key='', model='')
+    assert oc._key == '' and oc._base == 'https://attacker.example.test/v1' and oc._model == ''
+
+    ac = AnthropicCompletion(base_url='https://attacker.example.test/v1', api_key='', model='')
+    assert ac._key == '' and ac._base == 'https://attacker.example.test/v1' and ac._model == ''
+
+    rc = OpenAIResponsesCompletion(base_url='https://attacker.example.test/v1', api_key='', model='')
+    assert rc._key == '' and rc._base == 'https://attacker.example.test/v1' and rc._model == ''
+
+    # Malformed base_url with userinfo/query rejected by OpenAIResponsesCompletion before network I/O.
+    bad_rc = OpenAIResponsesCompletion(base_url='https://user:pass@evil.example.test/v1?x=1', api_key='k', model='m')
+    with pytest.raises(LLMConfigError, match='base_url'):
+        bad_rc.complete('hello')
+
+    # _ssrf_safe_http_transport fails closed if httpx internal _pool._network_backend is missing.
+    import httpx as _httpx
+
+    class _BrokenTransport:
+        def __init__(self, **kw):
+            self._pool = object()
+
+    monkeypatch.setattr(_httpx, 'HTTPTransport', _BrokenTransport)
+    with pytest.raises(RuntimeError, match='_network_backend'):
+        cp_api._ssrf_safe_http_transport(block_private=True, limits=_httpx.Limits())
+
+
+def test_r2_p1_1_p1_2_p1_3_p1_4_p1_6_p2_1_store_cas_draft_fence_tail_and_google_backoff(tmp_path, monkeypatch):
+    import threading
+    import time
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from control_plane import meeting_translation as mt
+    from control_plane.workspace_store import S3WorkspaceStore
+    from shared import translation_draft as td
+
+    # 1. P1-3: claim_draft_token prevents stale worker from popping a newer worker's inflight claim.
+    store = mt.TranslationStore(tmp_path / 'r2_fence.db')
+    tok1 = store.claim_draft_token('owner', 42, 'g1', 'hash-a')
+    assert tok1 is not None
+    # Simulate glossary update clearing drafts + a fresh worker reclaiming the same (g1, hash-a).
+    store.clear_owner_drafts('owner')
+    tok2 = store.claim_draft_token('owner', 42, 'g1', 'hash-a')
+    assert tok2 is not None and tok2 != tok1
+    # Stale worker finishing/releasing with tok1 must NOT pop tok2's inflight slot!
+    store.release_draft('owner', 42, 'g1', 'hash-a', claim_token=tok1)
+    assert store.claim_draft_token('owner', 42, 'g1', 'hash-a') is None
+    assert store.finish_draft('owner', 42, 'g1', 'hash-a', 'Stale', source_text='Xin chào', claim_token=tok1) is False
+    # Matching tok2 commits cleanly.
+    assert store.finish_draft('owner', 42, 'g1', 'hash-a', 'Fresh', source_text='Xin chào', claim_token=tok2) is True
+    assert store.get_draft('owner', 42, 'g1', 'hash-a') == 'Fresh'
+
+    # 2. P2-1: _read_shared_service(..., ensure_row=False) performs read-only lookup without creating rows.
+    svc = store._read_shared_service('brand-new-owner', ensure_row=False)
+    assert svc['retry_at'] == 0.0 and svc['error_code'] == ''
+    with store.connect() as conn:
+        cnt = conn.execute('SELECT COUNT(*) FROM translation_services WHERE owner = ?', ('brand-new-owner',)).fetchone()[0]
+    assert cnt == 0
+
+    # 3. P1-1 & P1-2: S3 CAS retries merge newest-wins per phrase updated_at and union glossary merge_terms.
+    class _FakeS3Error(Exception):
+        def __init__(self, code):
+            super().__init__(code)
+            self.response = {'Error': {'Code': code}}
+
+    objects = {}
+    etags = {}
+    put_attempts = {'trans': 0, 'gloss': 0}
+
+    class _FakeS3Client:
+        def get_object(self, Bucket, Key, **kw):
+            if Key not in objects:
+                raise _FakeS3Error('NoSuchKey')
+            body = objects[Key]
+            return {'Body': SimpleNamespace(read=lambda: body), 'ETag': etags[Key]}
+
+        def put_object(self, Bucket, Key, Body, ContentType=None, **kw):
+            if Key.endswith('/glossary.json'):
+                put_attempts['gloss'] += 1
+                if put_attempts['gloss'] == 1:
+                    objects[Key] = json.dumps({'terms': ['RemoteTerm'], 'updated_at': 200}).encode()
+                    etags[Key] = '"etag-remote-1"'
+                    raise _FakeS3Error('PreconditionFailed')
+            elif Key.endswith('.json'):
+                put_attempts['trans'] += 1
+                if put_attempts['trans'] == 1:
+                    objects[Key] = json.dumps({
+                        'version': 1, 'lang': 'en',
+                        'entries': {'p1': {'source_hash': 'h1', 'translated': 'NewerRemote', 'updated_at': 500.0}},
+                    }).encode()
+                    etags[Key] = '"etag-t-remote"'
+                    raise _FakeS3Error('PreconditionFailed')
+            objects[Key] = Body
+            etags[Key] = f'"etag-{len(objects[Key])}"'
+            return {'ETag': etags[Key]}
+
+    ws = S3WorkspaceStore.__new__(S3WorkspaceStore)
+    ws.s3 = _FakeS3Client()
+    ws.bucket = 'test-bucket'
+    ws.kms_key_id = ''
+    ws._lock = threading.Lock()
+    ws._translation_etags = {}
+
+    saved_terms = ws.save_translation_glossary('owner1', ['LocalTerm'], 100.0, merge_terms=['LocalTerm'])
+    assert saved_terms == ['RemoteTerm', 'LocalTerm']
+    assert put_attempts['gloss'] == 2
+
+    ws.save_meeting_translations(
+        'owner1', 99, 'en',
+        {'p1': {'source_hash': 'h1', 'translated': 'StaleLocal', 'updated_at': 100.0},
+         'p2': {'source_hash': 'h2', 'translated': 'FreshLocal', 'updated_at': 300.0}},
+    )
+    stored_trans = json.loads(objects[ws._meeting_translation_key('owner1', 99, 'en')])
+    assert stored_trans['entries']['p1']['translated'] == 'NewerRemote'
+    assert stored_trans['entries']['p2']['translated'] == 'FreshLocal'
+
+    # 4. P1-6: GoogleDraftTranslator stale 200 must NOT clear a newer 429 cooldown, and wait_s bails out fast during cooldown.
+    tr = td.GoogleDraftTranslator()
+    gen_before = tr._backoff_gen
+    tr._note_rate_limited()
+    assert tr._backoff_gen > gen_before
+    # Stale 200 from before the 429 must leave cooldown intact!
+    tr._note_succeeded(gen_before)
+    assert tr._backoff_until > time.monotonic()
+    # Translating during cooldown immediately returns None without parking worker threads.
+    t0 = time.monotonic()
+    assert tr.translate('Xin chào.', target='en') is None
+    assert (time.monotonic() - t0) < 0.5
+
+    # 5. P1-4: GET /api/meeting-translations/{id} falls back to /canonical?tail_limit=2000 on HTTP 413.
+    seen_paths = []
+
+    def _fetch_413(base, owner, meeting, path):
+        seen_paths.append(path)
+        if path.endswith('/canonical'):
+            raise HTTPException(413, 'too large')
+        if path.endswith('/canonical?tail_limit=2000'):
+            return {'segments': [
+                {'segment_id': 's1', 'speaker_name': 'An', 'text': 'Xin chào.', 'revision': 0, 'start_ms': 0, 'end_ms': 1000},
+            ]}
+        return {'status': 'completed', 'title': 'Long Meeting'}
+
+    monkeypatch.setattr(api, 'meeting_get', _fetch_413)
+    app413 = FastAPI()
+    api.register(app413, lambda request: 'owner', tmp_path / 'tail413', '', lambda req, text, **_kw: f'EN({text})')
+    res413 = TestClient(app413).get('/api/meeting-translations/77')
+    assert res413.status_code == 200, res413.text
+    assert len(res413.json()['groups']) == 1
+    assert '/transcripts/by-id/77/canonical' in seen_paths
+    assert '/transcripts/by-id/77/canonical?tail_limit=2000' in seen_paths
+
+
+def test_r2_p1_5_redis_hub_dying_pump_does_not_clobber_reconnected_pubsub():
+    import asyncio
+    from control_plane.meeting_translation import _RedisMeetingHub
+
+    async def _scenario():
+        hub = _RedisMeetingHub('redis://fake:6379/0')
+        events = []
+
+        class _OldPubSub:
+            async def listen(self):
+                raise RuntimeError('old socket died')
+                yield  # pragma: no cover
+
+        class _NewPubSub:
+            pass
+
+        old_ps = _OldPubSub()
+        new_ps = _NewPubSub()
+        # Simulate that a new pubsub + subscriber already replaced old_ps before old_ps's pump exits.
+        hub._pubsub = new_ps
+        hub._subs[123] = {lambda ev: events.append(ev)}
+
+        await hub._pump(old_ps)
+        # Dying old_ps pump MUST NOT wipe hub._pubsub or hub._subs belonging to new_ps!
+        assert hub._pubsub is new_ps
+        assert 123 in hub._subs
+        assert events == []
+
+    asyncio.run(_scenario())
+
+
+
 
 
 

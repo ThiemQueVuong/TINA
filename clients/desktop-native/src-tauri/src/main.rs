@@ -120,6 +120,10 @@ impl Shared {
             None => serde_json::json!({
                 "connected": false,
                 "error": serde_json::Value::Null,
+                "translation_error": serde_json::Value::Null,
+                "translating_id": serde_json::Value::Null,
+                "native_translator": true,
+                "failed_ids": [],
                 "segments": [],
                 "pending": "",
                 "target_language": self.translation_target.lock().unwrap().clone(),
@@ -449,10 +453,12 @@ fn set_live_translation_target(
     if !shared.live_translation || !shared.running.load(Ordering::Relaxed) {
         return Err("Live Translation is not active".into());
     }
-    *shared.translation_target.lock().unwrap() = target_language.clone();
+    let mut target_guard = shared.translation_target.lock().unwrap();
+    *target_guard = target_language.clone();
     if let Some(captions) = shared.captions.lock().unwrap().clone() {
         captions.set_target_language(target_language);
     }
+    drop(target_guard);
     Ok(())
 }
 
@@ -486,7 +492,7 @@ async fn translate_live_caption(
     let request_language = target_language.clone();
     let translated = tauri::async_runtime::spawn_blocking(move || {
         let response = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(45))
             .build()
             .post("http://127.0.0.1:8057/dictation/translate")
             .send_json(serde_json::json!({

@@ -23,6 +23,8 @@ The flow (parent ``meetings.py`` lines ~1010-1403, reduced to the standard-bot b
 """
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import os
 import re
 import uuid
@@ -456,7 +458,12 @@ async def resolve_summon_bot_context(
             from ..lifecycle.audio import issue_audio_capability
 
             issue_audio_capability(
-                0, "preflight", transcription_service_url, transcription_service_token, transcription_model
+                0,
+                "preflight",
+                transcription_service_url,
+                transcription_service_token,
+                transcription_model,
+                asr_scope=_asr_scope_for_user(user_id, transcription_service_url, transcription_model),
             )
             audio_bridge = True
         except ValueError:
@@ -472,6 +479,41 @@ async def resolve_summon_bot_context(
         "default_audience_mode": default_audience_mode,
         "default_whisper_enabled": default_whisper_enabled,
     }
+
+
+def _should_bind_asr_scope(url: Optional[str], model: Optional[str]) -> bool:
+    if model and re.search(r"tinyasr", str(model), re.IGNORECASE):
+        return True
+    if not url:
+        return False
+    try:
+        parsed = urlparse(str(url))
+        host = (parsed.hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if (
+        host in ("localhost", "tinyasr", "livekit-agent", "host.docker.internal")
+        or "." not in host
+        or host.endswith(".internal")
+        or host.endswith(".local")
+    ):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        return addr.is_private or addr.is_loopback or addr.is_link_local
+    except ValueError:
+        return False
+
+
+def _asr_scope_for_user(user_id: Optional[int], url: Optional[str], model: Optional[str]) -> str:
+    if user_id is None or not _should_bind_asr_scope(url, model):
+        return ""
+    subject = str(user_id).strip()
+    if not subject:
+        return ""
+    return f"u-{hashlib.sha256(subject.encode('utf-8')).hexdigest()[:16]}"
 
 
 def build_meeting_bot_spec(
@@ -525,7 +567,12 @@ def build_meeting_bot_spec(
             from ..lifecycle.audio import issue_audio_capability
 
             audio_token = issue_audio_capability(
-                meeting_id, connection_id, resolved_stt_url, resolved_stt_token, transcription_model
+                meeting_id,
+                connection_id,
+                resolved_stt_url,
+                resolved_stt_token,
+                transcription_model,
+                asr_scope=_asr_scope_for_user(user_id, resolved_stt_url, transcription_model),
             )
             resolved_stt_url = f"{agent_url}/audio/{meeting_id}/{connection_id}"
             resolved_stt_token = audio_token
@@ -769,7 +816,15 @@ async def request_bot(
         agent_url=os.environ.get('LIVEKIT_AGENT_URL','').rstrip('/')
         if not agent_url: raise TranscriptionNotConfigured('LiveKit audio bridge is not configured')
         # Validate before inserting a requested meeting, so a config error cannot strand its retry.
-        try:issue_audio_capability(0,'preflight',transcription_service_url,transcription_service_token,transcription_model)
+        try:
+            issue_audio_capability(
+                0,
+                'preflight',
+                transcription_service_url,
+                transcription_service_token,
+                transcription_model,
+                asr_scope=_asr_scope_for_user(user_id, transcription_service_url, transcription_model),
+            )
         except ValueError:raise TranscriptionNotConfigured('LiveKit audio capability is not configured') from None
     # 1b-ii. SET-but-MISCONFIGURED is the other half of the same gate (#511 C3): a URL/token that is
     #     present but rejected (or points at a 404) used to spawn a bot that joined, captured, and

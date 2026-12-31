@@ -891,3 +891,42 @@ def test_ws_custom_words_strictly_isolated_per_scope_and_lru_bounded(client_and_
     assert len(eng._custom_words_by_scope) == tinyasr_engine.MAX_CUSTOM_WORD_SCOPES
     assert 'u-0' not in eng._custom_words_by_scope
     assert f'u-{tinyasr_engine.MAX_CUSTOM_WORD_SCOPES + 9}' in eng._custom_words_by_scope
+
+
+def test_r2_p2_2_ws_scope_validation_and_atomic_control_frames(client_and_runtime):
+    from starlette.websockets import WebSocketDisconnect
+
+    client, runtime = client_and_runtime
+    headers = {'Authorization': f'Bearer {TOKEN}'}
+    assert client.post('/custom-words', headers=headers, json={'scope': 'u-alpha', 'words': ['AlphaToken']}).status_code == 200
+
+    # Non-ASCII scope is rejected cleanly.
+    assert client.post('/custom-words', headers=headers, json={'scope': 'u-việt', 'words': ['Bad']}).status_code == 422
+
+    # Invalid ?scope= query param closes WS with 1008 before emitting ready.
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect('/v1/audio/stream?scope=bad!!', subprotocols=['tinyasr-ws-v1', f'bearer.{TOKEN}']) as ws:
+            ws.receive_json()
+    assert exc_info.value.code == 1008
+
+    # Partially invalid config frame must NOT mutate existing conn_lang / conn_scope.
+    with client.websocket_connect('/v1/audio/stream?scope=u-alpha', subprotocols=['tinyasr-ws-v1', f'bearer.{TOKEN}']) as ws:
+        assert ws.receive_json()['type'] == 'ready'
+        ws.send_json({'type': 'config', 'language': 'vi', 'scope': 'u-alpha'})
+        cfg = ws.receive_json()
+        assert cfg['type'] == 'configured' and cfg['language'] == 'vi' and cfg['scope'] == 'u-alpha'
+
+        # Bad scope alongside valid language must leave conn_lang and conn_scope untouched.
+        ws.send_json({'type': 'config', 'language': 'en', 'scope': 'u-việt'})
+        err = ws.receive_json()
+        assert err['type'] == 'error' and err['code'] == 'bad_scope'
+
+        # Start turn without overrides inherits untouched (vi, u-alpha).
+        ws.send_json({'type': 'start', 'stream': 's-keep', 'origin_ms': 1_700_000_000_000})
+        ws.send_json({'type': 'end', 'stream': 's-keep'})
+        fin = ws.receive_json()
+        assert fin['type'] == 'final' and fin['stream'] == 's-keep'
+    last_sess = runtime.sessions[-1]
+    assert last_sess.language == 'vi'
+    assert 'AlphaToken' in ((last_sess.context or {}).get('caption') or '')
+

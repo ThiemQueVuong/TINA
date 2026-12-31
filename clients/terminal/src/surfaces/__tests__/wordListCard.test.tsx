@@ -185,4 +185,54 @@ describe("WordListCard", () => {
     await screen.findByText("AddedInOtherTab");
     expect(screen.queryByText("TINA")).toBeNull();
   });
+
+  it("R2 P1-13: locks saving during pre-delete GET and Retry uses latest edited bulkText instead of stale closure", async () => {
+    let store = ["TINA", "ECS Fargate"];
+    let resolvePreDeleteGet: (() => void) | null = null;
+    let failNextPut = true;
+    let putPayloads: string[][] = [];
+    let getCount = 0;
+
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        const body = JSON.parse(init.body as string) as { terms: string[] };
+        putPayloads.push(body.terms);
+        if (failNextPut) {
+          failNextPut = false;
+          return { ok: false, status: 503, json: async () => ({ error: "Temporary outage" }) };
+        }
+        store = body.terms;
+        return { ok: true, json: async () => ({ terms: store, max_terms: 64 }) };
+      }
+      getCount += 1;
+      if (getCount === 2) {
+        await new Promise<void>((resolve) => { resolvePreDeleteGet = resolve; });
+      }
+      return { ok: true, json: async () => ({ terms: store, max_terms: 64 }) };
+    });
+
+    render(<WordListCard />);
+    await screen.findByText("TINA");
+
+    // 1. Trigger a failed bulk PUT, then edit bulkText BEFORE clicking Retry -> Retry must submit the NEW text.
+    const bulkArea = screen.getByLabelText("Bulk Word List") as HTMLTextAreaElement;
+    fireEvent.change(bulkArea, { target: { value: "OldDraftTerm" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save word list" }));
+    await screen.findByText("Temporary outage");
+    fireEvent.change(bulkArea, { target: { value: "UpdatedTermAfterError\nECS Fargate" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("UpdatedTermAfterError");
+    expect(putPayloads.at(-1)).toEqual(["UpdatedTermAfterError", "ECS Fargate"]);
+
+    // 2. Clicking Remove acquires saving lock immediately BEFORE pre-delete GET finishes,
+    //    so clicking a second Remove button while the first pre-delete GET is in flight is ignored.
+    fireEvent.click(screen.getByRole("button", { name: "Remove UpdatedTermAfterError" }));
+    await waitFor(() => expect(resolvePreDeleteGet).not.toBeNull());
+    const removeSecond = screen.getByRole("button", { name: "Remove ECS Fargate" }) as HTMLButtonElement;
+    expect(removeSecond.disabled).toBe(true);
+    fireEvent.click(removeSecond);
+    resolvePreDeleteGet!();
+    await waitFor(() => expect(screen.queryByText("UpdatedTermAfterError")).toBeNull());
+    expect(screen.getByRole("button", { name: "Remove ECS Fargate" })).toBeTruthy();
+  });
 });

@@ -9,6 +9,7 @@ export interface TranscriptionConfig {
   url: string;
   token: string;
   model: string;
+  asrScope?: string;
   summary: TranscriptionSummary;
 }
 export interface IdentitySettings { url: string; secret: string; apiKey?: string; }
@@ -78,8 +79,11 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
       throw new TranscriptionSettingsError('Invalid transcription settings summary');
     }
     const model = typeof config.model === 'string' && config.model ? config.model : 'whisper-1';
+    const rawScope = typeof config.asr_scope === 'string' ? config.asr_scope.trim() : '';
+    const asrScope = rawScope && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawScope) && config.backend !== 'custom' ? rawScope : undefined;
     return {
       url: resolvedUrl, token: config.token || '', model,
+      ...(asrScope ? { asrScope } : {}),
       summary: { backend: config.backend, label: summary.label, model, source: summary.source },
     };
   };

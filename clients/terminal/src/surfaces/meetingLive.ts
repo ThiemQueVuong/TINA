@@ -145,7 +145,11 @@ function connect(e: Entry, meetingId: string, sessionUid: string): void {
       // Prefer the bot's canonical ABSOLUTE wall-clock (`ev.tsMs`, epoch ms) carried through the
       // agent-api seam; fall back to the connect-time anchor only when the event lacks it (old/seed data).
       const tsMs = (typeof ev.tsMs === "number" && Number.isFinite(ev.tsMs)) ? ev.tsMs : absMs(ev.t);
-      const endTsMs = (typeof ev.endTsMs === "number" && Number.isFinite(ev.endTsMs)) ? ev.endTsMs : absMs(ev.end);
+      const endTsMs = (typeof ev.endTsMs === "number" && Number.isFinite(ev.endTsMs))
+        ? ev.endTsMs
+        : (tsMs !== undefined && typeof ev.t === "number" && Number.isFinite(ev.t) && typeof ev.end === "number" && Number.isFinite(ev.end) && ev.end >= ev.t)
+          ? tsMs + (ev.end - ev.t) * 1000
+          : absMs(ev.end);
       const seg: LiveSegment = { speaker: ev.speaker ?? "?", text: ev.text ?? "", t: ev.t, tsMs, ...(endTsMs !== undefined ? { endTsMs } : {}), id: ev.id, speakerId: ev.speakerId, speakerKey: ev.speakerKey, speakerStatus: ev.speakerStatus, speakerRevision: ev.speakerRevision, speakerAvatarUrl: typeof ev.speakerAvatarUrl === "string" && (ev.speakerAvatarUrl.startsWith("https://") || ev.speakerAvatarUrl.startsWith("/transcripts/by-id/") || ev.speakerAvatarUrl.startsWith("/api/transcripts/by-id/")) ? ev.speakerAvatarUrl : undefined, completed: ev.completed !== false };
       if (ev.id && s.retractedIds?.length) {
         s.retractedIds = s.retractedIds.filter((id) => id !== ev.id);

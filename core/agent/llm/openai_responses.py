@@ -9,6 +9,7 @@ import json
 import os
 import threading
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -37,12 +38,17 @@ class OpenAIResponsesCompletion:
                  client: Optional[httpx.Client] = None,
                  max_output_tokens: Optional[int] = None,
                  disable_thinking: bool = False) -> None:
-        self._base = (base_url or os.environ.get("TINA_LLM_BASE_URL")
-                      or "https://api.openai.com/v1").rstrip("/")
-        self._key = (api_key or os.environ.get("TINA_LLM_API_KEY")
-                     or os.environ.get("OPENAI_API_KEY")
-                     or os.environ.get("ACCESS_TOKEN") or "")
-        self._model = model or os.environ.get("TINA_LLM_MODEL") or ""
+        self._base = (
+            base_url if base_url is not None
+            else (os.environ.get("TINA_LLM_BASE_URL") or "https://api.openai.com/v1")
+        ).rstrip("/")
+        self._key = (
+            api_key if api_key is not None
+            else (os.environ.get("TINA_LLM_API_KEY")
+                  or os.environ.get("OPENAI_API_KEY")
+                  or os.environ.get("ACCESS_TOKEN") or "")
+        )
+        self._model = model if model is not None else (os.environ.get("TINA_LLM_MODEL") or "")
         self._owns_client = client is None
         self._timeout = timeout
         self._client = client if client is not None else httpx.Client(timeout=timeout, transport=transport)
@@ -69,6 +75,18 @@ class OpenAIResponsesCompletion:
                   model: Optional[str] = None, web_search: bool = False,
                   schema: dict | None = None, schema_name: str = "tina_voice") -> CompletionResult:
         target = (model or "").strip() or self._model
+        parsed_base = urlsplit(self._base)
+        if (
+            parsed_base.scheme not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+            or parsed_base.query
+            or parsed_base.fragment
+            or "#" in self._base
+            or "?" in self._base
+        ):
+            raise LLMConfigError("invalid completion base_url: must be an http(s) URL without credentials, query, or fragment")
         if not self._key:
             raise LLMConfigError("OpenAI Responses credential is missing")
         if not target:
@@ -214,7 +232,8 @@ class OpenAIResponsesCompletion:
                 if not retry_without_reasoning:
                     break
         except httpx.HTTPError as exc:
-            raise LLMError(f"OpenAI Responses transport failure against {self._base}: {exc}") from exc
+            detail = str(exc).replace(self._key, "[redacted]") if self._key else str(exc)
+            raise LLMError(f"OpenAI Responses transport failure against {self._base}: {detail}") from exc
         if not completed:
             raise LLMError("OpenAI Responses stream did not complete")
         if web_search and (not searched or not sources):

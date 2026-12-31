@@ -180,6 +180,13 @@
    "targets": [
     "compose"
    ]
+  },
+  {
+   "key": "TINA_REQUIRE_GATEWAY_IDENTITY",
+   "class": "defaulted",
+   "default": "",
+   "description": "When truthy (multi-tenant / gateway-fronted deployments), per-user BYOK model/transcription URLs reject private, loopback, and internal-network hosts at save time in addition to cloud metadata IPs.",
+   "targets": []
   }
  ]
 }

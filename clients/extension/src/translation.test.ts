@@ -417,5 +417,55 @@ assert.equal(prioritized[127], 'seg-149');
       globalThis.fetch = original;
     }
   }
+
+  // R2 P1-10: Authoritative POST resolving AFTER an intermediate GET(running, can_advance=false)
+  // must preserve POST's post-lease status/service_error and completed group (not drop it as stale).
+  {
+    let resolvePost!: (res: Response) => void;
+    let resolveSecondGet!: (res: Response) => void;
+    let getIdx = 0;
+    const seen: TranslationSnapshot[] = [];
+    globalThis.fetch = (_input, init = {}) => {
+      const method = init.method || 'GET';
+      if (method === 'GET') {
+        getIdx += 1;
+        if (getIdx === 1) {
+          return Promise.resolve(Response.json({
+            version: 'meeting-translation.v2', meeting_id: 6, status: 'pending',
+            total: 1, completed: 0, retry_after: 0, can_advance: true,
+            groups: [{ ...phrase, status: 'pending', translated_text: null }],
+          }));
+        }
+        return new Promise<Response>(resolve => { resolveSecondGet = resolve; });
+      }
+      return new Promise<Response>(resolve => { resolvePost = resolve; });
+    };
+    try {
+      const stop = watchTranslation(connection, 6, snap => { seen.push(snap); }, () => {});
+      await new Promise(resolve => setTimeout(resolve, 20));
+      stop.nudge();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      // Intermediate GET arrives FIRST with running + can_advance=false.
+      resolveSecondGet(Response.json({
+        version: 'meeting-translation.v2', meeting_id: 6, status: 'running',
+        total: 1, completed: 0, retry_after: 0, can_advance: false,
+        groups: [{ ...phrase, status: 'running', translated_text: null }],
+      }));
+      await new Promise(resolve => setTimeout(resolve, 15));
+      // Authoritative POST arrives SECOND with paused + service_error='auth'.
+      resolvePost(Response.json({
+        version: 'meeting-translation.v2', meeting_id: 6, status: 'paused',
+        total: 1, completed: 0, retry_after: 0, can_advance: false, service_error: 'auth',
+        groups: [{ ...phrase, status: 'failed', translated_text: null }],
+      }));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      stop();
+      const latest = seen.at(-1);
+      assert.equal(latest?.status, 'paused');
+      assert.equal(latest?.service_error, 'auth');
+    } finally {
+      globalThis.fetch = original;
+    }
+  }
 }
 console.log('translation isolated retries and revision checks passed');

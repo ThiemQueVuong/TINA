@@ -27,6 +27,8 @@ let liveTargetEpoch=0;
 let liveTargetUpdating=false;
 let liveTranslationGen=0;
 let liveTranslationBusy=false;
+let liveActionError='';
+let liveNativeError='';
 const liveTranslationQueue=[];
 const liveTranslationQueued=new Set();
 const liveTranslationDone=new Set();
@@ -301,27 +303,34 @@ function liveTranslationKey(session,segment,target){
 function resetLiveTranslations(){
   liveTranslationGen+=1;
   liveTranslationBusy=false;
+  liveNativeError='';
   liveTranslationQueue.length=0;
   liveTranslationQueued.clear();
   liveTranslationDone.clear();
   liveTranslationFailed.clear();
-  $('live-translation-error').hidden=true;
+  if(!liveActionError)$('live-translation-error').hidden=true;
   $('live-translation-retry').hidden=true;
 }
 
 function queueLiveTranslations(capture,snapshot){
   const target=capture?.translation_target;
-  if(!capture?.running||!capture.live_translation||!target)return;
+  if(!capture?.running||!capture.live_translation||!target){
+    liveNativeError='';
+    if(!liveActionError)$('live-translation-error').hidden=true;
+    $('live-translation-retry').hidden=true;
+    return;
+  }
   // When Rust Captions runs the native background translator (unthrottled even when main window is hidden),
   // surface its error/retry state directly instead of duplicating /dictation/translate calls from WKWebView.
   if(snapshot?.native_translator){
     const nativeErr=typeof snapshot.translation_error==='string'&&snapshot.translation_error.trim()?snapshot.translation_error.trim():'';
+    liveNativeError=nativeErr;
     if(nativeErr){
-      $('live-translation-error').textContent=nativeErr;
+      $('live-translation-error').textContent=liveActionError||nativeErr;
       $('live-translation-error').hidden=false;
       $('live-translation-retry').hidden=false;
     }else{
-      $('live-translation-error').hidden=true;
+      if(!liveActionError)$('live-translation-error').hidden=true;
       $('live-translation-retry').hidden=true;
     }
     return;
@@ -358,13 +367,15 @@ async function drainLiveTranslations(){
         });
         if(liveTranslationGen!==gen)return;
         liveTranslationDone.add(item.key);
-        $('live-translation-error').hidden=true;
+        liveNativeError='';
+        if(!liveActionError)$('live-translation-error').hidden=true;
         $('live-translation-retry').hidden=true;
       }catch{
         if(liveTranslationGen!==gen)return;
         liveTranslationFailed.add(item.key);
         if(latestCapture?.meeting===item.session&&latestCapture?.translation_target===item.target&&liveTarget===item.target){
-          $('live-translation-error').textContent='Translation is unavailable. Check TINA Agent and model settings.';
+          liveNativeError='Translation is unavailable. Check TINA Agent and model settings.';
+          $('live-translation-error').textContent=liveActionError||liveNativeError;
           $('live-translation-error').hidden=false;
           $('live-translation-retry').hidden=false;
           // Clear queued keys for all dropped items so they never remain stranded on "Translating…".
@@ -372,7 +383,7 @@ async function drainLiveTranslations(){
           liveTranslationQueue.length=0;
         }
       }finally{
-        liveTranslationQueued.delete(item.key);
+        if(liveTranslationGen===gen)liveTranslationQueued.delete(item.key);
       }
     }
   }finally{
@@ -383,6 +394,7 @@ async function drainLiveTranslations(){
 function renderLiveCaptions(capture,snapshot){
   const target=capture?.translation_target||'';
   const segments=Array.isArray(snapshot?.segments)?snapshot.segments:[];
+  const nativeFailedIds=new Set(Array.isArray(snapshot?.failed_ids)?snapshot.failed_ids:[]);
   const rows=segments.map(segment=>{
     const row=document.createElement('li');
     row.className='live-caption-row';
@@ -408,8 +420,9 @@ function renderLiveCaptions(capture,snapshot){
       const available=segment.translation?.target_language===target&&segment.translation?.text;
       const key=liveTranslationKey(capture?.meeting,segment,target);
       const nativeTranslating=Boolean(snapshot?.native_translator&&snapshot?.translating_id===segment.id);
+      const failed=liveTranslationFailed.has(key)||(Boolean(snapshot?.native_translator)&&nativeFailedIds.has(segment.id));
       const translationText=available?segment.translation.text
-        :liveTranslationFailed.has(key)?'Translation unavailable'
+        :failed?'Translation unavailable'
           :(nativeTranslating||liveTranslationQueued.has(key))?'Translating…':'';
       if(translationText){
         const translated=document.createElement('p');
@@ -475,13 +488,15 @@ function initializeLiveTranslationControls(){
     const epoch=++liveTargetEpoch;
     liveTarget=$('live-target').value;
     localStorage.setItem(LIVE_TARGET_KEY,liveTarget);
+    liveActionError='';
     resetLiveTranslations();
     if(latestCapture?.running&&latestCapture.live_translation){
       liveTargetUpdating=true;
       try{
         await invoke('set_live_translation_target',{targetLanguage:liveTarget==='off'?null:liveTarget});
       }catch(e){
-        $('live-translation-error').textContent=String(e);
+        liveActionError=String(e);
+        $('live-translation-error').textContent=liveActionError;
         $('live-translation-error').hidden=false;
       }finally{
         if(epoch===liveTargetEpoch)liveTargetUpdating=false;
@@ -496,6 +511,7 @@ function initializeLiveTranslationControls(){
     const sources=audioSourceFlags($('live-source').value);
     busy=true;
     $('live-start').disabled=true;
+    liveActionError='';
     $('live-translation-error').hidden=true;
     resetLiveTranslations();
     try{
@@ -508,7 +524,8 @@ function initializeLiveTranslationControls(){
       if(liveOutputMode==='subtitle')await setSubtitleOverlay(true);
       actionError='';
     }catch(e){
-      $('live-translation-error').textContent=String(e);
+      liveActionError=String(e);
+      $('live-translation-error').textContent=liveActionError;
       $('live-translation-error').hidden=false;
     }finally{busy=false;await refresh();}
   });
@@ -525,30 +542,37 @@ function initializeLiveTranslationControls(){
     busy=true;
     try{
       const nextVisible=Boolean(await invoke('toggle_subtitles'));
+      liveActionError='';
       setLiveOutputMode(nextVisible?'subtitle':'transcript',false);
     }
-    catch(e){$('live-translation-error').textContent=String(e);$('live-translation-error').hidden=false;}
+    catch(e){liveActionError=String(e);$('live-translation-error').textContent=liveActionError;$('live-translation-error').hidden=false;}
     finally{busy=false;await refresh();}
   });
   $('live-translation-retry').addEventListener('click',async()=>{
+    liveActionError='';
     resetLiveTranslations();
     try{await invoke('retry_live_translations');}catch{}
-    queueLiveTranslations(latestCapture,liveSnapshot);
+    if(!liveSnapshot||liveSnapshot.native_translator){
+      await refresh();
+    }else{
+      queueLiveTranslations(latestCapture,liveSnapshot);
+    }
   });
   $('live-save').addEventListener('click',async()=>{
     if(busy)return;
     busy=true;$('live-save').disabled=true;
     try{
       const path=await invoke('export_transcript');
+      liveActionError='';
       savedPath=path;
       $('live-save-result').textContent=`Saved ${String(path).split('/').pop()}`;
       $('live-reveal').hidden=false;
-    }catch(e){$('live-translation-error').textContent=String(e);$('live-translation-error').hidden=false;}
+    }catch(e){liveActionError=String(e);$('live-translation-error').textContent=liveActionError;$('live-translation-error').hidden=false;}
     finally{busy=false;await refresh();}
   });
   $('live-reveal').addEventListener('click',async()=>{
     if(!savedPath)return;
-    try{await invoke('reveal_path',{path:savedPath});}catch(e){$('live-translation-error').textContent=String(e);$('live-translation-error').hidden=false;}
+    try{await invoke('reveal_path',{path:savedPath});liveActionError='';}catch(e){liveActionError=String(e);$('live-translation-error').textContent=liveActionError;$('live-translation-error').hidden=false;}
   });
 }
 
@@ -617,6 +641,7 @@ async function refresh(){
     if((s.meeting||'')!==meetingId){
       meetingId=s.meeting||'';
       savedPath='';
+      liveActionError='';
       $('save-result').textContent='';
       $('live-save-result').textContent='';
       $('reveal').hidden=true;
@@ -699,6 +724,9 @@ async function refresh(){
       if(liveSnapshot.error&&s.running)$('live-session-detail').textContent=liveSnapshot.error;
     }else{
       liveSnapshot=null;
+      liveNativeError='';
+      if(!liveActionError)$('live-translation-error').hidden=true;
+      $('live-translation-retry').hidden=true;
       renderLiveCaptions(null,null);
     }
     const apps=overlay&&Array.isArray(overlay.apps)?overlay.apps:[];

@@ -72,40 +72,101 @@ export function useMeetingTranslation(
       nextPollAt = null;
     };
     const baseDelay = () => (terminalDone ? 10000 : sseOpen ? 5000 : 500);
-    const applySnapshot = (incoming: TranslationSnapshot, snapSeq: number): TranslationSnapshot => {
+    const mergeGroupsMonotonic = (
+      baseGroups: TranslationGroup[],
+      otherGroups: TranslationGroup[],
+    ): { groups: TranslationGroup[]; upgraded: boolean } => {
+      const otherById = new Map(otherGroups.map((g) => [g.group_id, g]));
+      let upgraded = false;
+      const merged = baseGroups.map((baseGroup) => {
+        const other = otherById.get(baseGroup.group_id);
+        if (!other || other.source_text !== baseGroup.source_text) return baseGroup;
+        if (baseGroup.status !== "complete" && other.status === "complete" && other.translated_text) {
+          upgraded = true;
+          return other;
+        }
+        if (baseGroup.status === "waiting" && !baseGroup.translated_text && other.translated_text) {
+          upgraded = true;
+          return { ...baseGroup, translated_text: other.translated_text };
+        }
+        return baseGroup;
+      });
+      return { groups: merged, upgraded };
+    };
+    const applySnapshot = (
+      incoming: TranslationSnapshot,
+      snapSeq: number,
+      authoritativePost = false,
+    ): TranslationSnapshot => {
       if (abort.signal.aborted) return latestApplied ?? incoming;
-      if (!latestApplied || snapSeq >= lastAppliedSeq) {
+      if (!latestApplied) {
         lastAppliedSeq = snapSeq;
         latestApplied = incoming;
         setSnapshot(incoming);
         setScopedError("");
         return incoming;
       }
-      // Out-of-order response started before a newer SSE/POST snapshot was applied:
+      const prev = latestApplied;
+      const isOlderPost = authoritativePost && snapSeq < lastAppliedSeq;
+      if (snapSeq >= lastAppliedSeq || authoritativePost) {
+        lastAppliedSeq = Math.max(lastAppliedSeq, snapSeq);
+        const { groups: upgradedIncoming } = mergeGroupsMonotonic(incoming.groups, prev.groups);
+        let mergedGroups = upgradedIncoming;
+        if (isOlderPost) {
+          const incomingIds = new Set(mergedGroups.map((g) => g.group_id));
+          const unseenNewer = prev.groups.filter((g) => !incomingIds.has(g.group_id));
+          if (unseenNewer.length) mergedGroups = [...mergedGroups, ...unseenNewer];
+        }
+        const completedCount = mergedGroups.filter((g) => g.status === "complete").length;
+        const totalCount = Math.max(incoming.total, mergedGroups.length);
+        const hasIncomplete = mergedGroups.some((g) => g.status !== "complete");
+        const allComplete = mergedGroups.length > 0 && !hasIncomplete && completedCount >= totalCount;
+        let nextStatus = incoming.status;
+        let nextCanAdvance = incoming.can_advance;
+        let nextRetryAfter = incoming.retry_after;
+        let nextServiceError = incoming.service_error;
+        if (allComplete) {
+          nextStatus = "complete";
+          nextCanAdvance = false;
+          nextRetryAfter = 0;
+          nextServiceError = undefined;
+        } else if (nextStatus === "complete" && hasIncomplete) {
+          nextStatus = "pending";
+          nextCanAdvance = true;
+        }
+        const next: TranslationSnapshot = {
+          ...incoming,
+          completed: Math.max(incoming.completed, completedCount),
+          total: totalCount,
+          status: nextStatus,
+          can_advance: nextCanAdvance,
+          retry_after: nextRetryAfter,
+          service_error: nextServiceError,
+          groups: mergedGroups,
+        };
+        latestApplied = next;
+        setSnapshot(next);
+        setScopedError("");
+        return next;
+      }
+      // Out-of-order non-POST response started before a newer SSE/POST snapshot was applied:
       // never regress finalized translations back to pending/draft, while preserving
       // genuinely new completions or newly filled drafts for identical source text.
-      const prev = latestApplied;
-      const incomingById = new Map(incoming.groups.map((g) => [g.group_id, g]));
-      let changed = false;
-      const mergedGroups = prev.groups.map((prevGroup) => {
-        const inc = incomingById.get(prevGroup.group_id);
-        if (!inc || inc.source_text !== prevGroup.source_text) return prevGroup;
-        if (prevGroup.status !== "complete" && inc.status === "complete" && inc.translated_text) {
-          changed = true;
-          return inc;
-        }
-        if (prevGroup.status === "waiting" && !prevGroup.translated_text && inc.translated_text) {
-          changed = true;
-          return { ...prevGroup, translated_text: inc.translated_text };
-        }
-        return prevGroup;
-      });
-      if (!changed) return prev;
+      const { groups: mergedGroups, upgraded } = mergeGroupsMonotonic(prev.groups, incoming.groups);
+      if (!upgraded) return prev;
       const completedCount = mergedGroups.filter((g) => g.status === "complete").length;
+      const totalCount = Math.max(prev.total, mergedGroups.length);
+      const allComplete =
+        mergedGroups.length > 0 &&
+        completedCount >= totalCount &&
+        mergedGroups.every((g) => g.status === "complete") &&
+        incoming.status === "complete";
       const merged: TranslationSnapshot = {
         ...prev,
         completed: Math.max(prev.completed, completedCount),
-        status: completedCount >= mergedGroups.length && mergedGroups.length > 0 ? "complete" : prev.status,
+        total: totalCount,
+        status: allComplete ? "complete" : prev.status,
+        ...(allComplete ? { can_advance: false, retry_after: 0, service_error: undefined } : {}),
         groups: mergedGroups,
       };
       latestApplied = merged;
@@ -140,7 +201,7 @@ export function useMeetingTranslation(
     const querySuffix = targetLang === "vi" ? "?lang=vi" : "";
     const url = `/api/meeting-translations/${meetingId}${querySuffix}`;
     const streamUrl = `/api/meeting-translations/${meetingId}/stream${querySuffix}`;
-    const read = async (method = "GET", force = false): Promise<TranslationSnapshot> => {
+    const read = async (method = "GET", force = false, authoritativePost = false): Promise<TranslationSnapshot> => {
       const reqSeq = ++requestSeq;
       const response = await fetch(url, { method, cache: "no-store", signal: abort.signal,
         ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ retry: force, segment_ids: priority.current.slice(0, 128) }) } : {}) });
@@ -151,7 +212,7 @@ export function useMeetingTranslation(
       }
       const state = await response.json() as unknown;
       if (!isValidSnapshot(state)) throw new Error("Translation unavailable.");
-      return applySnapshot(state, reqSeq);
+      return applySnapshot(state, reqSeq, authoritativePost);
     };
     const schedule = (delay: number, { preserveEarlier = false }: { preserveEarlier?: boolean } = {}) => {
       if (abort.signal.aborted || permanentStopped) return;
@@ -189,7 +250,7 @@ export function useMeetingTranslation(
       let lastKey = initialKey;
       try {
         while (!abort.signal.aborted) {
-          const next = await read("POST", force);
+          const next = await read("POST", force, true);
           force = false;
           const currentKey = progressKey(next);
           if (next.status === "complete" || next.can_advance === false || (next.retry_after > 0 && next.can_advance !== true) || currentKey === lastKey) break;
@@ -209,10 +270,14 @@ export function useMeetingTranslation(
         advancing = false;
         if (isTerminalComplete()) {
           clearPollTimer();
-        }
-        if (queuedNudge && !abort.signal.aborted) {
-          queuedNudge = false;
-          schedule(0);
+        } else if (!abort.signal.aborted && !permanentStopped) {
+          if (queuedNudge) {
+            queuedNudge = false;
+            schedule(0);
+          } else if (!polling && timer === undefined) {
+            if (isHidden()) deferredWhileHidden = true;
+            else schedule(baseDelay());
+          }
         }
       }
     };
@@ -355,7 +420,10 @@ export function useMeetingTranslation(
       }
       if (deferredWhileHidden) {
         deferredWhileHidden = false;
-        if (!polling && !advancing && !isTerminalComplete()) schedule(0);
+        if (!isTerminalComplete()) {
+          if (polling || advancing) queuedNudge = true;
+          else schedule(0);
+        }
       }
       if (!terminalDone && es === null && typeof EventSource !== "undefined" && !sseReconnectTimer) {
         openEventSource();
