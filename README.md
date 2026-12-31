@@ -92,8 +92,8 @@ on a new instance becomes administrator. To connect the browser extension,
 follow the [local extension setup](clients/extension/README.md#connect-to-local-compose).
 
 Set up a transcription backend and Agent model in **Settings → Models** to use live transcription
-and Ask TINA. The managed [VieGem](deploy/transcription/viegem/README.md) backend supports
-CPU, native Apple Silicon MPS, and Docker CUDA on Linux/WSL2. Wake word and spoken replies require a TTS token and
+and Ask TINA. The managed [TinyASR](deploy/transcription/tinyasr/README.md) backend provides
+CPU-only streaming bilingual (Vietnamese/English) transcription with zero GPU requirements. Wake word and spoken replies require a TTS token and
 trained artifacts. See [meeting voice setup](deploy/compose/README.md#meeting-voice).
 
 If you already run TINA from a checkout that tracks `deploy/compose/.env`, back up that file and
@@ -102,7 +102,7 @@ your deployment settings and volumes.
 
 ## ASR start/stop by account
 
-Settings → Models → Transcription controls the managed VieGem worker.
+Settings → Models → Transcription controls the managed TinyASR worker.
 Selecting a managed model starts it and verifies authenticated audio,
 then updates only the signed-in account. Turning the account switch off disables new transcription for
 that account. It does not stop another account's worker or overwrite their preference.

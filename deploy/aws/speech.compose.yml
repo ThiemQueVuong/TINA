@@ -1,36 +1,36 @@
 name: tina-speech
 services:
-  viegem-models:
-    image: ghcr.io/thiemquevuong/tina-viegem:prod
+  tinyasr-models:
+    image: ghcr.io/thiemquevuong/tina-tinyasr:prod
     entrypoint:
       - python
-      - /app/viegem/install-models.py
+      - /app/tinyasr/install-models.py
       - --directory
-      - /app/models/viegem-fsmn
+      - /app/models/tinyasr
     volumes:
-      - viegem-models:/app/models/viegem-fsmn
+      - tinyasr-models:/app/models/tinyasr
     restart: 'no'
-  viegem:
-    image: ghcr.io/thiemquevuong/tina-viegem:prod
+  tinyasr:
+    image: ghcr.io/thiemquevuong/tina-tinyasr:prod
     environment:
-      TINA_VIEGEM_HOST: '0.0.0.0'
-      TINA_VIEGEM_DEVICE: cpu
-      TINA_VIEGEM_PORT: '8000'
-      TINA_VIEGEM_MODEL_DIR: /app/models/viegem-fsmn
-      TINA_VIEGEM_TOKEN: ${TRANSCRIPTION_SERVICE_TOKEN:?Set in private speech.env}
+      TINA_TINYASR_HOST: '0.0.0.0'
+      TINA_TINYASR_PORT: '8000'
+      TINA_TINYASR_MODEL_DIR: /app/models/tinyasr
+      TINA_TINYASR_DEFAULT_LANG: vi
+      TINA_TINYASR_TOKEN: ${TRANSCRIPTION_SERVICE_TOKEN:?Set in private speech.env}
     ports:
       - '18002:8000' # Private EC2 only; Security Group allows inbound only from EC2 Core
     volumes:
-      - viegem-models:/app/models/viegem-fsmn:ro
+      - tinyasr-models:/app/models/tinyasr:ro
     depends_on:
-      viegem-models:
+      tinyasr-models:
         condition: service_completed_successfully
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 120s
+      start_period: 30s
     restart: unless-stopped
 volumes:
-  viegem-models:
+  tinyasr-models:

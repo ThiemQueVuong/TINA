@@ -1,6 +1,6 @@
 # Gipformer 1.5 + FSMN-VAD for TINA
 
-The HTTP auth/queue/upload boundary is shared with VieGem in `../http_worker.py`.
+The HTTP auth/queue/upload boundary lives in `../http_worker.py`.
 The Gipformer model, settings and decoder remain owned by this worker.
 
 Optional HTTP-window backend: **FunASR runs FSMN-VAD on CPU**, then **Sherpa-ONNX
@@ -59,7 +59,7 @@ binds only loopback and transcriptions require a Bearer token before upload pars
 ## Standalone use
 
 This worker is retained for research and comparison runs. TINA uses
-[VieGem](../viegem/README.md) as its managed ASR backend. Gipformer accepts
+[TinyASR](../tinyasr/README.md) as its managed ASR backend. Gipformer accepts
 `whisper-1` and `custom` as compatibility aliases for its pinned model.
 
 ## HTTP and verification

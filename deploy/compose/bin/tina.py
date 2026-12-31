@@ -102,7 +102,7 @@ def parser():
                 command.add_argument("--scope", choices=["global", "account"], default=None,
                                      help="Configure requires an explicit scope outside an interactive terminal")
                 if action == "configure":
-                    command.add_argument("--backend", choices=["deployment", "default", "custom", "funasr", "sherpa", "apple", "nvidia", "viegem"])
+                    command.add_argument("--backend", choices=["deployment", "default", "custom", "funasr", "sherpa", "tinyasr"])
                     command.add_argument("--url", help="Explicit HTTP(S) endpoint without embedded credentials or query")
                     tokens = command.add_mutually_exclusive_group()
                     tokens.add_argument("--token-env", help="Environment variable name containing the endpoint token")
@@ -339,8 +339,6 @@ def execute(selected, args):
     elif args.command == "down":
         selected.stop_asr_control()
         selected.compose("down", "--remove-orphans")
-        if selected.viegem_device == "mps":
-            selected.native_viegem("stop")
     elif args.command == "restart":
         rows = stack.json_rows(selected.compose("ps", "-a", "--format", "json", capture=True).stdout)
         if any(name not in {row.get("Service") for row in rows} for name in names):

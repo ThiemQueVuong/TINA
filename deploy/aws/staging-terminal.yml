@@ -18,10 +18,10 @@ Parameters:
   AdminTokenArn: {Type: String}
   InternalSecretArn: {Type: String}
   AsrControlUrl: {Type: String, Default: ''}
-  VieGemSecurityGroupId: {Type: String, Default: ''}
+  TinyAsrSecurityGroupId: {Type: String, Default: ''}
   TranscriptionUrl: {Type: String, Default: ''}
   TranscriptionTokenArn: {Type: String, Default: ''}
-  TranscriptionModel: {Type: String, Default: '5CD-AI/VieGem-ASR'}
+  TranscriptionModel: {Type: String, Default: 'TelegramMessenger/TinyASR'}
   GoogleSecretArn: {Type: String, Default: ''}
   AdminEmails: {Type: String, Default: ''}
   WorkspacePilotStage: {Type: String, Default: closed, AllowedValues: [closed, chat, wiki, routines]}
@@ -35,7 +35,7 @@ Parameters:
 
 Conditions:
   GoogleEnabled: !Not [!Equals [!Ref GoogleSecretArn, '']]
-  WithVieGemIngress: !Not [!Equals [!Ref VieGemSecurityGroupId, '']]
+  WithTinyAsrIngress: !Not [!Equals [!Ref TinyAsrSecurityGroupId, '']]
   WithTranscription: !And
     - !Not [!Equals [!Ref TranscriptionUrl, '']]
     - !Not [!Equals [!Ref TranscriptionTokenArn, '']]
@@ -63,11 +63,11 @@ Resources:
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - {IpProtocol: tcp, FromPort: 3000, ToPort: 3000, SourceSecurityGroupId: !Ref AlbSecurityGroupId}
-  TerminalVieGemIngress:
+  TerminalTinyAsrIngress:
     Type: AWS::EC2::SecurityGroupIngress
-    Condition: WithVieGemIngress
+    Condition: WithTinyAsrIngress
     Properties:
-      GroupId: !Ref VieGemSecurityGroupId
+      GroupId: !Ref TinyAsrSecurityGroupId
       SourceSecurityGroupId: !GetAtt TerminalIngress.GroupId
       IpProtocol: tcp
       FromPort: 8000

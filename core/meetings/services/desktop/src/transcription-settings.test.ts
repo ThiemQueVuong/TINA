@@ -68,12 +68,30 @@ try {
       body: JSON.stringify({ platform: 'desktop', native_meeting_id: id }) });
   }
   assert.ok(seen.includes('first') && seen.includes('second'), 'audio must reach each pinned STT endpoint');
-  selected = { backend: 'viegem', url: bUrl };
-  const viegem = await open('managed-viegem');
-  assert.equal(viegem.frame.transcription.backend, 'viegem');
-  assert.ok(!JSON.stringify(viegem.frame).includes('secret'));
+  selected = { backend: 'tinyasr', url: bUrl };
+  const tinyasr = await open('managed-tinyasr');
+  assert.equal(tinyasr.frame.transcription.backend, 'tinyasr');
+  assert.ok(!JSON.stringify(tinyasr.frame).includes('secret'));
   await fetch(`${base}/extension/sessions/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ platform: 'desktop', native_meeting_id: 'managed-viegem' }) });
+    body: JSON.stringify({ platform: 'desktop', native_meeting_id: 'managed-tinyasr' }) });
+  // P0 regression: Docker-internal http://tinyasr:8000 injected by stack.py must resolve to host loopback TINYASR_HOST_PORT.
+  const bPort = String((b.address() as { port: number }).port);
+  const prevTinyAsrPort = process.env.TINYASR_HOST_PORT;
+  process.env.TINYASR_HOST_PORT = bPort;
+  try {
+    const beforeCount = seen.length;
+    selected = { backend: 'tinyasr', url: 'http://tinyasr:8000' };
+    const localTinyAsr = await open('docker-dns-tinyasr');
+    assert.equal(localTinyAsr.frame.type, 'ready');
+    assert.equal(localTinyAsr.frame.transcription.backend, 'tinyasr');
+    localTinyAsr.ws.send(Buffer.from(encodeAudioFrame(1000, Date.now(), pcm, 'You')));
+    await fetch(`${base}/extension/sessions/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'desktop', native_meeting_id: 'docker-dns-tinyasr' }) });
+    assert.ok(seen.length > beforeCount && seen.at(-1) === 'second', 'http://tinyasr:8000 must route audio to host loopback TINYASR_HOST_PORT');
+  } finally {
+    if (prevTinyAsrPort === undefined) delete process.env.TINYASR_HOST_PORT;
+    else process.env.TINYASR_HOST_PORT = prevTinyAsrPort;
+  }
   const denied = await open('denied', 'invalid'); assert.equal(denied.frame.type, 'error');
   const deniedMeeting = await (await fetch(`${base}/transcripts/desktop/denied`)).json() as any;
   assert.equal(deniedMeeting.id, 0, 'authentication failure must not create a meeting');

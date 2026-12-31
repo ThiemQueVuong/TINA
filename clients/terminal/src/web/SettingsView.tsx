@@ -98,7 +98,7 @@ const SECTIONS: readonly SectionDef[] = [
     label: "AI Models & Transcription",
     description: "Choose which AI powers your chats, meeting summaries, and speech-to-text transcription.",
     icon: "cpu",
-    keywords: "models llm claude openai chatgpt gemini deepseek groq bedrock transcription stt asr viegem",
+    keywords: "models llm claude openai chatgpt gemini deepseek groq bedrock transcription stt asr tinyasr",
     modelSettings: true,
   },
   {
@@ -163,7 +163,7 @@ const SECTIONS: readonly SectionDef[] = [
     label: "Global Defaults",
     description: "Set organization-wide default AI models and speech-to-text settings.",
     icon: "globe",
-    keywords: "global admin default models transcription cpu gpu cuda macbook viegem apple nvidia",
+    keywords: "global admin default models transcription cpu streaming tinyasr",
     adminOnly: true,
     modelSettings: true,
   },

@@ -34,7 +34,7 @@ key. It does not adopt or stop existing deployments. To rebuild an already confi
 
 The default local ports are `13000` for the Terminal and `18056` for the API gateway. A bot needs a
 reachable transcription backend, and agent chat needs a configured model. For managed
-VieGem, follow the [VieGem setup guide](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/transcription/viegem/README.md).
+TinyASR, follow the [TinyASR setup guide](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/transcription/tinyasr/README.md).
 Production Terminal sign-in requires configured Google or Microsoft OAuth; see
 [Terminal login](#terminal-login-google-or-microsoft). The deployment mints and prints an API key
 when it is ready; treat it as a secret.
@@ -43,7 +43,7 @@ when it is ready; treat it as a secret.
 
 The [AWS deployment kit](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/aws/README.md)
 uses two EC2 instances or ECS/ECR mirrors. Core runs the application services and Caddy. Speech runs
-VieGem (or optional Gipformer) and downloads its model assets on first deployment. Prepare the SSM
+TinyASR and downloads its model assets on first deployment. Prepare the SSM
 Parameter Store settings and confirm that Speech can reach GHCR and the model repository before
 running the deployment scripts.
 
@@ -137,10 +137,10 @@ not enable Google Calendar linking.
 
 ## Transcription backends
 
-The meeting API sends audio to the OpenAI-compatible endpoint configured by
+The meeting API sends audio to the OpenAI-compatible or TinyASR streaming endpoint configured by
 `TRANSCRIPTION_SERVICE_URL`. The stack does not start a model unless its profile or external service
-is configured. Managed **VieGem + KenLM + FSMN-VAD** starts when configured. Follow the
-[VieGem setup guide](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/transcription/viegem/README.md).
+is configured. Managed **TinyASR** starts when configured. Follow the
+[TinyASR setup guide](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/transcription/tinyasr/README.md).
 The separate `deploy/transcription` stack provides Faster-Whisper for GPU or CPU deployments.
 Language is detected per transcription window and stamped on each segment; force a single language
 via the bot request's `language` (see [Send a bot](/how-to/send-a-bot)).
@@ -235,7 +235,7 @@ The terminal carries its own Google/Microsoft OAuth login, so the proxy needs no
 ## No egress
 
 Everything runs inside your perimeter: gateway + services + redis/postgres/storage on your host, the
-[transcription unit](#transcription-the-separate-gpu-unit) on your own GPU or CPU, **BYO inference**,
+[transcription backends](#transcription-backends) on your own CPU or GPU, **BYO inference**,
 recordings in your object storage. A bundled STT unit means the audio path never calls out — the
 posture the regulated verticals ask for.
 

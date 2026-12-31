@@ -357,8 +357,8 @@ class CalendarPatch(BaseModel):
 # (mode "subscription" = the deployment's brokered credential — the mounted Claude Code
 # subscription or a deployment API key; mode "custom" = a user/operator-supplied
 # Anthropic-/OpenAI-compatible endpoint + key, "bedrock" = Bedrock Messages API + region/model,
-# and provider API modes use the selected agent adapter. Global transcription config stores deployment, VieGem MPS (Apple Silicon),
-# NVIDIA CUDA, and FunASR endpoints; per-user transcription prefs store a backend choice or a custom URL.
+# and provider API modes use the selected agent adapter. Global transcription config stores deployment, TinyASR,
+# Sherpa, and FunASR endpoints; per-user transcription prefs store a backend choice or a custom URL.
 # Per-user copies live in users.data["model_prefs"] / ["transcription_prefs"]; the
 # platform defaults live in platform_settings rows "models" / "transcription". Effective config
 # resolves FIELD-BY-FIELD user > platform; the process env stays the bottom fallback downstream
@@ -372,8 +372,9 @@ _MODELS_FIELDS = ("mode", "model", "meeting_model", "meeting_use_default", "base
 _DIRECT_API_MODES = frozenset(("groq", "deepseek", "gemini"))
 _API_PROVIDER_FIELDS = ("model", "meeting_model", "meeting_use_default", "base_url", "api_key", "effort", "region")
 _TRANSCRIPTION_FIELDS = (
-    "default_backend", "url", "token", "funasr_url", "sherpa_url", "apple_url", "apple_token", "nvidia_url", "nvidia_token", "viegem_url", "viegem_token", "tinyasr_url", "tinyasr_token",
+    "default_backend", "url", "token", "funasr_url", "sherpa_url", "tinyasr_url", "tinyasr_token",
 )
+_RETIRED_TRANSCRIPTION_BACKENDS = frozenset(("gipformer", "viegem", "apple", "nvidia"))
 # "setup" tracks the admin first-run wizard: per-step state ("done" / "skipped") + overall
 # completion — the terminal re-surfaces the wizard until it reads completed. Plain strings,
 # no secrets, admin-gated like the other keys.
@@ -532,23 +533,23 @@ def _validate_config_fields(update: dict, *, kind: str) -> dict:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="runtime_enabled must be true or false")
         if field == "meeting_use_default" and value not in ("true", "false"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="meeting_use_default must be true or false")
-        if field == "backend" and value not in ("default", "apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr", "custom"):
+        if field == "backend" and value not in ("default", "funasr", "sherpa", "tinyasr", "custom"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="backend must be default, apple, nvidia, funasr, sherpa, viegem, tinyasr, or custom")
-        if field == "default_backend" and value not in ("deployment", "apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr"):
+                                detail="backend must be default, funasr, sherpa, tinyasr, or custom")
+        if field == "default_backend" and value not in ("deployment", "funasr", "sherpa", "tinyasr"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="default_backend must be deployment, apple, nvidia, funasr, sherpa, viegem, or tinyasr")
+                                detail="default_backend must be deployment, funasr, sherpa, or tinyasr")
         if field == "region" and (
             len(value) > 32 or not value.islower() or not value.replace("-", "").isalnum()
         ):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                 detail="region must be a lowercase AWS region name")
-        if field in ("base_url", "url", "funasr_url", "sherpa_url", "apple_url", "nvidia_url", "viegem_url", "tinyasr_url"):
+        if field in ("base_url", "url", "funasr_url", "sherpa_url", "tinyasr_url"):
             parsed = urlparse(value)
             if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must be an http(s) URL")
-            if field in ("funasr_url", "sherpa_url", "apple_url", "nvidia_url", "viegem_url", "tinyasr_url") and (parsed.query or parsed.fragment):
+            if field in ("funasr_url", "sherpa_url", "tinyasr_url") and (parsed.query or parsed.fragment):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must not include query parameters or fragments")
             if _is_blocked_metadata_host(parsed.hostname):
@@ -605,32 +606,37 @@ def _resolve_effective(user_cfg: dict, platform_cfg: dict, fields: tuple) -> dic
 
 def _without_retired_transcription(stored: dict) -> dict:
     value = dict(stored)
-    retired_url = (value.pop("gipformer_url", "") or "").rstrip("/")
-    value.pop("gipformer_token", None)
+    retired_urls = {"http://gipformer:8000", "http://viegem:8000", "http://viegem-cuda:8000"}
+    for prefix in _RETIRED_TRANSCRIPTION_BACKENDS:
+        popped = (value.pop(f"{prefix}_url", "") or "").rstrip("/")
+        if popped:
+            retired_urls.add(popped)
+        value.pop(f"{prefix}_token", None)
     url = (value.get("url") or "").rstrip("/")
-    if url and url in (retired_url, "http://gipformer:8000"):
+    if url and url in retired_urls:
         value.pop("url", None)
         value.pop("token", None)
-    if value.get("default_backend") == "gipformer":
-        value["default_backend"] = "viegem" if value.get("viegem_url") and (
-            value.get("viegem_token") or os.environ.get("TINA_VIEGEM_TOKEN")
+    if value.get("default_backend") in _RETIRED_TRANSCRIPTION_BACKENDS:
+        value["default_backend"] = "tinyasr" if (
+            (value.get("tinyasr_url") or os.environ.get("TINA_TINYASR_URL"))
+            and (value.get("tinyasr_token") or os.environ.get("TINA_TINYASR_TOKEN"))
         ) else "deployment"
     return value
 
 
 def _transcription_preference(prefs: dict):
     backend = prefs.get("backend")
-    return "default" if backend == "gipformer" else backend
+    return "default" if backend in _RETIRED_TRANSCRIPTION_BACKENDS else backend
 
 
 def _effective_transcription(user_cfg: dict, platform_cfg: dict) -> dict:
-    """Resolve one ASR backend and its credentials. Platform GPU endpoints are never user supplied."""
+    """Resolve one ASR backend and its credentials. Platform managed endpoints are never user supplied."""
     user_backend = _transcription_preference(user_cfg)
     if user_backend in (None, ""):
         backend = "custom" if user_cfg.get("url") else (platform_cfg.get("default_backend") or "deployment")
     elif user_backend == "default":
         backend = platform_cfg.get("default_backend") or "deployment"
-    elif user_backend in ("apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr", "custom"):
+    elif user_backend in ("funasr", "sherpa", "tinyasr", "custom"):
         backend = user_backend
     else:
         backend = "deployment"
@@ -638,9 +644,9 @@ def _effective_transcription(user_cfg: dict, platform_cfg: dict) -> dict:
     if backend == "custom":
         source, owner = user_cfg, "customer"
         keys = ("url", "token")
-    elif backend in ("apple", "nvidia", "viegem", "tinyasr"):
+    elif backend == "tinyasr":
         source, owner = platform_cfg, "tina"
-        keys = (f"{backend}_url", f"{backend}_token")
+        keys = ("tinyasr_url", "tinyasr_token")
     elif backend in ("funasr", "sherpa"):
         source, owner = platform_cfg, "tina"
         keys = (f"{backend}_url", None)
@@ -654,8 +660,6 @@ def _effective_transcription(user_cfg: dict, platform_cfg: dict) -> dict:
             result[output] = source[key]
     if backend in ("funasr", "sherpa"):
         result["model"] = "custom"
-    if backend in ("viegem", "apple"):
-        result["model"] = "5CD-AI/VieGem-ASR"
     if backend == "tinyasr":
         result["model"] = "TelegramMessenger/TinyASR"
     if user_cfg.get("runtime_enabled") == "false":
@@ -675,8 +679,7 @@ def _transcription_summary(user_cfg: dict, platform_cfg: dict) -> dict:
     source = "user" if personal else "platform" if backend != "deployment" or config.get("url") else "environment"
     labels = {"funasr": "FunASR · Qwen3-ASR-0.6B + FSMN-VAD",
               "sherpa": "Sherpa · Qwen3-ASR-0.6B INT8 + Silero",
-              "apple": "Apple GPU (VieGem MPS)", "nvidia": "NVIDIA GPU (CUDA)",
-              "viegem": "VieGem + LM", "tinyasr": "TinyASR · Streaming CPU",
+              "tinyasr": "TinyASR · Streaming CPU",
               "custom": "Custom endpoint", "deployment": "Deployment endpoint"}
     return {"backend": backend, "label": labels[backend],
             "model": config.get("model"), "source": source}
@@ -1323,12 +1326,11 @@ def create_app() -> FastAPI:
                                      user: User = Depends(get_current_user_for_update),
                                      db: AsyncSession = Depends(get_db)):
         """Set the caller's transcription backend override. ``token`` is a SECRET — masked on read."""
-        if update.backend in ("apple", "nvidia", "viegem", "tinyasr"):
+        if update.backend == "tinyasr":
             platform = await _platform_setting("transcription", db)
-            prefix = f"{update.backend}_"
-            if not (platform.get(prefix + "url") and platform.get(prefix + "token")):
+            if not (platform.get("tinyasr_url") and platform.get("tinyasr_token")):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail=f"The {update.backend} ASR backend is not configured")
+                                    detail="The tinyasr ASR backend is not configured")
         if update.backend in ("funasr", "sherpa"):
             platform = await _platform_setting("transcription", db)
             if not platform.get(f"{update.backend}_url"):
@@ -1348,16 +1350,10 @@ def create_app() -> FastAPI:
         platform = await _platform_setting("transcription", db)
         backend = _transcription_preference(prefs) or ("custom" if prefs.get("url") else "default")
         available = ["default", "custom"]
-        if platform.get("apple_url") and platform.get("apple_token"):
-            available.append("apple")
-        if platform.get("nvidia_url") and platform.get("nvidia_token"):
-            available.append("nvidia")
         if platform.get("funasr_url"):
             available.append("funasr")
         if platform.get("sherpa_url"):
             available.append("sherpa")
-        if platform.get("viegem_url") and platform.get("viegem_token"):
-            available.append("viegem")
         if platform.get("tinyasr_url") and platform.get("tinyasr_token"):
             available.append("tinyasr")
         return {
@@ -1638,25 +1634,18 @@ def create_app() -> FastAPI:
         row = await db.get(PlatformSetting, key)
         value = dict(row.value) if row is not None and isinstance(row.value, dict) else {}
         if key == "transcription":
-            if os.environ.get("TINA_VIEGEM_TOKEN"):
-                value["viegem_token"] = os.environ["TINA_VIEGEM_TOKEN"]
-            if os.environ.get("TINA_VIEGEM_URL"):
-                value["viegem_url"] = os.environ["TINA_VIEGEM_URL"]
-                if not value.get("default_backend") and not value.get("url") and value.get("viegem_token"):
-                    value["default_backend"] = "viegem"
-            if os.environ.get("TINA_NVIDIA_TOKEN"):
-                value["nvidia_token"] = os.environ["TINA_NVIDIA_TOKEN"]
-            if os.environ.get("TINA_NVIDIA_URL"):
-                value["nvidia_url"] = os.environ["TINA_NVIDIA_URL"]
-            if os.environ.get("TINA_APPLE_TOKEN"):
-                value["apple_token"] = os.environ["TINA_APPLE_TOKEN"]
-            if os.environ.get("TINA_APPLE_URL"):
-                value["apple_url"] = os.environ["TINA_APPLE_URL"]
             if os.environ.get("TINA_TINYASR_TOKEN"):
                 value["tinyasr_token"] = os.environ["TINA_TINYASR_TOKEN"]
             if os.environ.get("TINA_TINYASR_URL"):
                 value["tinyasr_url"] = os.environ["TINA_TINYASR_URL"]
             value = _without_retired_transcription(value)
+            if (
+                os.environ.get("TINA_TINYASR_URL")
+                and not value.get("default_backend")
+                and not value.get("url")
+                and value.get("tinyasr_token")
+            ):
+                value["default_backend"] = "tinyasr"
         return value
 
 
@@ -1797,7 +1786,7 @@ def create_app() -> FastAPI:
         # The legacy deployment/custom shape stays byte-compatible. Named GPU selections carry
         # `backend`; a missing selected endpoint is returned so callers fail closed.
         backend = transcription["backend"]
-        if transcription.get("disabled") or backend in ("apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr") or (backend == "custom" and not transcription.get("url")):
+        if transcription.get("disabled") or backend in ("funasr", "sherpa", "tinyasr") or (backend == "custom" and not transcription.get("url")):
             resp["transcription"] = transcription
         elif transcription.get("url") or transcription.get("token"):
             transcription.pop("backend")
@@ -1820,17 +1809,7 @@ def create_app() -> FastAPI:
         """Only aggregate resource demand crosses to the host controller; no user list or credentials."""
         _check_internal_no_dev_bypass(request)
         platform = await _platform_setting("transcription", db)
-        counts: dict[str, int] = {}
-        if platform.get("viegem_url") and platform.get("viegem_token"):
-            counts["viegem"] = 0
-        if platform.get("nvidia_url") and platform.get("nvidia_token"):
-            counts["nvidia"] = 0
-        if platform.get("apple_url") and platform.get("apple_token"):
-            counts["apple"] = 0
-        if platform.get("tinyasr_url") and platform.get("tinyasr_token"):
-            counts["tinyasr"] = 0
-        if not counts:
-            counts["viegem"] = 0
+        counts: dict[str, int] = {"tinyasr": 0}
         account = None
         users = (await db.execute(select(
             User.id.label("user_id"),
@@ -1843,13 +1822,7 @@ def create_app() -> FastAPI:
             backend = config["backend"]
             if backend not in counts:
                 endpoint = (config.get("url") or "").rstrip("/")
-                if "viegem" in counts and endpoint and endpoint == (platform.get("viegem_url") or "").rstrip("/"):
-                    backend = "viegem"
-                elif "nvidia" in counts and endpoint and endpoint == (platform.get("nvidia_url") or "").rstrip("/"):
-                    backend = "nvidia"
-                elif "apple" in counts and endpoint and endpoint == (platform.get("apple_url") or "").rstrip("/"):
-                    backend = "apple"
-                elif "tinyasr" in counts and endpoint and endpoint == (platform.get("tinyasr_url") or "").rstrip("/"):
+                if "tinyasr" in counts and endpoint and endpoint == (platform.get("tinyasr_url") or "").rstrip("/"):
                     backend = "tinyasr"
                 else:
                     backend = None
@@ -1921,48 +1894,24 @@ def create_app() -> FastAPI:
         update = {f: payload.get(f) for f in fields if f in payload}
         cleaned = _validate_config_fields(update, kind=key)
         if key == "transcription":
-            for env_key, field_key, label in (
-                ("TINA_VIEGEM_TOKEN", "viegem_token", "VieGem"),
-                ("TINA_NVIDIA_TOKEN", "nvidia_token", "NVIDIA GPU"),
-                ("TINA_APPLE_TOKEN", "apple_token", "Apple GPU"),
-                ("TINA_TINYASR_TOKEN", "tinyasr_token", "TinyASR"),
-            ):
-                if os.environ.get(env_key) and cleaned.get(field_key):
+            if os.environ.get("TINA_TINYASR_TOKEN") and cleaned.get("tinyasr_token"):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="TinyASR token is managed by deployment; update its dotenvx environment instead",
+                )
+            env_val = (os.environ.get("TINA_TINYASR_URL") or "").strip()
+            if env_val and "tinyasr_url" in cleaned:
+                if cleaned["tinyasr_url"] == "" or _normalize_http_url(cleaned["tinyasr_url"]) != _normalize_http_url(env_val):
                     raise HTTPException(
                         status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail=f"{label} token is managed by deployment; update its dotenvx environment instead",
+                        detail="TinyASR URL is managed by deployment; update its dotenvx environment instead",
                     )
-            for env_key, field_key, label in (
-                ("TINA_VIEGEM_URL", "viegem_url", "VieGem"),
-                ("TINA_NVIDIA_URL", "nvidia_url", "NVIDIA GPU"),
-                ("TINA_APPLE_URL", "apple_url", "Apple GPU"),
-                ("TINA_TINYASR_URL", "tinyasr_url", "TinyASR"),
-            ):
-                env_val = (os.environ.get(env_key) or "").strip()
-                if env_val and field_key in cleaned:
-                    if cleaned[field_key] == "" or _normalize_http_url(cleaned[field_key]) != _normalize_http_url(env_val):
-                        raise HTTPException(
-                            status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            detail=f"{label} URL is managed by deployment; update its dotenvx environment instead",
-                        )
-                    # Do not persist echoed deployment-managed URLs into Postgres.
-                    cleaned.pop(field_key, None)
+                # Do not persist echoed deployment-managed URLs into Postgres.
+                cleaned.pop("tinyasr_url", None)
         row = await db.get(PlatformSetting, key)
         merged = _apply_config_update(dict(row.value) if row is not None else {}, cleaned)
         if key == "transcription":
             default_backend = _without_retired_transcription(merged).get("default_backend") or "deployment"
-            if default_backend == "apple" and not ((merged.get("apple_url") or os.environ.get("TINA_APPLE_URL")) and
-                    (os.environ.get("TINA_APPLE_TOKEN") or merged.get("apple_token"))):
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail="Configure the Apple GPU URL and token before making it the default")
-            if default_backend == "nvidia" and not ((merged.get("nvidia_url") or os.environ.get("TINA_NVIDIA_URL")) and
-                    (os.environ.get("TINA_NVIDIA_TOKEN") or merged.get("nvidia_token"))):
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail="Configure the NVIDIA GPU URL and token before making it the default")
-            if default_backend == "viegem" and not ((merged.get("viegem_url") or os.environ.get("TINA_VIEGEM_URL")) and
-                    (os.environ.get("TINA_VIEGEM_TOKEN") or merged.get("viegem_token"))):
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail="Configure the VieGem URL and token before making it the default")
             if default_backend == "tinyasr" and not ((merged.get("tinyasr_url") or os.environ.get("TINA_TINYASR_URL")) and
                     (os.environ.get("TINA_TINYASR_TOKEN") or merged.get("tinyasr_token"))):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1973,7 +1922,12 @@ def create_app() -> FastAPI:
         if key == "transcription":
             previous_default = merged.get("default_backend")
             merged = _without_retired_transcription(merged)
-            if previous_default == "gipformer" and merged["default_backend"] == "deployment":
+            if (
+                previous_default in _RETIRED_TRANSCRIPTION_BACKENDS
+                and merged["default_backend"] == "deployment"
+                and "default_backend" not in cleaned
+                and not merged.get("url")
+            ):
                 merged["default_backend"] = previous_default
         if row is None:
             row = PlatformSetting(key=key, value=merged)

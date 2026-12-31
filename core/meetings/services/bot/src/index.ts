@@ -328,7 +328,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
     // Probe backend capabilities: true-streaming backends (e.g. TinyASR) stream PCM directly over WS
-    // and bypass audio-window re-transcription; VieGem and other windowed backends stay unchanged.
+    // and bypass audio-window re-transcription; windowed OpenAI-compatible backends stay unchanged.
     const streamingCap = inv.platform === 'google_meet' || inv.platform === 'zoom' || inv.platform === 'teams'
       ? await probeStreamingCapabilities(inv, env)
       : { streaming: false };

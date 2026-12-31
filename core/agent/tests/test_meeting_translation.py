@@ -994,7 +994,7 @@ def test_clean_vietnamese_prompts_and_overlay_isolation(tmp_path, monkeypatch):
 
     # 8. P0-2: _asr_custom_words_url strips /v1/audio/transcriptions and blocks public env URLs.
     assert cp_api._asr_custom_words_url('http://192.168.139.3:18005/v1/audio/transcriptions', allow_public_host=False) == 'http://192.168.139.3:18005/custom-words'
-    assert cp_api._asr_custom_words_url('http://viegem:18005/v1', allow_public_host=False) == 'http://viegem:18005/custom-words'
+    assert cp_api._asr_custom_words_url('http://tinyasr:8000/v1', allow_public_host=False) == 'http://tinyasr:8000/custom-words'
     assert cp_api._asr_custom_words_url('https://api.groq.com/openai/v1/audio/transcriptions', allow_public_host=False) is None
     assert cp_api._asr_custom_words_url('file:///etc/passwd', allow_public_host=True) is None
 

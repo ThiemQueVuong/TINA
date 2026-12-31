@@ -16,7 +16,7 @@ GPU inference is expensive, stateful, and hardware-specific. Bundling it into th
 that you stand up separately (GPU or CPU), and the main stack reaches it over the network via
 `TRANSCRIPTION_SERVICE_URL` (base URL; the client appends `/v1/audio/transcriptions`).
 
-Apple Silicon is run outside Docker by design; see [`deploy/transcription/apple`](../../../../deploy/transcription/apple/README.md).
+Apple Silicon is run outside Docker by design via `core/meetings/services/transcription_mlx`.
 
 It imports only third-party libraries and its own module — no cross-brick edges (gate:isolation-py).
 

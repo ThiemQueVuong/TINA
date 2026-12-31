@@ -14,12 +14,11 @@ on:
       - deploy/agent-reach/**
       - deploy/livekit/**
       - deploy/tts/**
-      - deploy/transcription/http_worker.py
       - deploy/transcription/asr_*.py
-      - deploy/transcription/viegem/**
+      - deploy/transcription/tinyasr/**
       - deploy/aws/bot-patch.Dockerfile
       - deploy/aws/vieneu-patch.Dockerfile
-      - deploy/aws/viegem-patch.Dockerfile
+      - deploy/aws/tinyasr.Dockerfile
       - behavior/**
       - packages/**
       - .github/workflows/aws-ecr-publish.yml
@@ -43,7 +42,7 @@ on:
           - bot
           - livekit-agent
           - vieneu
-          - viegem
+          - tinyasr
 
 permissions: {}
 
@@ -209,14 +208,14 @@ jobs:
                   "paths": ("deploy/tts/", "deploy/aws/vieneu-patch.Dockerfile"),
                   "smoke_cmd": "python -B -c 'from pathlib import Path; import engine, server, speech_text, voice_profile; engine.verify_assets(Path(\"/models\")); assert hasattr(engine.Engine, \"_custom_fixed_override\") and hasattr(server.SpeechServer, \"acquire_synthesis\")'",
               },
-              "viegem": {
-                  "name": "viegem",
-                  "repo": "tina-staging/viegem",
+              "tinyasr": {
+                  "name": "tinyasr",
+                  "repo": "tina-staging/tinyasr",
                   "context": ".",
-                  "dockerfile": "deploy/aws/viegem-patch.Dockerfile",
-                  "build_args": "VIEGEM_BASE=${ECR_REGISTRY}/tina-staging/viegem@sha256:0b2148aaebf1400c217e6a2b0e30ddedd471d240661469a675fd8b0c079f6dda",
-                  "paths": ("deploy/transcription/http_worker.py", "deploy/transcription/asr_audio.py", "deploy/transcription/viegem/", "deploy/aws/viegem-patch.Dockerfile"),
-                  "smoke_cmd": "python -B -c 'from pathlib import Path; import server, engine; engine.verify_model_assets(Path(\"/app/models/viegem-fsmn\")); assert server.QUEUE_CAPACITY >= 12 and hasattr(engine.VieGemEngine, \"encode_segments\") and hasattr(engine.VieGemEngine, \"decode_segments\")'",
+                  "dockerfile": "deploy/aws/tinyasr.Dockerfile",
+                  "build_args": "",
+                  "paths": ("deploy/transcription/asr_audio.py", "deploy/transcription/asr_telemetry.py", "deploy/transcription/tinyasr/", "deploy/aws/tinyasr.Dockerfile"),
+                  "smoke_cmd": "python -B -c 'from pathlib import Path; import server, engine; eng = engine.TinyAsrEngine.load(Path(\"/app/models/tinyasr\")); assert \"vi\" in eng.languages and \"en\" in eng.languages and eng.runtime.has_lid; eng.close(); assert server.STREAM_PROTOCOL == \"tinyasr-ws-v1\"'",
               },
           }
 

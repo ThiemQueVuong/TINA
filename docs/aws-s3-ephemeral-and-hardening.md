@@ -17,8 +17,8 @@ This document covers the AWS staging architecture for S3-backed ephemeral agent 
 - **Runtime Quotas & Idle Reaper (`deploy/aws/staging-runtime.yml`):**
   - Enforces per-owner concurrency (`RUNTIME_OWNER_QUOTA=3`), deployment-wide cap (`RUNTIME_GLOBAL_QUOTA=20`), and a background `Enforcer` loop (`RUNTIME_REAPER_TICK_SEC=30`, `RUNTIME_WORKSPACE_IDLE_TIMEOUT_SEC=300`, `RUNTIME_WORKSPACE_MAX_LIFETIME_SEC=3600`).
 - **Observability (`deploy/aws/staging-workspace-s3-monitoring.yml`):**
-  - 20 CloudWatch Alarms covering S3 sync/CAS errors, Worker OOM/crash, Egress `EGRESS_DENY` spikes, Agent API 5xx/S3 errors, Runtime spawn failures, ALB 5xx/unhealthy targets, ECS memory pressure & crashes (`agent-api`, `core`, `viegem`, `voice`), and RDS CPU/storage/connections, routed to SNS `AlarmTopicArn` alongside the `tina-staging-s3-workspaces` Dashboard.
+  - 20 CloudWatch Alarms covering S3 sync/CAS errors, Worker OOM/crash, Egress `EGRESS_DENY` spikes, Agent API 5xx/S3 errors, Runtime spawn failures, ALB 5xx/unhealthy targets, ECS memory pressure & crashes (`agent-api`, `core`, `tinyasr`, `voice`), and RDS CPU/storage/connections, routed to SNS `AlarmTopicArn` alongside the `tina-staging-s3-workspaces` Dashboard.
 - **Custom Domain Cutover Ready (`deploy/aws/staging-domain-acm.yml`, `deploy/aws/staging-edge.yml`, `deploy/aws/staging-core.yml`):**
   - Optional `CustomDomainName`, `AcmCertificateArn`, `HostedZoneId`, and `GatewayExtensionOrigins` parameters allow zero-downtime cutover when a public domain or Chrome Extension ID is assigned.
 - **Cost Control (`deploy/aws/staging-power.sh`):**
-  - Supports `status`, `sleep-heavy` (scales heavy VieGem + Voice speech workers to 0), `sleep` (scales all 11 services to 0 and stops RDS), `wake`, and `wake-lite`.
+  - Supports `status`, `sleep-heavy` (scales TinyASR + Voice speech workers to 0), `sleep` (scales all 11 services to 0 and stops RDS), `wake`, and `wake-lite`.

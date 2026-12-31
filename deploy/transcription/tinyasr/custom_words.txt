@@ -12,7 +12,6 @@ Gemini
 Antigravity
 Strands
 TinyASR
-VieGem
 Whisper
 Silero
 LiveKit

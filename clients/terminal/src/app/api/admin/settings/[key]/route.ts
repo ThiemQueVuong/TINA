@@ -3,7 +3,7 @@
  *  Same gate + hiding as the infra panel: a VERIFIED allowlisted admin (../gate.ts) or a plain
  *  404, and the X-Internal-Secret never reaches the browser. Unlike /api/admin/overview this
  *  route WRITES (PUT) — admin-api validates fields. Managed transcription worker credentials
- *  (VieGem, NVIDIA GPU, Apple GPU, and generic/legacy tokens) stay write-only even on the
+ *  (TinyASR and retired/legacy VieGem/GPU/Gipformer tokens) stay write-only even on the
  *  browser-facing admin edge. */
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "../../gate";

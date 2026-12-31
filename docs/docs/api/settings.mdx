@@ -139,7 +139,7 @@ curl "$API_BASE/user/transcription" -H "X-API-Key: $API_KEY"
 `effective` reports the selected backend and whether it comes from `user`, `platform`, or
 `environment`. This summary contains no endpoint or service credential. `default_backend` and
 `available_backends` reflect the admin's configured service registry. Set `backend` to `default`
-to follow the platform selection, or choose a configured `sherpa`, `funasr`, `apple`, or `nvidia`
+to follow the platform selection, or choose a configured `tinyasr`, `sherpa`, or `funasr`
 service. Service registration and Global defaults are managed in Terminal's admin settings.
 
 Meeting bots use the effective settings at creation. The host Desktop launcher
@@ -157,7 +157,7 @@ curl -X PUT "$API_BASE/user/transcription" \
 ```
 
 <ParamField body="backend" type="string">
-  `default`, `sherpa`, `funasr`, `apple`, `nvidia`, or `custom`. Named services must first be
+  `default`, `tinyasr`, `sherpa`, `funasr`, or `custom`. Named services must first be
   registered by an administrator. A custom selection uses this account's URL and token.
 </ParamField>
 <ParamField body="url" type="string">

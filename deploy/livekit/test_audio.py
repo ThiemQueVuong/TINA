@@ -49,7 +49,7 @@ def test_idle_noise_connection_revalidates_and_resumes_but_closes_when_revoked(m
 
 
 def token(**changes):
-    body={'meeting':1,'session':'session-a','url':'http://asr','token':'synthetic-asr-secret','model':'viegem'}|changes
+    body={'meeting':1,'session':'session-a','url':'http://asr','token':'synthetic-asr-secret','model':'tinyasr'}|changes
     payload=base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip('=')
     return payload+'.'+hmac.new(b'synthetic-livekit-secret',b'tina-audio.v1:'+payload.encode(),'sha256').hexdigest()
 
@@ -99,7 +99,7 @@ async def bridge(monkeypatch):
             yield client,state,calls
 
 
-async def recognize(client,cap=None,model='viegem'):
+async def recognize(client,cap=None,model='tinyasr'):
     return await client.post('/audio/1/session-a/v1/audio/transcriptions',headers={
         'Authorization':'Bearer '+(cap or token()),'X-ASR-Request-ID':'request-a'},
         data={'model':model,'response_format':'verbose_json','language':'vi','prompt':'TINA'},
@@ -202,7 +202,7 @@ def test_continuous_stt_assembles_referenced_windows_and_fences_revoked_results(
     app=FastAPI();app.include_router(build_audio_router(http,'http://core'))
     pcm=b'\x01\0'*1024+b'\x02\0'*777
     command={'type':'window','id':'request-1','stream':'ch-1:1','start_ms':1000,'samples':1801,
-        'sha256':hashlib.sha256(pcm).hexdigest(),'fields':{'model':'viegem','response_format':'verbose_json'}}
+        'sha256':hashlib.sha256(pcm).hexdigest(),'fields':{'model':'tinyasr','response_format':'verbose_json'}}
     with TestClient(app) as client:
         with client.websocket_connect('/audio/1/session-a/stt',subprotocols=['tina-audio-v1','cap.'+token()]) as ws:
             assert ws.receive_json()['ready'] is True
@@ -236,7 +236,7 @@ def test_continuous_cancel_does_not_block_audio_or_publish_old_draft(monkeypatch
     app=FastAPI();app.include_router(build_audio_router(http,'http://core'))
     pcm=b'\x01\0'*1024
     command={'type':'window','id':'old','stream':'ch-0:1','start_ms':1000,'samples':1024,
-        'sha256':hashlib.sha256(pcm).hexdigest(),'fields':{'model':'viegem'}}
+        'sha256':hashlib.sha256(pcm).hexdigest(),'fields':{'model':'tinyasr'}}
     with TestClient(app) as client:
         with client.websocket_connect('/audio/1/session-a/stt',subprotocols=['tina-audio-v1','cap.'+token()]) as ws:
             ws.receive_json()
@@ -270,7 +270,7 @@ def test_idle_stt_connection_revalidates_preserves_window_and_closes_when_revoke
     monkeypatch.setattr(asyncio,'wait_for',fast_idle)
     pcm=b'\x01\0'*1024
     command={'type':'window','id':'after-idle','stream':'ch-0:1','start_ms':1000,'samples':1024,
-        'sha256':hashlib.sha256(pcm).hexdigest(),'fields':{'model':'viegem'}}
+        'sha256':hashlib.sha256(pcm).hexdigest(),'fields':{'model':'tinyasr'}}
     app=FastAPI();app.include_router(build_audio_router(httpx.AsyncClient(transport=httpx.MockTransport(upstream)),'http://core'))
     with TestClient(app) as client:
         with client.websocket_connect('/audio/1/session-a/stt',subprotocols=['tina-audio-v1','cap.'+token()]) as ws:
@@ -289,7 +289,7 @@ async def test_capability_rejects_missing_token_or_model_and_non_bearer_header(b
     client, state, calls = bridge
     # Missing required 'token' or 'model' fields in signed payload must return 403, never 500 KeyError.
     for omitted in ('token', 'model'):
-        body = {'meeting': 1, 'session': 'session-a', 'url': 'http://asr', 'token': 'tok', 'model': 'viegem'}
+        body = {'meeting': 1, 'session': 'session-a', 'url': 'http://asr', 'token': 'tok', 'model': 'tinyasr'}
         del body[omitted]
         payload = base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip('=')
         bad_cap = payload + '.' + hmac.new(b'synthetic-livekit-secret', b'tina-audio.v1:' + payload.encode(), 'sha256').hexdigest()
@@ -300,7 +300,7 @@ async def test_capability_rejects_missing_token_or_model_and_non_bearer_header(b
     assert no_bearer_health.status_code == 403
     no_bearer_stt = await client.post('/audio/1/session-a/v1/audio/transcriptions',
         headers={'Authorization': token()},
-        data={'model': 'viegem'}, files={'file': ('a.wav', wav(), 'audio/wav')})
+        data={'model': 'tinyasr'}, files={'file': ('a.wav', wav(), 'audio/wav')})
     assert no_bearer_stt.status_code == 403
 
 
@@ -407,7 +407,7 @@ async def test_multi_ip_asr_round_robins_and_fails_over_on_429_and_connect_error
     monkeypatch.setattr(audio_mod, '_dns_rr', {})
 
     async def fake_resolve(host, port):
-        return ['10.42.1.10', '10.42.1.20'] if host == 'viegem.tina-staging.local' else []
+        return ['10.42.1.10', '10.42.1.20'] if host == 'tinyasr.tina-staging.local' else []
 
     monkeypatch.setattr(audio_mod, '_resolve_ips', fake_resolve)
     hits = []
@@ -423,7 +423,7 @@ async def test_multi_ip_asr_round_robins_and_fails_over_on_429_and_connect_error
             return httpx.Response(429, json={'detail': 'ASR worker is busy'})
         return httpx.Response(200, json={'text': 'Xin chào', 'segments': []})
 
-    cap = token(url='http://viegem.tina-staging.local:8000')
+    cap = token(url='http://tinyasr.tina-staging.local:8000')
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
         app = FastAPI()
         app.include_router(build_audio_router(upstream_client, 'http://core'))
@@ -432,14 +432,14 @@ async def test_multi_ip_asr_round_robins_and_fails_over_on_429_and_connect_error
                 res = await client.post(
                     '/audio/1/session-a/v1/audio/transcriptions',
                     headers={'Authorization': 'Bearer ' + cap, 'X-ASR-Priority': prio},
-                    data={'model': 'viegem'},
+                    data={'model': 'tinyasr'},
                     files={'file': ('a.wav', wav(), 'audio/wav')},
                 )
                 assert res.status_code == 200
             # Alternating 50/50 across both IPs with original Host header and forwarded X-ASR-Priority.
             assert hits == [
-                ('10.42.1.10', 'viegem.tina-staging.local:8000', 'high'),
-                ('10.42.1.20', 'viegem.tina-staging.local:8000', 'normal'),
+                ('10.42.1.10', 'tinyasr.tina-staging.local:8000', 'high'),
+                ('10.42.1.20', 'tinyasr.tina-staging.local:8000', 'normal'),
             ]
             # 429 on primary IP immediately fails over to backup IP within same request.
             hits.clear()
@@ -464,7 +464,7 @@ async def test_multi_ip_asr_routes_least_inflight_and_fails_over_on_503(monkeypa
     monkeypatch.setattr(audio_mod, '_ip_inflight', {})
 
     async def fake_resolve(host, port):
-        return ['10.42.1.10', '10.42.1.20'] if host == 'viegem.tina-staging.local' else []
+        return ['10.42.1.10', '10.42.1.20'] if host == 'tinyasr.tina-staging.local' else []
 
     monkeypatch.setattr(audio_mod, '_resolve_ips', fake_resolve)
     hold_first = asyncio.Event()
@@ -484,7 +484,7 @@ async def test_multi_ip_asr_routes_least_inflight_and_fails_over_on_503(monkeypa
             await hold_first.wait()
         return httpx.Response(200, json={'text': f'ok-{ip}', 'segments': []})
 
-    cap = token(url='http://viegem.tina-staging.local:8000')
+    cap = token(url='http://tinyasr.tina-staging.local:8000')
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
         app = FastAPI()
         app.include_router(build_audio_router(upstream_client, 'http://core'))
@@ -493,16 +493,16 @@ async def test_multi_ip_asr_routes_least_inflight_and_fails_over_on_503(monkeypa
             t1 = asyncio.create_task(client.post(
                 '/audio/1/session-a/v1/audio/transcriptions',
                 headers={'Authorization': 'Bearer ' + cap, 'X-ASR-Priority': 'normal'},
-                data={'model': 'viegem'},
+                data={'model': 'tinyasr'},
                 files={'file': ('a.wav', wav(), 'audio/wav')},
             ))
             await asyncio.wait_for(first_entered.wait(), 2)
             # Even if round-robin pointer were back on IP #1, least-inflight MUST choose idle IP #2.
-            audio_mod._dns_rr[('viegem.tina-staging.local', 8000)] = 0
+            audio_mod._dns_rr[('tinyasr.tina-staging.local', 8000)] = 0
             r2 = await client.post(
                 '/audio/1/session-a/v1/audio/transcriptions',
                 headers={'Authorization': 'Bearer ' + cap, 'X-ASR-Priority': 'high'},
-                data={'model': 'viegem'},
+                data={'model': 'tinyasr'},
                 files={'file': ('b.wav', wav(), 'audio/wav')},
             )
             assert r2.status_code == 200
@@ -514,7 +514,7 @@ async def test_multi_ip_asr_routes_least_inflight_and_fails_over_on_503(monkeypa
 
             # 503 queue timeout on primary IP immediately fails over to secondary IP.
             hits.clear()
-            audio_mod._dns_rr[('viegem.tina-staging.local', 8000)] = 0
+            audio_mod._dns_rr[('tinyasr.tina-staging.local', 8000)] = 0
             return_503_on['ip'] = '10.42.1.10'
             r3 = await recognize(client, cap=cap)
             assert r3.status_code == 200
@@ -547,7 +547,7 @@ def test_continuous_stt_forwards_priority_and_keeps_audio_frames_off_permit_hot_
             assert len(permit_calls) == 1
             ws.send_json({
                 'type': 'window', 'id': 'prio-1', 'stream': 'ch-0:1', 'start_ms': 1000, 'samples': 1024,
-                'sha256': hashlib.sha256(pcm).hexdigest(), 'fields': {'model': 'viegem'}, 'priority': 'high',
+                'sha256': hashlib.sha256(pcm).hexdigest(), 'fields': {'model': 'tinyasr'}, 'priority': 'high',
             })
             result = ws.receive_json()
             assert result['type'] == 'draft' and result['id'] == 'prio-1'
@@ -664,7 +664,7 @@ async def test_continuous_stt_survives_done_callback_race_and_noise_feed_evictio
                 req_id = f'seq-{idx}'
                 ws.send_json({
                     'type': 'window', 'id': req_id, 'stream': 'ch-0:1', 'start_ms': 1000,
-                    'samples': 1024, 'sha256': digest, 'fields': {'model': 'viegem'},
+                    'samples': 1024, 'sha256': digest, 'fields': {'model': 'tinyasr'},
                 })
                 # Interleave audio frames to exercise the receive-loop done-task cleanup alongside done_callback.
                 ws.send_json({'type': 'audio', 'stream': 'ch-0:1', 'stamp': 1064 + idx * 64, 'audio': base64.b64encode(pcm).decode()})
@@ -837,13 +837,13 @@ def test_continuous_stt_offloads_large_sha256_and_queues_brief_slot_contention(m
             # Large window (>64KB) verifies sha256 via asyncio.to_thread.
             ws.send_json({
                 'type': 'window', 'id': 'hold-1', 'stream': 'ch-0:1', 'start_ms': 1000,
-                'samples': 48000, 'sha256': digest, 'fields': {'model': 'viegem'},
+                'samples': 48000, 'sha256': digest, 'fields': {'model': 'tinyasr'},
             })
             # While hold-1 occupies the sole slot (~80ms), high-priority queued-hi waits and succeeds;
             # normal-priority wait (50ms) times out with 503 if slot stays busy.
             ws.send_json({
                 'type': 'window', 'id': 'queued-hi', 'stream': 'ch-0:1', 'start_ms': 1000,
-                'samples': 1024, 'sha256': small_digest, 'fields': {'model': 'viegem'}, 'priority': 'high',
+                'samples': 1024, 'sha256': small_digest, 'fields': {'model': 'tinyasr'}, 'priority': 'high',
             })
             r1 = ws.receive_json()
             r2 = ws.receive_json()
@@ -952,12 +952,12 @@ async def test_capabilities_proxy_exposes_tinyasr_streaming_and_hides_non_stream
     assert body['languages'] == ['vi', 'en']
     assert body['word_timestamps'] is True
 
-    # VieGem / non-streaming backend stays streaming=False
-    state['backend_json'] = {'model': '5CD-AI/VieGem-ASR', 'streaming': False}
-    res_vg = await client.get('/audio/1/session-a/capabilities', headers={'Authorization': 'Bearer ' + token()})
-    assert res_vg.status_code == 200
-    assert res_vg.json()['streaming'] is False
-    assert 'streaming_path' not in res_vg.json()
+    # Non-streaming backend stays streaming=False
+    state['backend_json'] = {'model': 'whisper-1', 'streaming': False}
+    res_ns = await client.get('/audio/1/session-a/capabilities', headers={'Authorization': 'Bearer ' + token(model='whisper-1')})
+    assert res_ns.status_code == 200
+    assert res_ns.json()['streaming'] is False
+    assert 'streaming_path' not in res_ns.json()
 
 
 def test_tinyasr_ws_proxy_relays_frames_and_discards_on_revocation(monkeypatch):

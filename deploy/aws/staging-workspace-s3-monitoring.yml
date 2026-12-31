@@ -12,12 +12,12 @@ Parameters:
   AgentApiLogGroup: {Type: String}
   RuntimeLogGroup: {Type: String}
   CoreLogGroup: {Type: String, Default: ''}
-  VieGemLogGroup: {Type: String, Default: ''}
+  TinyAsrLogGroup: {Type: String, Default: ''}
   VoiceLogGroup: {Type: String, Default: ''}
   AgentApiServiceName: {Type: String}
   RuntimeServiceName: {Type: String}
   CoreServiceName: {Type: String, Default: ''}
-  VieGemServiceName: {Type: String, Default: ''}
+  TinyAsrServiceName: {Type: String, Default: ''}
   VoiceServiceName: {Type: String, Default: ''}
   AlbFullName: {Type: String, Default: ''}
   GatewayTargetGroupFullName: {Type: String, Default: ''}
@@ -31,7 +31,7 @@ Conditions:
   HasGatewayTg: !And [!Condition HasAlb, !Not [!Equals [!Ref GatewayTargetGroupFullName, '']]]
   HasRds: !Not [!Equals [!Ref RdsInstanceIdentifier, '']]
   HasCore: !And [!Not [!Equals [!Ref CoreServiceName, '']], !Not [!Equals [!Ref CoreLogGroup, '']]]
-  HasVieGem: !And [!Not [!Equals [!Ref VieGemServiceName, '']], !Not [!Equals [!Ref VieGemLogGroup, '']]]
+  HasTinyAsr: !And [!Not [!Equals [!Ref TinyAsrServiceName, '']], !Not [!Equals [!Ref TinyAsrLogGroup, '']]]
   HasVoice: !And [!Not [!Equals [!Ref VoiceServiceName, '']], !Not [!Equals [!Ref VoiceLogGroup, '']]]
 
 Resources:
@@ -126,15 +126,15 @@ Resources:
           MetricValue: '1'
           DefaultValue: 0
 
-  VieGemCrashFilter:
+  TinyAsrCrashFilter:
     Type: AWS::Logs::MetricFilter
-    Condition: HasVieGem
+    Condition: HasTinyAsr
     Properties:
-      LogGroupName: !Ref VieGemLogGroup
-      FilterPattern: '?"OutOfMemory" ?"MemoryError" ?"CUDA out of memory" ?"Killed" ?"Traceback"'
+      LogGroupName: !Ref TinyAsrLogGroup
+      FilterPattern: '?"OutOfMemory" ?"MemoryError" ?"Killed" ?"Traceback"'
       MetricTransformations:
         - MetricNamespace: TINA/Staging/Ops
-          MetricName: VieGemCrashOrOomErrors
+          MetricName: TinyAsrCrashOrOomErrors
           MetricValue: '1'
           DefaultValue: 0
 
@@ -313,7 +313,7 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref 'AWS::NoValue']
 
-  # ── ECS Memory Pressure & Crash Alarms (agent-api, core, viegem, voice) ───
+  # ── ECS Memory Pressure & Crash Alarms (agent-api, core, tinyasr, voice) ──
   AgentApiMemoryHighAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -367,17 +367,17 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref 'AWS::NoValue']
 
-  VieGemMemoryHighAlarm:
+  TinyAsrMemoryHighAlarm:
     Type: AWS::CloudWatch::Alarm
-    Condition: HasVieGem
+    Condition: HasTinyAsr
     Properties:
-      AlarmName: tina-staging-viegem-memory-high
-      AlarmDescription: Staging VieGem ASR ECS memory utilization >=85% for 10 minutes (OOM risk).
+      AlarmName: tina-staging-tinyasr-memory-high
+      AlarmDescription: Staging TinyASR ECS memory utilization >=85% for 10 minutes (OOM risk).
       Namespace: AWS/ECS
       MetricName: MemoryUtilization
       Dimensions:
         - {Name: ClusterName, Value: !Ref ClusterName}
-        - {Name: ServiceName, Value: !Ref VieGemServiceName}
+        - {Name: ServiceName, Value: !Ref TinyAsrServiceName}
       Statistic: Average
       Period: 300
       EvaluationPeriods: 2
@@ -386,14 +386,14 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmTopic, [!Ref AlarmTopicArn], !Ref 'AWS::NoValue']
 
-  VieGemCrashAlarm:
+  TinyAsrCrashAlarm:
     Type: AWS::CloudWatch::Alarm
-    Condition: HasVieGem
+    Condition: HasTinyAsr
     Properties:
-      AlarmName: tina-staging-viegem-crash
-      AlarmDescription: Staging VieGem ASR logged OOM/Traceback crash (>=2 in 5m).
+      AlarmName: tina-staging-tinyasr-crash
+      AlarmDescription: Staging TinyASR logged OOM/Traceback crash (>=2 in 5m).
       Namespace: TINA/Staging/Ops
-      MetricName: VieGemCrashOrOomErrors
+      MetricName: TinyAsrCrashOrOomErrors
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -537,14 +537,14 @@ Resources:
               "type": "metric",
               "x": 0, "y": 6, "width": 12, "height": 6,
               "properties": {
-                "title": "ECS Memory Utilization (agent-api, core, viegem, voice, runtime)",
+                "title": "ECS Memory Utilization (agent-api, core, tinyasr, voice, runtime)",
                 "region": "${AWS::Region}",
                 "stat": "Average",
                 "period": 300,
                 "metrics": [
                   ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${AgentApiServiceName}"],
                   ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${CoreServiceName}"],
-                  ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${VieGemServiceName}"],
+                  ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${TinyAsrServiceName}"],
                   ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${VoiceServiceName}"],
                   ["AWS/ECS", "MemoryUtilization", "ClusterName", "${ClusterName}", "ServiceName", "${RuntimeServiceName}"]
                 ]

@@ -42,7 +42,7 @@ root. Keep the matching `.env.keys` file private and outside Git.
 
 ## 4. Preview and start
 
-Configure `TINA_VIEGEM_TOKEN` in the selected encrypted env for managed VieGem, or set
+Configure `TINA_TINYASR_TOKEN` in the selected encrypted env for managed TinyASR, or set
 `TRANSCRIPTION_SERVICE_URL` for an external OpenAI-compatible ASR service. `make all` downloads
 and verifies the managed ASR assets and unlocks the encrypted TTS bundle when configured.
 
@@ -70,7 +70,7 @@ the matching Dotenvx key, do not invent a replacement: use the separate [fresh-i
     Open the Terminal URL printed by `make all` and follow the local sign-in setup.
   </Step>
   <Step title="Configure speech recognition">
-    Under Settings → Models → Transcription, select VieGem + LM or configure an external endpoint.
+    Under Settings → Models → Transcription, select TinyASR or configure an external endpoint.
     See [transcription configuration](/configuration#transcription-stt).
   </Step>
   <Step title="Send a bot to a meeting">

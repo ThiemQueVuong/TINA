@@ -67,7 +67,7 @@ jobs:
             docker push ghcr.io/thiemquevuong/tina-livekit-agent:"$BUILD_SHA"
           fi
 
-  viegem:
+  tinyasr:
     if: inputs.build-asr
     runs-on: ubuntu-24.04
     steps:
@@ -90,18 +90,17 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: ${{ runner.temp }}/tina-source
-          file: ${{ runner.temp }}/tina-source/deploy/transcription/viegem/Dockerfile
+          file: ${{ runner.temp }}/tina-source/deploy/transcription/tinyasr/Dockerfile
           platforms: linux/amd64
           push: true
           provenance: false
           sbom: false
-          build-args: TORCH_VARIANT=cpu
-          cache-from: type=gha,scope=viegem-v2
-          cache-to: type=gha,mode=max,scope=viegem-v2,ignore-error=true
+          cache-from: type=gha,scope=tinyasr-v1
+          cache-to: type=gha,mode=max,scope=tinyasr-v1,ignore-error=true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ inputs.revision }}
-          tags: ghcr.io/thiemquevuong/tina-viegem:${{ inputs.revision }}
+          tags: ghcr.io/thiemquevuong/tina-tinyasr:${{ inputs.revision }}
 
   gipformer:
     if: inputs.build-asr && inputs.build-gipformer

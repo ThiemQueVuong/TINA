@@ -15,7 +15,7 @@ type RadioCard<T extends string> = {
 };
 
 export function LucianRadioCards<T extends string>({
-  ariaLabel, options, value, onChange, disabled = false, required = false,
+  ariaLabel, options, value, onChange, disabled = false, required = false, allowReselect = false,
 }: {
   ariaLabel: string;
   options: ReadonlyArray<RadioCard<T>>;
@@ -23,6 +23,7 @@ export function LucianRadioCards<T extends string>({
   onChange: (value: T) => void;
   disabled?: boolean;
   required?: boolean;
+  allowReselect?: boolean;
 }) {
   const name = useId();
   const listRef = useRef<HTMLDivElement>(null);
@@ -65,6 +66,9 @@ export function LucianRadioCards<T extends string>({
                   required={required} disabled={disabled || option.disabled}
                   aria-labelledby={labelId}
                   aria-describedby={option.description || option.badge ? descriptionId : undefined}
+                  onClick={() => {
+                    if (allowReselect && selected && !(disabled || option.disabled)) onChange(option.value);
+                  }}
                   onChange={() => onChange(option.value)} />
                 <span className="u443-mk" aria-hidden="true">{option.icon}</span>
                 <span className="u443-nm">

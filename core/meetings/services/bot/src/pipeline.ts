@@ -578,7 +578,7 @@ export function createTranscribe(inv: Invocation, options: { maxRetries?: number
     serviceUrl: inv.transcriptionServiceUrl,
     apiToken: inv.transcriptionServiceToken,
     model,
-    supportsPrompt: model ? !/viegem|gipformer/i.test(model) : true,
+    supportsPrompt: model ? !/gipformer/i.test(model) : true,
   });
   const language = inv.language ?? undefined;
   return (pcm, prompt, timing) => client.transcribe(pcm, language, prompt, timing);

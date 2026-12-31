@@ -74,7 +74,7 @@ export function isTinyAsrModel(model?: string | null): boolean {
  * When `inv.transcriptionModel` explicitly names TinyASR, streaming activates deterministically
  * without a pre-admission `/capabilities` round-trip (avoiding LiveKit `/permit` HTTP 503 while
  * the meeting is still `joining`; the WebSocket itself connects lazily after admission).
- * Fail-safe: any error, 404, or `streaming !== true` (e.g. VieGem) cleanly returns `{ streaming: false }`
+ * Fail-safe: any error, 404, or `streaming !== true` (e.g. non-streaming STT) cleanly returns `{ streaming: false }`
  * so the bot falls back to the existing windowed transcription pipeline unchanged.
  */
 export async function probeStreamingCapabilities(

@@ -48,16 +48,13 @@ that path.
 If the backend ignores the `model` form part, leave `TRANSCRIPTION_MODEL` unset. If it validates model
 ids, set the exact served name.
 
-## Apple and NVIDIA GPU backends
+## External and local transcription backends
 
-The TINA Settings → Models screen can offer per-user choices for **Apple GPU (MLX/Metal)** and **NVIDIA GPU
-(CUDA)**. An admin must first configure each endpoint under **Global transcription backend**:
+Administrators can configure platform transcription backends in two ways:
 
-* Apple: run the native macOS service in `deploy/transcription/apple/README.md`, then save its URL and
-  token in the Apple GPU fields. It runs MLX/Metal outside Docker because Docker's Linux worker cannot
-  access the Mac GPU.
-* NVIDIA: deploy `deploy/transcription/docker-compose.yml` on a CUDA host, then save that service URL
-  and token in the NVIDIA GPU fields.
+* **TinyASR** (default managed CPU-only streaming backend): set `TINA_TINYASR_URL` / `TINA_TINYASR_TOKEN` in the deployment `.env` (encrypted with dotenvx), or save them under **Settings → Team → Global Defaults → Global Transcription Backend** when deployment env vars are not locked.
+* **External OpenAI-compatible GPU endpoints** (Faster-Whisper CUDA via `deploy/transcription/docker-compose.yml`, Apple MLX via `core/meetings/services/transcription_mlx`, Groq, or OpenAI): set `TRANSCRIPTION_SERVICE_URL` / `TRANSCRIPTION_SERVICE_TOKEN`, or configure the Deployment / Custom endpoint in `/terminal` Settings.
+* **FunASR / Sherpa**: configure local loopback URLs in `/terminal` Settings → Global defaults (or `PUT /internal/settings/transcription`).
 
 Once configured, each user can choose a backend for their own meeting bots. The deployment default
 and per-user custom OpenAI-compatible endpoint remain available as alternatives. The selection also

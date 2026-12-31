@@ -165,7 +165,6 @@ const API_KEY_MODES = new Set([
 ]);
 
 const TRANSCRIPTION_PRESETS: Record<string, { url: string; label: string }> = {
-  viegem: { url: "http://host.docker.internal:18005", label: "VieGem + LM" },
   tinyasr: { url: "http://host.docker.internal:18008", label: "TinyASR · Streaming CPU" },
 };
 
@@ -337,7 +336,7 @@ export function WebModelsPanel({
               <span className={styles.overviewBody}>
                 <span className={styles.overviewLabel}>Speech to Text</span>
                 <span className={styles.overviewValue}>
-                  {effectiveTranscription?.label || "VieGem ASR"}
+                  {effectiveTranscription?.label || "TinyASR"}
                 </span>
                 <span className={styles.overviewMeta}>
                   <span className={styles.statusDot} style={effectiveTranscription?.paused ? { opacity: 0.4 } : undefined} />
@@ -1363,22 +1362,15 @@ function resolveManagedBackend(
   prefs: TranscriptionPrefs | null,
   runtime: AsrRuntime | null,
 ): ManagedAsrBackend | null {
-  if (runtime?.account.backend && ["viegem", "tinyasr", "nvidia", "apple"].includes(runtime.account.backend)) {
-    return runtime.account.backend;
+  if (runtime?.account.backend === "tinyasr") {
+    return "tinyasr";
   }
   if (prefs?.backend === "tinyasr") return "tinyasr";
-  if (prefs?.backend === "nvidia") return "nvidia";
-  if (prefs?.backend === "apple") return "apple";
-  if (prefs?.backend === "viegem") return "viegem";
   if (prefs?.backend && prefs.backend !== "default") {
     return null;
   }
   if (prefs?.effective?.backend === "tinyasr") return "tinyasr";
-  if (prefs?.effective?.backend === "nvidia") return "nvidia";
-  if (prefs?.effective?.backend === "apple") return "apple";
-  if (prefs?.effective?.backend === "viegem") return "viegem";
-  if (!prefs && !runtime) return null;
-  return runtime?.account.backend === null ? null : "viegem";
+  return null;
 }
 
 function workerStateBadge(
@@ -1493,10 +1485,7 @@ function PersonalTranscriptionSection({
 
   const activeBackend = resolveManagedBackend(prefs, runtime);
   const effectiveAvailable = prefs?.available_backends ?? availableBackends;
-  const cpuConfigured = effectiveAvailable.includes("viegem");
   const tinyasrConfigured = effectiveAvailable.includes("tinyasr");
-  const cudaConfigured = effectiveAvailable.includes("nvidia");
-  const macConfigured = effectiveAvailable.includes("apple");
   const enabled = runtime ? runtime.account.enabled : prefs?.runtime_enabled !== false;
   const updating = runtimeBusy || !!runtime?.operation;
   const pendingBackend = runtimeTarget ?? (runtime?.operation?.backend as ManagedAsrBackend | undefined) ?? null;
@@ -1569,36 +1558,21 @@ function PersonalTranscriptionSection({
     }
   };
 
-  const sharedWorker = (["viegem", "tinyasr", "nvidia", "apple"] as const).some((id) => {
+  const sharedWorker = (["tinyasr"] as const).some((id) => {
     const worker = runtime?.workers[id];
     const count = runtime?.counts[id] ?? 0;
     return !!worker?.running && count > (activeBackend === id && enabled ? 1 : 0);
   });
 
-  const cpuState = workerStateBadge(cpuConfigured, updating && pendingBackend === "viegem", runtime?.workers.viegem, !!runtime, !!runtimeFetchError);
   const tinyasrState = workerStateBadge(tinyasrConfigured, updating && pendingBackend === "tinyasr", runtime?.workers.tinyasr, !!runtime, !!runtimeFetchError);
-  const cudaState = workerStateBadge(cudaConfigured, updating && pendingBackend === "nvidia", runtime?.workers.nvidia, !!runtime, !!runtimeFetchError);
-  const macState = workerStateBadge(macConfigured, updating && pendingBackend === "apple", runtime?.workers.apple, !!runtime, !!runtimeFetchError);
 
   const computeOptions = [
-    {
-      value: "viegem" as const,
-      label: "CPU (Default)",
-      icon: <WebIcon name="cpu" size={18} />,
-      description: "VieGem + LM · KenLM · FSMN-VAD · CPU",
-      badge: (
-        <span className={cpuState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
-          {cpuState.label}
-        </span>
-      ),
-      disabled: !cpuConfigured,
-    },
     {
       value: "tinyasr" as const,
       label: "TinyASR (Streaming CPU)",
       icon: <WebIcon name="cpu" size={18} />,
       description: tinyasrConfigured
-        ? "True WS streaming · VI + EN · Silero VAD · ~73 MiB CPU"
+        ? "True WS streaming · VI + EN · Silero VAD · ~83 MiB CPU"
         : "TinyASR streaming worker not provisioned on this host",
       badge: (
         <span className={tinyasrState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
@@ -1606,34 +1580,6 @@ function PersonalTranscriptionSection({
         </span>
       ),
       disabled: !tinyasrConfigured,
-    },
-    {
-      value: "nvidia" as const,
-      label: "GPU (CUDA)",
-      icon: <WebIcon name="zap" size={18} />,
-      description: cudaConfigured
-        ? "VieGem + LM · NVIDIA CUDA acceleration"
-        : "NVIDIA CUDA GPU not provisioned on this host",
-      badge: (
-        <span className={cudaState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
-          {cudaState.label}
-        </span>
-      ),
-      disabled: !cudaConfigured,
-    },
-    {
-      value: "apple" as const,
-      label: "GPU (MacBook)",
-      icon: <WebIcon name="sparkleSmall" size={18} />,
-      description: macConfigured
-        ? "VieGem + LM · KenLM · FSMN-VAD · MPS"
-        : "VieGem MPS not provisioned on this host",
-      badge: (
-        <span className={macState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
-          {macState.label}
-        </span>
-      ),
-      disabled: !macConfigured,
     },
   ];
 
@@ -1656,7 +1602,15 @@ function PersonalTranscriptionSection({
           </div>
           <div className={styles.sttPower}>
             <span aria-live="polite">
-              {updating ? "Updating…" : !runtime && !prefs ? "Loading…" : enabled ? "On" : "Off"}
+              {updating
+                ? "Updating…"
+                : !runtime && !prefs
+                  ? "Loading…"
+                  : activeBackend === null
+                    ? "Other provider"
+                    : enabled
+                      ? "On"
+                      : "Off"}
             </span>
             <button
               type="button"
@@ -1681,8 +1635,9 @@ function PersonalTranscriptionSection({
           options={computeOptions}
           value={activeBackend}
           disabled={!runtime || !!runtimeFetchError || updating || testing}
+          allowReselect
           onChange={(next) => {
-            if (next === activeBackend && enabled) return;
+            if (next === activeBackend && enabled && runtime?.workers[next]?.running) return;
             void applySelection(next, true);
           }}
         />
@@ -1690,11 +1645,7 @@ function PersonalTranscriptionSection({
         <div className={styles.sttFooter}>
           <p className={styles.footnote} style={{ margin: 0 }}>
             {updating
-              ? pendingBackend === "nvidia"
-                ? "Starting GPU (CUDA) worker and verifying audio…"
-                : pendingBackend === "apple"
-                  ? "Starting GPU (MacBook) worker and verifying audio…"
-                  : "Updating transcription worker…"
+              ? "Updating TinyASR streaming worker…"
               : !enabled
                 ? "Paused for your account. Existing sessions can finish."
                 : sharedWorker
@@ -1770,22 +1721,16 @@ function PersonalTranscriptionSection({
    -------------------------------------------------------------------------- */
 
 function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
-  const [values, setValues] = useState<Record<string, string>>({ default_backend: "viegem" });
-  const [initial, setInitial] = useState<Record<string, string>>({ default_backend: "viegem" });
+  const [values, setValues] = useState<Record<string, string>>({ default_backend: "deployment" });
+  const [initial, setInitial] = useState<Record<string, string>>({ default_backend: "deployment" });
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const KEYS = [
     "default_backend",
-    "viegem_url",
-    "viegem_token",
     "tinyasr_url",
     "tinyasr_token",
-    "nvidia_url",
-    "nvidia_token",
-    "apple_url",
-    "apple_token",
   ];
 
   useEffect(() => {
@@ -1793,7 +1738,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
     getGlobalSetting("transcription")
       .then((val) => {
         if (!active) return;
-        const next = { ...asStrings(val), default_backend: val?.default_backend || "viegem" };
+        const next = { ...asStrings(val), default_backend: val?.default_backend || "deployment" };
         setValues(next);
         setInitial(next);
       })
@@ -1808,7 +1753,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
   const dirty = KEYS.some((k) => (values[k] ?? "") !== (initial[k] ?? ""));
   const hasLegacyDefault =
     !!values.default_backend &&
-    !["viegem", "tinyasr", "nvidia", "apple"].includes(values.default_backend);
+    !["tinyasr", "deployment", "funasr", "sherpa"].includes(values.default_backend);
 
   const save = async () => {
     setBusy(true);
@@ -1820,7 +1765,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
     }
     try {
       const next = await setGlobalSetting("transcription", update);
-      const normalized = { ...asStrings(next), default_backend: next?.default_backend || "viegem" };
+      const normalized = { ...asStrings(next), default_backend: next?.default_backend || "deployment" };
       setValues(normalized);
       setInitial(normalized);
       setSaved(true);
@@ -1843,7 +1788,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
         <div className={styles.sectionTitleGroup}>
           <h2 className={styles.sectionTitle}>Global Transcription Backend</h2>
           <p className={styles.sectionLead}>
-            Configure the default CPU worker and optional GPU endpoints (CUDA, MacBook VieGem MPS). Personal preferences take priority.
+            Configure the default TinyASR true-streaming CPU worker. Personal preferences take priority.
           </p>
         </div>
       </div>
@@ -1862,7 +1807,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
           <select
             id="tina-global-stt-default"
             className={styles.select}
-            value={values.default_backend ?? "viegem"}
+            value={values.default_backend ?? "deployment"}
             onChange={(e) => setField("default_backend", e.target.value)}
           >
             {hasLegacyDefault && (
@@ -1870,37 +1815,11 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
                 {values.default_backend} (legacy)
               </option>
             )}
-            <option value="viegem">CPU (Default) — VieGem + LM</option>
             <option value="tinyasr">TinyASR — True Streaming CPU (VI/EN)</option>
-            <option value="nvidia">GPU (CUDA) — NVIDIA</option>
-            <option value="apple">GPU (MacBook) — VieGem MPS</option>
+            <option value="deployment">Deployment endpoint</option>
+            <option value="funasr">FunASR · Qwen + FSMN-VAD</option>
+            <option value="sherpa">Sherpa · Qwen INT8 + Silero</option>
           </select>
-        </div>
-
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-viegem-url">
-            CPU (Default) · VieGem + LM endpoint
-          </label>
-          <input
-            id="tina-global-viegem-url"
-            className={styles.input}
-            value={values.viegem_url ?? ""}
-            placeholder="http://host.docker.internal:18005"
-            onChange={(e) => setField("viegem_url", e.target.value)}
-          />
-        </div>
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-viegem-token">
-            CPU (Default) · VieGem token
-          </label>
-          <input
-            id="tina-global-viegem-token"
-            type="password"
-            className={styles.input}
-            value={values.viegem_token ?? ""}
-            placeholder="Unchanged unless typed"
-            onChange={(e) => setField("viegem_token", e.target.value)}
-          />
         </div>
 
         <div className={styles.field}>
@@ -1926,58 +1845,6 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
             value={values.tinyasr_token ?? ""}
             placeholder="Unchanged unless typed"
             onChange={(e) => setField("tinyasr_token", e.target.value)}
-          />
-        </div>
-
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-nvidia-url">
-            GPU (CUDA) · NVIDIA endpoint
-          </label>
-          <input
-            id="tina-global-nvidia-url"
-            className={styles.input}
-            value={values.nvidia_url ?? ""}
-            placeholder="http://host.docker.internal:8083"
-            onChange={(e) => setField("nvidia_url", e.target.value)}
-          />
-        </div>
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-nvidia-token">
-            GPU (CUDA) token
-          </label>
-          <input
-            id="tina-global-nvidia-token"
-            type="password"
-            className={styles.input}
-            value={values.nvidia_token ?? ""}
-            placeholder="Unchanged unless typed"
-            onChange={(e) => setField("nvidia_token", e.target.value)}
-          />
-        </div>
-
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-apple-url">
-            GPU (MacBook) · VieGem MPS endpoint
-          </label>
-          <input
-            id="tina-global-apple-url"
-            className={styles.input}
-            value={values.apple_url ?? ""}
-            placeholder="http://host.docker.internal:18005"
-            onChange={(e) => setField("apple_url", e.target.value)}
-          />
-        </div>
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-apple-token">
-            GPU (MacBook) token
-          </label>
-          <input
-            id="tina-global-apple-token"
-            type="password"
-            className={styles.input}
-            value={values.apple_token ?? ""}
-            placeholder="Unchanged unless typed"
-            onChange={(e) => setField("apple_token", e.target.value)}
           />
         </div>
       </div>

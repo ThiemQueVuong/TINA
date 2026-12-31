@@ -78,7 +78,7 @@ _FAST_CLEAN_PUBLIC_RE = re.compile(
     re.I,
 )
 
-# High-precision phonetic VieGem misrecognition signatures observed in Vietnamese-English meetings.
+# High-precision phonetic ASR misrecognition signatures observed in Vietnamese-English meetings.
 _GARBLE_PHRASES_RE = re.compile(
     r'(?:'
     r'\bđiểm\s+it\b|'

@@ -45,9 +45,9 @@ discover() {
   CLUSTER="$(stack_output tina-foundation ClusterName)"
   RDS_ID="$(stack_resource tina-staging-datastores Postgres)"
   STAGE_URL="$(stack_output tina-staging-terminal StageUrl)"
-  VIEGEM_SERVICE="$(stack_output tina-staging-viegem ServiceName)"
+  TINYASR_SERVICE="$(stack_output tina-staging-tinyasr ServiceName)"
   VOICE_SERVICE="$(stack_output tina-staging-voice ServiceName)"
-  HEAVY_SPEECH_SERVICES=("$VIEGEM_SERVICE" "$VOICE_SERVICE")
+  HEAVY_SPEECH_SERVICES=("$TINYASR_SERVICE" "$VOICE_SERVICE")
   local proxy runtime core agent terminal reach flows mailbox mcp gateway_targets terminal_targets
   proxy="$(stack_output tina-staging-workspace-s3 EgressProxyServiceName)"
   runtime="$(stack_output tina-staging-runtime RuntimeServiceName)"
@@ -73,9 +73,9 @@ Usage: deploy/aws/staging-power.sh <command> [--keep-rds]
 Commands:
   status       Show running/desired counts for all 11 ECS services, container/ALB health, ephemeral tasks, and RDS state.
   sleep        Scale all 11 ECS services to 0, wait for them to stop, and stop RDS (unless --keep-rds).
-  sleep-heavy  Scale only heavy speech services (VieGem + Voice) to 0; keep web/chat/wiki live.
+  sleep-heavy  Scale only speech services (TinyASR + Voice) to 0; keep web/chat/wiki live.
   wake         Start RDS (if stopped), restore all 11 ECS services to their CloudFormation desired counts, wait until stable, and verify health.
-  wake-lite    Start RDS (if stopped), wake 9 web/agent services (leave VieGem + Voice unchanged), wait until stable, and verify health.
+  wake-lite    Start RDS (if stopped), wake 9 web/agent services (leave TinyASR + Voice unchanged), wait until stable, and verify health.
 EOF
 }
 
@@ -94,11 +94,11 @@ cfn_desired_count() {
 desired_count_for() {
   local svc="$1"
   case "$svc" in
-    "$VIEGEM_SERVICE")
-      if [[ -n "${TINA_VIEGEM_DESIRED:-}" ]]; then
-        echo "$TINA_VIEGEM_DESIRED"
+    "$TINYASR_SERVICE")
+      if [[ -n "${TINA_TINYASR_DESIRED:-}" ]]; then
+        echo "$TINA_TINYASR_DESIRED"
       else
-        cfn_desired_count "tina-staging-viegem" 1
+        cfn_desired_count "tina-staging-tinyasr" 1
       fi
       ;;
     "$VOICE_SERVICE")
@@ -269,7 +269,7 @@ verify_services() {
   # AWS ECS wait services-stable accepts at most 10 services per call.
   aws_cmd ecs wait services-stable --cluster "$CLUSTER" --services "${CORE_SERVICES[@]}" "${APP_SERVICES[@]}"
   if [[ "$include_heavy" == "true" ]]; then
-    echo "== Waiting for Heavy Speech services (VieGem + Voice) to stabilize =="
+    echo "== Waiting for Speech services (TinyASR + Voice) to stabilize =="
     aws_cmd ecs wait services-stable --cluster "$CLUSTER" --services "${HEAVY_SPEECH_SERVICES[@]}"
   fi
   local root_code auth_code
@@ -311,22 +311,22 @@ case "$cmd" in
     ;;
   sleep-heavy)
     require_idle
-    echo "== Scaling heavy speech services (VieGem + Voice) to 0 =="
+    echo "== Scaling speech services (TinyASR + Voice) to 0 =="
     scale_list 0 "${HEAVY_SPEECH_SERVICES[@]}"
-    echo "Heavy speech services stopped (saves ~50% Fargate cost). Web/Agent/Wiki remain online."
+    echo "Speech services stopped. Web/Agent/Wiki remain online."
     ;;
   wake)
     ensure_rds_started
     echo "== Waking core services =="
     scale_list restore "${CORE_SERVICES[@]}"
-    echo "== Waking app + heavy speech services =="
+    echo "== Waking app + speech services =="
     scale_list restore "${APP_SERVICES[@]}" "${HEAVY_SPEECH_SERVICES[@]}"
     verify_services true
     show_status
     ;;
   wake-lite)
     ensure_rds_started
-    echo "== Waking core + app services (leaving VieGem + Voice unchanged) =="
+    echo "== Waking core + app services (leaving TinyASR + Voice unchanged) =="
     scale_list restore "${CORE_SERVICES[@]}" "${APP_SERVICES[@]}"
     verify_services false
     show_status

@@ -79,19 +79,15 @@ def main():
     parser.add_argument('manifest', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--vad-directory', type=Path, required=True)
-    parser.add_argument('--asr-engine', choices=['viegem', 'gipformer'])
+    parser.add_argument('--asr-engine', choices=['gipformer'])
     args = parser.parse_args()
     rows = json.loads(args.manifest.read_text())
     if not isinstance(rows, list) or not 1 <= len(rows) <= 32: raise ValueError('Use 1–32 clips')
     engine = None
     if args.asr_engine:
         sys.path.insert(0, str(ROOT / 'deploy/transcription'))
-        if args.asr_engine == 'viegem':
-            from viegem.engine import VieGemEngine
-            engine = VieGemEngine.load(ROOT / 'deploy/transcription/models/viegem-fsmn')
-        else:
-            from gipformer.engine import GipformerEngine
-            engine = GipformerEngine.load(ROOT / 'deploy/transcription/models/gipformer-fsmn')
+        from gipformer.engine import GipformerEngine
+        engine = GipformerEngine.load(ROOT / 'deploy/transcription/models/gipformer-fsmn')
     results = []
     # Warm the native runtime before measured passes. Each pass still gets independent VAD state.
     replay(np.zeros(16384, dtype=np.float32), 1024, args.vad_directory)

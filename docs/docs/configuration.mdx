@@ -33,18 +33,16 @@ are public.
 | `LIVEKIT_MAX_ROOMS` | `8` | Compose runtime cap for concurrent LiveKit voice rooms when the LiveKit Agents profile is enabled. |
 
 The STT service is the **GPU workload, deployed separately** from this stack — see
-[Deployment → Transcription](/deployment#transcription-the-separate-gpu-unit). The main stack
+[Deployment → Transcription backends](/deployment#transcription-backends). The main stack
 stays GPU-free and reaches it over the network via the two variables above.
 
-### Managed VieGem for TINA Terminal
+### Managed TinyASR for TINA Terminal
 
-The Terminal's **VieGem + LM** backend is separate from bot STT. `make all` selects native MPS on
-Apple Silicon, Docker CUDA on Linux/WSL2, or Docker CPU only when `TINA_VIEGEM_DEVICE=cpu` is
-explicitly set. With OrbStack, the native MPS worker binds to OrbStack's private `bridge100`
-address so Docker services can reach it; the worker still requires its bearer token. Its
-managed ASR controller is refreshed during deployment before the worker starts, so readiness checks
-and idle start/stop use the same endpoint. Its device-specific setup and verification are documented in
-[`deploy/transcription/viegem/README.md`](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/transcription/viegem/README.md).
+The Terminal's **TinyASR** backend runs native CPU-only streaming Vietnamese/English ASR inside
+Docker Compose (`--profile tinyasr`, host port `18008`) with zero GPU requirements. Its managed ASR
+controller is refreshed during deployment before the worker starts, so readiness checks and idle
+start/stop use the same endpoint. Setup and protocol details are documented in
+[`deploy/transcription/tinyasr/README.md`](https://github.com/ThiemQueVuong/TINA/blob/main/deploy/transcription/tinyasr/README.md).
 
 ### When the backend is wrong, you learn at configure time
 

@@ -22,8 +22,8 @@ control = importlib.util.module_from_spec(spec); spec.loader.exec_module(control
 
 class Identity:
     def __init__(self):
-        self.users = {"1": {"backend": "viegem", "enabled": True, "revision": 0},
-                      "2": {"backend": "viegem", "enabled": True, "revision": 0}}
+        self.users = {"1": {"backend": "tinyasr", "enabled": True, "revision": 0},
+                      "2": {"backend": "tinyasr", "enabled": True, "revision": 0}}
     def read(self, user_id=None):
         return {"account": copy.deepcopy(self.users.get(user_id)),
                 "counts": {name: sum(u["enabled"] and u["backend"] == name for u in self.users.values()) for name in control.BACKENDS}}
@@ -67,7 +67,7 @@ class ControlTests(unittest.TestCase):
                 env_file=root / 'main.env', project='fixture', files=[str(root / 'compose.yml')], control_port=18987,
                 services={'admin-api': {'environment': {'INTERNAL_API_SECRET': 'fixture-control-secret'}}})
             identity = control.instance_of(selected)
-            fake_stack = SimpleNamespace(ROOT=root, HERE=BIN.parent, CUDA_OVERLAY='unused-overlay')
+            fake_stack = SimpleNamespace(ROOT=root, HERE=BIN.parent)
             responses = [control.ControlError(503, 'not running'), {'instance': identity}]
             with patch.dict('sys.modules', {'stack': fake_stack}), patch.object(control.Path, 'home', return_value=root), \
                  patch.object(control.platform, 'system', return_value='Linux'), \
@@ -79,113 +79,51 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(saved['env']['COMPOSE_PROFILES'], 'asr,speech')
             self.assertNotIn('TTS_API_TOKEN', saved['env'])
 
-    def test_missing_optional_viegem_profile_keeps_runtime_status_available(self):
-        selected = SimpleNamespace(services={"admin-api": {"environment": {}}}, viegem_device="disabled")
+    def test_missing_optional_tinyasr_profile_keeps_runtime_status_available(self):
+        selected = SimpleNamespace(services={"admin-api": {"environment": {}}}, endpoint=lambda *_: "")
         self.controller.workers = control.Workers(selected)
         with patch.object(control, "request_json") as probe:
             result = self.controller.status("1")
-        self.assertFalse(result["workers"]["viegem"]["running"])
-        self.assertFalse(result["workers"]["viegem"]["ready"])
-        self.assertEqual(set(result["workers"]), {"viegem"})
+        self.assertFalse(result["workers"]["tinyasr"]["running"])
+        self.assertFalse(result["workers"]["tinyasr"]["ready"])
+        self.assertEqual(set(result["workers"]), {"tinyasr"})
         probe.assert_not_called()
 
-    def test_native_mps_status_does_not_require_a_compose_viegem_service(self):
-        selected = SimpleNamespace(services={"admin-api": {"environment": {}}}, context="orbstack", viegem_device="mps",
-                                   native_viegem_access=lambda: ("192.168.139.3", "http://192.168.139.3:18005"))
-        with tempfile.TemporaryDirectory() as directory, patch.object(control.Path, "home", return_value=Path(directory)), \
-             patch.dict("sys.modules", {"native_viegem": SimpleNamespace(LABEL="local.tina.viegem", ROOT=BIN.parents[2])}), \
-             patch.object(control, "request_json", return_value={
-                "model": {"asr_model": "5CD-AI/VieGem-ASR", "device": "mps"}}) as probe:
-            workers = control.Workers(selected)
-            result = workers.status("apple")
-            cpu_result = workers.status("viegem")
-        self.assertTrue(result["ready"])
-        self.assertEqual(result["device"], "mps")
-        self.assertFalse(cpu_result["running"])
-        self.assertEqual(cpu_result["device"], "cpu")
-        probe.assert_called_once_with("http://192.168.139.3:18005/status", timeout=1)
-
-    def test_orbstack_preserves_owned_loopback_worker_after_context_switch(self):
-        root = BIN.parents[2]
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            selected = SimpleNamespace(services={"admin-api": {"environment": {}}},
-                context="orbstack", viegem_device="mps", env_file=home / "main.env",
-                native_viegem_access=lambda: ("192.168.139.3", "http://192.168.139.3:18005"))
-            agent = home / "Library/LaunchAgents/local.tina.viegem.plist"
-            agent.parent.mkdir(parents=True)
-            with patch.object(control.Path, "home", return_value=home), \
-                 patch.dict("sys.modules", {"native_viegem": SimpleNamespace(LABEL="local.tina.viegem", ROOT=root)}):
-                for env_file, expected_host in [(selected.env_file, "127.0.0.1"),
-                                                (home / "other.env", "192.168.139.3")]:
-                    agent.write_bytes(control.plistlib.dumps({"WorkingDirectory": str(root), "EnvironmentVariables": {
-                        "TINA_VIEGEM_HOST": "127.0.0.1", "TINA_VIEGEM_ENV_FILE": str(env_file.resolve())}}))
-                    self.assertEqual(control.Workers(selected).endpoint("apple"), f"http://{expected_host}:18005")
-
-    def test_kiri_native_mps_controller_probes_loopback(self):
-        selected = SimpleNamespace(services={"admin-api": {"environment": {}}},
-            context="kiri", viegem_device="mps",
-            native_viegem_access=lambda: ("127.0.0.1", "http://host.docker.internal:18005"))
-        with patch.object(control, "request_json", return_value={
-                "model": {"asr_model": "5CD-AI/VieGem-ASR", "device": "mps"}}) as probe:
-            result = control.Workers(selected).status("apple")
-        self.assertTrue(result["ready"])
-        probe.assert_called_once_with("http://127.0.0.1:18005/status", timeout=1)
-
-    def test_native_mps_apple_drain_uses_viegem_hmac_scope_and_token_fallback(self):
-        import hmac
-        selected = SimpleNamespace(
-            services={"admin-api": {"environment": {"INTERNAL_API_SECRET": "internal", "TINA_VIEGEM_TOKEN": "mps-token"}}},
-            context="kiri",
-            viegem_device="mps",
-            native_viegem_access=lambda: ("127.0.0.1", "http://host.docker.internal:18005"),
-        )
-        workers = control.Workers(selected)
-        self.assertEqual(workers.credential("apple"), "mps-token")
-        expected_key = hmac.new(b"internal", b"tina-asr-drain:v1:viegem", "sha256").hexdigest()
-        with patch.object(control, "request_json", return_value={"ok": True}) as post:
-            self.assertTrue(workers.drain("apple", True))
-        post.assert_called_once_with(
-            "http://127.0.0.1:18005/internal/drain",
-            {"X-ASR-Control-Key": expected_key},
-            {"draining": True},
-        )
-
     def test_pause_keeps_worker_required_by_another_account(self):
-        self.controller.select("1", "viegem", False, 0)
-        self.assertTrue(self.workers.running["viegem"])
-        self.assertEqual(self.identity.users["2"]["backend"], "viegem")
-        self.controller.select("2", "viegem", False, 0)
-        self.assertFalse(self.workers.running["viegem"])
+        self.controller.select("1", "tinyasr", False, 0)
+        self.assertTrue(self.workers.running["tinyasr"])
+        self.assertEqual(self.identity.users["2"]["backend"], "tinyasr")
+        self.controller.select("2", "tinyasr", False, 0)
+        self.assertFalse(self.workers.running["tinyasr"])
     def test_busy_sessions_and_inflight_audio_prevent_stop(self):
         self.workers.busy_now = True
-        self.controller.select("1", "viegem", False, 0); self.controller.select("2", "viegem", False, 0)
-        self.assertTrue(self.workers.running["viegem"])
+        self.controller.select("1", "tinyasr", False, 0); self.controller.select("2", "tinyasr", False, 0)
+        self.assertTrue(self.workers.running["tinyasr"])
         self.workers.busy_now = False; self.workers.can_drain = False; self.controller.reconcile()
-        self.assertTrue(self.workers.running["viegem"])
-        self.workers.can_drain = True; self.controller.reconcile(); self.assertFalse(self.workers.running["viegem"])
+        self.assertTrue(self.workers.running["tinyasr"])
+        self.workers.can_drain = True; self.controller.reconcile(); self.assertFalse(self.workers.running["tinyasr"])
     def test_failed_identity_recheck_reopens_drained_worker(self):
         original = self.identity.read
         def fail(_=None): raise control.ControlError(503, "Identity unavailable")
         self.identity.read = fail
-        with self.assertRaises(control.ControlError): self.controller._retire({"viegem": 0})
-        self.assertIn(("drain", "viegem", False), self.workers.calls)
-        self.assertTrue(self.workers.running["viegem"])
+        with self.assertRaises(control.ControlError): self.controller._retire({"tinyasr": 0})
+        self.assertIn(("drain", "tinyasr", False), self.workers.calls)
+        self.assertTrue(self.workers.running["tinyasr"])
         self.identity.read = original
     def test_recent_completed_audio_defers_retirement(self):
         self.controller.grace = 10
-        self.controller.unneeded_since["viegem"] = -1000
+        self.controller.unneeded_since["tinyasr"] = -1000
         original = self.workers.status
         self.workers.status = lambda name: {**original(name), "idle_seconds": 2}
-        self.controller._retire({"viegem": 0})
-        self.assertTrue(self.workers.running["viegem"])
+        self.controller._retire({"tinyasr": 0})
+        self.assertTrue(self.workers.running["tinyasr"])
         self.assertFalse(any(call[0] == "drain" for call in self.workers.calls))
     def test_failed_start_and_stale_selection_never_overwrite_preferences(self):
         before = copy.deepcopy(self.identity.users); self.workers.fail_start = True
-        with self.assertRaises(control.ControlError): self.controller.select("1", "viegem", True, 0)
+        with self.assertRaises(control.ControlError): self.controller.select("1", "tinyasr", True, 0)
         self.assertEqual(self.identity.users, before)
         self.workers.fail_start = False
-        with self.assertRaises(control.ControlError): self.controller.select("1", "viegem", True, 99)
+        with self.assertRaises(control.ControlError): self.controller.select("1", "tinyasr", True, 99)
         self.assertEqual(self.identity.users, before)
 
     def test_http_requires_derived_key_and_rejects_extra_fields(self):
@@ -198,13 +136,14 @@ class ControlTests(unittest.TestCase):
             try:
                 with urllib.request.urlopen(req) as response: return response.status, json.load(response)
             except urllib.error.HTTPError as error: return error.code, json.load(error)
-        payload = {"user_id": "1", "backend": "viegem", "enabled": True, "revision": 0}
+        payload = {"user_id": "1", "backend": "tinyasr", "enabled": True, "revision": 0}
         self.assertEqual(call(payload, "wrong")[0], 401)
         self.assertEqual(call({**payload, "command": "stop everything"}, "control-private")[0], 422)
         self.assertEqual(call({**payload, "backend": "gipformer"}, "control-private")[0], 422)
+        self.assertEqual(call({**payload, "backend": "viegem"}, "control-private")[0], 422)
         code, body = call(payload, "control-private")
         self.assertEqual(code, 200)
-        self.assertEqual(body["account"]["backend"], "viegem")
+        self.assertEqual(body["account"]["backend"], "tinyasr")
         self.assertNotIn("control-private", str(body))
 
     def test_discord_sessions_hold_workers_and_unavailable_connector_fails_safe(self):
@@ -221,73 +160,40 @@ class ControlTests(unittest.TestCase):
              patch.object(control, "request_json", side_effect=control.ControlError(503, "unavailable")):
             self.assertTrue(workers.busy())
 
-    def test_one_click_switch_starts_cuda_and_retires_unused_cpu_worker(self):
-        class MultiIdentity:
-            def __init__(self):
-                self.users = {"1": {"backend": "viegem", "enabled": True, "revision": 0}}
-            def read(self, user_id=None):
-                return {
-                    "account": copy.deepcopy(self.users.get(user_id)),
-                    "counts": {
-                        name: sum(u["enabled"] and u["backend"] == name for u in self.users.values())
-                        for name in ("viegem", "nvidia")
-                    },
-                }
-            def update(self, uid, backend, enabled, revision):
-                self.users[uid] = {"backend": backend, "enabled": enabled, "revision": revision + 1}
-
-        class MultiWorkers(Workers):
-            def __init__(self):
-                self.running = {"viegem": True, "nvidia": False}
-                self.calls = []; self.busy_now = False; self.fail_start = False; self.can_drain = True
-
-        with tempfile.TemporaryDirectory() as directory:
-            ident, workers = MultiIdentity(), MultiWorkers()
-            ctrl = control.Controller(ident, workers, Path(directory) / "state.json", "fixture", grace=0)
-            after = ctrl.select("1", "nvidia", True, 0)
-            self.assertEqual(after["account"]["backend"], "nvidia")
-            self.assertTrue(workers.running["nvidia"])
-            self.assertFalse(workers.running["viegem"])
-            self.assertIn(("start", "nvidia"), workers.calls)
-            self.assertIn(("stop", "viegem"), workers.calls)
-
-    def test_remote_nvidia_credential_never_falls_back_to_viegem_token_and_uses_db_settings(self):
+    def test_remote_tinyasr_credential_uses_db_settings_and_host_url_rewriting(self):
         selected = SimpleNamespace(
-            services={"admin-api": {"environment": {"TINA_VIEGEM_TOKEN": "cpu-secret", "INTERNAL_API_SECRET": "internal"}}},
-            viegem_device="disabled",
+            services={"admin-api": {"environment": {"INTERNAL_API_SECRET": "internal"}}},
             endpoint=lambda name, port: "http://admin-api:8001" if name == "admin-api" else "",
         )
         workers = control.Workers(selected)
-        db_reply = {"value": {"nvidia_url": "https://gpu.example.test:8083", "nvidia_token": "gpu-db-secret"}}
+        db_reply = {"value": {"tinyasr_url": "https://asr.example.test:18008", "tinyasr_token": "tiny-db-secret"}}
         with patch.object(control, "request_json", return_value=db_reply):
-            self.assertEqual(workers.endpoint("nvidia"), "https://gpu.example.test:8083")
-            self.assertEqual(workers.credential("nvidia"), "gpu-db-secret")
+            self.assertEqual(workers.endpoint("tinyasr"), "https://asr.example.test:18008")
+            self.assertEqual(workers.credential("tinyasr"), "tiny-db-secret")
         with patch.object(control, "request_json", return_value={"value": {}}):
-            self.assertEqual(workers.credential("nvidia"), "")
-        self.assertEqual(control._host_url("http://host.docker.internal:8083/v1"), "http://127.0.0.1:8083/v1")
-        self.assertEqual(control._host_url("http://host.docker.internal.evil.test:8083"), "http://host.docker.internal.evil.test:8083")
+            self.assertEqual(workers.credential("tinyasr"), "")
+        self.assertEqual(control._host_url("http://host.docker.internal:18008/v1"), "http://127.0.0.1:18008/v1")
+        self.assertEqual(control._host_url("http://host.docker.internal.evil.test:18008"), "http://host.docker.internal.evil.test:18008")
 
     def test_unexpected_local_worker_raises_and_remote_health_requires_ok_status(self):
         selected_local = SimpleNamespace(
-            services={"viegem": {}, "admin-api": {"environment": {}}},
-            viegem_device="cpu",
-            endpoint=lambda name, port: "http://127.0.0.1:18005",
+            services={"tinyasr": {}, "admin-api": {"environment": {}}},
+            endpoint=lambda name, port: "http://127.0.0.1:18008",
         )
         with patch.object(control, "request_json", return_value={"model": {"asr_model": "other-model"}}):
             with self.assertRaises(control.ControlError):
-                control.Workers(selected_local).status("viegem")
+                control.Workers(selected_local).status("tinyasr")
 
         selected_remote = SimpleNamespace(
-            services={"admin-api": {"environment": {"TINA_NVIDIA_URL": "https://gpu.example.test"}}},
-            viegem_device="disabled",
+            services={"admin-api": {"environment": {"TINA_TINYASR_URL": "https://asr.example.test"}}},
             endpoint=lambda name, port: "",
         )
         with patch.object(control, "request_json", side_effect=[control.ControlError(503, "no status"), {"status": "loading"}]):
-            loading = control.Workers(selected_remote).status("nvidia")
+            loading = control.Workers(selected_remote).status("tinyasr")
             self.assertFalse(loading["running"])
             self.assertFalse(loading["ready"])
         with patch.object(control, "request_json", side_effect=[control.ControlError(503, "no status"), {"status": "ok"}]):
-            ready = control.Workers(selected_remote).status("nvidia")
+            ready = control.Workers(selected_remote).status("tinyasr")
             self.assertTrue(ready["running"])
             self.assertTrue(ready["ready"])
 
@@ -335,51 +241,25 @@ class ControlTests(unittest.TestCase):
             control.request_json(f"http://127.0.0.1:{srv.server_port}/status", timeout=3)
         self.assertEqual(ctx.exception.status, 503)
 
-    def test_controller_isolates_single_backend_status_control_error(self):
-        class _TwoBackendIdentity:
-            def __init__(self):
-                self.users = {"1": {"backend": "viegem", "enabled": True, "revision": 0}}
-            def read(self, user_id=None):
-                return {
-                    "account": copy.deepcopy(self.users.get(user_id)),
-                    "counts": {
-                        "viegem": sum(u["enabled"] and u["backend"] == "viegem" for u in self.users.values()),
-                        "nvidia": sum(u["enabled"] and u["backend"] == "nvidia" for u in self.users.values()),
-                    },
-                }
-            def update(self, uid, backend, enabled, revision):
-                self.users[uid] = {"backend": backend, "enabled": enabled, "revision": revision + 1}
-
+    def test_controller_isolates_backend_status_control_error(self):
         class _FlakyPortWorkers(Workers):
-            def __init__(self):
-                super().__init__()
-                self.running = {"viegem": False, "nvidia": True}
             def status(self, name):
-                if name == "viegem":
-                    raise control.ControlError(503, "Unexpected worker on ASR port")
-                return {"running": self.running[name], "ready": self.running[name]}
+                raise control.ControlError(503, "Unexpected worker on ASR port")
 
         with tempfile.TemporaryDirectory() as d:
-            ident = _TwoBackendIdentity()
+            ident = Identity()
             workers = _FlakyPortWorkers()
             ctrl = control.Controller(ident, workers, Path(d) / "state.json", "fixture", grace=0)
             st = ctrl.status("1")
-            self.assertFalse(st["workers"]["viegem"]["running"])
-            self.assertTrue(st["workers"]["nvidia"]["ready"])
-            # Switching to healthy nvidia must succeed even though viegem's port throws in _retire() / status().
-            switched = ctrl.select("1", "nvidia", True, 0)
-            self.assertEqual(switched["account"]["backend"], "nvidia")
-            self.assertEqual(switched["account"]["revision"], 1)
-            # Reconcile must continue past broken viegem and start/reconcile healthy nvidia.
-            workers.running["nvidia"] = False
+            self.assertFalse(st["workers"]["tinyasr"]["running"])
+            self.assertFalse(st["workers"]["tinyasr"]["ready"])
             ctrl.reconcile()
-            self.assertIn(("start", "nvidia"), workers.calls)
+            self.assertIn("Could not check tinyasr", ctrl.last_error)
 
     def test_tinyasr_streaming_ws_activity_protects_idle_seconds(self):
         import time
         selected = SimpleNamespace(
             services={"tinyasr": {}, "admin-api": {"environment": {"TINA_TINYASR_TOKEN": "tok-tiny"}}},
-            viegem_device="disabled",
             endpoint=lambda name, port: "http://127.0.0.1:18008" if name == "tinyasr" else "",
         )
         workers = control.Workers(selected)

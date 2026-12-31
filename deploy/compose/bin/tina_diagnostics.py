@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 
 LIMIT = 262144
-BACKENDS = {"deployment", "custom", "apple", "nvidia", "funasr", "sherpa", "viegem"}
+BACKENDS = {"deployment", "custom", "funasr", "sherpa", "tinyasr"}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -16,12 +16,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def endpoint(url, suffix, host=False):
+def _tinyasr_host_netloc(selected):
+    if selected is not None:
+        if "tinyasr" in getattr(selected, "services", {}) and hasattr(selected, "endpoint"):
+            try:
+                published = urllib.parse.urlsplit(selected.endpoint("tinyasr", 8000))
+                if published.netloc:
+                    return published.netloc
+            except Exception:
+                pass
+        env_port = str(getattr(selected, "env", {}).get("TINYASR_HOST_PORT") or "").strip()
+        if env_port.isdigit():
+            return f"127.0.0.1:{env_port}"
+    return "127.0.0.1:18008"
+
+
+def endpoint(url, suffix, host=False, selected=None):
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError("Unsupported endpoint URL")
     if host and parts.hostname == "host.docker.internal":
         parts = parts._replace(netloc="127.0.0.1" + (":" + str(parts.port) if parts.port else ""))
+    elif host and parts.hostname == "tinyasr" and parts.port in (None, 8000):
+        parts = parts._replace(netloc=_tinyasr_host_netloc(selected))
     path = re.sub(r"/v1/audio/transcriptions/?$", "", parts.path).rstrip("/")
     return urllib.parse.urlunsplit(parts._replace(path=path + suffix))
 
@@ -113,7 +130,7 @@ def asr_check(selected, resolved, name, scope, clean, host):
     row["backend"] = config["backend"]
     token = config.get("token", "")
     try:
-        url = endpoint(config["url"], "/status", host=host)
+        url = endpoint(config["url"], "/status", host=host, selected=selected if host else None)
     except ValueError:
         return {**row, "state": "invalid_response", "detail": "Configured endpoint is not a supported credential-free HTTP(S) URL."}
     result = (request_json(url, {"Authorization": "Bearer " + token} if token else {}) if host

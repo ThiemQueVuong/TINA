@@ -24,7 +24,7 @@ test('continuous frames are sent once; overlapping ASR windows carry references 
     const pcm=new Float32Array(1024).fill(.1);
     stream.feed('ch-1:1',pcm,1000);
     socket.readyState=1;socket.events.get('open')?.();socket.events.get('message')({data:'{"ready":true}'});
-    const client=new TranscriptionClient({serviceUrl:'http://unused',model:'viegem',windowRequest:stream.requestWindow});
+    const client=new TranscriptionClient({serviceUrl:'http://unused',model:'TelegramMessenger/TinyASR',windowRequest:stream.requestWindow});
     const timing={stream:{id:'ch-1:1',start_ms:1000}};
     const result=await client.transcribe(pcm,'vi',undefined,timing);
     assert.equal(result.text,'Lan làm demo.');assert.equal(result.queue_ms,4);

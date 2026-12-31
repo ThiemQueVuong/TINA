@@ -5,8 +5,7 @@ Dedicated CPU-only streaming speech-to-text worker powered by [TinyASR](https://
 models from [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR)
 (Apache-2.0).
 
-This worker runs alongside `deploy/transcription/viegem/` — VieGem remains completely intact and
-selectable independently.
+This worker is TINA's default managed CPU-only streaming ASR backend.
 
 ## Model Bundle (~73 MiB compressed)
 

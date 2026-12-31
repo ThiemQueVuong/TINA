@@ -243,9 +243,9 @@ async def test_stt_gate_skipped_when_bot_context_supplies_transcription(monkeypa
         return {
             "max_concurrent": 2,
             "transcription": {
-                "url": "http://asr.test:18005",
+                "url": "http://asr.test:18008",
                 "token": "synthetic",
-                "model": "5CD-AI/VieGem-ASR",
+                "model": "TelegramMessenger/TinyASR",
             },
         }
 

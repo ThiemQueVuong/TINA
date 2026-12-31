@@ -89,7 +89,7 @@ export interface TranscriptionClientConfig {
    *  the unit's own MODEL_SIZE). Default: "whisper-1". */
   model?: string;
   /** Whether the target backend uses continuity `prompt` context. Default: true. Set false for
-   *  CTC-only workers (e.g. VieGem / Gipformer) to avoid sending unused prompt text every request. */
+   *  CTC-only workers (e.g. Gipformer) to avoid sending unused prompt text every request. */
   supportsPrompt?: boolean;
 }
 

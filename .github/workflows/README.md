@@ -21,7 +21,7 @@ Once `ghcr-publish.yml` is on `main`, a successful `gates` run for a push to
 tested commit for Linux x86-64 (with `provenance: false` and `sbom: false` for
 clean AWS ECR/ECS manifests) and publishes each image under its full commit SHA,
 including `tina-tts` (VieNeu CPU). It calls `ghcr-publish-extras.yml` to build
-the meeting bot, LiveKit voice agent, VieGem (CPU), and optional Gipformer
+the meeting bot, LiveKit voice agent, TinyASR (CPU), and optional Gipformer
 (`include_gipformer: true`).
 
 After all images build successfully, **Update GHCR prod and latest tags**

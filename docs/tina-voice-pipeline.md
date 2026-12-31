@@ -27,7 +27,7 @@ flowchart TD
 
     subgraph S2["2. VAD va ASR (Xu ly song song)"]
         PCMBridge -->|"Tee PCM"| SileroVAD["Native Silero VAD (Sidecar)<br/>(Bat diem dung noi speech_end)"]
-        PCMBridge -->|"Buffered Window"| ASR["ASR Backend (Local HTTP)<br/>(VieGem + KenLM + FSMN-VAD)"]
+        PCMBridge -->|"Streaming PCM / WS"| ASR["ASR Backend (Local WS/HTTP)<br/>(TinyASR Streaming)"]
         ASR -->|"ASR Hypotheses (Text + Timestamps)"| GMeetPipe["Gmeet Pipeline<br/>(Timeline va LocalAgreement)"]
     end
 
@@ -134,9 +134,9 @@ stateDiagram-v2
 ### 4.2. VAD va Nhan dang giong noi (Silero VAD & Local ASR)
 - **Silero VAD cuc bo**: [meeting-voice.ts](file:///Users/jky/orca/pre-TINA/TINA/core/meetings/services/bot/src/meeting-voice.ts) khoi tao process con Python chay Silero VAD (~644 KB) o che do `--vad-only` tren CPU. Silero theo doi tung kenh de bat chinh xac mau am thanh ket thuc tieng noi (`speech_end`), loai bo khoang lang thua o cuoi cau.
 - **ASR Engine tu host**:
-  - Mo hinh: **VieGem CTC + KenLM + FSMN-VAD** ([engine.py (VieGem)](file:///Users/jky/orca/pre-TINA/TINA/deploy/transcription/viegem/engine.py)).
-  - Toi uu tu khoa: KenLM duoc cau hinh name bias uu tien nhan dien tu `"tina"`.
-  - [transcription-client.ts](file:///Users/jky/orca/pre-TINA/TINA/core/meetings/modules/whisper/src/transcription-client.ts) gui cac cua so am thanh dinh ky (chu ky 2 giay hoac khi co su kien ngat cau tu VAD) qua HTTP cuc bo.
+  - Mo hinh: **TinyASR CPU-only Streaming Zipformer INT4 + Silero VAD + TinyLID** ([engine.py (TinyASR)](../deploy/transcription/tinyasr/engine.py)).
+  - Toi uu tu khoa: TinyASR context biasing (`custom_words.txt` + user glossary) uu tien nhan dien thuat ngu va `"TINA"`.
+  - [tinyasr-stream.ts](../core/meetings/services/bot/src/tinyasr-stream.ts) stream truc tiep 64ms PCM qua WebSocket `/v1/audio/stream` (voi HTTP fallback qua [transcription-client.ts](../core/meetings/modules/whisper/src/transcription-client.ts)).
 
 ### 4.3. Co che Wakeword: ASR-Addressed Voice Assistant
 Trong bot Google Meet cua TINA, khong can chay them mo hinh KWS (Keyword Spotting) rieng biet, giup toi uu CPU. Thay vao do, he thong su dung co che **ASR-Addressed** tai [voice-trigger.ts](file:///Users/jky/orca/pre-TINA/TINA/core/meetings/services/bot/src/voice-trigger.ts):
@@ -209,7 +209,7 @@ Ngoai luong voice bot trong Google Meet o tren, TINA con cung cap mot cong cu ch
 ```mermaid
 flowchart TD
     AUDIO["Người dùng gọi TINA và đặt câu hỏi"]
-    AUDIO --> ASR["ASR hiện tại<br/>VieGem hoặc endpoint đã cấu hình"]
+    AUDIO --> ASR["ASR hiện tại<br/>TinyASR hoặc endpoint đã cấu hình"]
     ASR --> LK["LiveKit Agents"]
     LK --> GRAPH["LangGraph<br/>Chọn tool và phạm vi tra cứu"]
 

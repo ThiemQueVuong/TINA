@@ -91,6 +91,30 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(data["config"]["url"], "http://legacy-asr")
         self.assertEqual(data["config"]["token"], "legacy-token")
 
+    def test_host_probe_rewrites_docker_internal_tinyasr_to_loopback_published_port(self):
+        self.selected.services["tinyasr"] = {"ports": [{"target": 8000, "published": 18088}]}
+        self.selected.endpoint = lambda svc, port: "http://127.0.0.1:18088" if (svc, port) == ("tinyasr", 8000) else "http://127.0.0.1:9999"
+        self.assertEqual(
+            diag.endpoint("http://tinyasr:8000", "/status", host=True, selected=self.selected),
+            "http://127.0.0.1:18088/status",
+        )
+        # Container probe keeps Docker-internal tinyasr:8000 untouched.
+        self.assertEqual(
+            diag.endpoint("http://tinyasr:8000", "/status", host=False, selected=self.selected),
+            "http://tinyasr:8000/status",
+        )
+        # Without local service entry, falls back to TINYASR_HOST_PORT (default 18008).
+        self.selected.services.pop("tinyasr")
+        self.assertEqual(
+            diag.endpoint("http://tinyasr:8000", "/status", host=True, selected=self.selected),
+            "http://127.0.0.1:18008/status",
+        )
+        self.selected.env["TINYASR_HOST_PORT"] = "18099"
+        self.assertEqual(
+            diag.endpoint("http://tinyasr:8000", "/status", host=True, selected=self.selected),
+            "http://127.0.0.1:18099/status",
+        )
+
     def test_each_compose_failure_is_preserved_and_other_checks_still_run(self):
         self.selected.preflight.side_effect = RuntimeError("test engine unavailable")
         result = self.full()

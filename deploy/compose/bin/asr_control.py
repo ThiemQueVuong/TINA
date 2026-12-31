@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Account-scoped ASR resource demand; owns only this deployment's VieGem worker."""
+"""Account-scoped ASR resource demand; owns only this deployment's managed TinyASR worker."""
 import http.client
 import ipaddress
 import json
@@ -21,10 +21,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import urllib.request
 import urllib.error
 
-BACKENDS = ("viegem",)
-ALL_BACKENDS = ("viegem", "tinyasr", "nvidia", "apple")
-SERVICE_NAMES = {"viegem": "viegem", "tinyasr": "tinyasr", "nvidia": "viegem-cuda"}
-MODEL = "5CD-AI/VieGem-ASR"
+BACKENDS = ("tinyasr",)
+ALL_BACKENDS = ("tinyasr",)
+SERVICE_NAMES = {"tinyasr": "tinyasr"}
 TINYASR_MODEL = "TelegramMessenger/TinyASR"
 _AWS_IPV6_IMDS = ipaddress.ip_network("fd00:ec2::254/128")
 _METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata", "instance-data"})
@@ -232,9 +231,6 @@ class Workers:
         self.selected = selected
         self.identity_env = selected.services["admin-api"]["environment"]
 
-    def _is_native_mps(self, backend):
-        return backend == "apple" and self.selected.viegem_device == "mps"
-
     def _service_name(self, backend):
         return SERVICE_NAMES.get(backend)
 
@@ -261,84 +257,39 @@ class Workers:
         return value if isinstance(value, dict) else {}
 
     def endpoint(self, backend):
-        if self._is_native_mps(backend):
-            host, _ = self.selected.native_viegem_access()
-            if self.selected.context == "orbstack" and self._owns_loopback_viegem():
-                host = "127.0.0.1"
-            return f"http://{host}:18005"
         service = self._service_name(backend)
         if service and service in self.selected.services:
             return self.selected.endpoint(service, 8000)
-        if backend in ("nvidia", "apple", "viegem", "tinyasr"):
-            env_url = self.identity_env.get(f"TINA_{backend.upper()}_URL", "")
+        if backend == "tinyasr":
+            env_url = self.identity_env.get("TINA_TINYASR_URL", "")
             if env_url:
                 return _host_url(env_url)
-            return _host_url(self._remote_settings().get(f"{backend}_url", ""))
+            return _host_url(self._remote_settings().get("tinyasr_url", ""))
         return self.selected.endpoint(backend, 8000)
 
-    def _owns_loopback_viegem(self):
-        from native_viegem import LABEL, ROOT
-        agent = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
-        try:
-            config = plistlib.loads(agent.read_bytes())
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            return False
-        if not isinstance(config, dict) or config.get("WorkingDirectory") != str(ROOT):
-            return False
-        env = config.get("EnvironmentVariables")
-        return (isinstance(env, dict) and env.get("TINA_VIEGEM_HOST") == "127.0.0.1"
-                and env.get("TINA_VIEGEM_ENV_FILE") == str(self.selected.env_file.resolve()))
-
-    def credential(self, backend="viegem"):
-        if backend == "nvidia":
-            if self._has_local_service("nvidia"):
-                return self.identity_env.get("TINA_NVIDIA_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
-            return self.identity_env.get("TINA_NVIDIA_TOKEN") or str(self._remote_settings().get("nvidia_token") or "")
-        if backend == "apple":
-            if self._is_native_mps(backend):
-                return self.identity_env.get("TINA_APPLE_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
-            return self.identity_env.get("TINA_APPLE_TOKEN") or str(self._remote_settings().get("apple_token") or "")
-        if backend == "tinyasr":
-            if self._has_local_service("tinyasr"):
-                return self.identity_env.get("TINA_TINYASR_TOKEN", "")
-            return self.identity_env.get("TINA_TINYASR_TOKEN") or str(self._remote_settings().get("tinyasr_token") or "")
-        if self._has_local_service("viegem"):
-            return self.identity_env.get("TINA_VIEGEM_TOKEN", "")
-        return self.identity_env.get("TINA_VIEGEM_TOKEN") or str(self._remote_settings().get("viegem_token") or "")
+    def credential(self, backend="tinyasr"):
+        if self._has_local_service("tinyasr"):
+            return self.identity_env.get("TINA_TINYASR_TOKEN", "")
+        return self.identity_env.get("TINA_TINYASR_TOKEN") or str(self._remote_settings().get("tinyasr_token") or "")
 
     def _default_device(self, backend):
-        if backend == "nvidia":
-            return "cuda"
-        if backend == "apple":
-            return "mps"
-        if backend == "tinyasr":
-            return "cpu"
-        if self.selected.viegem_device == "mps":
-            return "cpu"
-        return self.selected.viegem_device
+        return "cpu"
 
     def status(self, backend):
         local = self._has_local_service(backend)
-        native_mps = self._is_native_mps(backend)
-        if not (local or native_mps) and backend == "viegem" and self.selected.viegem_device == "disabled":
-            return {"running": False, "ready": False, "device": self._default_device(backend)}
         url = ""
         try:
-            if local or native_mps:
-                url = self.endpoint(backend)
-            elif backend in ("nvidia", "apple", "viegem", "tinyasr"):
-                url = self.endpoint(backend)
+            url = self.endpoint(backend)
         except ControlError:
             return {"running": False, "ready": False, "device": self._default_device(backend)}
         if not url:
             return {"running": False, "ready": False, "device": self._default_device(backend)}
         unexpected_worker = False
-        expected_model = TINYASR_MODEL if backend == "tinyasr" else MODEL
         try:
             info = request_json(url + "/status", timeout=1)
             model = info.get("model") if isinstance(info, dict) else None
             if isinstance(model, dict) and model.get("asr_model"):
-                if (local or native_mps or backend in ("apple", "tinyasr")) and model["asr_model"] != expected_model:
+                if model["asr_model"] != TINYASR_MODEL:
                     unexpected_worker = True
                 else:
                     recent = info.get("recent") if isinstance(info.get("recent"), list) else []
@@ -366,7 +317,7 @@ class Workers:
             pass
         if unexpected_worker:
             raise ControlError(503, "Unexpected worker on ASR port")
-        if not (local or native_mps) and backend in ("nvidia", "apple", "viegem", "tinyasr"):
+        if not local:
             try:
                 health = request_json(url + "/health", timeout=1)
                 if isinstance(health, dict) and health.get("status") == "ok":
@@ -397,26 +348,19 @@ class Workers:
     def start(self, backend):
         from stack import ROOT
         local = self._has_local_service(backend)
-        native_mps = self._is_native_mps(backend)
-        if not self.status(backend)["running"]:
-            if native_mps:
-                self.selected.native_viegem("start")
-            elif local:
-                service = self._service_name(backend)
-                self.owned_container(backend)
-                self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", service, capture=True)
-        deadline = time.monotonic() + (125 if (local or native_mps) else 15)
+        if not self.status(backend)["running"] and local:
+            service = self._service_name(backend)
+            self.owned_container(backend)
+            self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", service, capture=True)
+        deadline = time.monotonic() + (125 if local else 15)
         entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
         module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
-        probe_model = TINYASR_MODEL if backend == "tinyasr" else (
-            MODEL if (local or native_mps or backend in ("apple", "viegem")) else "whisper-1"
-        )
-        kind, body = module.audio_probe_body(probe_model)
+        kind, body = module.audio_probe_body(TINYASR_MODEL)
         probe_url = self.endpoint(backend) + "/v1/audio/transcriptions"
         probe_token = self.credential(backend)
         while time.monotonic() < deadline:
             if self.status(backend)["running"]:
-                if local or native_mps:
+                if local:
                     self.drain(backend, False)
                 req = urllib.request.Request(probe_url, data=body,
                     headers={"Content-Type": kind, "Authorization": "Bearer " + probe_token})
@@ -439,13 +383,10 @@ class Workers:
         raise ControlError(503, "ASR did not become ready; your previous selection was preserved")
 
     def drain(self, backend, enabled):
-        native_mps = self._is_native_mps(backend)
-        if not (self._has_local_service(backend) or native_mps):
+        if not self._has_local_service(backend):
             return False
         secret = self.identity_env["INTERNAL_API_SECRET"]
-        # Native macOS LaunchAgent (deploy/transcription/viegem/start.sh) derives its drain key from "viegem".
-        drain_scope = "viegem" if native_mps else backend
-        key = hmac.new(secret.encode(), f"tina-asr-drain:v1:{drain_scope}".encode(), "sha256").hexdigest()
+        key = hmac.new(secret.encode(), f"tina-asr-drain:v1:{backend}".encode(), "sha256").hexdigest()
         try:
             request_json(self.endpoint(backend) + "/internal/drain", {"X-ASR-Control-Key": key}, {"draining": enabled})
             return True
@@ -453,9 +394,7 @@ class Workers:
             return False
 
     def stop(self, backend):
-        if self._is_native_mps(backend):
-            self.selected.native_viegem("stop")
-        elif self._has_local_service(backend):
+        if self._has_local_service(backend):
             service = self._service_name(backend)
             self.owned_container(backend)
             self.selected.compose("stop", service, capture=True)
@@ -691,7 +630,7 @@ def install(selected):
     config = {"instance": instance_of(selected), "env": {k: selected.env[k] for k in
               ("DOCKER_CONTEXT", "PROJECT", "COMPOSE_PROJECT", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES", "DOTENVX_BIN", "DOTENVX_KEY_FILE") if k in selected.env}}
     config["env"].update(ENV_FILE=str(selected.env_file.resolve()),
-                         COMPOSE_FILE=os.pathsep.join(f for f in selected.files if f != stack.CUDA_OVERLAY))
+                         COMPOSE_FILE=os.pathsep.join(selected.files))
     revision = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("stack.py").read_bytes()
                               + json.dumps(config["env"], sort_keys=True).encode()).hexdigest()
     config["revision"] = revision

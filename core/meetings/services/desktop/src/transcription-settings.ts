@@ -40,7 +40,7 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
     let config: any;
     try { config = await response.json(); } catch { throw new TranscriptionSettingsError('Invalid transcription settings response'); }
     if (config?.disabled) throw new TranscriptionSettingsError('Transcription is stopped for this account; start it in Settings', 409);
-    if (!['deployment', 'custom', 'apple', 'nvidia', 'funasr', 'sherpa', 'viegem'].includes(config?.backend)) {
+    if (!['deployment', 'custom', 'funasr', 'sherpa', 'tinyasr'].includes(config?.backend)) {
       throw new TranscriptionSettingsError('Invalid transcription backend');
     }
     if (!config.url && config.backend === 'deployment') return fallback();
@@ -53,7 +53,13 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
       throw new TranscriptionSettingsError('Invalid transcription endpoint');
     }
     // Settings are shared with Docker bots; the native Desktop reaches the same host over loopback.
-    if (url.hostname === 'host.docker.internal') url.hostname = '127.0.0.1';
+    if (url.hostname === 'host.docker.internal') {
+      url.hostname = '127.0.0.1';
+    } else if (url.hostname === 'tinyasr' && (url.port === '8000' || url.port === '')) {
+      const hostPort = process.env.TINYASR_HOST_PORT?.trim();
+      url.hostname = '127.0.0.1';
+      url.port = hostPort && /^\d+$/.test(hostPort) ? hostPort : '18008';
+    }
     const summary = config.summary;
     if (!summary || !['user', 'platform', 'environment'].includes(summary.source)
         || typeof summary.label !== 'string' || summary.label.length > 180) {

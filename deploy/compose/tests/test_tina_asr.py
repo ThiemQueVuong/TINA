@@ -34,9 +34,9 @@ class AsrTest(unittest.TestCase):
             compose=Mock(return_value=SimpleNamespace(stdout=json.dumps(
                 {"Service": "admin-api", "Project": "test", "State": "running",
                  "Publishers": [{"TargetPort": 8001, "PublishedPort": 9999}]}))))
-        self.global_config = {"default_backend": "deployment", "apple_url": "http://apple",
-                              "apple_token": "keep-apple", "unrelated": "keep"}
-        self.account = {"backend": "default", "available_backends": ["default", "custom", "apple"],
+        self.global_config = {"default_backend": "deployment", "tinyasr_url": "http://tinyasr:8000",
+                              "tinyasr_token": "keep-tinyasr", "unrelated": "keep"}
+        self.account = {"backend": "default", "available_backends": ["default", "custom", "tinyasr"],
                         "url": None, "token_set": False}
         self.account_secret = ""
         self.requests = []
@@ -101,7 +101,7 @@ class AsrTest(unittest.TestCase):
         result = asr.configure(self.selected, args(token_env="ENDPOINT_TOKEN"), self.approval)
         self.assertTrue(result["asr_change"]["saved"])
         self.assertEqual(self.global_config["unrelated"], "keep")
-        self.assertEqual(self.global_config["apple_token"], "keep-apple")
+        self.assertEqual(self.global_config["tinyasr_token"], "keep-tinyasr")
         self.assertEqual(self.writes()[0][2], {"default_backend": "deployment", "url": "http://host.docker.internal:18002", "token": "new-private-token"})
         self.assertNotIn("new-private-token", json.dumps(result))
         self.approval.assert_called_once()
@@ -201,9 +201,9 @@ class AsrTest(unittest.TestCase):
     def test_named_account_endpoint_is_global_owned(self):
         self.selected.env["TINA_API_KEY"] = "user-key"
         with self.assertRaisesRegex(asr.AsrError, "global endpoints"):
-            asr.configure(self.selected, args(scope="account", backend="apple"), self.approval)
-        asr.configure(self.selected, args(scope="account", backend="apple", url=None), self.approval)
-        self.assertEqual(self.writes()[0][2], {"backend": "apple"})
+            asr.configure(self.selected, args(scope="account", backend="tinyasr"), self.approval)
+        asr.configure(self.selected, args(scope="account", backend="tinyasr", url=None), self.approval)
+        self.assertEqual(self.writes()[0][2], {"backend": "tinyasr"})
 
     def test_status_and_verify_do_not_write_or_run_inference(self):
         result = asr.inspect(self.selected, "global", False, str)

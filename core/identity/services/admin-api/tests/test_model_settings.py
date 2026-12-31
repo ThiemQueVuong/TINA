@@ -381,43 +381,44 @@ def test_bot_context_carries_effective_transcription(client):
     assert cfg["token_set"] is False
 
 
-def test_managed_viegem_persists_without_personal_credentials(client):
-    uid, tok = _user_token(client, email="viegem@example.test")
+def test_managed_tinyasr_persists_without_personal_credentials(client):
+    uid, tok = _user_token(client, email="tinyasr@example.test")
     h = {"X-API-Key": tok}
-    assert client.put("/user/transcription", headers=h, json={"backend": "viegem"}).status_code == 422
+    assert client.put("/user/transcription", headers=h, json={"backend": "tinyasr"}).status_code == 422
     r = client.put("/internal/settings/transcription", headers=_internal(), json={
-        "viegem_url": "https://asr.example.test", "viegem_token": "managed-secret",
+        "tinyasr_url": "https://asr.example.test", "tinyasr_token": "managed-secret",
     })
     assert r.status_code == 200
-    r = client.put("/user/transcription", headers=h, json={"backend": "viegem"})
+    r = client.put("/user/transcription", headers=h, json={"backend": "tinyasr"})
     assert r.status_code == 200
     cfg = client.get("/user/transcription", headers=h).json()
-    assert cfg["backend"] == "viegem"
+    assert cfg["backend"] == "tinyasr"
     assert cfg["token_set"] is False
     assert cfg["url"] is None
     assert "managed-secret" not in str(cfg)
     effective = client.get(f"/internal/users/{uid}/bot-context", headers=_internal()).json()["transcription"]
-    assert effective["backend"] == "viegem"
+    assert effective["backend"] == "tinyasr"
     assert effective["url"] == "https://asr.example.test"
     assert effective["token"] == "managed-secret"
     assert effective["provider"] == "tina"
+    assert effective["model"] == "TelegramMessenger/TinyASR"
 
 
-def test_deployment_viegem_token_never_persists_in_settings(client, monkeypatch):
-    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "dotenvx-injected-secret")
+def test_deployment_tinyasr_token_never_persists_in_settings(client, monkeypatch):
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "dotenvx-injected-secret")
     fresh = client.get("/internal/settings/transcription", headers=_internal()).json()
     assert fresh["configured"] is False
-    assert fresh["value"]["viegem_token"] == "dotenvx-injected-secret"
-    uid, tok = _user_token(client, email="encrypted-viegem@example.test")
-    payload = {"viegem_url": "https://asr.example.test", "default_backend": "viegem"}
+    assert fresh["value"]["tinyasr_token"] == "dotenvx-injected-secret"
+    uid, tok = _user_token(client, email="encrypted-tinyasr@example.test")
+    payload = {"tinyasr_url": "https://asr.example.test", "default_backend": "tinyasr"}
     r = client.put("/internal/settings/transcription", headers=_internal(), json=payload)
     assert r.status_code == 200
     assert r.json()["value"] == payload
     assert client.get("/internal/settings/transcription", headers=_internal()).json()["configured"] is True
     assert client.put("/internal/settings/transcription", headers=_internal(),
-                      json={"viegem_token": "must-not-store"}).status_code == 422
+                      json={"tinyasr_token": "must-not-store"}).status_code == 422
     assert client.put("/user/transcription", headers={"X-API-Key": tok},
-                      json={"backend": "viegem"}).status_code == 200
+                      json={"backend": "tinyasr"}).status_code == 200
     effective = client.get(f"/internal/users/{uid}/bot-context", headers=_internal()).json()["transcription"]
     assert effective["token"] == "dotenvx-injected-secret"
     assert "dotenvx-injected-secret" not in client.get("/user/transcription", headers={"X-API-Key": tok}).text
@@ -433,101 +434,107 @@ def test_deployment_viegem_token_never_persists_in_settings(client, monkeypatch)
 def test_asr_runtime_keeps_accounts_independent_and_fences_stale_updates(client):
     h = _internal()
     assert client.put("/internal/settings/transcription", headers=h, json={
-        "viegem_url": "http://viegem.example.test", "viegem_token": "vie-secret"}).status_code == 200
+        "tinyasr_url": "http://tinyasr.example.test", "tinyasr_token": "tiny-secret"}).status_code == 200
     first, one = _user_token(client, email="asr-one@example.test")
     second, two = _user_token(client, email="asr-two@example.test")
     for token in (one, two):
-        assert client.put("/user/transcription", headers={"X-API-Key": token}, json={"backend": "viegem"}).status_code == 200
+        assert client.put("/user/transcription", headers={"X-API-Key": token}, json={"backend": "tinyasr"}).status_code == 200
     before = client.get(f"/internal/transcription/runtime?user_id={first}", headers=h).json()
-    assert before["counts"] == {"viegem": 2}
+    assert before["counts"] == {"tinyasr": 2}
     assert set(before) == {"counts", "account"}
     assert set(before["account"]) == {"backend", "enabled", "revision"}
     assert "token" not in str(before) and "email" not in str(before)
     revision = before["account"]["revision"]
-    payload = {"backend": "viegem", "enabled": "false", "expected_revision": revision}
-    assert client.put(f"/internal/users/{first}/transcription-runtime", headers=h,
-                      json={**payload, "backend": "gipformer"}).status_code == 422
+    payload = {"backend": "tinyasr", "enabled": "false", "expected_revision": revision}
+    for retired in ("gipformer", "viegem", "apple", "nvidia"):
+        assert client.put(f"/internal/users/{first}/transcription-runtime", headers=h,
+                          json={**payload, "backend": retired}).status_code == 422
     assert client.put(f"/internal/users/{first}/transcription-runtime", headers=h, json=payload).status_code == 200
     assert client.put(f"/internal/users/{first}/transcription-runtime", headers=h, json=payload).status_code == 409
     runtime = client.get(f"/internal/transcription/runtime?user_id={first}", headers=h).json()
-    assert runtime["counts"] == {"viegem": 1}
+    assert runtime["counts"] == {"tinyasr": 1}
     assert "secret" not in str(runtime) and "asr-two" not in str(runtime)
-    assert client.get("/user/transcription", headers={"X-API-Key": two}).json()["backend"] == "viegem"
+    assert client.get("/user/transcription", headers={"X-API-Key": two}).json()["backend"] == "tinyasr"
     assert client.put(f"/internal/users/{first}/transcription-runtime", headers={"X-API-Key": two}, json=payload).status_code == 403
     config = client.get(f"/internal/users/{first}/transcription", headers=h).json()
     assert config["disabled"] is True and not config.get("url") and "token" not in config
 
 
-def test_env_injected_nvidia_backend_enables_zero_config_runtime_switching(client, monkeypatch):
-    h = _internal()
-    monkeypatch.setenv("TINA_VIEGEM_URL", "http://host.docker.internal:18005")
-    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "viegem-env-secret")
-    monkeypatch.setenv("TINA_NVIDIA_URL", "http://host.docker.internal:18006")
-    monkeypatch.setenv("TINA_NVIDIA_TOKEN", "nvidia-env-secret")
-    uid, tok = _user_token(client, email="cuda-switch@example.test")
-    prefs = client.get("/user/transcription", headers={"X-API-Key": tok}).json()
-    assert "nvidia" in prefs["available_backends"]
-    assert "nvidia-env-secret" not in str(prefs)
-    before = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
-    assert set(before["counts"]) == {"viegem", "nvidia"}
-    rev = before["account"]["revision"]
-    switched = client.put(
-        f"/internal/users/{uid}/transcription-runtime",
-        headers=h,
-        json={"backend": "nvidia", "enabled": "true", "expected_revision": rev},
-    )
-    assert switched.status_code == 200, switched.text
-    after = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
-    assert after["account"]["backend"] == "nvidia"
-    assert after["counts"]["nvidia"] == 1
-    effective = client.get(f"/internal/users/{uid}/transcription", headers=h).json()
-    assert effective["backend"] == "nvidia"
-    assert effective["url"] == "http://host.docker.internal:18006"
-    assert effective["token"] == "nvidia-env-secret"
-
-
-def test_apple_slot_uses_viegem_mps_model_and_isolates_from_unprovisioned_cpu(client, monkeypatch):
-    h = _internal()
-    monkeypatch.setenv("TINA_APPLE_TOKEN", "apple-mps-secret")
-    assert client.put("/internal/settings/transcription", headers=h, json={
-        "apple_url": "http://192.168.139.3:18005",
-        "default_backend": "apple",
-    }).status_code == 200
-    uid, tok = _user_token(client, email="mac-mps@example.test")
-    prefs = client.get("/user/transcription", headers={"X-API-Key": tok}).json()
-    assert "apple" in prefs["available_backends"]
-    assert "viegem" not in prefs["available_backends"]
-    assert prefs["effective"]["backend"] == "apple"
-    assert prefs["effective"]["label"] == "Apple GPU (VieGem MPS)"
-    assert prefs["effective"]["model"] == "5CD-AI/VieGem-ASR"
-    runtime = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
-    assert runtime["counts"] == {"apple": 1}
-    assert runtime["account"]["backend"] == "apple"
-    effective = client.get(f"/internal/users/{uid}/transcription", headers=h).json()
-    assert effective["model"] == "5CD-AI/VieGem-ASR"
-    assert effective["token"] == "apple-mps-secret"
-
-
-
 def test_retired_asr_preferences_use_the_configured_default(monkeypatch):
     from admin_api.app.main import _effective_transcription, _transcription_summary, _without_retired_transcription
 
-    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "fixture-viegem")
-    legacy = {"url": "http://gipformer:8000/", "token": "old", "default_backend": "gipformer",
-              "gipformer_url": "http://host.docker.internal:18002", "gipformer_token": "old"}
-    assert _without_retired_transcription(legacy) == {"default_backend": "deployment"}
-    platform = _without_retired_transcription({
-        **legacy, "viegem_url": "http://viegem:8000", "viegem_token": "fixture-viegem",
-    })
-    assert platform == {"default_backend": "viegem", "viegem_url": "http://viegem:8000", "viegem_token": "fixture-viegem"}
-    prefs = {"backend": "gipformer", "url": "https://personal.example.test", "token": "custom"}
-    assert _effective_transcription(prefs, platform) == {
-        "backend": "viegem", "provider": "tina", "url": "http://viegem:8000",
-        "token": "fixture-viegem", "model": "5CD-AI/VieGem-ASR",
-    }
-    assert _transcription_summary(prefs, platform)["source"] == "platform"
-    assert _effective_transcription({**prefs, "runtime_enabled": "false"}, platform)["disabled"] is True
-    assert _effective_transcription({**prefs, "backend": "custom"}, platform)["token"] == "custom"
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "fixture-tinyasr")
+    for retired_backend in ("gipformer", "viegem", "apple", "nvidia"):
+        legacy = {
+            "url": "http://viegem:8000/", "token": "old", "default_backend": retired_backend,
+            "gipformer_url": "http://host.docker.internal:18002", "gipformer_token": "old",
+            "viegem_url": "http://host.docker.internal:18005", "viegem_token": "old",
+            "apple_url": "http://host.docker.internal:18005", "apple_token": "old",
+            "nvidia_url": "http://host.docker.internal:18006", "nvidia_token": "old",
+        }
+        assert _without_retired_transcription(legacy) == {"default_backend": "deployment"}
+        platform = _without_retired_transcription({
+            **legacy, "tinyasr_url": "http://tinyasr:8000", "tinyasr_token": "fixture-tinyasr",
+        })
+        assert platform == {"default_backend": "tinyasr", "tinyasr_url": "http://tinyasr:8000", "tinyasr_token": "fixture-tinyasr"}
+        prefs = {"backend": retired_backend, "url": "https://personal.example.test", "token": "custom"}
+        assert _effective_transcription(prefs, platform) == {
+            "backend": "tinyasr", "provider": "tina", "url": "http://tinyasr:8000",
+            "token": "fixture-tinyasr", "model": "TelegramMessenger/TinyASR",
+        }
+        assert _transcription_summary(prefs, platform)["source"] == "platform"
+        assert _effective_transcription({**prefs, "runtime_enabled": "false"}, platform)["disabled"] is True
+        assert _effective_transcription({**prefs, "backend": "custom"}, platform)["token"] == "custom"
+
+
+def test_migrated_db_rows_auto_default_to_tinyasr_and_preserve_explicit_external_url(client, pg_url, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    # 1) Legacy DB row with only retired url/token (no default_backend): once TINA_TINYASR_* env is present,
+    #    _platform_setting must strip the retired URL FIRST so auto-default promotes to "tinyasr".
+    eng = create_engine(pg_url)
+    with eng.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO platform_settings (key, value) VALUES ('transcription', "
+            "'{\"url\": \"http://viegem:8000\", \"token\": \"old-secret\"}'::jsonb) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        ))
+    eng.dispose()
+    monkeypatch.setenv("TINA_TINYASR_URL", "http://tinyasr:8000")
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "fixture-tinyasr-token-0123456789ab")
+    r = client.get("/internal/settings/transcription", headers=_internal())
+    assert r.status_code == 200
+    assert r.json()["value"]["default_backend"] == "tinyasr"
+    assert "url" not in r.json()["value"]
+
+    # 2) Legacy DB row with default_backend="viegem" when TinyASR env is NOT set: saving an explicit
+    #    external deployment endpoint (e.g. Groq) must clear the retired default so adding TinyASR later
+    #    does NOT silently override the admin's explicit deployment URL.
+    monkeypatch.delenv("TINA_TINYASR_URL", raising=False)
+    monkeypatch.delenv("TINA_TINYASR_TOKEN", raising=False)
+    eng = create_engine(pg_url)
+    with eng.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO platform_settings (key, value) VALUES ('transcription', "
+            "'{\"default_backend\": \"viegem\", \"viegem_url\": \"http://viegem:8000\"}'::jsonb) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        ))
+    eng.dispose()
+    put = client.put(
+        "/internal/settings/transcription",
+        headers=_internal(),
+        json={"url": "https://api.groq.com/openai/v1", "token": "gsk-secret"},
+    )
+    assert put.status_code == 200, put.text
+    assert put.json()["value"]["default_backend"] == "deployment"
+
+    # Adding TinyASR env later must keep the admin's explicit Groq deployment default intact.
+    monkeypatch.setenv("TINA_TINYASR_URL", "http://tinyasr:8000")
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "fixture-tinyasr-token-0123456789ab")
+    after = client.get("/internal/settings/transcription", headers=_internal())
+    assert after.status_code == 200
+    assert after.json()["value"]["default_backend"] == "deployment"
+    assert after.json()["value"]["url"] == "https://api.groq.com/openai/v1"
 
 
 def test_meeting_use_default_roundtrips_and_validates(client):
@@ -550,19 +557,19 @@ def test_meeting_use_default_roundtrips_and_validates(client):
 
 def test_env_managed_asr_url_guard_rejects_clear_mismatch_metadata_and_does_not_persist_echo(client, monkeypatch):
     h = _internal()
-    monkeypatch.setenv("TINA_VIEGEM_URL", "http://host.docker.internal:18005/")
-    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "viegem-env-secret")
+    monkeypatch.setenv("TINA_TINYASR_URL", "http://host.docker.internal:18008/")
+    monkeypatch.setenv("TINA_TINYASR_TOKEN", "tinyasr-env-secret")
 
     # Explicit clear of env-managed URL -> 422
-    assert client.put("/internal/settings/transcription", headers=h, json={"viegem_url": ""}).status_code == 422
+    assert client.put("/internal/settings/transcription", headers=h, json={"tinyasr_url": ""}).status_code == 422
     # Mismatched URL -> 422
     assert client.put("/internal/settings/transcription", headers=h,
-                      json={"viegem_url": "https://attacker.example.test"}).status_code == 422
-    # Echoing the normalized env-managed URL succeeds but must NOT persist viegem_url into Postgres.
+                      json={"tinyasr_url": "https://attacker.example.test"}).status_code == 422
+    # Echoing the normalized env-managed URL succeeds but must NOT persist tinyasr_url into Postgres.
     ok = client.put("/internal/settings/transcription", headers=h,
-                    json={"viegem_url": "HTTP://HOST.DOCKER.INTERNAL:18005", "default_backend": "viegem"})
+                    json={"tinyasr_url": "HTTP://HOST.DOCKER.INTERNAL:18008", "default_backend": "tinyasr"})
     assert ok.status_code == 200, ok.text
-    assert "viegem_url" not in ok.json()["value"]
+    assert "tinyasr_url" not in ok.json()["value"]
 
     # Metadata / link-local / userinfo / query URLs are rejected on non-env-managed ASR URL fields too.
     for bad in (
@@ -570,34 +577,28 @@ def test_env_managed_asr_url_guard_rejects_clear_mismatch_metadata_and_does_not_
         "http://[fd00:ec2::254]/latest",
         "http://metadata.google.internal./computeMetadata/v1",
         "http://2852039166/",
-        "http://user:pass@gpu.example.test:8083",
-        "https://gpu.example.test:8083/?leak=1",
+        "http://user:pass@asr.example.test:8083",
+        "https://asr.example.test:8083/?leak=1",
     ):
-        assert client.put("/internal/settings/transcription", headers=h, json={"nvidia_url": bad}).status_code == 422, bad
+        assert client.put("/internal/settings/transcription", headers=h, json={"funasr_url": bad}).status_code == 422, bad
 
 
-def test_tinyasr_streaming_backend_coexists_with_viegem(client, monkeypatch):
+def test_env_injected_tinyasr_auto_defaults_and_resolves_bot_context(client, monkeypatch):
     h = _internal()
-    monkeypatch.setenv("TINA_VIEGEM_URL", "http://host.docker.internal:18005")
-    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "viegem-env-secret")
     monkeypatch.setenv("TINA_TINYASR_URL", "http://tinyasr:8000")
     monkeypatch.setenv("TINA_TINYASR_TOKEN", "tinyasr-env-secret-0123456789abcdef")
 
     uid, tok = _user_token(client, email="tinyasr-user@example.test")
     prefs = client.get("/user/transcription", headers={"X-API-Key": tok}).json()
-    assert "viegem" in prefs["available_backends"]
     assert "tinyasr" in prefs["available_backends"]
+    assert prefs["default_backend"] == "tinyasr"
+    assert prefs["effective"]["backend"] == "tinyasr"
+    assert prefs["effective"]["label"] == "TinyASR · Streaming CPU"
+    assert prefs["effective"]["model"] == "TelegramMessenger/TinyASR"
     assert "tinyasr-env-secret" not in str(prefs)
 
-    switched = client.put("/user/transcription", headers={"X-API-Key": tok}, json={"backend": "tinyasr"})
-    assert switched.status_code == 200, switched.text
-    assert switched.json()["effective"]["backend"] == "tinyasr"
-    assert switched.json()["effective"]["label"] == "TinyASR · Streaming CPU"
-    assert switched.json()["effective"]["model"] == "TelegramMessenger/TinyASR"
-
     runtime = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
-    assert set(runtime["counts"]) == {"viegem", "tinyasr"}
-    assert runtime["counts"]["tinyasr"] == 1
+    assert runtime["counts"] == {"tinyasr": 1}
     assert runtime["account"]["backend"] == "tinyasr"
 
     effective = client.get(f"/internal/users/{uid}/transcription", headers=h).json()

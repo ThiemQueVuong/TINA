@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("compose_entrypoint", ROOT / "deploy/compose/bin/stack.py")
@@ -57,8 +57,6 @@ class Docker:
         self.fail_build = self.fail_up = self.fail_access = False
         self.missing = set()
         self.context = "fixture-docker"
-        self.gpu_driver_ok = self.gpu_compute_ok = True
-        self.fail_bridge_lookup = False
 
     def __call__(self, args, *, env=None, capture=False, check=True):
         args = list(args)
@@ -69,9 +67,8 @@ class Docker:
         if args[:2] == ["docker", "compose"]:
             if "config" in args:
                 if "--environment" in args:
-                    values = {k: v for k, v in self.config["services"]["admin-api"]["environment"].items()
-                              if k == "TINA_VIEGEM_TOKEN"}
-                    keys = ("TINA_VIEGEM_DEVICE", "TINA_TINYASR_TOKEN", "TINA_TINYASR_URL", "COMPOSE_PROFILES",
+                    values = {}
+                    keys = ("TINA_TINYASR_TOKEN", "TINA_TINYASR_URL", "COMPOSE_PROFILES",
                             "COMPOSE_FILE", "TINA_MEETING_VOICE", "TTS_API_TOKEN",
                             "LIVEKIT_AGENT_URL", "TRANSCRIPTION_SERVICE_URL", "TRANSCRIPTION_SERVICE_TOKEN",
                             "TRANSCRIPTION_MODEL")
@@ -92,15 +89,8 @@ class Docker:
                 out = json.dumps(self.rows)
         elif args[:2] == ["docker", "version"]:
             out = "27.0.0"
-        elif args[:2] == ["docker", "run"] and "nvidia-smi" in args:
-            code, out = int(not self.gpu_driver_ok), "GPU 0: fixture"
-        elif args[:2] == ["docker", "run"] and "--gpus" in args:
-            code = int(not self.gpu_compute_ok)
         elif args[:3] == ["docker", "context", "show"]:
             out = self.context
-        elif args[:2] == ["ifconfig", "bridge100"]:
-            code = int(self.fail_bridge_lookup)
-            out = "" if code else "bridge100: flags=...\n\tinet 192.168.139.3 netmask 0xfffffe00 broadcast 192.168.139.255\n"
         elif args[:2] == ["docker", "ps"]:
             out = "existing-container" if self.containers else ""
         elif args[:2] == ["docker", "inspect"]:
@@ -167,36 +157,33 @@ class EntryPointTest(unittest.TestCase):
             selected.validate_bindings()
 
     def test_legacy_asr_profile_does_not_restore_the_retired_worker(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token"
-        env = {**os.environ, "TINA_VIEGEM_DEVICE": "cpu", "COMPOSE_PROFILES": "asr,dashboard",
+        env = {**os.environ, "TINA_TINYASR_TOKEN": "fixture-token" * 4, "COMPOSE_PROFILES": "asr,viegem,dashboard",
                "TRANSCRIPTION_SERVICE_URL": "http://gipformer:8000",
                "TRANSCRIPTION_SERVICE_TOKEN": "retired-token", "TRANSCRIPTION_MODEL": "retired-model"}
         selected = stack.Stack("plan", env=env)
-        self.assertEqual(selected.env["COMPOSE_PROFILES"], "dashboard,viegem")
-        self.assertEqual(selected.env["TINA_USE_VIEGEM_DEFAULT"], "1")
+        self.assertEqual(selected.env["COMPOSE_PROFILES"], "dashboard,tinyasr")
+        self.assertEqual(selected.env["TINA_TINYASR_URL"], "http://tinyasr:8000")
         for key in ("TRANSCRIPTION_SERVICE_URL", "TRANSCRIPTION_SERVICE_TOKEN", "TRANSCRIPTION_MODEL"):
             self.assertEqual(selected.env[key], "")
         external = stack.Stack("plan", env={**env, "TRANSCRIPTION_SERVICE_URL": "https://external.example"})
         self.assertEqual(external.env["TRANSCRIPTION_SERVICE_URL"], "https://external.example")
-        self.assertNotIn("TINA_USE_VIEGEM_DEFAULT", external.env)
 
     def test_doctor_accepts_a_paused_unused_asr_worker_but_rejects_a_required_failed_one(self):
         from types import SimpleNamespace
         self.docker.config['services']['admin-api']['environment']['INTERNAL_API_SECRET'] = 'fixture-internal'
-        self.docker.config['services']['viegem'] = {'image':'asr:fixture'}
-        self.docker.rows.append({'Service':'viegem','State':'exited','ExitCode':143})
+        self.docker.config['services']['tinyasr'] = {'image':'asr:fixture'}
+        self.docker.rows.append({'Service':'tinyasr','State':'exited','ExitCode':143})
         selected = stack.Stack('doctor')
-        selected.viegem_device = 'cpu'
-        counts = {'viegem':0}
+        counts = {'tinyasr':0}
         class ControlError(Exception): pass
         module = SimpleNamespace(Identity=lambda _:SimpleNamespace(read=lambda:{'counts':counts}),
             Workers=lambda _:SimpleNamespace(status=lambda _: {'ready':False}),ControlError=ControlError)
         with patch.dict(sys.modules, {'asr_control':module}):
-            self.assertEqual(selected.doctor_readiness(), {'viegem'})
-            counts['viegem'] = 1
-            with self.assertRaisesRegex(stack.StackError, 'not ready: viegem'):
+            self.assertEqual(selected.doctor_readiness(), {'tinyasr'})
+            counts['tinyasr'] = 1
+            with self.assertRaisesRegex(stack.StackError, 'not ready: tinyasr'):
                 selected.doctor_readiness()
-            counts['viegem'] = False
+            counts['tinyasr'] = False
             with self.assertRaisesRegex(stack.StackError, 'Invalid managed ASR demand'):
                 selected.doctor_readiness()
 
@@ -305,166 +292,19 @@ class EntryPointTest(unittest.TestCase):
             self.invoke("all")
         self.assertFalse(any(args[0].endswith("/provision-token") for args, _ in self.docker.calls))
 
-    def test_native_viegem_prepares_before_build_and_registers_before_access(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.config["services"]["admin-api"]["environment"]["INTERNAL_API_SECRET"] = "internal-fixture-secret"
-        self.docker.context = "orbstack"
-        with patch.object(stack.platform, "system", return_value="Darwin"), \
-             patch.object(stack.platform, "machine", return_value="arm64"), \
-             patch.object(stack, "_dotenvx_key_file", return_value=Path("/private/fixture.keys")), \
-             patch.dict("sys.modules", {"asr_control": type("Control", (), {
-                 "shutdown": staticmethod(lambda _selected: self.docker.calls.append((["asr-control", "shutdown"], {}))),
-                 "install": staticmethod(lambda _selected: self.docker.calls.append((["asr-control", "install"], {})))
-             })()}):
-            self.invoke("all")
-        calls = [args for args, _ in self.docker.calls]
-        native = {args[-1]: i for i, args in enumerate(calls) if any(str(a).endswith("native_viegem.py") for a in args)}
-        build = next(i for i, args in enumerate(calls) if "build" in args and "agent-worker" in args)
-        controller_stop = next(i for i, args in enumerate(calls) if args[:2] == ["asr-control", "shutdown"])
-        up = next(i for i, args in enumerate(calls) if "up" in args)
-        controller = next(i for i, args in enumerate(calls) if args[:2] == ["asr-control", "install"])
-        access = next(i for i, args in enumerate(calls) if args[0].endswith("/provision-token"))
-        self.assertLess(native["prepare"], build)
-        self.assertLess(build, controller_stop)
-        self.assertLess(controller_stop, up)
-        self.assertLess(build, native["start"])
-        self.assertLess(up, native["start"])
-        self.assertLess(native["start"], native["register"])
-        self.assertLess(native["register"], controller)
-        self.assertLess(controller, access)
-        self.assertFalse(any("fixture-token" in str(args) for args in calls))
-        start_env = next(env for args, env in self.docker.calls
-                         if any(str(a).endswith("native_viegem.py") for a in args) and args[-1] == "start")
-        self.assertEqual(start_env["TINA_VIEGEM_HOST"], "192.168.139.3")
-        self.assertEqual(start_env["TINA_VIEGEM_URL"], "http://192.168.139.3:18005")
-
-    def test_orbstack_native_viegem_fails_closed_without_bridge_address(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.context = "orbstack"
-        self.docker.fail_bridge_lookup = True
-        with patch.object(stack.platform, "system", return_value="Darwin"), \
-             patch.object(stack.platform, "machine", return_value="arm64"), \
-             patch.dict(os.environ, {"TINA_VIEGEM_DEVICE": "mps"}), \
-             patch.object(stack, "_dotenvx_key_file", return_value=Path("/private/fixture.keys")):
-            selected = stack.Stack("plan")
-            with self.assertRaisesRegex(stack.StackError, "bridge100 address"):
-                selected.native_viegem("register")
-
-    def test_container_viegem_skips_native_setup_on_all_hosts(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.config["services"]["viegem"] = {"image": "viegem:fixture"}
-        with patch.dict(os.environ, {"TINA_VIEGEM_DEVICE": "cpu"}):
-            selected = stack.Stack("all")
-        for system in ("Linux", "Darwin"):
-            with patch.object(stack.platform, "system", return_value=system), \
-                 patch.object(stack.platform, "machine", return_value="arm64"):
-                selected.native_viegem("prepare")
-                selected.native_viegem("start")
-        self.assertFalse(any(any(str(a).endswith("native_viegem.py") for a in args) for args, _ in self.docker.calls))
-
-    def test_container_viegem_requires_token_before_build(self):
-        self.docker.config["services"]["viegem"] = {"image": "viegem:fixture"}
-        with self.assertRaisesRegex(stack.StackError, "requires TINA_VIEGEM_TOKEN"):
+    def test_tinyasr_container_requires_token_before_build_and_runs_model_download(self):
+        self.docker.config["services"]["tinyasr"] = {"image": "tinyasr:fixture"}
+        with self.assertRaisesRegex(stack.StackError, "requires TINA_TINYASR_TOKEN"):
             stack.Stack("all").build()
         self.assertFalse(any("build" in args for args, _ in self.docker.calls))
-
-    def test_container_registration_probes_its_published_port(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.config["services"]["viegem"] = {"image": "viegem:fixture", "ports": [{"target": 8000, "published": "18006"}]}
-        with patch.dict(os.environ, {"TINA_VIEGEM_DEVICE": "cpu"}):
-            selected = stack.Stack("all")
-        with patch.object(stack, "_dotenvx_key_file", return_value=Path("/fixture/.env.keys")):
-            selected.native_viegem("register")
-        helper = [(args, env) for args, env in self.docker.calls if any(str(a).endswith("native_viegem.py") for a in args)]
-        self.assertEqual(helper[-1][1]["TINA_VIEGEM_URL"], "http://host.docker.internal:18006")
-        probes = [args for args, _ in self.docker.calls if "exec" in args]
-        self.assertIn("http://host.docker.internal:18006", probes[-1][-1])
-
-    def test_container_model_downloads_do_not_depend_on_viegem_native_or_token(self):
-        self.docker.config["services"]["viegem-models"] = {"image": "fixture-model-installer"}
+        self.docker.config["services"]["admin-api"]["environment"]["TINA_TINYASR_TOKEN"] = "fixture-token" * 4
+        self.docker.config["services"]["tinyasr-models"] = {"image": "fixture-model-installer"}
         selected = stack.Stack("all")
         selected.build()
         calls = [args for args, _ in self.docker.calls]
         downloads = [args[-1] for args in calls if "run" in args and "--no-deps" in args]
-        self.assertEqual(downloads, ["viegem-models"])
+        self.assertEqual(downloads, ["tinyasr-models"])
         self.assertFalse(any("up" in args for args in calls))
-
-    def test_cuda_driver_and_compute_failures_prevent_activation(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.config["services"]["viegem"] = {"image": "viegem-cuda:fixture"}
-        for failure in ("gpu_driver_ok", "gpu_compute_ok"):
-            with self.subTest(failure=failure), patch.object(stack.platform, "system", return_value="Linux"):
-                self.docker.calls.clear()
-                self.docker.gpu_driver_ok = self.docker.gpu_compute_ok = True
-                setattr(self.docker, failure, False)
-                with self.assertRaisesRegex(stack.StackError, "GPU|CUDA"):
-                    self.invoke("all")
-                self.assertFalse(any("up" in args or args[0].endswith("/provision-token") for args, _ in self.docker.calls))
-
-    def test_cuda_plan_adds_overlay_but_never_runs_gpu_or_build_jobs(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.config["services"]["viegem"] = {"image": "viegem-cuda:fixture"}
-        with patch.object(stack.platform, "system", return_value="Linux"):
-            selected = stack.Stack("plan")
-        self.assertEqual(selected.viegem_device, "cuda")
-        self.assertIn(stack.CUDA_OVERLAY, selected.files)
-        self.assertFalse(any(args[:2] == ["docker", "run"] or "build" in args for args, _ in self.docker.calls))
-
-    def test_cuda_checks_precede_activation_and_are_not_repeated_within_deploy(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.config["services"]["viegem"] = {"image": "viegem-cuda:fixture",
-            "ports": [{"target": 8000, "published": "18005"}]}
-        self.docker.rows.append({"Service": "viegem", "State": "running", "Health": "healthy"})
-        with patch.object(stack.platform, "system", return_value="Linux"), \
-             patch.object(stack, "_dotenvx_key_file", return_value=Path("/fixture/.env.keys")):
-            self.invoke("all")
-        calls = [args for args, _ in self.docker.calls]
-        probes = [i for i, args in enumerate(calls) if args[:2] == ["docker", "run"] and "--gpus" in args]
-        up = next(i for i, args in enumerate(calls) if "up" in args)
-        self.assertEqual(len(probes), 2)
-        self.assertLess(max(probes), up)
-
-    def test_mps_gpu_switch_can_stop_only_the_old_owned_compose_viegem(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        with patch.object(stack.platform, "system", return_value="Darwin"), patch.object(stack.platform, "machine", return_value="arm64"):
-            selected = stack.Stack("all")
-        self.docker.containers = [{"Config": {"Labels": {"com.docker.compose.project.config_files": ",".join(selected.files),
-            "com.docker.compose.service": "viegem"}}, "State": {"Running": True}}]
-        selected.guard_existing_config()
-
-    def test_mps_down_stops_owned_native_job_after_docker_without_removing_volumes(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        with patch.object(stack.platform, "system", return_value="Darwin"), patch.object(stack.platform, "machine", return_value="arm64"), \
-             patch.object(stack, "_dotenvx_key_file", return_value=Path("/fixture/.env.keys")):
-            self.invoke("down")
-        calls = [args for args, _ in self.docker.calls]
-        down = next(i for i, args in enumerate(calls) if "down" in args)
-        native_stop = next(i for i, args in enumerate(calls) if any(str(a).endswith("native_viegem.py") for a in args) and args[-1] == "stop")
-        self.assertLess(down, native_stop)
-        self.assertNotIn("-v", calls[down])
-
-    def test_mps_migration_rejects_foreign_cpu_worker_even_with_config_change_allowed(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        self.docker.containers = [{"Config": {"Labels": {"com.docker.compose.project.config_files": "/foreign/docker-compose.yml",
-            "com.docker.compose.service": "viegem"}}, "State": {"Running": True}}]
-        with patch.object(stack.platform, "system", return_value="Darwin"), patch.object(stack.platform, "machine", return_value="arm64"), \
-             patch.dict(os.environ, {"ALLOW_CONFIG_CHANGE": "1"}), self.assertRaisesRegex(stack.StackError, "another checkout"):
-            stack.Stack("all").guard_existing_config()
-        self.assertFalse(any("stop" in args for args, _ in self.docker.calls))
-
-    def test_native_viegem_failure_does_not_report_success_or_provision_access(self):
-        self.docker.config["services"]["admin-api"]["environment"]["TINA_VIEGEM_TOKEN"] = "fixture-token" * 4
-        original = self.docker.__call__
-        def fail_registration(args, **kwargs):
-            if any(str(a).endswith("native_viegem.py") for a in args) and args[-1] == "register":
-                raise stack.StackError("injected native ASR failure")
-            return original(args, **kwargs)
-        with patch.object(stack.platform, "system", return_value="Darwin"), \
-             patch.object(stack.platform, "machine", return_value="arm64"), \
-             patch.object(stack, "_dotenvx_key_file", return_value=Path("/private/fixture.keys")), \
-             patch.object(stack, "run", fail_registration), self.assertRaisesRegex(stack.StackError, "native ASR"):
-            self.invoke("all")
-        self.assertFalse(any(args[0].endswith("/provision-token") for args, _ in self.docker.calls))
 
     def test_final_unhealthy_service_fails_before_access(self):
         self.docker.rows[0]["Health"] = "unhealthy"
@@ -816,6 +656,42 @@ class LiveKitCredentialTests(unittest.TestCase):
                 },
             )
             self.assertNotIn("tinyasr", remote_stack.env["COMPOSE_PROFILES"].split(","))
+            # P1 regression: remote TinyASR (absent local service) still activates asr_control and doctor checks.
+            remote_stack.services["admin-api"]["environment"]["TINA_TINYASR_URL"] = "https://asr.remote.example"
+            remote_stack.services["admin-api"]["environment"]["TINA_TINYASR_TOKEN"] = tok
+            remote_stack.services["admin-api"]["environment"]["INTERNAL_API_SECRET"] = "internal-secret-fixture"
+            self.assertTrue(remote_stack._has_managed_tinyasr())
+            with patch.object(remote_stack, "guard_existing_config"), \
+                 patch.object(remote_stack, "stop_asr_control"), \
+                 patch.object(remote_stack, "compose"), \
+                 patch.object(remote_stack, "readiness"), \
+                 patch("asr_control.install") as install_mock:
+                remote_stack.activate()
+                install_mock.assert_called_once_with(remote_stack)
+            fake_identity = Mock()
+            fake_identity.read.return_value = {"counts": {"tinyasr": 1}}
+            fake_workers = Mock()
+            fake_workers.status.return_value = {"running": True, "ready": False}
+            with patch("asr_control.Identity", return_value=fake_identity), \
+                 patch("asr_control.Workers", return_value=fake_workers), \
+                 patch.object(remote_stack, "readiness"):
+                with self.assertRaisesRegex(stack.StackError, "tinyasr"):
+                    remote_stack.doctor_readiness()
+
+    def test_guard_existing_config_ignores_retired_cuda_overlay_for_upgrade_and_down(self):
+        base_file = str((stack.HERE / "docker-compose.yml").resolve())
+        retired_chain = f"{base_file},{stack.RETIRED_CUDA_OVERLAY}"
+        fake = Docker()
+        fake.containers = [{
+            "State": {"Running": True},
+            "Config": {"Labels": {
+                "com.docker.compose.project.config_files": retired_chain,
+                "com.docker.compose.service": "admin-api",
+            }},
+        }]
+        with patch.object(stack, "run", side_effect=fake):
+            selected = stack.Stack("down")
+            selected.guard_existing_config()
 
 
 if __name__ == "__main__":

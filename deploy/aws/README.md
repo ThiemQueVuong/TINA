@@ -40,7 +40,7 @@ The stack returns `StageUrl`. Its `/edge-health` path returns `TINA_EDGE_READY`.
 
 1. Deploy [ecs-bot.yml](ecs-bot.yml) with the ARM64 bot image digest and the staging bucket. [staging-egress.yml](staging-egress.yml) gives the two private app subnets Internet egress via a single staging NAT. Use the foundation public subnet in the same AZ as the first app subnet and pass both app route table IDs. The NAT and public IPv4 address accrue charges while provisioned.
 2. Test fresh database migrations, Valkey stream consumption, and restore before cutting over production data. Give meeting-api its own task role for the staging S3 bucket.
-3. Deploy Terminal, Gateway, meeting-api, Runtime, and speech services in staging. Benchmark VieGem on Linux CPU before sizing Fargate or selecting GPU EC2. Validate LiveKit media separately from HTTP ingress.
+3. Deploy Terminal, Gateway, meeting-api, Runtime, and speech services in staging. Benchmark TinyASR on Linux CPU before sizing Fargate. Validate LiveKit media separately from HTTP ingress.
 4. Attach Terminal to the staging ALB, then verify sign-in, recording, playback, and two concurrent meetings end to end. Bring in Cognito, Bedrock, and SES with their own acceptance checks. Switch traffic only after a successful rehearsal and a verified rollback path.
 
 Set `RUNTIME_BACKEND=ecs`, `BROWSER_IMAGE` to the bot image digest,
@@ -98,28 +98,26 @@ requires separate registration of the `/api/auth/callback/google-calendar` callb
 Verify that `/api/auth/me` and `/api/meetings` return 401 without a session. Sign in
 through the public hostname, then verify both calls return 200 for that session.
 
-## 8. VieGem ASR staging
+## 8. TinyASR staging
 
-Build the CPU base image using the existing VieGem Dockerfile, then add the pinned
-model cache from the VieGem installer. Keep the resulting image in a private ECR
-repository. The packaging build and the worker both verify the model files.
+Build the self-contained model-baked ARM64 image with [tinyasr.Dockerfile](tinyasr.Dockerfile).
+It compiles `libtinyasr.so` from the pinned Apache-2.0 source and bakes the SHA-256
+verified Vietnamese/English/Silero-VAD/TinyLID models (~77 MB) directly into the
+image so ECS tasks start offline without downloads. Keep the resulting image in a
+private ECR repository.
 
 ```sh
-docker build --platform linux/arm64 --build-arg TORCH_VARIANT=cpu \
-  -t tina/v012-viegem:staging-cpu-base -f deploy/transcription/viegem/Dockerfile .
-docker build --platform linux/arm64 --build-context viegem_assets=deploy/transcription/models/viegem-fsmn \
-  -t tina/v012-viegem:staging-cpu-models -f deploy/aws/viegem.Dockerfile deploy/aws
+docker build --platform linux/arm64 \
+  -t tina/v012-tinyasr:staging-cpu-models -f deploy/aws/tinyasr.Dockerfile .
 ```
 
-[staging-viegem.yml](staging-viegem.yml) uses 2 vCPUs and 8 GiB per private
-Fargate task. Run the benchmark before setting `DesiredCount` above zero. Verify
-unauthenticated audio is rejected, Vietnamese test audio returns a transcript,
-and one- and two-request latency meet the capture workload.
+[staging-tinyasr.yml](staging-tinyasr.yml) uses 1 vCPU and 2 GiB per private
+Fargate task. Verify unauthenticated audio is rejected, Vietnamese/English test
+audio returns a transcript over HTTP and WebSocket `/v1/audio/stream`, and
+concurrency meets the capture workload.
 
 Set `TranscriptionUrl` and `TranscriptionTokenArn` on the core stack using the
-VieGem stack outputs. ECS injects the worker token into meeting-api. The model
-card declares a non-commercial license for the VieGem checkpoint, so this
-deployment is for non-commercial staging evaluation.
+TinyASR stack outputs. ECS injects the worker token into meeting-api and admin-api.
 
 ## 7. VieNeu and LiveKit on staging
 
@@ -142,7 +140,7 @@ Pass the voice stack outputs into the core parameters `TtsUrl`,
 `TtsTokenArn`, `TtsProfileKeyArn`, and `LiveKitAgentUrl`. This enables speech
 on new staging bots. Wake-word answers require the separate TINA Agent API
 and its configured answer backend. Transcription continues through the
-existing VieGem HTTP endpoint. Run `voice-smoke.py` from a separate task with
+existing TinyASR streaming/HTTP endpoint. Run `voice-smoke.py` from a separate task with
 the Agent image, the staging app security group, the private voice URLs
 and Secrets Manager injected credentials. It verifies authenticated VieNeu
 synthesis and publishes that PCM over WebRTC to a second LiveKit participant.
@@ -325,7 +323,7 @@ export TINA_AWS_ACCOUNT_ID='<destination-account-id>'
 ./deploy/aws/staging-power.sh status
 ./deploy/aws/staging-power.sh sleep        # scale ECS to zero, wait, then stop RDS
 ./deploy/aws/staging-power.sh wake         # start RDS, restore ECS and check the web endpoint
-./deploy/aws/staging-power.sh sleep-heavy  # stop VieGem and Voice while keeping the web up
+./deploy/aws/staging-power.sh sleep-heavy  # stop TinyASR and Voice while keeping the web up
 ./deploy/aws/staging-power.sh wake-lite    # start RDS and web/agent services
 ```
 
@@ -336,7 +334,7 @@ Finish meetings and workspace jobs before sleeping. NAT, Valkey, ALB and storage
 ## EC2 Compose Deployment Kit
 
 Core uses the base Compose file with `core.override.yml` and Caddy. Speech uses
-`speech.compose.yml` with VieGem + KenLM + FSMN-VAD and a one-time model download. The deploy scripts use
+`speech.compose.yml` with TinyASR (native Rust INT4 + Silero VAD + TinyLID) and a one-time model download. The deploy scripts use
 prebuilt GHCR images and read runtime configuration from SSM Parameter Store.
 
 - `bootstrap-docker.sh` prepares the EC2 hosts.
@@ -351,7 +349,7 @@ Caddy domain before executing any commands. This kit has not been run on EC2.
 The original deployment guide is supplied separately in the kit archive.
 
 For the separate Speech host, `asr-controller.py` runs on Core's private Compose
-network alongside `asr_control.py` and `preflight.py`. It reads the VieGem URL and token from Identity, verifies the model and authenticated audio
+network alongside `asr_control.py` and `preflight.py`. It reads the TinyASR URL and token from Identity, verifies the model and authenticated audio
 endpoint before saving an account selection, and reports remote status. Set the Speech private
 endpoint via the existing `TRANSCRIPTION_SERVICE_URL` in Core's SSM environment. Speech manages
 its worker container lifecycle. For an upgrade, end active captures, deploy Speech first,

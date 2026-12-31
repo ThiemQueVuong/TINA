@@ -29,18 +29,18 @@ import { getAsrRuntime, setAsrRuntime, type AsrRuntime } from "./settingsApi";
 
 type SectionId = "calendar" | "models" | "word-list" | "voice" | "asr" | "tokens" | "github" | "account";
 type ModelSettingsScope = "agent" | "transcription" | "global";
-// shortcut: recognize legacy custom URLs; managed VieGem selections resolve their endpoint on the server.
+// shortcut: recognize legacy custom URLs; managed TinyASR selections resolve their endpoint on the server.
 const TRANSCRIPTION_PRESETS: Record<string, { url: string; label: string }> = {
-  viegem: { url: "http://host.docker.internal:18005", label: "VieGem + LM" },
   tinyasr: { url: "http://host.docker.internal:18008", label: "TinyASR · Streaming CPU" },
 };
+
+const RETIRED_TRANSCRIPTION_BACKENDS = new Set(["gipformer", "viegem", "apple", "nvidia"]);
 
 function transcriptionFormValues(value: object): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, item] of Object.entries(value)) if (typeof item === "string" && item) out[key] = item;
-  if (out.backend === "custom") {
-    const preset = Object.entries(TRANSCRIPTION_PRESETS).find(([key, item]) => key !== "viegem" && key !== "tinyasr" && item.url === out.url);
-    if (preset) out.backend = preset[0];
+  if (out.backend && RETIRED_TRANSCRIPTION_BACKENDS.has(out.backend)) {
+    out.backend = "default";
   }
   return out;
 }
@@ -418,7 +418,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
   const [runtime, setRuntime] = useState<AsrRuntime | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [runtimeFetchError, setRuntimeFetchError] = useState("");
-  const [runtimeTarget, setRuntimeTarget] = useState<"viegem" | null>(null);
+  const [runtimeTarget, setRuntimeTarget] = useState<"tinyasr" | null>(null);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeVersion, setRuntimeVersion] = useState(0);
   const [otherProvidersOpen, setOtherProvidersOpen] = useState(false);
@@ -431,7 +431,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     const timer = window.setInterval(() => void refresh(), 3000);
     return () => { active = false; window.clearInterval(timer); };
   }, [scope]);
-  const changeRuntime = async (backend: "viegem", enabled: boolean) => {
+  const changeRuntime = async (backend: "tinyasr", enabled: boolean) => {
     setRuntimeBusy(true); setRuntimeTarget(backend); setRuntimeError("");
     try {
       const current = await getAsrRuntime();
@@ -493,9 +493,6 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     { key: "backend", label: "Backend", options: [
       { value: "managed", label: "Model selected above", disabled: true },
       { value: "default", label: "Follow platform default" },
-      { value: "tinyasr", label: availableTranscriptionBackends.includes("tinyasr") ? "TinyASR · Streaming CPU" : "TinyASR · Streaming CPU — not configured", disabled: !availableTranscriptionBackends.includes("tinyasr") },
-      { value: "apple", label: availableTranscriptionBackends.includes("apple") ? "Apple GPU (VieGem MPS)" : "Apple GPU (VieGem MPS) — not configured", disabled: !availableTranscriptionBackends.includes("apple") },
-      { value: "nvidia", label: availableTranscriptionBackends.includes("nvidia") ? "NVIDIA GPU (CUDA)" : "NVIDIA GPU (CUDA) — not configured", disabled: !availableTranscriptionBackends.includes("nvidia") },
       { value: "funasr", label: availableTranscriptionBackends.includes("funasr") ? "FunASR · Qwen + FSMN-VAD" : "FunASR · Qwen + FSMN-VAD — not configured", disabled: !availableTranscriptionBackends.includes("funasr") },
       { value: "sherpa", label: availableTranscriptionBackends.includes("sherpa") ? "Sherpa · Qwen INT8 + Silero" : "Sherpa · Qwen INT8 + Silero — not configured", disabled: !availableTranscriptionBackends.includes("sherpa") },
       { value: "custom", label: "Custom endpoint" },
@@ -506,25 +503,16 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
   const globalTranscriptionFields = [
     { key: "default_backend", label: "Default backend", options: [
       { value: "deployment", label: "Deployment endpoint" },
+      { value: "tinyasr", label: "TinyASR · Streaming CPU" },
       { value: "funasr", label: "FunASR · Qwen + FSMN-VAD" },
       { value: "sherpa", label: "Sherpa · Qwen INT8 + Silero" },
-      { value: "viegem", label: "VieGem + LM" },
-      { value: "tinyasr", label: "TinyASR · Streaming CPU" },
-      { value: "apple", label: "Apple GPU (VieGem MPS)" },
-      { value: "nvidia", label: "NVIDIA GPU (CUDA)" },
     ] },
     { key: "url", label: "Deployment URL", placeholder: "existing TRANSCRIPTION_SERVICE_URL" },
     { key: "token", label: "Deployment token", placeholder: "unchanged unless typed", secret: true },
-    { key: "funasr_url", label: "FunASR URL", placeholder: "http://host.docker.internal:18000" },
-    { key: "sherpa_url", label: "Sherpa native URL", placeholder: "http://host.docker.internal:18001" },
-    { key: "viegem_url", label: "VieGem + LM URL", placeholder: "http://host.docker.internal:18005" },
-    { key: "viegem_token", label: "VieGem worker token", placeholder: "unchanged unless typed", secret: true },
     { key: "tinyasr_url", label: "TinyASR streaming URL", placeholder: "http://tinyasr:8000" },
     { key: "tinyasr_token", label: "TinyASR worker token", placeholder: "unchanged unless typed", secret: true },
-    { key: "apple_url", label: "Apple GPU (VieGem MPS) URL", placeholder: "http://host.docker.internal:18005" },
-    { key: "apple_token", label: "Apple GPU (VieGem MPS) token", placeholder: "unchanged unless typed", secret: true },
-    { key: "nvidia_url", label: "NVIDIA GPU URL", placeholder: "CUDA transcription worker URL" },
-    { key: "nvidia_token", label: "NVIDIA GPU token", placeholder: "unchanged unless typed", secret: true },
+    { key: "funasr_url", label: "FunASR URL", placeholder: "http://host.docker.internal:18000" },
+    { key: "sherpa_url", label: "Sherpa native URL", placeholder: "http://host.docker.internal:18001" },
   ];
   const asStrings = (v: Record<string, unknown>): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -542,8 +530,8 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
     "openai-api": "OpenAI API", groq: "Groq", deepseek: "DeepSeek", gemini: "Gemini", bedrock: "AWS Bedrock", custom: "Custom endpoint",
   };
   const transcriptionLabels: Record<string, string> = {
-    "": "Deployment default", default: "Follow platform default", deployment: "Deployment endpoint", apple: "Apple GPU (VieGem MPS)",
-    nvidia: "NVIDIA GPU (CUDA)", funasr: "FunASR · Qwen + FSMN-VAD", sherpa: "Sherpa · Qwen INT8 + Silero", ...Object.fromEntries(Object.entries(TRANSCRIPTION_PRESETS).map(([key, item]) => [key, item.label])), custom: "Custom endpoint",
+    "": "Deployment default", default: "Follow platform default", deployment: "Deployment endpoint",
+    funasr: "FunASR · Qwen + FSMN-VAD", sherpa: "Sherpa · Qwen INT8 + Silero", ...Object.fromEntries(Object.entries(TRANSCRIPTION_PRESETS).map(([key, item]) => [key, item.label])), custom: "Custom endpoint",
   };
   const activeTranscriptionBackend = transcriptionSummary.backend === "default"
     ? transcriptionSummary.default_backend || "deployment"
@@ -598,7 +586,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
           <summary><Icon name="chevR" size={13} />Other providers</summary>
           {otherProvidersOpen && <ConfigForm key={runtimeVersion} fields={transcriptionFields} load={async () => {
             const values = transcriptionFormValues(await getTranscriptionPrefs());
-            if (values.backend === "viegem") values.backend = "managed";
+            if (values.backend === "tinyasr") values.backend = "managed";
             return values;
           }} save={async (update) => {
             const value = await setTranscriptionPrefs(update);
@@ -616,7 +604,9 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
         <div style={head}>Global transcription backend</div>
         <ConfigForm fields={globalTranscriptionFields} load={async () => {
           const value: Record<string, string> = await getGlobalSetting("transcription") ?? {};
-          return { ...value, default_backend: value.default_backend || "deployment" };
+          const rawDefault = value.default_backend;
+          const normalizedDefault = !rawDefault || RETIRED_TRANSCRIPTION_BACKENDS.has(rawDefault) ? "deployment" : rawDefault;
+          return { ...value, default_backend: normalizedDefault };
         }}
           save={async (u) => {
             const saved = await setGlobalSetting("transcription", u);

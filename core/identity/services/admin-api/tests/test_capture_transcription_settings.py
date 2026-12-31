@@ -130,36 +130,36 @@ def test_voice_profile_partial_updates_are_account_scoped_and_reject_markup(clie
     assert c.put('/user/voice',headers=headers,json={'speech_voice':'http://private/model'}).status_code==422
 
 
-def test_managed_viegem_uses_only_platform_credentials_and_does_not_leak_them(client, monkeypatch):
+def test_managed_tinyasr_uses_only_platform_credentials_and_does_not_leak_them(client, monkeypatch):
     c, _ = client
-    c.fixture_platform.update(viegem_url="http://host.docker.internal:18005", viegem_token="managed-secret")
-    c.fixture_user.data = {"transcription_prefs": {"backend": "viegem", "url": "https://attacker.example", "token": "foreign-token"}}
+    c.fixture_platform.update(tinyasr_url="http://host.docker.internal:18008", tinyasr_token="managed-secret")
+    c.fixture_user.data = {"transcription_prefs": {"backend": "tinyasr", "url": "https://attacker.example", "token": "foreign-token"}}
     response = c.post("/internal/transcription/resolve", headers={"X-Internal-Secret": "internal-test-secret"}, json={"token": "valid-key"})
     assert response.status_code == 200
     config = response.json()
-    assert config["backend"] == "viegem"
-    assert config["url"] == "http://host.docker.internal:18005"
+    assert config["backend"] == "tinyasr"
+    assert config["url"] == "http://host.docker.internal:18008"
     assert config["token"] == "managed-secret"
-    assert config["model"] == "5CD-AI/VieGem-ASR"
+    assert config["model"] == "TelegramMessenger/TinyASR"
     public = c.get("/user/transcription", headers={"X-API-Key": "valid-key"})
     assert public.status_code == 200
     assert "managed-secret" not in public.text
-    assert "viegem" in public.json()["available_backends"]
-    assert public.json()["effective"]["label"] == "VieGem + LM"
+    assert "tinyasr" in public.json()["available_backends"]
+    assert public.json()["effective"]["label"] == "TinyASR · Streaming CPU"
     # A subsequent arbitrary custom endpoint never borrows the platform credential.
     c.fixture_user.data = {"transcription_prefs": {"backend": "custom", "url": "https://attacker.example"}}
     config = c.post("/internal/transcription/resolve", headers={"X-Internal-Secret": "internal-test-secret"}, json={"token": "valid-key"}).json()
     assert config["url"] == "https://attacker.example"
     assert "token" not in config
     monkeypatch.setattr("sqlalchemy.orm.attributes.flag_modified", lambda *_: None)
-    response = c.put("/user/transcription", headers={"X-API-Key": "valid-key"}, json={"backend": "viegem"})
+    response = c.put("/user/transcription", headers={"X-API-Key": "valid-key"}, json={"backend": "tinyasr"})
     assert response.status_code == 200
-    assert response.json()["backend"] == "viegem"
+    assert response.json()["backend"] == "tinyasr"
     assert c.fixture_user.data["transcription_prefs"].get("token") is None
 
 
-def test_managed_viegem_requires_configured_url_and_token(client):
+def test_managed_tinyasr_requires_configured_url_and_token(client):
     c, _ = client
-    r = c.put("/user/transcription", headers={"X-API-Key": "valid-key"}, json={"backend": "viegem"})
+    r = c.put("/user/transcription", headers={"X-API-Key": "valid-key"}, json={"backend": "tinyasr"})
     assert r.status_code == 422
     assert c.fixture_user.data["transcription_prefs"]["backend"] == "funasr"

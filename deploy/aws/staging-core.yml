@@ -252,7 +252,7 @@ Resources:
             - {Name: DB_HOST, Value: !Ref PostgresHost}
             - !If
               - WithAsrControl
-              - Name: TINA_VIEGEM_URL
+              - Name: TINA_TINYASR_URL
                 Value: !Select [0, !Split ['/v1/audio/transcriptions', !Ref TranscriptionUrl]]
               - !Ref 'AWS::NoValue'
             - !If [WithFlows, {Name: TINA_FLOWS_API_URL, Value: !Ref FlowsApiUrl}, !Ref 'AWS::NoValue']
@@ -260,7 +260,7 @@ Resources:
             - {Name: DB_PASSWORD, ValueFrom: !Ref CoreDbPassword}
             - {Name: ADMIN_API_TOKEN, ValueFrom: !Ref AdminToken}
             - {Name: INTERNAL_API_SECRET, ValueFrom: !Ref InternalSecret}
-            - !If [WithAsrControl, {Name: TINA_VIEGEM_TOKEN, ValueFrom: !Ref TranscriptionTokenArn}, !Ref 'AWS::NoValue']
+            - !If [WithAsrControl, {Name: TINA_TINYASR_TOKEN, ValueFrom: !Ref TranscriptionTokenArn}, !Ref 'AWS::NoValue']
             - !If [WithFlows, {Name: TINA_FLOWS_API_KEY, ValueFrom: !Ref FlowsApiKeyArn}, !Ref 'AWS::NoValue']
           Command:
             - python
@@ -345,7 +345,7 @@ Resources:
               - !Ref AWS::NoValue
             - !If
               - WithTranscription
-              - {Name: TRANSCRIPTION_MODEL, Value: 5CD-AI/VieGem-ASR}
+              - {Name: TRANSCRIPTION_MODEL, Value: TelegramMessenger/TinyASR}
               - !Ref AWS::NoValue
             - !If [WithVoice, {Name: TTS_SERVICE_URL, Value: !Ref TtsUrl}, !Ref 'AWS::NoValue']
             - !If [WithVoice, {Name: LIVEKIT_AGENT_URL, Value: !Ref LiveKitAgentUrl}, !Ref 'AWS::NoValue']

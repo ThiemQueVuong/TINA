@@ -52,8 +52,8 @@ If `API_TOKEN` is set here, set the **same** value as `TRANSCRIPTION_SERVICE_TOK
 stack's `.env`. Then bots transcribe end-to-end: bot → this service → segments → meeting-api
 `collector` → `transcription_segments` → live fan-out.
 
-To expose this as the selectable **NVIDIA GPU (CUDA)** backend, set `API_TOKEN` and configure the
-same URL/token under **Settings → Models → Global transcription backend → NVIDIA GPU**. The endpoint
+To expose this as an external **Custom endpoint** in Settings, set `API_TOKEN` and configure the
+URL and token under **Settings → Models → Global transcription backend**. The endpoint
 and credential are admin-owned; users only choose the backend name.
 
 **This unit ignores the request's `model` form part** (OpenAI-compat: the field is required, the
@@ -65,23 +65,20 @@ model with `MODEL_SIZE` instead.
 Downloaded model weights live in the `transcription-models` **named volume** (not the working
 tree), persisted across restarts. Wipe with `docker volume rm transcription_transcription-models`.
 
-## Apple Silicon option
+## Managed TinyASR and local alternatives
 
-For a Mac-hosted Apple GPU backend, run the native MLX/Metal service described in
-[`apple/README.md`](apple/README.md). It exposes the same `/v1/audio/transcriptions` contract; do not
-try to pass MPS through the Linux CUDA container.
+For the default managed CPU-only true-streaming Vietnamese/English worker (Rust INT4 Zipformer +
+Silero VAD + TinyLID), see [`tinyasr/README.md`](tinyasr/README.md). It runs inside Docker Compose
+(`--profile tinyasr`, host port `18008`) with zero GPU requirements.
+
+For a Mac-hosted Apple GPU backend, run the native MLX/Metal service in
+[`core/meetings/services/transcription_mlx`](../../core/meetings/services/transcription_mlx) and
+point a custom endpoint at it; do not try to pass MPS through the Linux CUDA container.
 
 For the local Qwen3-ASR-0.6B FunASR backend, follow [`funasr/README.md`](funasr/README.md). It runs
 natively on the Mac and stays bound to `127.0.0.1`; Docker Terminal and meeting containers use
 `http://host.docker.internal:18000` through Docker Desktop's host gateway.
 
-After the FunASR, Apple and/or NVIDIA endpoints are running, an admin saves their URL and token under
-**Settings → Models → Global transcription backend**. Users then choose the configured backend under
-**Your transcription backend**. The existing deployment endpoint remains the default.
-
-## VieGem Vietnamese/English + KenLM
-
-For a separately selected native PyTorch VieGem-ASR + 4-gram KenLM + FSMN worker,
-see [`viegem/README.md`](viegem/README.md). The default endpoint is host loopback
-`127.0.0.1:18005`; existing Bot/Desktop Custom endpoint settings support it.
-The model is non-commercial research only and also follows Gemma terms.
+After TinyASR, FunASR, or custom external endpoints are running, an admin saves their URL and token
+under **Settings → Models → Global transcription backend**. Users then choose the configured backend
+under **Your transcription backend**. The deployment endpoint remains available as a fallback.

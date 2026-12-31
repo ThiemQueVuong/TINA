@@ -10,16 +10,16 @@ vi.mock("../settingsApi", async (importOriginal) => ({
   getAsrRuntime: vi.fn(), setAsrRuntime: vi.fn(), testTranscription: vi.fn(),
 }));
 type Backend = api.ManagedAsrBackend;
-const saved = (backend: Backend = "viegem") => ({ backend, available_backends: ["viegem"] as Backend[],
-  effective: { backend, label: "VieGem + LM", model: "model", source: "user" as const } });
-const state = (backend: Backend | null = "viegem", enabled = true): api.AsrRuntime => ({ instance: "fixture",
-  account: { backend, enabled, revision: 4 }, counts: { viegem: 1 },
-  workers: { viegem: { running: true, ready: true, device: "mps" } }, operation: null });
+const saved = (backend: Backend = "tinyasr") => ({ backend, available_backends: ["tinyasr"] as Backend[],
+  effective: { backend, label: "TinyASR · Streaming CPU", model: "TelegramMessenger/TinyASR", source: "user" as const } });
+const state = (backend: Backend | null = "tinyasr", enabled = true): api.AsrRuntime => ({ instance: "fixture",
+  account: { backend, enabled, revision: 4 }, counts: { tinyasr: 1 },
+  workers: { tinyasr: { running: true, ready: true, device: "cpu" } }, operation: null });
 async function transcription() {
   render(<ModelsSection />);
   fireEvent.click(screen.getByRole("tab", { name: "Transcription" }));
   const panel = within(screen.getByRole("tabpanel", { name: "Transcription" }));
-  await waitFor(() => expect((panel.getByRole("radio", { name: "VieGem + LM" }) as HTMLInputElement).disabled).toBe(false));
+  await waitFor(() => expect((panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }) as HTMLInputElement).disabled).toBe(false));
   return panel;
 }
 afterEach(cleanup);
@@ -42,27 +42,27 @@ describe("compact transcription picker", () => {
     expect(panel.queryByLabelText("Backend")).toBeNull();
     expect(panel.queryByLabelText("Token")).toBeNull();
     expect(screen.queryByLabelText("Current model settings")).toBeNull();
-    fireEvent.click(panel.getByRole("radio", { name: "VieGem + LM" }));
-    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("viegem", true, 4));
-    await waitFor(() => expect((panel.getByRole("radio", { name: "VieGem + LM" }) as HTMLInputElement).checked).toBe(true));
+    fireEvent.click(panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }));
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 4));
+    await waitFor(() => expect((panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }) as HTMLInputElement).checked).toBe(true));
     cleanup();
     const reload = await transcription();
-    expect((reload.getByRole("radio", { name: "VieGem + LM" }) as HTMLInputElement).checked).toBe(true);
+    expect((reload.getByRole("radio", { name: "TinyASR · Streaming CPU" }) as HTMLInputElement).checked).toBe(true);
   });
   it("does not forward a stored custom token when choosing managed ASR", async () => {
     vi.mocked(api.getTranscriptionPrefs).mockResolvedValue({ ...saved(), backend: "custom", url: "https://own.example", token: "********1234" });
     vi.mocked(api.getAsrRuntime).mockResolvedValue(state(null));
     const panel = await transcription();
-    fireEvent.click(panel.getByRole("radio", { name: "VieGem + LM" }));
-    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("viegem", true, 4));
+    fireEvent.click(panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }));
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 4));
     expect(api.setTranscriptionPrefs).not.toHaveBeenCalled();
   });
   it("keeps custom credentials editable under Other providers and disables an unavailable model", async () => {
-    vi.mocked(api.getTranscriptionPrefs).mockResolvedValue({ backend: "custom", url: "http://host.docker.internal:18005", token: "********1234" });
+    vi.mocked(api.getTranscriptionPrefs).mockResolvedValue({ backend: "custom", url: "http://host.docker.internal:18008", token: "********1234" });
     render(<ModelsSection />);
     fireEvent.click(screen.getByRole("tab", { name: "Transcription" }));
     const panel = within(screen.getByRole("tabpanel", { name: "Transcription" }));
-    expect((panel.getByRole("radio", { name: "VieGem + LM" }) as HTMLInputElement).disabled).toBe(true);
+    expect((panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(panel.getByText("Other providers"));
     await waitFor(() => expect((panel.getByLabelText("Token") as HTMLInputElement).value).toBe("********1234"));
     expect((panel.getByLabelText("Backend") as HTMLSelectElement).value).toBe("custom");
@@ -70,7 +70,7 @@ describe("compact transcription picker", () => {
   it("pauses only this account and distinguishes a shared worker still running", async () => {
     const panel = await transcription();
     fireEvent.click(panel.getByRole("switch", { name: "Transcription for my account" }));
-    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("viegem", false, 4));
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", false, 4));
     await waitFor(() => expect(panel.getByText("Paused for your account. Existing sessions can finish.")).toBeTruthy());
     expect(panel.getByText(/A shared model stays on/)).toBeTruthy();
     expect(panel.getByText("Running")).toBeTruthy();
@@ -78,17 +78,17 @@ describe("compact transcription picker", () => {
   });
   it("preserves selection and retains an action error if startup fails", async () => {
     vi.mocked(api.setAsrRuntime).mockRejectedValue(new Error("ASR audio probe failed"));
-    vi.mocked(api.getAsrRuntime).mockResolvedValue(state("viegem", false));
+    vi.mocked(api.getAsrRuntime).mockResolvedValue(state("tinyasr", false));
     const panel = await transcription();
-    fireEvent.click(panel.getByRole("radio", { name: "VieGem + LM" }));
+    fireEvent.click(panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }));
     await waitFor(() => expect(panel.getByRole("alert")).toBeTruthy());
-    expect((panel.getByRole("radio", { name: "VieGem + LM" }) as HTMLInputElement).checked).toBe(true);
+    expect((panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }) as HTMLInputElement).checked).toBe(true);
   });
   it("can resume a paused account by clicking its selected model", async () => {
-    vi.mocked(api.getAsrRuntime).mockResolvedValue(state("viegem", false));
+    vi.mocked(api.getAsrRuntime).mockResolvedValue(state("tinyasr", false));
     const panel = await transcription();
-    fireEvent.click(panel.getByRole("radio", { name: "VieGem + LM" }));
-    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("viegem", true, 4));
+    fireEvent.click(panel.getByRole("radio", { name: "TinyASR · Streaming CPU" }));
+    await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalledWith("tinyasr", true, 4));
   });
   it("clears a previous connection result when pausing the selected model", async () => {
     vi.mocked(api.testTranscription).mockResolvedValue({ ok: true, summary: "OK" });
@@ -104,12 +104,12 @@ describe("compact transcription picker", () => {
     vi.mocked(api.setAsrRuntime).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     vi.mocked(api.getAsrRuntime).mockResolvedValue(state(null));
     const panel = await transcription();
-    const radio = panel.getByRole("radio", { name: "VieGem + LM" });
+    const radio = panel.getByRole("radio", { name: "TinyASR · Streaming CPU" });
     radio.focus(); fireEvent.click(radio);
     await waitFor(() => expect(api.setAsrRuntime).toHaveBeenCalled());
     radio.blur(); // Browsers blur a focused radio while its fieldset is disabled.
     finish(state());
     await waitFor(() => expect(document.activeElement).toBe(radio));
-    expect(radio.getAttribute("aria-describedby")).toBe("asr-viegem-detail asr-viegem-state");
+    expect(radio.getAttribute("aria-describedby")).toBe("asr-tinyasr-detail asr-tinyasr-state");
   });
 });

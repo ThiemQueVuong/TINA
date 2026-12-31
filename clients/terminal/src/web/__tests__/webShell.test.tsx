@@ -635,8 +635,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
       if (url.includes("/api/user/transcription")) {
         return new Response(
           JSON.stringify({
-            available_backends: ["default", "viegem", "custom"],
-            effective: { backend: "viegem", label: "VieGem + LM", model: null, source: "platform" },
+            available_backends: ["default", "tinyasr", "custom"],
+            effective: { backend: "tinyasr", label: "TinyASR · Streaming CPU", model: "TelegramMessenger/TinyASR", source: "platform" },
           }),
           { status: 200 },
         );
@@ -666,7 +666,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
         return new Response(JSON.stringify({ value: { mode: "deepseek", model: "deepseek-flash" } }), { status: 200 });
       }
       if (url.includes("/api/admin/settings/transcription")) {
-        return new Response(JSON.stringify({ value: { default_backend: "viegem" } }), { status: 200 });
+        return new Response(JSON.stringify({ value: { default_backend: "tinyasr" } }), { status: 200 });
       }
       if (url.includes("/api/meeting/jitsi-hosts")) {
         return new Response(JSON.stringify({ hosts: [] }), { status: 200 });

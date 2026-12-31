@@ -29,14 +29,10 @@ _BLOCKED_REMOTE_HOSTS = frozenset(h for h in (_ADMIN_HOST, "admin-api") if h)
 def _reject_metadata_url(url):
     return validate_asr_url(url, allow_loopback=False, blocked_hosts=_BLOCKED_REMOTE_HOSTS)
 MODELS = {
-    "viegem": "5CD-AI/VieGem-ASR",
-    "nvidia": "whisper-1",
-    "apple": "5CD-AI/VieGem-ASR",
+    "tinyasr": "TelegramMessenger/TinyASR",
 }
 DEFAULT_DEVICES = {
-    "viegem": "cpu",
-    "nvidia": "cuda",
-    "apple": "mps",
+    "tinyasr": "cpu",
 }
 
 
@@ -74,33 +70,18 @@ class RemoteWorkers:
         default_device = DEFAULT_DEVICES.get(backend, "cpu")
         try:
             url, _ = self.configuration(backend)
-            try:
-                data = request_json(
-                    url + "/status", timeout=4,
-                    allow_loopback=False, blocked_hosts=_BLOCKED_REMOTE_HOSTS,
-                )
-                model = data.get("model") if isinstance(data, dict) else None
-                if isinstance(model, dict):
-                    if backend in ("viegem", "apple") and model.get("asr_model") != MODELS[backend]:
-                        raise ControlError(503, "Unexpected worker on the ASR endpoint")
-                    if model.get("asr_model"):
-                        draining = bool(data.get("draining"))
-                        return {
-                            "running": True, "ready": not draining,
-                            "device": model.get("device", default_device), "draining": draining,
-                        }
-                if backend in ("viegem", "apple"):
-                    raise ControlError(503, "Unexpected worker on the ASR endpoint")
-            except ControlError:
-                if backend in ("viegem", "apple"):
-                    raise
-            health = request_json(
-                url + "/health", timeout=4,
+            data = request_json(
+                url + "/status", timeout=4,
                 allow_loopback=False, blocked_hosts=_BLOCKED_REMOTE_HOSTS,
             )
-            if isinstance(health, dict) and health.get("status") == "ok":
-                return {"running": True, "ready": True, "device": default_device, "draining": False}
-            return {"running": False, "ready": False, "device": default_device}
+            model = data.get("model") if isinstance(data, dict) else None
+            if isinstance(model, dict) and model.get("asr_model") == MODELS[backend]:
+                draining = bool(data.get("draining"))
+                return {
+                    "running": True, "ready": not draining,
+                    "device": model.get("device", default_device), "draining": draining,
+                }
+            raise ControlError(503, "Unexpected worker on the ASR endpoint")
         except ControlError:
             return {"running": False, "ready": False, "device": default_device}
 
@@ -141,8 +122,8 @@ class RemoteWorkers:
 
 def main():
     controller = Controller(
-        Identity(), RemoteWorkers(), "/state/state.json", "tina-aws-remote-viegem",
-        grace=10, revision="aws-v4",
+        Identity(), RemoteWorkers(), "/state/state.json", "tina-aws-remote-tinyasr",
+        grace=10, revision="aws-v5",
     )
     key = hmac.new(SECRET.encode(), b"tina-asr-control:v1", "sha256").hexdigest()
     base_handler = handler(controller, key)

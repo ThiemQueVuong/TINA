@@ -71,12 +71,8 @@ def filter_audio(directory):
 def evaluate(directory,model,output):
     from capture_frames import wav_bytes
     sys.path.insert(0,str(ROOT/'deploy/transcription'))
-    if model=='viegem':
-        from viegem.engine import VieGemEngine
-        engine=VieGemEngine.load(ROOT/'deploy/transcription/models/viegem-fsmn')
-    else:
-        from gipformer.engine import GipformerEngine
-        engine=GipformerEngine.load(ROOT/'deploy/transcription/models/gipformer-fsmn')
+    from gipformer.engine import GipformerEngine
+    engine=GipformerEngine.load(ROOT/'deploy/transcription/models/gipformer-fsmn')
     rows=json.loads((directory/'manifest.json').read_text())['rows'];results=[]
     for row in rows:
         variants={}
@@ -116,7 +112,7 @@ def report(directory,model,output):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('mode',choices=['prepare','filter','evaluate','score']);parser.add_argument('directory',type=Path)
-    parser.add_argument('--fleurs',type=Path);parser.add_argument('--meeting',type=Path);parser.add_argument('--model',choices=['viegem','gipformer']);parser.add_argument('--output',type=Path)
+    parser.add_argument('--fleurs',type=Path);parser.add_argument('--meeting',type=Path);parser.add_argument('--model',choices=['gipformer']);parser.add_argument('--output',type=Path)
     args=parser.parse_args()
     if args.mode=='prepare':prepare(args.directory,args.fleurs,args.meeting)
     elif args.mode=='filter':filter_audio(args.directory)

@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Private CPU VieGem ASR worker for non-commercial TINA staging tests.
+Description: Private CPU TinyASR streaming worker for TINA staging.
 
 Parameters:
   ClusterName: {Type: String}
@@ -7,10 +7,10 @@ Parameters:
   AppSubnetIds: {Type: 'List<AWS::EC2::Subnet::Id>'}
   AppSecurityGroupId: {Type: 'AWS::EC2::SecurityGroup::Id'}
   ServiceNamespaceId: {Type: String}
-  VieGemImage:
+  TinyAsrImage:
     Type: String
     AllowedPattern: '[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}'
-  VieGemRepositoryArn: {Type: String}
+  TinyAsrRepositoryArn: {Type: String}
   DesiredCount: {Type: Number, Default: 0, MinValue: 0, MaxValue: 2}
 
 Resources:
@@ -24,14 +24,14 @@ Resources:
   Ingress:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Private VieGem access from staging application and bot tasks
+      GroupDescription: Private TinyASR access from staging application and bot tasks
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - {IpProtocol: tcp, FromPort: 8000, ToPort: 8000, SourceSecurityGroupId: !Ref AppSecurityGroupId}
   Discovery:
     Type: AWS::ServiceDiscovery::Service
     Properties:
-      Name: viegem
+      Name: tinyasr
       DnsConfig:
         NamespaceId: !Ref ServiceNamespaceId
         DnsRecords: [{Type: A, TTL: 15}]
@@ -53,7 +53,7 @@ Resources:
               - {Effect: Allow, Action: 'ecr:GetAuthorizationToken', Resource: '*'}
               - Effect: Allow
                 Action: [ecr:BatchGetImage, ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer]
-                Resource: !Ref VieGemRepositoryArn
+                Resource: !Ref TinyAsrRepositoryArn
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt Logs.Arn
@@ -64,40 +64,32 @@ Resources:
       Family: !Ref AWS::StackName
       NetworkMode: awsvpc
       RequiresCompatibilities: [FARGATE]
-      Cpu: '4096'
-      Memory: '8192'
+      Cpu: '1024'
+      Memory: '2048'
       RuntimePlatform: {OperatingSystemFamily: LINUX, CpuArchitecture: ARM64}
       ExecutionRoleArn: !GetAtt ExecutionRole.Arn
       ContainerDefinitions:
-        - Name: viegem
-          Image: !Ref VieGemImage
+        - Name: tinyasr
+          Image: !Ref TinyAsrImage
           Essential: true
           PortMappings: [{ContainerPort: 8000}]
           LinuxParameters: {InitProcessEnabled: true}
           Environment:
-            - {Name: TINA_VIEGEM_DEVICE, Value: cpu}
-            - {Name: TINA_VIEGEM_HOST, Value: 0.0.0.0}
-            - {Name: TINA_VIEGEM_PORT, Value: '8000'}
-            - {Name: TINA_VIEGEM_MODEL_DIR, Value: /app/models/viegem-fsmn}
-            - {Name: TINA_VIEGEM_SILENCE_MS, Value: '500'}
-            - {Name: TINA_VIEGEM_MAX_SEGMENT_SEC, Value: '10'}
-            - {Name: TINA_VIEGEM_BEAM_WIDTH, Value: '16'}
-            - {Name: TINA_VIEGEM_CUSTOM_WEIGHT, Value: '1.5'}
-            - {Name: TINA_VIEGEM_THREADS, Value: '4'}
-            - {Name: TINA_VIEGEM_CAPACITY, Value: '12'}
-            - {Name: LRU_CACHE_CAPACITY, Value: '1024'}
-            - {Name: THP_MEM_ALLOC_ENABLE, Value: '1'}
-            - {Name: HF_HUB_OFFLINE, Value: '1'}
-            - {Name: TRANSFORMERS_OFFLINE, Value: '1'}
-            - {Name: TOKENIZERS_PARALLELISM, Value: 'false'}
+            - {Name: TINA_TINYASR_HOST, Value: 0.0.0.0}
+            - {Name: TINA_TINYASR_PORT, Value: '8000'}
+            - {Name: TINA_TINYASR_MODEL_DIR, Value: /app/models/tinyasr}
+            - {Name: TINA_TINYASR_DEFAULT_LANG, Value: vi}
+            - {Name: TINA_TINYASR_BEAM, Value: '4'}
+            - {Name: TINA_TINYASR_CAPACITY, Value: '8'}
+            - {Name: TINA_TINYASR_MAX_CONNECTIONS, Value: '16'}
           Secrets:
-            - {Name: TINA_VIEGEM_TOKEN, ValueFrom: !Ref Token}
+            - {Name: TINA_TINYASR_TOKEN, ValueFrom: !Ref Token}
           HealthCheck:
             Command: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4).close()"]
             Interval: 10
             Timeout: 5
             Retries: 4
-            StartPeriod: 120
+            StartPeriod: 30
           LogConfiguration:
             LogDriver: awslogs
             Options: {awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: ecs}
@@ -121,7 +113,7 @@ Resources:
 
 Outputs:
   ServiceName: {Value: !GetAtt Worker.Name}
-  WorkerUrl: {Value: 'http://viegem.tina-staging.local:8000/v1/audio/transcriptions'}
+  WorkerUrl: {Value: 'http://tinyasr.tina-staging.local:8000/v1/audio/transcriptions'}
   WorkerTokenArn: {Value: !Ref Token}
   TaskDefinitionArn: {Value: !Ref TaskDefinition}
   WorkerSecurityGroupId: {Value: !GetAtt Ingress.GroupId}

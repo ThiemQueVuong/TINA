@@ -6,9 +6,7 @@ import hashlib
 import json
 import hmac
 import importlib.util
-import ipaddress
 import os
-import platform
 from pathlib import Path
 import re
 import shlex
@@ -22,7 +20,7 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent.parent
 ROOT = HERE.parent.parent
-CUDA_OVERLAY = str(HERE / "docker-compose.viegem-cuda.yml")
+RETIRED_CUDA_OVERLAY = str((HERE / "docker-compose.viegem-cuda.yml").resolve())
 SOURCE_ACTIONS = {"all", "build", "bot", "plan"}
 
 
@@ -101,24 +99,6 @@ def json_rows(text):
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def select_viegem_device(enabled, requested="auto"):
-    if not enabled:
-        return "disabled"
-    requested = requested.strip().lower()
-    if requested not in {"auto", "mps", "cuda", "cpu"}:
-        raise StackError("TINA_VIEGEM_DEVICE must be auto, mps, cuda, or cpu.")
-    system, machine = platform.system(), platform.machine()
-    if system == "Windows":
-        raise StackError("Run make all inside WSL2 on Windows with NVIDIA GPU support enabled in Docker Desktop.")
-    if requested == "auto":
-        requested = "mps" if system == "Darwin" else "cuda"
-    if requested == "mps" and (system != "Darwin" or machine != "arm64"):
-        raise StackError("Automatic MPS requires an Apple Silicon Mac; CPU is available only with explicit TINA_VIEGEM_DEVICE=cpu.")
-    if requested == "cuda" and system != "Linux":
-        raise StackError("Docker CUDA requires Linux/WSL2 and an accessible NVIDIA GPU.")
-    return requested
-
-
 def livekit_credentials(values):
     """Separate local server keys, derived from the existing encrypted control-plane secret."""
     secret = values.get('INTERNAL_API_SECRET', '')
@@ -157,28 +137,21 @@ class Stack:
             raise StackError("TINA_ASR_CONTROL_PORT must be between 1024 and 65535")
         if values.get("INTERNAL_API_SECRET"):
             self.env['TINA_TTS_PROFILE_KEY']=hmac.new(values['INTERNAL_API_SECRET'].encode(),b'tina-tts-profile:v1','sha256').hexdigest()
-            self.env["TINA_VIEGEM_DRAIN_KEY"] = hmac.new(
-                values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:viegem", "sha256").hexdigest()
-            self.env["TINA_NVIDIA_DRAIN_KEY"] = hmac.new(
-                values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:nvidia", "sha256").hexdigest()
             self.env["TINA_TINYASR_DRAIN_KEY"] = hmac.new(
                 values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:tinyasr", "sha256").hexdigest()
         legacy_url = urlsplit(values.get("TRANSCRIPTION_SERVICE_URL") or "")
-        if legacy_url.hostname == "gipformer" or (
+        legacy_ports = {
+            values.get("GIPFORMER_HOST_PORT") or "18002",
+            values.get("VIEGEM_HOST_PORT") or "18005",
+            values.get("VIEGEM_CUDA_HOST_PORT") or "18006",
+        }
+        if legacy_url.hostname in {"gipformer", "viegem", "viegem-cuda"} or (
             legacy_url.hostname in {"host.docker.internal", "localhost", "127.0.0.1"}
-            and legacy_url.netloc.rsplit(":", 1)[-1] == (values.get("GIPFORMER_HOST_PORT") or "18002")
+            and legacy_url.netloc.rsplit(":", 1)[-1] in legacy_ports
         ):
             self.env.update(TRANSCRIPTION_SERVICE_URL="", TRANSCRIPTION_SERVICE_TOKEN="", TRANSCRIPTION_MODEL="")
-            self.env["TINA_USE_VIEGEM_DEFAULT"] = "1"
-        self.viegem_device = select_viegem_device(bool(values.get("TINA_VIEGEM_TOKEN")),
-                                                  values.get("TINA_VIEGEM_DEVICE") or "auto")
-        if self.viegem_device == "mps" and values.get("TINA_VIEGEM_TOKEN") and not values.get("TINA_APPLE_TOKEN"):
-            self.env["TINA_APPLE_TOKEN"] = values["TINA_VIEGEM_TOKEN"]
-        self.env.setdefault('TINA_VIEGEM_NAME_BIAS', values.get('TINA_VIEGEM_NAME_BIAS') or '0')
-        self.env.setdefault('TINA_VIEGEM_CUSTOM_WEIGHT', values.get('TINA_VIEGEM_CUSTOM_WEIGHT') or '1.0')
-        self.env.setdefault('TINA_VIEGEM_CUSTOM_WORDS_FILE', values.get('TINA_VIEGEM_CUSTOM_WORDS_FILE') or '')
-        self._cuda_verified = False
-        profiles = [p.strip() for p in values.get("COMPOSE_PROFILES", "").split(",") if p.strip() and p.strip() != "asr"]
+        profiles = [p.strip() for p in values.get("COMPOSE_PROFILES", "").split(",")
+                    if p.strip() and p.strip() not in {"asr", "viegem", "viegem-cuda"}]
         if values.get('LIVEKIT_AGENT_URL'):
             try:
                 self.env.update(livekit_credentials(values))
@@ -186,10 +159,6 @@ class Stack:
                 if action != 'plan': raise
             if 'livekit' not in profiles:
                 profiles.append('livekit')
-        if self.viegem_device == "mps":
-            profiles = [p for p in profiles if p != "viegem"]
-        elif self.viegem_device in {"cuda", "cpu"} and "viegem" not in profiles:
-            profiles.append("viegem")
         tinyasr_token = (values.get("TINA_TINYASR_TOKEN") or "").strip()
         tinyasr_url = (values.get("TINA_TINYASR_URL") or "").strip()
         tinyasr_host = urlsplit(tinyasr_url).hostname if tinyasr_url else None
@@ -237,7 +206,6 @@ class Stack:
         self.env["TINA_DOCKER_SOCKET_PATH"] = (
             str(Path.home() / ".kiri/run/docker.sock") if self.context == "kiri" else "/var/run/docker.sock"
         )
-        self._native_viegem_access_cache = None
         self.builder = self.env.pop("BUILDX_BUILDER", None) or self.context
         # Compose's Buildx subprocess also needs the global flag; environment-only
         # context selection can leave Bake on the globally selected daemon.
@@ -255,10 +223,7 @@ class Stack:
             files = ["docker-compose.yml"]
             if (HERE / "docker-compose.override.yml").exists():
                 files.append("docker-compose.override.yml")
-        self.files = [str((HERE / file).resolve()) for file in files
-                      if str((HERE / file).resolve()) != CUDA_OVERLAY]
-        if self.viegem_device == "cuda":
-            self.files.append(CUDA_OVERLAY)
+        self.files = [str((HERE / file).resolve()) for file in files]
         # Pin the selected chain, including its project directory, on every subsequent command.
         self.base = base
         for file in self.files:
@@ -318,17 +283,10 @@ class Stack:
             and not item["Config"]["Labels"].get("com.docker.compose.project.config_files"))]
         if not containers:
             return
-        if self.viegem_device == "mps":
-            for item in containers:
-                labels = item["Config"]["Labels"]
-                if item.get("State", {}).get("Running") and labels.get("com.docker.compose.service") == "viegem":
-                    owner = labels.get("com.docker.compose.project.config_files", "").split(",")[0]
-                    if not owner or str(Path(owner).resolve()) != self.files[0]:
-                        raise StackError("The running VieGem container belongs to another checkout; automatic MPS migration did not stop it.")
-        target = tuple(file for file in self.files if file != CUDA_OVERLAY)
+        target = tuple(self.files)
         chains = {tuple(str(Path(file).resolve()) for file in
                         item["Config"]["Labels"].get("com.docker.compose.project.config_files", "").split(",")
-                        if file and str(Path(file).resolve()) != CUDA_OVERLAY)
+                        if file and str(Path(file).resolve()) != RETIRED_CUDA_OVERLAY)
                   for item in containers}
         # Adding an override file with ALLOW_CONFIG_CHANGE=1 leaves untouched containers
         # (e.g., postgres, redis, storage-init) labeled with the base prefix chain.
@@ -345,8 +303,6 @@ class Stack:
         excluded = {item["Config"]["Labels"].get("com.docker.compose.service") for item in containers
                     if item.get("State", {}).get("Running")}
         excluded -= set(self.services) | {"agent-worker", None}
-        if self.viegem_device == "mps":
-            excluded -= {"viegem", "viegem-models"}
         if excluded and self.env.get("ALLOW_CONFIG_CHANGE") != "1":
             raise StackError("Running services excluded by selected profiles: " + ", ".join(sorted(excluded))
                              + ". Preserve COMPOSE_PROFILES or explicitly set ALLOW_CONFIG_CHANGE=1.")
@@ -400,12 +356,6 @@ class Stack:
 
     def build(self):
         # Build-only workers and ALL enabled service images precede any up/recreate.
-        if self.viegem_device == "cuda":
-            probe = run(["docker", "run", "--rm", "--gpus", "all", "--entrypoint", "nvidia-smi",
-                         "python:3.11-slim", "-L"], env=self.env, capture=True, check=False)
-            if probe.returncode or "GPU" not in probe.stdout:
-                raise StackError("Docker cannot access an NVIDIA GPU. Check the Windows NVIDIA driver, WSL2 and Docker GPU support; no CPU fallback was used.")
-        self.native_viegem("prepare")
         if "tinyasr" in self.services:
             tinyasr_tok = (self.services["admin-api"].get("environment", {}).get("TINA_TINYASR_TOKEN") or "").strip()
             if len(tinyasr_tok) < 32:
@@ -422,8 +372,7 @@ class Stack:
         if registry_services:
             self.compose("pull", "--ignore-buildable", *registry_services)
         self.check_images()
-        self.verify_viegem_cuda()
-        for service in ("viegem-models", "tinyasr-models", "meeting-voice-models", "tts-models"):
+        for service in ("tinyasr-models", "meeting-voice-models", "tts-models"):
             if service in self.services:
                 if service == "tts-models":
                     self.prepare_tts_models()
@@ -494,59 +443,6 @@ class Stack:
                      'meeting-voice-models', '/installer.py', '/source', '/models/meeting-voice', capture=True)
         self.compose(*command, 'meeting-voice-models', '-c', verify, capture=True)
 
-    def verify_viegem_cuda(self):
-        has_cuda_service = "viegem-cuda" in self.services
-        if (self.viegem_device != "cuda" and not has_cuda_service) or self._cuda_verified:
-            return
-        service = "viegem-cuda" if (self.viegem_device != "cuda" and has_cuda_service) else "viegem"
-        code = ("import torch; assert torch.cuda.is_available(), 'CUDA unavailable'; "
-                "x=torch.ones((2,2),device='cuda'); assert (x@x).sum().item()==8; torch.cuda.synchronize()")
-        probe = run(["docker", "run", "--rm", "--gpus", "all", "--entrypoint", "python",
-                     self.services[service]["image"], "-c", code], env=self.env, capture=True, check=False)
-        if probe.returncode:
-            raise StackError("The pinned VieGem CUDA image could not compute on the GPU; check GPU/driver compatibility. No CPU fallback was used.")
-        self._cuda_verified = True
-
-    def native_viegem(self, action):
-        identity = self.services["admin-api"].get("environment", {})
-        token = identity.get("TINA_VIEGEM_TOKEN")
-        container = self.viegem_device in {"cuda", "cpu"}
-        if not token:
-            if "viegem" in self.services:
-                raise StackError("The viegem profile requires TINA_VIEGEM_TOKEN in the selected deployment env.")
-            return
-        if container and action in ("prepare", "start"):
-            return
-        if not container and (platform.system() != "Darwin" or platform.machine() != "arm64"):
-            if action == "prepare":
-                print("VieGem: native auto-start requires Mac Apple Silicon; external workers remain separately managed.")
-            return
-        key_file = _dotenvx_key_file(self.env_file, self.env)
-        if not key_file:
-            raise StackError("Automatic VieGem startup requires a private .env.keys file.")
-        host, endpoint = self.native_viegem_access() if not container else ("127.0.0.1", "")
-        if container:
-            endpoint = f"http://host.docker.internal:{urlsplit(self.endpoint('viegem', 8000)).port}"
-        env = dict(self.env, TINA_VIEGEM_ENV_FILE=str(self.env_file.resolve()),
-                   TINA_VIEGEM_KEYS_FILE=str(key_file.resolve()), TINA_VIEGEM_TOKEN=token,
-                   TINA_VIEGEM_ADMIN_URL=self.endpoint("admin-api", 8001),
-                   TINA_VIEGEM_INTERNAL_SECRET=identity.get("INTERNAL_API_SECRET", ""),
-                   TINA_VIEGEM_URL=endpoint, TINA_VIEGEM_HOST=host,
-                   TINA_VIEGEM_REGISTER_BACKEND="viegem" if container else "apple")
-        if action == "register":
-            # Probe from Docker before selecting this host endpoint in a fresh registry.
-            code = '''import os, json, urllib.request
-from admin_api.config_preflight import audio_probe_body
-kind, body = audio_probe_body("5CD-AI/VieGem-ASR")
-req = urllib.request.Request(ENDPOINT + "/v1/audio/transcriptions", data=body,
-    headers={"Content-Type":kind,"Authorization":"Bearer "+os.environ["TINA_VIEGEM_TOKEN"]})
-with urllib.request.urlopen(req, timeout=20) as response:
-    assert response.status == 200 and isinstance(json.load(response).get("text"), str)
-'''
-            code = code.replace("ENDPOINT", repr(endpoint))
-            self.compose("exec", "-T", "admin-api", "python", "-c", code, capture=True)
-        run([sys.executable, str(HERE / "bin/native_viegem.py"), action], env=env)
-
     def readiness(self, services=None):
         rows = json_rows(self.compose("ps", "-a", "--format", "json", capture=True).stdout)
         completed = {name for spec in self.services.values()
@@ -582,35 +478,29 @@ with urllib.request.urlopen(req, timeout=20) as response:
                     'assert urllib.request.urlopen("http://127.0.0.1:8080/ready",timeout=12).status==200')
             self.compose('exec', '-T', 'livekit-agent', 'python', '-c', code, capture=True)
 
+    def _has_managed_tinyasr(self):
+        admin_env = self.services.get("admin-api", {}).get("environment", {})
+        return "tinyasr" in self.services or bool(
+            admin_env.get("TINA_TINYASR_URL") and admin_env.get("TINA_TINYASR_TOKEN")
+        )
+
     def doctor_readiness(self):
         required = set(self.services)
         paused = set()
-        if (self.viegem_device != 'disabled' or 'viegem-cuda' in self.services or 'tinyasr' in self.services) and self.services['admin-api'].get('environment', {}).get('INTERNAL_API_SECRET'):
+        if self._has_managed_tinyasr() and self.services['admin-api'].get('environment', {}).get('INTERNAL_API_SECRET'):
             from asr_control import Identity, Workers, ControlError
             try:
                 counts = Identity(self).read()['counts']
                 workers = Workers(self)
-                managed = []
-                if 'viegem' in counts:
-                    managed.append(('viegem', 'viegem'))
-                if 'tinyasr' in self.services or 'tinyasr' in counts:
-                    managed.append(('tinyasr', 'tinyasr'))
-                if 'apple' in counts:
-                    managed.append(('apple', None))
-                if 'viegem-cuda' in self.services or 'nvidia' in counts:
-                    managed.append(('nvidia', 'viegem-cuda'))
-                for backend, service in managed:
-                    if backend not in counts:
-                        continue
-                    count = counts.get(backend)
+                if 'tinyasr' in counts:
+                    count = counts.get('tinyasr')
                     if type(count) is not int or count < 0:
                         raise StackError('Invalid managed ASR demand metadata')
                     if count == 0:
-                        if service:
-                            required.discard(service)
-                        paused.add(backend)
-                    elif not workers.status(backend).get('ready'):
-                        raise StackError(f'ASR backend required by enabled accounts is not ready: {backend}')
+                        required.discard('tinyasr')
+                        paused.add('tinyasr')
+                    elif not workers.status('tinyasr').get('ready'):
+                        raise StackError('ASR backend required by enabled accounts is not ready: tinyasr')
             except (ControlError, KeyError):
                 raise StackError('Could not verify managed ASR demand/readiness') from None
         self.readiness(required)
@@ -626,28 +516,6 @@ with urllib.request.urlopen(req, timeout=20) as response:
                     host = f"[{host}]"
                 return f"http://{host}:{port['published']}"
         raise StackError(f"No published port for {service}:{target}.")
-
-    def native_viegem_access(self):
-        if self._native_viegem_access_cache is not None:
-            return self._native_viegem_access_cache
-        host, endpoint = "127.0.0.1", "http://host.docker.internal:18005"
-        if self.context == "orbstack":
-            bridge = run(["ifconfig", "bridge100"], env=self.env, capture=True, check=False)
-            for line in bridge.stdout.splitlines():
-                fields = line.split()
-                if len(fields) > 1 and fields[0] == "inet":
-                    try:
-                        address = ipaddress.IPv4Address(fields[1])
-                    except ipaddress.AddressValueError:
-                        continue
-                    if address.is_private and not address.is_loopback:
-                        host = str(address)
-                        endpoint = f"http://{host}:18005"
-                        break
-            else:
-                raise StackError("Could not find OrbStack's private bridge100 address for the native VieGem worker.")
-        self._native_viegem_access_cache = (host, endpoint)
-        return self._native_viegem_access_cache
 
     def provision_key(self, email=None):
         env = dict(self.env, ADMIN_TOKEN=self.validate_admin(),
@@ -668,20 +536,17 @@ with urllib.request.urlopen(req, timeout=20) as response:
         print(f"STT: {state}; effective user/global backends must be tested in Settings → Models.")
         print("Agent: user model/subscription credentials are checked in Settings → Models.")
         print("Host services: Desktop, native Capture, extension, diarization and alignment are managed separately.")
-        print(f"VieGem: {self.viegem_device}; auto uses native MPS on Apple Silicon and verified Docker CUDA on Linux/WSL2. KenLM/FSMN stay on CPU.")
+        print(f"TinyASR: {'enabled (CPU true-streaming)' if 'tinyasr' in self.services else 'not enabled locally'}.")
 
     def plan_data(self):
         self.validate_bindings()
         return {"project": self.project, "docker_context": self.context,
                           "env_file": str(self.env_file),
                           "compose_files": self.files, "services": list(self.services),
-                          "viegem_device": self.viegem_device,
                           "meeting_voice": self.voice_enabled,
                           "tts_credentials_ready": self.voice_credentials_ready,
                           "kws_models_source": str(self.kws_models_dir),
-                          "native_viegem": bool(self.services["admin-api"].get("environment", {}).get("TINA_VIEGEM_TOKEN")
-                                                and "viegem" not in self.services and platform.system() == "Darwin" and platform.machine() == "arm64"),
-                          "container_viegem": "viegem" in self.services,
+                          "container_tinyasr": "tinyasr" in self.services,
                           "images": self.images(),
                           "volumes": {key: value.get("name") for key, value in self.config.get("volumes", {}).items()},
                           "order": ["bootstrap", "preflight", "build bot/services/worker",
@@ -694,24 +559,11 @@ with urllib.request.urlopen(req, timeout=20) as response:
 
     def activate(self):
         self.guard_existing_config()
-        self.verify_viegem_cuda()
-        if self.viegem_device == "mps":
-            # This project may still have the old CPU worker bound to the native port.
-            self.compose("--profile", "viegem", "stop", "viegem", "viegem-models", capture=True)
-        elif self.viegem_device == "cpu" and platform.system() == "Darwin":
-            self.native_viegem("stop")
         self.stop_asr_control()
         self.compose("up", "-d", "--no-build", "--pull", "never", "--wait",
                      "--wait-timeout", self.env.get("WAIT_TIMEOUT", "180"))
         self.readiness()
-        try:
-            self.native_viegem("start")
-        except StackError:
-            if self.viegem_device == "mps":
-                self.compose("--profile", "viegem", "start", "viegem", capture=True, check=False)
-            raise
-        self.native_viegem("register")
-        if (self.viegem_device != "disabled" or "viegem-cuda" in self.services or "tinyasr" in self.services) and self.services["admin-api"].get("environment", {}).get("INTERNAL_API_SECRET"):
+        if self._has_managed_tinyasr() and self.services["admin-api"].get("environment", {}).get("INTERNAL_API_SECRET"):
             from asr_control import install
             install(self)
 
@@ -804,8 +656,6 @@ def main():
             raise StackError("Refusing to delete volumes. Explicitly set DESTROY=yes.")
         stack.stop_asr_control()
         stack.compose("down", *(["-v"] if action == "destroy" else []), "--remove-orphans")
-        if stack.viegem_device == "mps":
-            stack.native_viegem("stop")
     elif action in {"ps", "logs", "compose"}:
         args = {"ps": ["ps"], "logs": ["logs", "-f"]}.get(action, sys.argv[2:])
         if action == "compose" and args and args[0] in {"up", "down", "build", "run"}:

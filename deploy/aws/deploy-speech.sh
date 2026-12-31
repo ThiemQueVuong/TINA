@@ -24,12 +24,16 @@ fi
 COMPOSE="$SOURCE/deploy/aws/speech.compose.yml"
 compose=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE")
 "${compose[@]}" config --quiet
-"${compose[@]}" pull viegem viegem-models
-"${compose[@]}" run --rm --no-deps viegem-models
+"${compose[@]}" pull tinyasr tinyasr-models
+"${compose[@]}" run --rm --no-deps tinyasr-models
 
-# The retired service used the same private host port. Cut over only the Speech project.
-legacy=$(docker ps -q --filter label=com.docker.compose.project=tina-speech \
-  --filter label=com.docker.compose.service=gipformer)
+# Retired speech workers used the same private host port. Cut over only the Speech project.
+legacy=$(
+  for svc in viegem gipformer; do
+    docker ps -q --filter label=com.docker.compose.project=tina-speech \
+      --filter "label=com.docker.compose.service=$svc"
+  done
+)
 if [[ -n "$legacy" && "$legacy" == *$'\n'* ]]; then
   echo 'ERROR: Multiple running legacy Speech workers. Resolve the port ownership before deploying.'
   exit 1
@@ -42,9 +46,9 @@ if [[ -n "$legacy" ]]; then
   fi
   docker stop "$legacy" >/dev/null
 fi
-if ! "${compose[@]}" up -d --no-build --pull never --wait viegem; then
+if ! "${compose[@]}" up -d --no-build --pull never --wait tinyasr; then
   if [[ -n "$legacy" ]]; then
-    "${compose[@]}" stop viegem
+    "${compose[@]}" stop tinyasr
     docker start "$legacy" >/dev/null
   fi
   exit 1

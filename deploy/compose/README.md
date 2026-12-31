@@ -86,31 +86,17 @@ The stack derives `TINA_TTS_PROFILE_KEY` from the existing internal secret and s
 Meeting API/TTS, so no additional dotenvx key is required. `TINA_TTS_THREADS` defaults to 2;
 `TINA_TTS_PREBUFFER_MS` defaults to 150. See [speech profiles and benchmark](../tts/README.md#account-voice-and-pronunciation-settings).
 
-With a configured `TINA_VIEGEM_TOKEN`, the default `TINA_VIEGEM_DEVICE=auto` resolves to native
-MPS on Apple Silicon or Docker CUDA on Linux/Windows WSL2. `make plan` reports the candidate
-`viegem_device` without allocating GPU resources. Unsupported hosts and failed GPU checks produce
-an error; CPU requires explicit `TINA_VIEGEM_DEVICE=cpu`. Only the acoustic model uses the GPU:
-FSMN-VAD and KenLM remain on CPU.
+With a configured `TINA_TINYASR_TOKEN`, `make all` automatically activates the `tinyasr` Compose
+profile for the CPU-only streaming [TinyASR worker](../transcription/tinyasr/README.md). No GPU,
+PyTorch runtime, or native host LaunchAgent is required: TinyASR runs native Rust INT4 Zipformer +
+Silero VAD + TinyLID inside Docker on CPU (~245 MiB RSS).
 
-Mac setup prepares native Python 3.11 and hash-verified assets, then verifies a real MPS operation
-before Docker application activation. It stops only the selected project's old VieGem CPU service
-before starting the owned LaunchAgent. Native startup failure reports an error and attempts to
-restart the old CPU container, without marking the requested MPS deployment successful.
-`make down` also removes/stops the owned native LaunchAgent and keeps cached model files.
-
-CUDA setup automatically appends `docker-compose.viegem-cuda.yml`, builds pinned `cu130` PyTorch
-wheels, reserves one NVIDIA GPU only for inference, and tests driver access plus an actual CUDA
-operation before changing application containers. Windows uses WSL2 and Docker Desktop GPU
-integration; native Windows Python is unsupported. NVIDIA driver installation is not automated.
-The CUDA configuration/tests do not substitute for validation on a real NVIDIA machine.
-The subsequent RTX 5060 Laptop/WSL2 startup and audio probe is recorded in the
-[VieGem worker README](../transcription/viegem/README.md#windows-wsl2-cuda-verification--2026-11-05).
-
-VieGem uses a token-free model-install job for Docker or prepares the same verified cache for native MPS.
-Inference mounts cached weights read-only and receives tokens from the selected dotenvx env,
-without mounting private keys. The shared Mac/Desktop endpoint stays at host port 18005;
-Docker engines must provide host-gateway reachability for that published endpoint.
-Only a fresh transcription registry defaults to VieGem; existing ASR preferences are preserved.
+TinyASR uses a token-free `tinyasr-models` init job to download and SHA-256 verify pinned model
+assets (~77 MB compressed) into a shared Docker volume. Inference mounts cached weights read-only
+and receives tokens from the selected dotenvx env, without mounting private keys. The host loopback
+port defaults to `18008` (`TINYASR_HOST_PORT`), while Docker services reach `http://tinyasr:8000`.
+Only a fresh transcription registry defaults to TinyASR; existing active ASR preferences are preserved,
+and retired `gipformer`/`viegem`/`apple`/`nvidia` values normalize automatically to TinyASR when available.
 Enabled account preferences decide which workers remain running; no account can stop another account's ASR.
 
 ## Usage
@@ -326,7 +312,7 @@ transcript included; with the real bot it drives a dead synthetic meeting to a t
 
 ## ASR start/stop by account
 
-Settings → Models → Transcription controls the managed VieGem worker.
+Settings → Models → Transcription controls the managed TinyASR worker.
 Selecting a managed model starts it and verifies authenticated audio,
 then updates only the signed-in account. Turning the account switch off disables new transcription for
 that account. It does not stop another account's worker or overwrite their preference.
@@ -345,7 +331,7 @@ Identity stores versioned account preferences; the controller serializes lifecyc
 reconciles them every two seconds. `make down` stops the controller first. WSL2 restores its
 detached controller with `make all` after a reboot; Mac uses an owned per-deployment LaunchAgent.
 
-`make doctor` checks the ASR backends demanded by enabled accounts, including native MPS.
+`make doctor` checks the ASR backends demanded by enabled accounts.
 A managed backend with zero current account demand may remain stopped without failing the
 deployment check. Per-session capture/ASR health remains a separate meeting diagnostic.
 
@@ -358,15 +344,20 @@ content-free score/timing observations only; existing VAD/ASR endpointing and tr
 the authority. Set `TINA_VOICE_TURN_SHADOW=0` and start a new bot to disable observations.
 See [shadow mode](../../docs/tina-turn-shadow.md) for limits and evaluation requirements.
 
-### Upgrade from managed Gipformer
+### Upgrade from retired Gipformer / VieGem
 
-The old `asr` profile and built-in Gipformer endpoint are retired. Configure
-`TINA_VIEGEM_TOKEN` in the existing private environment to use managed VieGem,
-or configure an active external transcription endpoint. Accounts that selected
-Gipformer inherit the current deployment default. A saved Gipformer platform
-default resolves to VieGem when its URL and credential are available.
+The old `asr`, `viegem`, and `viegem-cuda` profiles and built-in Gipformer / VieGem endpoints are
+retired. Configure `TINA_TINYASR_TOKEN` in the existing private environment to use managed TinyASR,
+or configure an active external transcription endpoint. Accounts that selected Gipformer, VieGem,
+Apple, or NVIDIA inherit the current deployment default. A saved retired platform default resolves
+to TinyASR when its URL and credential are available.
 
-If a previous Compose deployment still runs Gipformer, end any captures first and stop the old
-service in that same Docker context and Compose project before running `make all`. The deployment
-guard detects running services that are absent from the new Compose file. Keep its model cache
-if you still run standalone benchmarks.
+If a previous Compose deployment still runs Gipformer or VieGem, end any captures first and stop the
+old service in that same Docker context and Compose project before running `make all`. The deployment
+guard detects running services that are absent from the new Compose file. On macOS, if the retired
+native VieGem MPS LaunchAgent was previously installed, unload and remove it once:
+
+```bash
+launchctl bootout "gui/$(id -u)/local.tina.viegem" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/local.tina.viegem.plist"
+```

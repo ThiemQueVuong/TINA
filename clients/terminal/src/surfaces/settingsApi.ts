@@ -51,9 +51,9 @@ export type TranscriptionPrefs = {
   runtime_enabled?: boolean;
   revision?: number;
   effective?: { backend: string; label: string; model: string | null; source: "user" | "platform" | "environment" };
-  backend?: "default" | "apple" | "nvidia" | "funasr" | "sherpa" | "viegem" | "tinyasr" | "custom" | null;
-  default_backend?: "deployment" | "apple" | "nvidia" | "funasr" | "sherpa" | "viegem" | "tinyasr";
-  available_backends?: Array<"default" | "apple" | "nvidia" | "funasr" | "sherpa" | "viegem" | "tinyasr" | "custom">;
+  backend?: "default" | "funasr" | "sherpa" | "tinyasr" | "custom" | null;
+  default_backend?: "deployment" | "funasr" | "sherpa" | "tinyasr";
+  available_backends?: Array<"default" | "funasr" | "sherpa" | "tinyasr" | "custom">;
   url?: string | null;
   token_set?: boolean;
   token?: string | null; // masked on read — write-only in the clear
@@ -92,7 +92,7 @@ export async function setTranscriptionPrefs(update: { backend?: string; url?: st
   }));
 }
 
-export type ManagedAsrBackend = "viegem" | "tinyasr" | "nvidia" | "apple";
+export type ManagedAsrBackend = "tinyasr";
 
 export type AsrRuntime = {
   instance: string;

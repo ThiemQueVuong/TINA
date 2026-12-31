@@ -728,7 +728,7 @@ async def request_bot(
     configured_backend = configured.get("backend")
     if configured.get("disabled") and transcribe_enabled:
         raise TranscriptionNotConfigured("transcription is stopped for this account — start it in Settings")
-    if transcribe_enabled and configured_backend in ("apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr", "custom"):
+    if transcribe_enabled and configured_backend in ("funasr", "sherpa", "tinyasr", "custom"):
         if not configured.get("url"):
             raise TranscriptionNotConfigured(
                 f"the selected {configured_backend} transcription backend is not configured "
@@ -736,7 +736,7 @@ async def request_bot(
             )
         transcription_service_url = configured["url"]
         # Endpoint credentials are resolved by admin-api. User custom endpoints never receive a
-        # platform token; Apple/NVIDIA service tokens are chosen from the admin-owned registry.
+        # platform token; managed service tokens are chosen from the admin-owned registry.
         transcription_service_token = configured.get("token") or None
         transcription_model = configured.get("model") or None
         selected_owner = configured.get("provider")

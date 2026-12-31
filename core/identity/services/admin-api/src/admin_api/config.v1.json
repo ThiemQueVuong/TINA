@@ -35,16 +35,6 @@
    ]
   },
   {
-   "key": "TINA_VIEGEM_TOKEN",
-   "class": "defaulted",
-   "default": "",
-   "secret": true,
-   "description": "Optional dotenvx-injected managed VieGem credential. Overrides a legacy registry token without persisting it; only internal ASR resolution receives the value.",
-   "targets": [
-    "compose"
-   ]
-  },
-  {
    "key": "DB_HOST",
    "class": "defaulted",
    "default": "postgres",
@@ -173,57 +163,10 @@
    ]
   },
   {
-   "key": "TINA_VIEGEM_URL",
-   "class": "defaulted",
-   "default": "",
-   "description": "Externally managed VieGem endpoint; takes precedence over the stored URL when set.",
-   "targets": [
-    "compose"
-   ]
-  },
-  {
-   "key": "TINA_NVIDIA_URL",
-   "class": "defaulted",
-   "default": "",
-   "description": "Deployment-managed NVIDIA CUDA ASR worker URL; enables 1-click GPU (CUDA) selection without manual UI setup.",
-   "targets": [
-    "compose"
-   ]
-  },
-  {
-   "key": "TINA_NVIDIA_TOKEN",
-   "class": "defaulted",
-   "default": "",
-   "secret": true,
-   "description": "Deployment-managed NVIDIA CUDA ASR worker bearer token; overrides any legacy stored token without persisting it.",
-   "targets": [
-    "compose"
-   ]
-  },
-  {
-   "key": "TINA_APPLE_URL",
-   "class": "defaulted",
-   "default": "",
-   "description": "Deployment-managed Apple Silicon (VieGem MPS) ASR worker URL; enables 1-click GPU (MacBook) selection without manual UI setup.",
-   "targets": [
-    "compose"
-   ]
-  },
-  {
-   "key": "TINA_APPLE_TOKEN",
-   "class": "defaulted",
-   "default": "",
-   "secret": true,
-   "description": "Deployment-managed Apple Silicon (VieGem MPS) ASR worker bearer token; overrides any legacy stored token without persisting it.",
-   "targets": [
-    "compose"
-   ]
-  },
-  {
    "key": "TINA_TINYASR_URL",
    "class": "defaulted",
    "default": "",
-   "description": "Deployment-managed TinyASR true-streaming CPU ASR worker URL; enables 1-click streaming CPU selection alongside VieGem.",
+   "description": "Deployment-managed TinyASR true-streaming CPU ASR worker URL; enables 1-click streaming CPU selection.",
    "targets": [
     "compose"
    ]

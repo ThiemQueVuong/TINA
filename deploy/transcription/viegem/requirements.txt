@@ -1,3 +1,0 @@
--r ../requirements-asr.txt
-transformers==5.25.0
-kenlm==0.3.0

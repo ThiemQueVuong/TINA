@@ -13,7 +13,7 @@ async def test_spawn_pins_backend_in_capability_and_routes_both_consumers(monkey
     monkeypatch.setenv('INTERNAL_API_SECRET','synthetic-internal-key')
     monkeypatch.setenv('TINA_LIVEKIT_AUDIO','1');monkeypatch.setenv('LIVEKIT_AGENT_URL','http://agents:8090')
     monkeypatch.setenv('TINA_LIVEKIT_VAD_SHADOW','1')
-    monkeypatch.setenv('TRANSCRIPTION_MODEL','viegem')
+    monkeypatch.setenv('TRANSCRIPTION_MODEL','TelegramMessenger/TinyASR')
     repo,runtime=InMemoryMeetingRepo(),FakeRuntimeClient()
     await request_bot(repo,runtime,user_id=7,platform='google_meet',native_meeting_id='audio',
         transcribe_enabled=True,voice_agent_enabled=False,token_secret='synthetic-meeting-key')
@@ -21,7 +21,7 @@ async def test_spawn_pins_backend_in_capability_and_routes_both_consumers(monkey
     assert env['TINA_LIVEKIT_VAD_SHADOW']=='1'
     assert inv['transcriptionServiceUrl']==env['TINA_AUDIO_BRIDGE_URL']
     assert inv['transcriptionServiceToken']==env['TINA_AUDIO_BRIDGE_TOKEN']
-    assert inv['transcriptionModel']=='viegem'
+    assert inv['transcriptionModel']=='TelegramMessenger/TinyASR'
     repo._meetings[1]['status']='active'
     app=FastAPI();app.include_router(build_audio_router(repo))
     url=f"/bots/audio/1/{inv['connectionId']}/permit"
@@ -58,7 +58,7 @@ def test_audio_key_prefers_explicit_livekit_secret(monkeypatch):
     monkeypatch.setenv('INTERNAL_API_SECRET', 'internal-only')
     monkeypatch.setenv('LIVEKIT_API_SECRET', 'shared-livekit-secret')
     assert audio_key() == b'shared-livekit-secret'
-    token = issue_audio_capability(42, 'sess-1', 'http://asr.test', 'tok', 'viegem')
+    token = issue_audio_capability(42, 'sess-1', 'http://asr.test', 'tok', 'TelegramMessenger/TinyASR')
     payload, sig = token.rsplit('.', 1)
     expected = hmac.new(b'shared-livekit-secret', b'tina-audio.v1:' + payload.encode(), 'sha256').hexdigest()
     assert sig == expected

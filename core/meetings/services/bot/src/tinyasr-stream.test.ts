@@ -108,15 +108,15 @@ async function testProbeCapabilities() {
   assert.equal(knownBridge.mode, 'bridge');
   assert.equal(knownBridge.wsUrl, 'ws://livekit:8088/audio/1/s1/tinyasr');
 
-  // VieGem returns streaming: false -> cleanly stays on windowed pipeline
-  const viegemRes = await probeStreamingCapabilities(
-    { transcribeEnabled: true, transcriptionServiceUrl: 'http://viegem:8000', transcriptionServiceToken: 'secret' },
+  // Non-streaming OpenAI-compatible STT returns streaming: false -> cleanly stays on windowed pipeline
+  const windowedRes = await probeStreamingCapabilities(
+    { transcribeEnabled: true, transcriptionServiceUrl: 'http://stt:8000', transcriptionServiceToken: 'secret' },
     {},
     {
-      fetchImpl: (async () => new Response(JSON.stringify({ streaming: false, model: '5CD-AI/VieGem-ASR' }), { status: 200 })) as typeof fetch,
+      fetchImpl: (async () => new Response(JSON.stringify({ streaming: false, model: 'whisper-1' }), { status: 200 })) as typeof fetch,
     },
   );
-  assert.equal(viegemRes.streaming, false);
+  assert.equal(windowedRes.streaming, false);
 }
 
 async function testClientStreamingAndOtrDiscard() {

@@ -43,11 +43,18 @@ function removeIngestSecret() {
 let txUrl = process.env.TRANSCRIPTION_SERVICE_URL || env.TRANSCRIPTION_SERVICE_URL || '';
 if (txUrl) {
   const endpoint = new URL(txUrl);
-  const legacyPort = process.env.GIPFORMER_HOST_PORT || env.GIPFORMER_HOST_PORT || '18002';
+  const legacyPorts = new Set([
+    process.env.GIPFORMER_HOST_PORT || env.GIPFORMER_HOST_PORT || '18002',
+    process.env.VIEGEM_HOST_PORT || env.VIEGEM_HOST_PORT || '18005',
+    process.env.VIEGEM_CUDA_HOST_PORT || env.VIEGEM_CUDA_HOST_PORT || '18006',
+  ]);
   if (endpoint.hostname === 'host.docker.internal') endpoint.hostname = '127.0.0.1';
-  const retired = endpoint.hostname === 'gipformer' ||
-    (['127.0.0.1', 'localhost'].includes(endpoint.hostname) && endpoint.port === legacyPort);
+  const retired = ['gipformer', 'viegem', 'viegem-cuda'].includes(endpoint.hostname) ||
+    (['127.0.0.1', 'localhost'].includes(endpoint.hostname) && legacyPorts.has(endpoint.port));
   txUrl = retired ? '' : endpoint.toString().replace(/\/+$/, '');
+}
+if (!process.env.TINYASR_HOST_PORT && env.TINYASR_HOST_PORT) {
+  process.env.TINYASR_HOST_PORT = env.TINYASR_HOST_PORT;
 }
 let initialMeetings = [];
 if (process.env.TINA_DESKTOP_RESTORE_FILE) {

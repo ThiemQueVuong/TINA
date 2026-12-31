@@ -1,7 +1,7 @@
 /** POST /api/stt[?prompt=…] — speech-to-text proxy for composer dictation.
  *
  *  Body: audio/wav (16 kHz mono PCM from ui-kit/micDictation). Forwards to the signed-in
- *  user's selected FunASR/Apple/NVIDIA/custom backend, with the deployment service as fallback.
+ *  user's selected TinyASR/FunASR/Sherpa/custom backend, with the deployment service as fallback.
  *  Backends use the same OpenAI-compatible /v1/audio/transcriptions contract — see
  *  @tina/transcribe-whisper's TranscriptionClient. `prompt` carries the already-
  *  confirmed text for context continuity (streaming re-submission, exactly like the
@@ -45,7 +45,7 @@ async function selectedTranscription(): Promise<{ url: string; token: string; ba
   const transcription = await response.json() as { backend?: string; url?: string; token?: string; model?: string; disabled?: boolean };
   if (transcription.disabled) throw new Error("Transcription is stopped for this account; start it in Settings");
   const backend = transcription.backend;
-  if (["apple", "nvidia", "funasr", "sherpa", "viegem", "tinyasr", "custom"].includes(backend ?? "") && !transcription.url) {
+  if (["funasr", "sherpa", "tinyasr", "custom"].includes(backend ?? "") && !transcription.url) {
     throw new Error(`The selected ${backend} ASR backend is not configured`);
   }
   if (transcription.url) {
