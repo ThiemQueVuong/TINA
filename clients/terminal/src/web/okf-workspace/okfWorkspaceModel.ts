@@ -194,7 +194,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     id: "company",
     label: "Companies",
     singular: "Company",
-    icon: "globe",
+    icon: "building",
     folderPrefix: "kg/entities/company",
     section: "objects",
     defaultColumns: ["name", "domain", "industry", "trust", "lifecycle", "owner", "stale_after", "updated"],

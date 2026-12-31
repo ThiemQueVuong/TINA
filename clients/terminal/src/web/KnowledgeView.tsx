@@ -465,9 +465,9 @@ const NEW_PAGE_CARDS: ReadonlyArray<{
   kind: NewPageKind;
   title: string;
   desc: string;
-  icon: "fileText" | "edit" | "layers" | "user" | "globe" | "shield" | "hash" | "checkSquare" | "video";
+  icon: "fileText" | "edit" | "layers" | "user" | "building" | "shield" | "hash" | "checkSquare" | "video";
 }> = [
-  { kind: "company", title: "Company", desc: "Account, partner, or vendor", icon: "globe" },
+  { kind: "company", title: "Company", desc: "Account, partner, or vendor", icon: "building" },
   { kind: "person", title: "Person", desc: "Profile, role & meeting links", icon: "user" },
   { kind: "decision", title: "Decision", desc: "Tracked OKF decision record", icon: "shield" },
   { kind: "project", title: "Project", desc: "Goals, milestones & decisions", icon: "layers" },
