@@ -894,7 +894,7 @@ class SqlAlchemyTranscriptStore:
             meeting = (await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())).scalars().first()
             if (
                 meeting is None
-                or meeting.platform not in ("google_meet", "teams")
+                or meeting.platform not in ("google_meet", "teams", "discord")
                 or meeting.status not in active_statuses
                 or (meeting.data or {}).get("artifact_deletion")
             ):

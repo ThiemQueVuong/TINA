@@ -1511,3 +1511,19 @@ async def test_config_mid_turn_lock_grace_and_tts_boot_id_warmup_invalidation(mo
             assert tts_state['warm_calls'] == 2
     finally:
         await redis.aclose()
+
+
+async def test_discord_meeting_can_enable_voice_assistant_and_noise_suppression(setup):
+    client, repo, _, _, *_ = setup
+    repo.row['platform'] = 'discord'
+    policy = deepcopy(repo.row['data']['voice_assistant']) | {
+        'enabled': True,
+        'include_transcript': True,
+        'noise_suppression': True,
+    }
+    response = await client.put('/meetings/1/voice-assistant', headers={'X-User-Id': '7'}, json=policy)
+    assert response.status_code == 200, response.text
+    saved = response.json()['policy']
+    assert saved['enabled'] is True
+    assert saved['noise_suppression'] is True
+    assert saved['revision'] == 2

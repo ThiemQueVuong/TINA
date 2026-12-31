@@ -198,7 +198,7 @@ class InMemoryTranscriptStore:
         meeting = self._meetings.get(meeting_id)
         if (
             meeting is None
-            or meeting.get("platform") not in ("google_meet", "teams")
+            or meeting.get("platform") not in ("google_meet", "teams", "discord")
             or meeting.get("status") not in active_statuses
             or meeting["data"].get("artifact_deletion")
         ):
