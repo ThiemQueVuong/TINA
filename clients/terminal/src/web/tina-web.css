@@ -579,7 +579,7 @@
 
 .tina-web-sidebar {
   flex: none;
-  width: 220px;
+  width: 240px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -657,15 +657,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 56px;
+  height: 48px;
   margin: 2px 0 0;
-  padding: 6px 10px 6px 6px;
-  border-radius: 12px;
-  border: 2px solid transparent;
-  background: var(--tw-raised);
+  padding: 6px 10px 6px 4.5px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--tw-text);
   text-align: left;
   overflow: hidden;
@@ -673,16 +673,16 @@
     width 280ms cubic-bezier(0.77, 0, 0.175, 1),
     height 280ms cubic-bezier(0.77, 0, 0.175, 1),
     padding 280ms cubic-bezier(0.77, 0, 0.175, 1),
-    background-color 180ms ease,
-    border-color 180ms ease,
-    color 180ms ease;
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
 }
 
 .tina-web-user-btn:hover,
 .tina-web-user-btn[aria-expanded="true"],
 .tina-web-user-btn.active {
-  background: var(--tw-raised);
-  border-color: var(--tw-line-strong);
+  background: color-mix(in srgb, var(--tw-text) 6%, transparent);
+  border-color: var(--tw-line);
   color: var(--tw-text);
 }
 
@@ -724,7 +724,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--tw-text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 1.25;
 }
@@ -745,7 +745,7 @@
 
 .tina-web-sidebar.collapsed .tina-web-user-btn {
   height: 42px;
-  padding: 3px 0 3px 3px;
+  padding: 3px 0 3px 4px;
   background: transparent;
   border-color: transparent;
 }
@@ -770,9 +770,9 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: 999px;
-  color: rgba(255, 255, 255, 0.58);
-  opacity: 0.78;
+  border-radius: 8px;
+  color: var(--tw-text-3);
+  opacity: 0.82;
   pointer-events: auto;
   transform: translateY(-50%);
   transition: opacity 150ms var(--ux-ease), background 140ms ease, color 140ms ease;
@@ -797,7 +797,6 @@
 
 .tina-web-sidebar:hover .tina-web-collapse-btn,
 .tina-web-collapse-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.04);
   opacity: 1;
 }
 
@@ -861,11 +860,11 @@
   width: 100%;
   height: 34px;
   margin-top: 12px;
-  padding: 0 10px 0 13px;
+  padding: 0 7px 0 13px;
   border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(255, 255, 255, 0.045);
-  color: rgba(255, 255, 255, 0.45);
+  border: 1px solid var(--tw-line);
+  background: color-mix(in srgb, var(--tw-text) 3.5%, transparent);
+  color: var(--tw-text-3);
   font-size: 13px;
   font-weight: 450;
   text-align: left;
@@ -874,9 +873,9 @@
 }
 
 .tina-web-side-search:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.11);
-  color: var(--tw-text-2);
+  background: color-mix(in srgb, var(--tw-text) 6.5%, transparent);
+  border-color: var(--tw-line-strong);
+  color: var(--tw-text);
 }
 
 .tina-web-side-search-icon {
@@ -890,16 +889,21 @@
 
 .tina-web-side-search-kbd {
   flex: none;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--tw-line);
+  background: color-mix(in srgb, var(--tw-text) 4%, transparent);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1;
-  color: rgba(255, 255, 255, 0.28);
-  letter-spacing: 0.02em;
+  line-height: 1.1;
+  color: var(--tw-text-3);
+  letter-spacing: 0.01em;
 }
 
 .tina-web-side-search:hover .tina-web-side-search-kbd {
-  color: rgba(255, 255, 255, 0.48);
+  border-color: var(--tw-line-strong);
+  color: var(--tw-text-2);
 }
 
 .tina-web-sidebar.collapsed .tina-web-side-search {
@@ -918,6 +922,16 @@
   }
 }
 
+.tina-web-nav-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-top: 12px;
+  --scroll-fade-surface: var(--tw-chrome);
+}
+
 .tina-web-nav {
   position: relative;
   display: flex;
@@ -925,6 +939,20 @@
   width: 100%;
   gap: 2px;
   margin-top: 12px;
+}
+
+.tina-web-nav-primary {
+  flex: 1;
+  min-height: 0;
+  margin-top: 0;
+  padding-bottom: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.tina-web-nav-primary::-webkit-scrollbar {
+  display: none;
 }
 
 .tina-web-nav-gap {
@@ -961,8 +989,9 @@
 }
 
 .tina-web-nav-pet {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
+  margin-inline: -1px;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -971,7 +1000,7 @@
 }
 
 .tina-web-nav-item:hover {
-  background: rgba(255, 255, 255, 0.055);
+  background: color-mix(in srgb, var(--tw-text) 5.5%, transparent);
   color: var(--tw-text);
 }
 
@@ -980,7 +1009,7 @@
 }
 
 .tina-web-nav-item.active {
-  background: rgba(145, 215, 190, 0.11);
+  background: color-mix(in srgb, var(--tw-mint) 11%, transparent);
   color: var(--tw-mint-bright);
   font-weight: 500;
 }
@@ -1062,7 +1091,7 @@
   margin-bottom: 4px;
   margin-inline-start: 20.5px;
   padding-inline-start: 10px;
-  border-inline-start: 1px solid color-mix(in srgb, var(--tw-text) 16%, transparent);
+  border-inline-start: 1px solid var(--tw-line);
 }
 
 .tina-web-nav-subitem {
@@ -1143,7 +1172,7 @@
   justify-content: space-between;
   padding: 6px 9px 5px;
   color: var(--tw-text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -1203,7 +1232,7 @@
 
 .tina-web-rail-popover-tag {
   flex: none;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--tw-text-4);
 }
 
@@ -1224,10 +1253,10 @@
 .tina-web-nav-badge {
   flex: none;
   padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(23, 107, 91, 0.28);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tw-teal) 28%, transparent);
   color: var(--tw-mint);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1237,24 +1266,24 @@
   height: 8px;
   border-radius: 999px;
   background: var(--tw-mint);
-  box-shadow: 0 0 0 0 rgba(145, 215, 190, 0.55);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--tw-mint) 55%, transparent);
   animation: tina-nav-status-pulse 1.8s ease-out infinite;
 }
 
 .tina-web-nav-status.approval {
-  background: #f59e0b;
-  box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55);
+  background: var(--tw-warn);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--tw-warn) 55%, transparent);
 }
 
 @keyframes tina-nav-status-pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(145, 215, 190, 0.55);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tw-mint) 55%, transparent);
   }
   70% {
-    box-shadow: 0 0 0 6px rgba(145, 215, 190, 0);
+    box-shadow: 0 0 0 6px transparent;
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(145, 215, 190, 0);
+    box-shadow: 0 0 0 0 transparent;
   }
 }
 
@@ -1284,25 +1313,30 @@
   gap: 10px;
   width: 100%;
   height: 35px;
-  margin-bottom: 4px;
-  padding: 0 10px 0 13px;
+  margin-bottom: 2px;
+  padding: 0 10px 0 12.5px;
   border-radius: 9px;
-  border: 1px solid rgba(145, 215, 190, 0.18);
-  background: rgba(23, 107, 91, 0.14);
-  color: var(--tw-mint);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-2);
   font-size: 13.5px;
   font-weight: 500;
   overflow: hidden;
-  transition: background 120ms ease, border-color 140ms ease;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .tina-web-dev-link svg {
   flex: none;
+  opacity: 0.86;
 }
 
 .tina-web-dev-link:hover {
-  background: rgba(23, 107, 91, 0.28);
-  border-color: rgba(145, 215, 190, 0.34);
+  background: color-mix(in srgb, var(--tw-text) 5.5%, transparent);
+  color: var(--tw-text);
+}
+
+.tina-web-dev-link:hover svg {
+  opacity: 1;
 }
 
 .tina-web-sidebar.collapsed .tina-web-dev-link {
@@ -4913,10 +4947,13 @@ html[data-theme="light"] .tina-web .tina-web-side-search:hover {
 }
 
 html[data-theme="light"] .tina-web .tina-web-side-search-kbd {
-  color: var(--tw-text-4);
+  border-color: var(--tw-line);
+  background: rgba(17, 24, 21, 0.04);
+  color: var(--tw-text-3);
 }
 
 html[data-theme="light"] .tina-web .tina-web-side-search:hover .tina-web-side-search-kbd {
+  border-color: var(--tw-line-strong);
   color: var(--tw-text-2);
 }
 

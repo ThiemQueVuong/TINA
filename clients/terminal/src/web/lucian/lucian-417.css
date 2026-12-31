@@ -36,10 +36,14 @@
   opacity: 0.9;
 }
 
-/* Primary sidebar variant: calm studio tint without inset border or left bar */
+/* Primary sidebar variant: calm studio tint without inset border, left bar, or spring overshoot */
 .u417-pl.u417-pl-nav {
-  background: rgba(145, 215, 190, 0.11);
+  background: color-mix(in srgb, var(--tw-mint, #8cd8bd) 11%, transparent);
   box-shadow: none;
+  transition:
+    transform 180ms var(--ux-ease),
+    height 160ms var(--ux-ease),
+    opacity 140ms ease;
 }
 
 .u417-pl.u417-pl-nav::before {
@@ -47,7 +51,7 @@
 }
 
 html[data-theme="light"] .u417-pl.u417-pl-nav {
-  background: rgba(23, 107, 91, 0.11);
+  background: color-mix(in srgb, var(--tw-teal, #17745d) 10%, transparent);
 }
 
 /* Calm neutral SaaS session highlight: no left bar, no inset ring, no overshoot bounce */
@@ -114,11 +118,11 @@ html[data-theme="light"] .u417-pl.u417-pl-quiet {
   right: auto;
   left: 24px;
   top: 3px;
-  min-width: 15px;
-  height: 15px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
-  font-size: 9px;
-  line-height: 15px;
+  font-size: 10px;
+  line-height: 16px;
   text-align: center;
   background: var(--ux-accent);
   color: var(--ux-accent-ink);

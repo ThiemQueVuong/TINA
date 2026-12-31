@@ -9,6 +9,7 @@ import { WebIcon, type WebIconName } from "./Icons";
 import { formatWorkspaceDisplay, resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { TinaBrandMark, type TinaBrandMarkState } from "../ui-kit/TinaBrandMark";
+import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import type { AskActivityStatus } from "./AskTinaView";
 import type { WebUser } from "./useWebIdentity";
 
@@ -85,6 +86,21 @@ export function WebSidebar({
   const [railMenuPos, setRailMenuPos] = useState<{ top: number; left: number } | null>(null);
   const knowledgeRowRef = useRef<HTMLDivElement | null>(null);
   const railPopoverRef = useRef<HTMLDivElement | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const clearRailHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearRailHoverTimers(), [clearRailHoverTimers]);
 
   useEffect(() => {
     if (typeof navigator !== "undefined") {
@@ -110,8 +126,36 @@ export function WebSidebar({
   }, [isCollapsed, knowledgeWorkspaces.length, onOpenKnowledgeWorkspace]);
 
   useEffect(() => {
-    if (!isCollapsed) setRailMenuOpen(false);
-  }, [isCollapsed]);
+    if (!isCollapsed) {
+      clearRailHoverTimers();
+      setRailMenuOpen(false);
+    }
+  }, [isCollapsed, clearRailHoverTimers]);
+
+  const scheduleRailPopoverOpen = useCallback(() => {
+    if (!isCollapsed || knowledgeWorkspaces.length === 0 || !onOpenKnowledgeWorkspace) return;
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (railMenuOpen || hoverOpenTimerRef.current !== null) return;
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      openRailPopover();
+    }, 180);
+  }, [isCollapsed, knowledgeWorkspaces.length, onOpenKnowledgeWorkspace, openRailPopover, railMenuOpen]);
+
+  const scheduleRailPopoverClose = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (!railMenuOpen || hoverCloseTimerRef.current !== null) return;
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setRailMenuOpen(false);
+    }, 180);
+  }, [railMenuOpen]);
 
   useEffect(() => {
     if (!railMenuOpen) return;
@@ -153,6 +197,10 @@ export function WebSidebar({
   const primaryNavRef = useRef<HTMLElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const hasShownPillRef = useRef(false);
+  const { progress: navFadeProgress, syncScrollFade: syncNavScrollFade } = useScrollFade(
+    primaryNavRef,
+    `${isCollapsed ? "rail" : "open"}-${knowledgeExpanded ? "exp" : "col"}-${knowledgeWorkspaces.length}`,
+  );
 
   const activePrimaryId: Exclude<WebNavView, "meeting" | "settings"> | null =
     active === "settings"
@@ -287,7 +335,7 @@ export function WebSidebar({
         {opts?.ask ? (
           <span className="tina-web-nav-pet" aria-hidden="true">
             <TinaPetAvatar
-              size={20}
+              size={18}
               state={
                 opts.status === "busy"
                   ? "streaming"
@@ -403,22 +451,31 @@ export function WebSidebar({
         </button>
       )}
 
-      <nav ref={primaryNavRef} className="tina-web-nav tina-web-nav-primary" aria-label="Primary navigation">
-        <span ref={pillRef} className="u417-pl u417-pl-nav" aria-hidden="true" />
-        {navBtn("home", "home", "Home", { inPrimary: true })}
-        {!meetingsOnly && navBtn("ask", "tinaAsk", "Ask Tina", { ask: true, status: askStatus, inPrimary: true })}
+      <div className="tina-web-nav-scroll-wrap">
+        <ScrollFade progress={navFadeProgress} />
+        <nav
+          ref={primaryNavRef}
+          className="tina-web-nav tina-web-nav-primary"
+          aria-label="Primary navigation"
+          onScroll={syncNavScrollFade}
+        >
+          <span ref={pillRef} className="u417-pl u417-pl-nav" aria-hidden="true" />
+          {navBtn("home", "home", "Home", { inPrimary: true })}
+          {!meetingsOnly && navBtn("ask", "tinaAsk", "Ask Tina", { ask: true, status: askStatus, inPrimary: true })}
 
-        <span className="tina-web-nav-gap" />
+          <span className="tina-web-nav-gap" />
 
-        {navBtn("meetings", "video", "Meetings", { badge: liveCount > 0 ? liveCount : undefined, inPrimary: true })}
-        {!meetingsOnly && (
-          <div className="tina-web-nav-group">
-            <div
-              ref={knowledgeRowRef}
-              className={`tina-web-nav-row ${hasKnowledgeWs ? "has-toggle" : ""}`}
-              data-expanded={knowledgeExpanded && !isCollapsed ? "true" : undefined}
-            >
-              {navBtn("knowledge", "memory", "Memory", { inPrimary: true })}
+          {navBtn("meetings", "video", "Meetings", { badge: liveCount > 0 ? liveCount : undefined, inPrimary: true })}
+          {!meetingsOnly && (
+            <div className="tina-web-nav-group">
+              <div
+                ref={knowledgeRowRef}
+                className={`tina-web-nav-row ${hasKnowledgeWs ? "has-toggle" : ""}`}
+                data-expanded={knowledgeExpanded && !isCollapsed ? "true" : undefined}
+                onPointerEnter={scheduleRailPopoverOpen}
+                onPointerLeave={scheduleRailPopoverClose}
+              >
+                {navBtn("knowledge", "memory", "Memory", { inPrimary: true })}
               {hasKnowledgeWs && !isCollapsed && (
                 <button
                   type="button"
@@ -486,7 +543,8 @@ export function WebSidebar({
         )}
         {!meetingsOnly && navBtn("tasks", "tasks", "Tasks", { inPrimary: true })}
         {!meetingsOnly && navBtn("routines", "skills", "Routines", { inPrimary: true })}
-      </nav>
+        </nav>
+      </div>
 
       {isCollapsed && railMenuOpen && railMenuPos && hasKnowledgeWs && typeof document !== "undefined" && createPortal(
         <div
@@ -496,6 +554,13 @@ export function WebSidebar({
           role="menu"
           aria-label="Memory workspaces"
           style={{ top: `${railMenuPos.top}px`, left: `${railMenuPos.left}px` }}
+          onPointerEnter={() => {
+            if (hoverCloseTimerRef.current !== null) {
+              window.clearTimeout(hoverCloseTimerRef.current);
+              hoverCloseTimerRef.current = null;
+            }
+          }}
+          onPointerLeave={scheduleRailPopoverClose}
           onKeyDown={(e) => {
             const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
             const cur = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -548,8 +613,6 @@ export function WebSidebar({
         document.querySelector(".tina-web") ?? document.body,
       )}
 
-      <div className="tina-web-spacer" />
-
       <div className="tina-web-nav tina-web-nav-bottom">
         {navBtn("settings", "settings", "Settings")}
         {canOpenTerminal && (
@@ -566,7 +629,7 @@ export function WebSidebar({
         <button
           {...accountMenuTrigger}
           type="button"
-          className={`u417-it tina-web-user-btn ${active === "settings" ? "active" : ""}`}
+          className="u417-it tina-web-user-btn"
           aria-label="Workspace account"
           title={user.email || user.name}
         >
