@@ -22,6 +22,13 @@ export const mutableChannel = (meetingId: string | number): string => `tc:meetin
 
 // ── transcript.v1 ─────────────────────────────────────────────────────────────────────
 
+export interface ConnectorTranscriptWord {
+  word: string;
+  start: number;
+  end: number;
+  probability?: number;
+}
+
 /** The transcript.v1 row this connector produces (structural mirror of the sealed contract). */
 export interface ConnectorTranscriptSegment {
   segment_id: string;
@@ -37,6 +44,7 @@ export interface ConnectorTranscriptSegment {
   absolute_end_time?: string;
   source?: 'glow-bound' | 'provisional-cluster-id' | 'caption' | 'merged' | 'chat';
   confidence?: number;
+  words?: ConnectorTranscriptWord[];
 }
 export interface ConnectorTranscriptSink {
   publish(segment: ConnectorTranscriptSegment): Promise<void>;
@@ -236,5 +244,34 @@ export function toTranscriptSegment(seg: any): ConnectorTranscriptSegment {
   if (seg.language !== undefined) out.language = seg.language;
   if (seg.source !== undefined) out.source = seg.source;
   if (seg.confidence !== undefined) out.confidence = seg.confidence;
+  if (Array.isArray(seg.words) && seg.words.length > 0) out.words = seg.words;
+  return out;
+}
+
+/** Build a sealed transcript.v1 `chat` segment from a Discord text-in-voice message. */
+export function buildChatSegment(opts: {
+  messageId: string;
+  speaker: string;
+  participantId?: string;
+  text: string;
+  timestampMs: number;
+}): ConnectorTranscriptSegment {
+  const sec = opts.timestampMs / 1000;
+  const iso = new Date(opts.timestampMs).toISOString();
+  const speaker = opts.speaker || 'Unknown';
+  const out: ConnectorTranscriptSegment = {
+    segment_id: `chat:discord:${opts.messageId}`,
+    speaker,
+    speaker_key: opts.participantId ? `chat:discord:${opts.participantId}` : `chat:${speaker}`,
+    text: opts.text,
+    start: sec,
+    end: sec,
+    completed: true,
+    absolute_start_time: iso,
+    absolute_end_time: iso,
+    source: 'chat',
+    confidence: 1,
+  };
+  if (opts.participantId) out.participant_id = opts.participantId;
   return out;
 }

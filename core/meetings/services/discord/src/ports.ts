@@ -13,19 +13,46 @@ export type VoiceState = 'connecting' | 'ready' | 'disconnected' | 'destroyed';
 export interface VoiceUser {
   userId: string;
   displayName: string;
+  avatarUrl?: string;
+}
+
+/** One text-in-voice chat message observed in the joined Discord voice channel. */
+export interface VoiceChatMessage {
+  messageId: string;
+  userId: string;
+  displayName: string;
+  text: string;
+  timestampMs: number;
+  avatarUrl?: string;
+}
+
+/** Playback handle for one spoken utterance inside a Discord voice channel. */
+export interface VoiceAudioPlayback {
+  /** Resolves when the audio player finishes playing (`completed`), is stopped (`stopped`), or errors (`failed`). */
+  done: Promise<'completed' | 'stopped' | 'failed'>;
+  /** Stop playback immediately. Idempotent. */
+  stop(): void;
 }
 
 /** One joined voice channel. The adapter owns the Gateway/VoiceConnection details; the core sees
- *  per-user decoded PCM and coarse connection state. */
+ *  per-user decoded PCM, optional text-in-voice chat, TTS Opus playback, and coarse connection state. */
 export interface VoiceSessionHandle {
   readonly guildId: string;
   readonly channelId: string;
   /** One decoded 20 ms packet: interleaved 48 kHz stereo s16le. */
   onUserAudio(handler: (userId: string, pcm: Int16Array, tsMs: number) => void): void;
-  /** A user's stream started (the adapter resolves a display name when it can). */
-  onUserJoin(handler: (userId: string, displayName?: string) => void): void;
+  /** A user's stream started (the adapter resolves a display name and optional avatar URL when it can). */
+  onUserJoin(handler: (userId: string, displayName?: string, avatarUrl?: string) => void): void;
   /** A user's stream ended. */
   onUserLeave(handler: (userId: string) => void): void;
+  /** Text-in-voice message posted in the joined voice channel (never bots). */
+  onChatMessage?(handler: (message: VoiceChatMessage) => void): void;
+  /** Post a text message to the joined voice channel's text chat (for acts.v1 `chat_send`). */
+  sendChatMessage?(text: string): Promise<void>;
+  /** Play an object-mode Readable stream of 20 ms raw Opus packets into the voice channel. */
+  playOpusStream?(opusPackets: NodeJS.ReadableStream, onPlaying?: () => void): VoiceAudioPlayback;
+  /** Stop any active TTS playback immediately. */
+  stopPlayback?(): void;
   /** Snapshot of every human currently in the channel (never bots). Used to seed the roster at
    *  join, before any voice-state edge arrives. */
   presentUsers(): VoiceUser[];
@@ -43,6 +70,8 @@ export interface VoiceTarget {
    *  (`@discordjs/voice` otherwise caches one connection per guild). The session passes the
    *  workload id. */
   group?: string;
+  /** Join unmuted so the bot can speak TTS answers / Speak commands into the voice channel. */
+  allowSpeak?: boolean;
 }
 
 export interface VoicePort {
@@ -56,6 +85,10 @@ export interface VoicePort {
  *  is just another channel with a name bound at capture. */
 export interface LanePort {
   feedAudio(channel: number, glowName: string | undefined, pcm: Float32Array, tsMs: number, participantId?: string | null): void;
+  /** Notify the lane of a VAD speech endpoint so Voice Assistant can finalize without cadence delay. */
+  requestEndpoint?(channel: number, endMs: number | null): void;
+  /** Drop all buffered PCM and in-flight drafts immediately without flushing to ASR (Off-the-Record). */
+  discardBuffers?(): void;
   /** Flush + dispose. Every buffered turn is finalized before this resolves. */
   stop(): Promise<void>;
 }
@@ -83,6 +116,8 @@ export interface LifecycleEvent {
   failure_stage?: FailureStage;
   reason?: string;
   bot_logs?: string[];
+  stt_fault?: unknown;
+  [k: string]: unknown;
 }
 
 export interface LifecyclePort {
