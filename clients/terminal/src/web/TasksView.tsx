@@ -1528,28 +1528,6 @@ export function TasksView({
                 : "Review follow-ups automatically synced from your meetings and track them in your workspace."}
             </p>
           </div>
-          <div className={styles.headerActions}>
-            <button
-              type="button"
-              className={styles.tinaAiDraftBtn}
-              disabled={!canCreateInScope}
-              onClick={() => onAskTina(
-                `Draft action items from my latest meeting for ${draftPromptTarget}. ` +
-                "Show the drafts for review before saving. After approval, create a Markdown file per item at " +
-                "kg/entities/task/<slug>.md with YAML frontmatter id: task/<slug>, type: task, title, and status: open. " +
-                "Only include an assignee or due date if the meeting states it. Report the workspace and path returned by the write operation.",
-              )}
-            >
-              <TinaPetAvatar
-                size={18}
-                state="idle"
-                animated={false}
-                interactive={false}
-                className={styles.tinaAiAvatar}
-              />
-              <span>Draft tasks with Tina</span>
-            </button>
-          </div>
         </header>
 
         <div className={styles.toolbar}>
@@ -1569,6 +1547,28 @@ export function TasksView({
             >
               <WebIcon name="plus" size={16} />
               <span>New Ticket</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tinaAiDraftBtn}
+              disabled={!canCreateInScope}
+              aria-label="Draft tasks with Tina"
+              title="Draft action items from your latest meeting with Tina"
+              onClick={() => onAskTina(
+                `Draft action items from my latest meeting for ${draftPromptTarget}. ` +
+                "Show the drafts for review before saving. After approval, create a Markdown file per item at " +
+                "kg/entities/task/<slug>.md with YAML frontmatter id: task/<slug>, type: task, title, and status: open. " +
+                "Only include an assignee or due date if the meeting states it. Report the workspace and path returned by the write operation.",
+              )}
+            >
+              <TinaPetAvatar
+                size={18}
+                state="idle"
+                animated={false}
+                interactive={false}
+                className={styles.tinaAiAvatar}
+              />
+              <span>Draft with Tina</span>
             </button>
             {scopeReadOnly && <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>}
           </div>
