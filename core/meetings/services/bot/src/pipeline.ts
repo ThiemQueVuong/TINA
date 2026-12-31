@@ -42,6 +42,7 @@ import {
 } from '@tina/mixed-pipeline';
 import { TranscriptionClient, type TranscriptionResult, type TranscriptionTiming, type TranscriptionWindowRequest } from '@tina/transcribe-whisper';
 import { isMixedLanePlatform, isPerTrackLanePlatform, type Invocation, type Platform } from './config.js';
+import { asrScopeFromMeetingToken } from './tinyasr-stream.js';
 import type { TranscriptSegment } from './contracts.js';
 import type { Pipeline, TranscriptSink } from './ports.js';
 
@@ -579,6 +580,7 @@ export function createTranscribe(inv: Invocation, options: { maxRetries?: number
     apiToken: inv.transcriptionServiceToken,
     model,
     supportsPrompt: model ? !/gipformer/i.test(model) : true,
+    asrScope: asrScopeFromMeetingToken(inv.token),
   });
   const language = inv.language ?? undefined;
   return (pcm, prompt, timing) => client.transcribe(pcm, language, prompt, timing);

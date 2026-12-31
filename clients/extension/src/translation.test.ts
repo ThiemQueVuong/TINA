@@ -241,7 +241,181 @@ assert.equal(prioritized[127], 'seg-149');
     assert.equal(postCount, 1);
     assert.ok(streamStates.includes(true));
     assert.equal(seenUrls.filter(u => u === 'GET http://127.0.0.1:18056/agent/meeting-translations/6').length, 0, 'SSE + immediate nudge should advance directly without GET poll');
-    assert.equal(scheduledDelays.at(-1), 10000, 'terminal done event must keep slow 10s poll instead of reverting to 350ms');
+    assert.equal(scheduledDelays.includes(10000), false, 'terminal done event on already-complete meeting must stop background polling cleanly');
   } finally { globalThis.setTimeout = origSetTimeout; globalThis.fetch = original; }
+}
+
+// P0-9: POST /agent/meeting-translations/{id} refreshes expired Bearer JWT once on 401, and permanent 401/403/404 stops polling.
+{
+  const accessCalls: Array<{ rejected?: string }> = [];
+  let tokenVersion = 1;
+  (globalThis as any).chrome = {
+    runtime: {
+      sendMessage: async (msg: { rejected?: string }) => {
+        accessCalls.push({ rejected: msg?.rejected });
+        if (msg?.rejected === 'jwt-v1') tokenVersion = 2;
+        return { ok: true, token: `jwt-v${tokenVersion}` };
+      },
+    },
+  };
+  let postAttempts = 0;
+  let completed401 = false;
+  globalThis.fetch = async (_input, init = {}) => {
+    const auth = (init.headers as Record<string, string>)['Authorization'];
+    if (init.method === 'POST') {
+      postAttempts++;
+      if (auth === 'Bearer jwt-v1') return new Response('{}', { status: 401 });
+      assert.equal(auth, 'Bearer jwt-v2');
+      completed401 = true;
+    }
+    return Response.json({
+      version: 'meeting-translation.v2', meeting_id: 6,
+      status: completed401 ? 'complete' : 'pending',
+      total: 1, completed: Number(completed401), retry_after: 0, can_advance: !completed401,
+      groups: [{ ...phrase, status: completed401 ? 'complete' : 'pending', translated_text: completed401 ? phrase.translated_text : null }],
+    });
+  };
+  try {
+    let done!: () => void;
+    const finished = new Promise<void>(resolve => { done = resolve; });
+    const stop = watchTranslation(
+      connection, 6,
+      state => { if (state.completed === 1) done(); },
+      () => assert.fail('401 on POST should refresh JWT transparently without error'),
+    );
+    await finished;
+    stop();
+    assert.equal(postAttempts, 2);
+    assert.ok(accessCalls.some(c => c.rejected === 'jwt-v1'), 'POST 401 must trigger JWT refresh with rejected token');
+  } finally {
+    globalThis.fetch = original;
+    (globalThis as any).chrome = { runtime: { sendMessage: async () => ({ ok: true, token: 'tina-test-only' }) } };
+  }
+
+  // Permanent 403/404 must stop watchTranslation cleanly without rescheduling timers.
+  let fetchCount = 0;
+  let errorCount = 0;
+  const scheduledAfter403: number[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 300) scheduledAfter403.push(ms);
+    return origSetTimeout(fn, ms, ...args);
+  }) as typeof setTimeout;
+  globalThis.fetch = async () => {
+    fetchCount++;
+    return new Response('{}', { status: 403 });
+  };
+  try {
+    const stop = watchTranslation(connection, 6, () => {}, () => { errorCount++; });
+    await new Promise(resolve => origSetTimeout(resolve, 30));
+    stop.nudge();
+    await new Promise(resolve => origSetTimeout(resolve, 20));
+    stop();
+    assert.equal(fetchCount, 1);
+    assert.equal(errorCount, 1);
+    assert.deepEqual(scheduledAfter403, [], 'permanent 403 must not schedule retry poll timers');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.fetch = original;
+  }
+
+  // P1-9: Multi-segment canonical group must NOT match when one member is missing/retracted.
+  const multiGroup: TranslationGroup = {
+    group_id: 'phrase:m1',
+    members: [
+      { segment_id: 'm1', source_text: 'Phần một' },
+      { segment_id: 'm2', source_text: 'phần hai.' },
+    ],
+    source_text: 'Phần một phần hai.',
+    translated_text: 'Part one part two.',
+    ready: true,
+    status: 'complete',
+    speaker_id: 'p1',
+    speaker_name: 'Lan',
+    start_ms: 0,
+    end_ms: 2000,
+  };
+  const partialProjected = translationSegments(
+    [{ segment_id: 'm1', text: 'Phần một', speaker: 'Lan', absolute_start_time: '2026-01-01T00:00:00Z', completed: true }],
+    [multiGroup],
+  );
+  assert.equal(partialProjected.length, 1);
+  assert.equal(partialProjected[0].text, 'Phần một');
+  assert.equal(partialProjected[0].translation, undefined);
+
+  // P1-1: Stale out-of-order GET resolving after newer POST/SSE snapshot must NOT regress finalized translation.
+  let resolveStaleGet!: (res: Response) => void;
+  let callNum = 0;
+  const snapshotsSeen: TranslationSnapshot[] = [];
+  globalThis.fetch = (_input, init = {}) => {
+    callNum++;
+    if (callNum === 1 && (!init.method || init.method === 'GET')) {
+      return new Promise<Response>(resolve => { resolveStaleGet = resolve; });
+    }
+    return Promise.resolve(Response.json({
+      version: 'meeting-translation.v2', meeting_id: 6, status: 'complete',
+      total: 1, completed: 1, retry_after: 0, can_advance: false,
+      groups: [{ ...phrase, status: 'complete' }],
+    }));
+  };
+  try {
+    const stop = watchTranslation(connection, 6, snap => { snapshotsSeen.push(snap); }, () => {});
+    await new Promise(resolve => setTimeout(resolve, 15));
+    // Trigger a newer GET via nudge before the first slow GET resolves.
+    stop.nudge();
+    // Wait briefly, then resolve first stale GET with completed=0 after a newer snapshot.
+    resolveStaleGet(Response.json({
+      version: 'meeting-translation.v2', meeting_id: 6, status: 'pending',
+      total: 1, completed: 0, retry_after: 0, can_advance: true,
+      groups: [{ ...phrase, status: 'pending', translated_text: null }],
+    }));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    stop();
+    const lastSeen = snapshotsSeen[snapshotsSeen.length - 1];
+    assert.ok(lastSeen && lastSeen.completed === 1 && lastSeen.groups[0].translated_text === phrase.translated_text);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  // P2-5: Terminal done on an INCOMPLETE (paused) meeting keeps slow 10s poll instead of reverting to 350ms.
+  {
+    const enc = new TextEncoder();
+    const pausedSnap: TranslationSnapshot = {
+      version: 'meeting-translation.v2', meeting_id: 6, status: 'paused',
+      total: 1, completed: 0, retry_after: 30, can_advance: false,
+      groups: [{ ...phrase, status: 'retrying', translated_text: null, retry_after: 30 }],
+    };
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/stream')) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'translation', snapshot: pausedSnap })}\n\n`));
+            setTimeout(() => {
+              controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'done', reason: 'terminal' })}\n\n`));
+              controller.close();
+            }, 15);
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      return Response.json(pausedSnap);
+    };
+    const delays: number[] = [];
+    const origST = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+      if (typeof ms === 'number' && ms >= 300) delays.push(ms);
+      return origST(fn, ms, ...args);
+    }) as typeof setTimeout;
+    try {
+      const stop = watchTranslation(connection, 6, () => {}, () => {}, false, () => [], { stream: true });
+      await new Promise(resolve => origST(resolve, 45));
+      stop();
+      assert.equal(delays.at(-1), 10000, 'incomplete terminal meeting must keep 10s slow retry poll');
+    } finally {
+      globalThis.setTimeout = origST;
+      globalThis.fetch = original;
+    }
+  }
 }
 console.log('translation isolated retries and revision checks passed');

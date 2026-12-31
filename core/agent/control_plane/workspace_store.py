@@ -66,6 +66,7 @@ class S3WorkspaceStore:
         self._state_etags: dict[str, tuple[Optional[str], float]] = {}
         self._state_snapshots: dict[str, dict[str, Any]] = {}
         self._draft_etags: dict[tuple[str, str], tuple[Optional[str], float]] = {}
+        self._translation_etags: dict[str, tuple[Optional[str], float]] = {}
         self._legacy_invites_scanned = False
         self.root.mkdir(parents=True, exist_ok=True)
 
@@ -863,3 +864,182 @@ class S3WorkspaceStore:
                         log.warning("S3 system compaction skipped for %s", prefix, exc_info=True)
         log.info("S3 system compaction summary: %s", summary)
         return summary
+
+    # ── durable live-translation & Word List S3 persistence ───────────────────
+
+    @staticmethod
+    def _safe_translation_subject(subject: str) -> Optional[str]:
+        s = str(subject or "").strip()
+        if not s or len(s) > 128 or ".." in s or "/" in s or "\\" in s:
+            return None
+        if not all(c.isalnum() or c in "._:@-" for c in s):
+            return None
+        return s
+
+    def _translation_glossary_key(self, subject: str) -> Optional[str]:
+        safe = self._safe_translation_subject(subject)
+        return f"users/{safe}/translation/glossary.json" if safe else None
+
+    def _meeting_translation_key(self, subject: str, meeting_id: int | str, lang: str) -> Optional[str]:
+        safe = self._safe_translation_subject(subject)
+        mid = str(meeting_id).strip()
+        clean_lang = str(lang or "en").strip().lower()
+        if not safe or not mid.isdecimal() or clean_lang not in ("en", "vi"):
+            return None
+        return f"users/{safe}/translation/meetings/{mid}/{clean_lang}.json"
+
+    def load_translation_glossary(self, subject: str, *, force: bool = False) -> Optional[dict[str, Any]]:
+        """Pull owner-scoped Word List from KMS-encrypted S3 (returns None if unchanged/not found)."""
+        s3_key = self._translation_glossary_key(subject)
+        if s3_key is None:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            cached_etag, checked = self._translation_etags.get(s3_key, (None, 0.0))
+        if not force and checked > 0.0 and (now - checked) < _HEAD_CHECK_TTL_SEC:
+            return None
+        try:
+            get_kwargs: dict[str, Any] = {"Bucket": self.bucket, "Key": s3_key}
+            if cached_etag:
+                get_kwargs["IfNoneMatch"] = cached_etag
+            resp = self.s3.get_object(**get_kwargs)
+            body = resp["Body"].read()
+            etag = resp.get("ETag")
+            doc = json.loads(body.decode("utf-8"))
+            with self._lock:
+                self._translation_etags[s3_key] = (etag, time.monotonic())
+            return doc if isinstance(doc, dict) else None
+        except Exception as exc:
+            code, status = _s3_error_code(exc)
+            if status == 304 or code == "304":
+                with self._lock:
+                    self._translation_etags[s3_key] = (cached_etag, time.monotonic())
+                return None
+            if _is_not_found(exc):
+                with self._lock:
+                    self._translation_etags[s3_key] = (None, time.monotonic())
+                return None
+            log.warning("S3 translation glossary load skipped key=%s error=%s", s3_key, type(exc).__name__)
+            return None
+
+    def save_translation_glossary(self, subject: str, terms: list[str], updated_at: float) -> None:
+        """Write-through owner-scoped Word List to KMS-encrypted S3."""
+        s3_key = self._translation_glossary_key(subject)
+        if s3_key is None:
+            return
+        payload = json.dumps(
+            {"version": 1, "terms": list(terms), "updated_at": float(updated_at)},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        try:
+            resp = self.s3.put_object(
+                Bucket=self.bucket,
+                Key=s3_key,
+                Body=payload,
+                ContentType="application/json",
+                **_kms_kwargs(self.kms_key_id),
+            )
+            with self._lock:
+                self._translation_etags[s3_key] = (resp.get("ETag"), time.monotonic())
+        except Exception as exc:
+            log.warning("S3 translation glossary save skipped key=%s error=%s", s3_key, type(exc).__name__)
+
+    def load_meeting_translations(
+        self, subject: str, meeting_id: int | str, lang: str = "en", *, force: bool = False,
+    ) -> Optional[dict[str, dict[str, str]]]:
+        """Pull finalized phrase translations for (owner, meeting, lang) from KMS-encrypted S3."""
+        s3_key = self._meeting_translation_key(subject, meeting_id, lang)
+        if s3_key is None:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            cached_etag, checked = self._translation_etags.get(s3_key, (None, 0.0))
+        if not force and checked > 0.0 and (now - checked) < _HEAD_CHECK_TTL_SEC:
+            return None
+        try:
+            get_kwargs: dict[str, Any] = {"Bucket": self.bucket, "Key": s3_key}
+            if cached_etag:
+                get_kwargs["IfNoneMatch"] = cached_etag
+            resp = self.s3.get_object(**get_kwargs)
+            body = resp["Body"].read()
+            etag = resp.get("ETag")
+            doc = json.loads(body.decode("utf-8"))
+            with self._lock:
+                self._translation_etags[s3_key] = (etag, time.monotonic())
+            entries = doc.get("entries") if isinstance(doc, dict) else None
+            return entries if isinstance(entries, dict) else None
+        except Exception as exc:
+            code, status = _s3_error_code(exc)
+            if status == 304 or code == "304":
+                with self._lock:
+                    self._translation_etags[s3_key] = (cached_etag, time.monotonic())
+                return None
+            if _is_not_found(exc):
+                with self._lock:
+                    self._translation_etags[s3_key] = (None, time.monotonic())
+                return None
+            log.warning("S3 meeting translations load skipped key=%s error=%s", s3_key, type(exc).__name__)
+            return None
+
+    def save_meeting_translations(
+        self, subject: str, meeting_id: int | str, lang: str, entries: dict[str, dict[str, str]],
+    ) -> None:
+        """Persist finalized phrase translations for (owner, meeting, lang) to KMS-encrypted S3 with CAS merge."""
+        s3_key = self._meeting_translation_key(subject, meeting_id, lang)
+        if s3_key is None or not entries:
+            return
+        merged: dict[str, dict[str, str]] = {
+            str(k): {"source_hash": str(v.get("source_hash") or ""), "translated": str(v.get("translated") or "")}
+            for k, v in entries.items()
+            if isinstance(v, dict) and v.get("source_hash") and v.get("translated")
+        }
+        if not merged:
+            return
+        for attempt in range(_MAX_STATE_CAS):
+            with self._lock:
+                cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
+            payload = json.dumps(
+                {"version": 1, "lang": lang, "entries": merged, "updated_at": time.time()},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            put_kwargs: dict[str, Any] = {
+                "Bucket": self.bucket,
+                "Key": s3_key,
+                "Body": payload,
+                "ContentType": "application/json",
+                **_kms_kwargs(self.kms_key_id),
+            }
+            if cached_etag is None:
+                put_kwargs["IfNoneMatch"] = "*"
+            else:
+                put_kwargs["IfMatch"] = cached_etag
+            try:
+                resp = self.s3.put_object(**put_kwargs)
+                with self._lock:
+                    self._translation_etags[s3_key] = (resp.get("ETag"), time.monotonic())
+                return
+            except Exception as exc:
+                if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
+                    log.warning("S3 meeting translations save skipped key=%s error=%s", s3_key, type(exc).__name__)
+                    return
+                try:
+                    remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
+                    remote_etag = remote_resp.get("ETag")
+                    remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
+                    remote_entries = remote_doc.get("entries") if isinstance(remote_doc, dict) else None
+                    if isinstance(remote_entries, dict):
+                        combined = {
+                            str(k): v
+                            for k, v in remote_entries.items()
+                            if isinstance(v, dict) and v.get("source_hash") and v.get("translated")
+                        }
+                        combined.update(merged)
+                        merged = combined
+                    with self._lock:
+                        self._translation_etags[s3_key] = (remote_etag, time.monotonic())
+                except Exception as merge_exc:
+                    log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                    return
+                time.sleep(0.03 * (attempt + 1))

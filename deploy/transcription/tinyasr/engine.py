@@ -1,6 +1,7 @@
 """TinyASR true-streaming turn engine + OpenAI-compatible HTTP file transcription."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import io
 import math
 import os
@@ -58,6 +59,7 @@ def _read_audio(content: bytes) -> tuple[np.ndarray, float]:
 
 MODEL_ID = 'TelegramMessenger/TinyASR'
 DEFAULT_PRIMARY_LANGUAGES = ('vi', 'en')
+MAX_CUSTOM_WORD_SCOPES = 256
 MIN_LID_SAMPLES = int(RATE * 1.2)
 LID_RETRY_STEP_SAMPLES = int(RATE * 0.4)
 MAX_LID_SAMPLES = int(RATE * 2.0)
@@ -852,7 +854,7 @@ class TinyAsrEngine:
         )
         self._base_custom_words: list[str] = [w.strip()[:128] for w in base_custom_words if isinstance(w, str) and w.strip()]
         self._custom_words_lock = threading.Lock()
-        self._custom_words_by_scope: dict[str, list[str]] = {}
+        self._custom_words_by_scope: OrderedDict[str, list[str]] = OrderedDict()
 
     @classmethod
     def load(cls, directory: Path) -> 'TinyAsrEngine':
@@ -884,13 +886,19 @@ class TinyAsrEngine:
         primary = tuple(code for code in DEFAULT_PRIMARY_LANGUAGES if code in self.runtime.languages)
         return primary or self.runtime.languages
 
-    def _default_caption(self) -> str | None:
+    def _default_caption(self, scope: str | None = None) -> str | None:
+        """Build decoder biasing caption strictly scoped to one tenant (or unscoped 'default') + static base words.
+
+        Never merges custom words across distinct tenant scopes (prevents cross-tenant glossary leakage).
+        """
+        target_scope = scope.strip() if isinstance(scope, str) and scope.strip() else 'default'
         with self._custom_words_lock:
             words: list[str] = []
             seen: set[str] = set()
-            # Dynamic per-scope / user custom words get priority ahead of static base words.
-            for bucket in self._custom_words_by_scope.values():
-                for word in bucket:
+            scoped_bucket = self._custom_words_by_scope.get(target_scope)
+            if scoped_bucket is not None:
+                self._custom_words_by_scope.move_to_end(target_scope)
+                for word in scoped_bucket:
                     key = word.casefold()
                     if key not in seen:
                         seen.add(key)
@@ -917,10 +925,12 @@ class TinyAsrEngine:
         with self._custom_words_lock:
             if cleaned:
                 self._custom_words_by_scope[scope] = cleaned
+                self._custom_words_by_scope.move_to_end(scope)
+                while len(self._custom_words_by_scope) > MAX_CUSTOM_WORD_SCOPES:
+                    self._custom_words_by_scope.popitem(last=False)
             else:
                 self._custom_words_by_scope.pop(scope, None)
-            extra_total = sum(len(v) for v in self._custom_words_by_scope.values())
-            total = extra_total + len(self._base_custom_words)
+            total = len(cleaned) + len(self._base_custom_words)
         return {'extra_count': len(cleaned), 'total_custom_words': total}
 
     def create_turn(
@@ -932,9 +942,10 @@ class TinyAsrEngine:
         fallback_language: str | None = None,
         sticky_established: bool = False,
         context: dict[str, Any] | None = None,
+        scope: str | None = None,
     ) -> StreamingTurn:
         norm_lang = normalize_language(language, self.runtime.languages)
-        merged_ctx = _merge_context(self._default_caption(), context, default_score=self.context_score)
+        merged_ctx = _merge_context(self._default_caption(scope=scope), context, default_score=self.context_score)
         return StreamingTurn(
             self.runtime,
             stream_id,
@@ -956,6 +967,7 @@ class TinyAsrEngine:
         *,
         language: str | None = None,
         prompt: str | None = None,
+        scope: str | None = None,
     ) -> dict[str, Any]:
         pcm, audio_duration = _read_audio(content)
         norm_lang = normalize_language(language, self.runtime.languages)
@@ -975,7 +987,7 @@ class TinyAsrEngine:
             else:
                 resolved_lang = self.languages[0] if self.languages else self.default_language
         ctx = _merge_context(
-            self._default_caption(),
+            self._default_caption(scope=scope),
             {'caption': prompt} if prompt else None,
             default_score=self.context_score,
         )

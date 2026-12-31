@@ -258,3 +258,24 @@ def test_okf_import_enforces_body_size_cap_before_downstream():
     assert r_ok.json() == {"total_imported": 1}
     assert downstream.last["url"] == "http://agent-api/api/workspace/okf/import"
     assert downstream.last["headers"]["x-user-id"] == "7"
+
+
+def test_live_translation_and_dictation_post_bypass_30s_buffered_timeout():
+    """P1-4: POST /agent/meeting-translations/{id} and /agent/dictation/translate stream verbatim past 30s."""
+    for path, expected_url in (
+        ("/agent/meeting-translations/42", "http://agent-api/api/meeting-translations/42"),
+        ("/agent/dictation/translate", "http://agent-api/api/dictation/translate"),
+    ):
+        client, downstream = _client(
+            FakeDownstream(
+                status_code=200,
+                body={"buffered": True},
+                stream_chunks=[b'{"ok":true}'],
+            )
+        )
+        r = client.post(path, headers={**AUTH, "x-user-id": "999"}, json={"retry": False})
+        assert r.status_code == 200
+        # stream_chunks (not body) proves both routes bypassed the 30s buffered _forward path.
+        assert r.json() == {"ok": True}
+        assert downstream.last["headers"]["x-user-id"] == "7"
+        assert downstream.last["url"] == expected_url

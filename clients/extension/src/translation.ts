@@ -41,7 +41,9 @@ export function translationSegments<T extends TranscriptSegment & { speaker_id?:
   for (const group of orderedGroups) {
     const known = group.members.filter(member => current.has(member.segment_id));
     const isLivePartial = isLiveGroup(group);
-    if (!known.length || known.some(member => {
+    // Require ALL members of a multi-segment canonical group to be present so missing or
+    // retracted segments are never silently re-injected via `group.source_text`.
+    if (!known.length || (!isLivePartial && known.length !== group.members.length) || known.some(member => {
       const row = current.get(member.segment_id)!;
       if (isLivePartial) {
         if (byMember.has(member.segment_id)) return true;
@@ -148,30 +150,111 @@ export function watchTranslation(config: BotConnection, meetingId: number,
   let stopSse: (() => void) | undefined;
   let sseConnected = false;
   let terminalDone = false;
+  let permanentStopped = false;
+  let deferredWhileHidden = false;
   let lastSseSnapshotAt = 0;
   let advancing = false;
   let drafting = false;
   let polling = false;
   let queuedNudge = false;
   let force = retry;
+  let requestSeq = 0;
+  let lastAppliedSeq = 0;
+  let latestApplied: TranslationSnapshot | null = null;
+  const isHidden = () => typeof document !== 'undefined' && document.hidden === true;
+  const isTerminalComplete = () => terminalDone && latestApplied?.status === 'complete';
+  const clearPollTimer = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const applySnapshot = (incoming: TranslationSnapshot, snapSeq: number): TranslationSnapshot => {
+    if (abort.signal.aborted) return latestApplied ?? incoming;
+    if (!latestApplied || snapSeq >= lastAppliedSeq) {
+      lastAppliedSeq = snapSeq;
+      latestApplied = incoming;
+      update(incoming);
+      return incoming;
+    }
+    // Out-of-order response started before a newer SSE/POST snapshot was applied:
+    // never regress finalized translations back to pending/draft while preserving newer completions or drafts.
+    const prev = latestApplied;
+    const incomingById = new Map(incoming.groups.map(g => [g.group_id, g]));
+    let changed = false;
+    const mergedGroups = prev.groups.map(prevGroup => {
+      const inc = incomingById.get(prevGroup.group_id);
+      if (!inc || inc.source_text !== prevGroup.source_text) return prevGroup;
+      if (prevGroup.status !== 'complete' && inc.status === 'complete' && inc.translated_text) {
+        changed = true;
+        return inc;
+      }
+      if (prevGroup.status === 'waiting' && !prevGroup.translated_text && inc.translated_text) {
+        changed = true;
+        return { ...prevGroup, translated_text: inc.translated_text };
+      }
+      return prevGroup;
+    });
+    if (!changed) return prev;
+    const completedCount = mergedGroups.filter(g => g.status === 'complete').length;
+    const merged: TranslationSnapshot = {
+      ...prev,
+      completed: Math.max(prev.completed, completedCount),
+      status: completedCount >= mergedGroups.length && mergedGroups.length > 0 ? 'complete' : prev.status,
+      groups: mergedGroups,
+    };
+    latestApplied = merged;
+    update(merged);
+    return merged;
+  };
+  const isPermanentStatus = (status: unknown): boolean =>
+    status === 401 || status === 403 || status === 404 || status === 410;
+  const stopPermanently = () => {
+    permanentStopped = true;
+    terminalDone = true;
+    deferredWhileHidden = false;
+    clearPollTimer();
+    stopSse?.();
+    stopSse = undefined;
+    if (sseConnected) {
+      sseConnected = false;
+      options?.onStreamState?.(false);
+    }
+    if (!abort.signal.aborted) error();
+  };
   const currentPollDelay = () => (terminalDone ? TERMINAL_POLL_DELAY_MS : sseConnected ? SSE_FALLBACK_POLL_DELAY_MS : LIVE_POLL_DELAY_MS);
   const read = async (method = 'GET', retry = false) => {
+    const reqSeq = ++requestSeq;
     const response = await botFetch(config, `/agent/meeting-translations/${meetingId}`, {
       method,
+      retryOn401: method === 'POST',
       headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
       ...(method === 'POST' ? { body: JSON.stringify({ retry, segment_ids: priority().slice(0, 128) }) } : {}),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout(method === 'POST' ? 90000 : 10000)]),
     });
-    if (!response.ok) throw new Error('Translation unavailable');
+    if (!response.ok) {
+      const err = new Error('Translation unavailable') as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
     const snapshot = await response.json() as unknown;
     if (!isValidSnapshot(snapshot, meetingId)) throw new Error('Invalid translation');
-    if (!abort.signal.aborted) update(snapshot);
-    return snapshot;
+    return applySnapshot(snapshot, reqSeq);
   };
   const schedule = (delay: number) => {
-    if (abort.signal.aborted) return;
-    clearTimeout(timer);
-    timer = setTimeout(poll, delay);
+    if (abort.signal.aborted || permanentStopped) return;
+    if (delay > 0 && isTerminalComplete()) {
+      clearPollTimer();
+      return;
+    }
+    if (delay > 0 && isHidden()) {
+      clearPollTimer();
+      deferredWhileHidden = true;
+      return;
+    }
+    clearPollTimer();
+    timer = setTimeout(() => {
+      timer = undefined;
+      void poll();
+    }, delay);
   };
   const draftOnce = async () => {
     if (drafting || abort.signal.aborted) return;
@@ -197,11 +280,19 @@ export function watchTranslation(config: BotConnection, meetingId: number,
         if (next.status === 'complete' || next.can_advance === false || (next.retry_after > 0 && next.can_advance !== true) || currentKey === lastKey) break;
         lastKey = currentKey;
       }
-    } catch {
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (isPermanentStatus(status)) {
+        stopPermanently();
+        return;
+      }
       if (!abort.signal.aborted) error();
     } finally {
       advancing = false;
-      if (queuedNudge && !abort.signal.aborted) {
+      if (isTerminalComplete()) {
+        clearPollTimer();
+      }
+      if (queuedNudge && !abort.signal.aborted && !permanentStopped) {
         queuedNudge = false;
         schedule(0);
       }
@@ -227,12 +318,18 @@ export function watchTranslation(config: BotConnection, meetingId: number,
     try {
       const state = await read();
       handleSnapshot(state);
-    } catch {
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (isPermanentStatus(status)) {
+        stopPermanently();
+        return;
+      }
       if (!abort.signal.aborted) error();
       delay = ERROR_POLL_DELAY_MS;
     } finally {
       polling = false;
     }
+    if (permanentStopped) return;
     if (queuedNudge && !abort.signal.aborted) {
       queuedNudge = false;
       schedule(0);
@@ -240,6 +337,23 @@ export function watchTranslation(config: BotConnection, meetingId: number,
       schedule(delay);
     }
   };
+  const onVisibilityChange = () => {
+    if (abort.signal.aborted || permanentStopped) return;
+    if (isHidden()) {
+      if (timer !== undefined) {
+        clearPollTimer();
+        deferredWhileHidden = true;
+      }
+      return;
+    }
+    if (deferredWhileHidden) {
+      deferredWhileHidden = false;
+      if (!polling && !advancing && !isTerminalComplete()) schedule(0);
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   if (options?.stream) {
     stopSse = openSseStream(config, `/agent/meeting-translations/${meetingId}/stream`, {
       onStateChange: connected => {
@@ -255,24 +369,32 @@ export function watchTranslation(config: BotConnection, meetingId: number,
           options.onTranscriptWake?.();
         } else if (ev.type === 'translation' && isValidSnapshot(ev.snapshot, meetingId)) {
           lastSseSnapshotAt = Date.now();
-          update(ev.snapshot);
-          handleSnapshot(ev.snapshot);
+          const applied = applySnapshot(ev.snapshot, ++requestSeq);
+          handleSnapshot(applied);
           if (!polling) schedule(currentPollDelay());
         } else if (ev.type === 'done') {
           terminalDone = true;
-          if (!polling) schedule(TERMINAL_POLL_DELAY_MS);
-          return false; // Terminal meeting — stop reconnecting SSE cleanly and keep slow 10s poll.
+          if (!polling) {
+            if (isTerminalComplete()) clearPollTimer();
+            else schedule(TERMINAL_POLL_DELAY_MS);
+          }
+          return false; // Terminal meeting — stop reconnecting SSE cleanly; skip background polling if already complete.
         }
       },
     });
     // Arm a fallback poll in case SSE connection takes too long or fails silently.
     schedule(LIVE_POLL_DELAY_MS);
-  } else {
+  } else if (!isHidden()) {
     void poll();
+  } else {
+    deferredWhileHidden = true;
   }
   const stop = (() => {
     abort.abort();
-    clearTimeout(timer);
+    clearPollTimer();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     stopSse?.();
     if (sseConnected) {
       sseConnected = false;
@@ -280,7 +402,7 @@ export function watchTranslation(config: BotConnection, meetingId: number,
     }
   }) as TranslationHandle;
   stop.nudge = () => {
-    if (abort.signal.aborted) return;
+    if (abort.signal.aborted || permanentStopped) return;
     // Skip redundant GET immediately after SSE already pushed a fresh translation snapshot.
     if (sseConnected && Date.now() - lastSseSnapshotAt < SSE_NUDGE_SUPPRESS_MS) return;
     if (polling) { queuedNudge = true; return; }

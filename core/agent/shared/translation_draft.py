@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -36,6 +37,11 @@ _GOOGLE_NETWORK_PAUSE_SECONDS = 60.0
 _GOOGLE_MIN_SPACING_SECONDS = 0.25
 _GOOGLE_TIMEOUT_SECONDS = 4.0
 _GOOGLE_MAX_BATCH_CHARS = 1800
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+_ASCII_LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
 
 
 def draft_provider_mode() -> str:
@@ -135,7 +141,7 @@ class GoogleDraftTranslator:
                     timeout=self._timeout,
                     follow_redirects=False,
                     headers={"User-Agent": "TINA-LiveTranslate/1.0"},
-                    limits=httpx.Limits(max_connections=2, max_keepalive_connections=2, keepalive_expiry=30.0),
+                    limits=httpx.Limits(max_connections=4, max_keepalive_connections=4, keepalive_expiry=30.0),
                 )
             return self._http
 
@@ -160,67 +166,75 @@ class GoogleDraftTranslator:
                 pass
 
     def _fetch_raw(self, query_text: str, *, source: str = "auto", target: str = "en") -> str | None:
+        # Reserve the next paced launch slot under _request_lock, then release the lock BEFORE
+        # sleeping or performing up to 4s of network I/O so slow requests never stall peers.
+        wait_s = 0.0
         with self._request_lock:
             now = self._clock()
             with self._lock:
                 if now < self._backoff_until:
                     return None
             if self._min_spacing > 0.0 and self._last_request_at > 0.0:
-                wait = self._min_spacing - (now - self._last_request_at)
-                if wait > 0.0:
-                    self._sleeper(wait)
-                    now = self._clock()
-                    with self._lock:
-                        if now < self._backoff_until:
-                            return None
-            self._last_request_at = now
-            params = {
-                "client": "gtx",
-                "sl": source or "auto",
-                "tl": target or "en",
-                "dt": "t",
-                "q": query_text,
-            }
-            try:
-                if self._opener is not None:
-                    query = urllib.parse.urlencode(params)
-                    req = urllib.request.Request(
-                        f"{_GOOGLE_TRANSLATE_URL}?{query}",
-                        method="GET",
-                        headers={"User-Agent": "TINA-LiveTranslate/1.0"},
-                    )
-                    with self._opener(req, timeout=self._timeout) as resp:
-                        status = getattr(resp, "status", 200)
-                        body = resp.read().decode("utf-8", errors="replace")
+                next_slot = self._last_request_at + self._min_spacing
+                if next_slot > now:
+                    wait_s = next_slot - now
+                    self._last_request_at = next_slot
                 else:
-                    resp = self._client().get(_GOOGLE_TRANSLATE_URL, params=params, timeout=self._timeout)
-                    status = resp.status_code
-                    body = resp.text
-            except urllib.error.HTTPError as exc:
-                if exc.code == 429:
-                    self._note_rate_limited()
-                else:
-                    self._note_unreachable(status=exc.code, error=type(exc).__name__)
-                return None
-            except Exception as exc:  # noqa: BLE001 — draft failures stay silent and never pause durable translation
-                self._note_unreachable(status="none", error=type(exc).__name__)
-                return None
-            if status != 200:
-                if status == 429:
-                    self._note_rate_limited()
-                else:
-                    self._note_unreachable(status=status, error="HTTPStatus")
-                return None
-            self._note_succeeded()
-            try:
-                root = json.loads(body)
-            except ValueError:
-                return None
-            if not isinstance(root, list) or not root or not isinstance(root[0], list):
-                return None
-            parts = [item[0] for item in root[0] if isinstance(item, list) and item and isinstance(item[0], str)]
-            raw = "".join(parts)
-            return raw if raw.strip() else None
+                    self._last_request_at = now
+            else:
+                self._last_request_at = now
+        if wait_s > 0.0:
+            self._sleeper(wait_s)
+            with self._lock:
+                if self._clock() < self._backoff_until:
+                    return None
+        params = {
+            "client": "gtx",
+            "sl": source or "auto",
+            "tl": target or "en",
+            "dt": "t",
+            "q": query_text,
+        }
+        try:
+            if self._opener is not None:
+                query = urllib.parse.urlencode(params)
+                req = urllib.request.Request(
+                    f"{_GOOGLE_TRANSLATE_URL}?{query}",
+                    method="GET",
+                    headers={"User-Agent": "TINA-LiveTranslate/1.0"},
+                )
+                with self._opener(req, timeout=self._timeout) as resp:
+                    status = getattr(resp, "status", 200)
+                    body = resp.read().decode("utf-8", errors="replace")
+            else:
+                resp = self._client().get(_GOOGLE_TRANSLATE_URL, params=params, timeout=self._timeout)
+                status = resp.status_code
+                body = resp.text
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                self._note_rate_limited()
+            else:
+                self._note_unreachable(status=exc.code, error=type(exc).__name__)
+            return None
+        except Exception as exc:  # noqa: BLE001 — draft failures stay silent and never pause durable translation
+            self._note_unreachable(status="none", error=type(exc).__name__)
+            return None
+        if status != 200:
+            if status == 429:
+                self._note_rate_limited()
+            else:
+                self._note_unreachable(status=status, error="HTTPStatus")
+            return None
+        self._note_succeeded()
+        try:
+            root = json.loads(body)
+        except ValueError:
+            return None
+        if not isinstance(root, list) or not root or not isinstance(root[0], list):
+            return None
+        parts = [item[0] for item in root[0] if isinstance(item, list) and item and isinstance(item[0], str)]
+        raw = "".join(parts)
+        return raw if raw.strip() else None
 
     def translate(self, text: str, *, source: str = "auto", target: str = "en") -> str | None:
         clean = (text or "").strip()
@@ -234,13 +248,7 @@ class GoogleDraftTranslator:
         except ValueError:
             return None
 
-    def translate_batch(self, texts: list[str], *, source: str = "auto", target: str = "en") -> list[str] | None:
-        """Translate up to 8 phrases in ONE single newline-delimited HTTP GET request."""
-        if not texts or len(texts) > 8:
-            return None
-        cleaned = [" ".join(str(item or "").splitlines()).strip() for item in texts]
-        if any(not item for item in cleaned):
-            return None
+    def _translate_batch_single(self, cleaned: list[str], *, source: str, target: str) -> list[str] | None:
         if len(cleaned) == 1:
             one = self.translate(cleaned[0], source=source, target=target)
             return [one] if one is not None else None
@@ -260,6 +268,43 @@ class GoogleDraftTranslator:
             except ValueError:
                 return None
         return out
+
+    def translate_batch(self, texts: list[str], *, source: str = "auto", target: str = "en") -> list[str] | None:
+        """Translate up to 8 phrases in ONE single newline-delimited HTTP GET request.
+
+        When ``source="auto"`` and ``target="en"`` mixes Vietnamese-diacritic phrases with
+        ASCII/English phrases, split into a ``sl=vi`` subgroup and ``sl=auto`` subgroup so
+        Google's document-level language detector never tags the whole batch as ``en`` and
+        returns Vietnamese lines untranslated.
+        """
+        if not texts or len(texts) > 8:
+            return None
+        cleaned = [" ".join(str(item or "").splitlines()).strip() for item in texts]
+        if any(not item for item in cleaned):
+            return None
+        if len(cleaned) == 1:
+            one = self.translate(cleaned[0], source=source, target=target)
+            return [one] if one is not None else None
+        if len("\n".join(cleaned)) > _GOOGLE_MAX_BATCH_CHARS:
+            return None
+        norm_source = (source or "auto").strip().lower()
+        norm_target = (target or "en").strip().lower()
+        if norm_source == "auto" and norm_target == "en":
+            vi_idx = [i for i, line in enumerate(cleaned) if _VI_DIACRITIC_RE.search(line)]
+            other_idx = [i for i, line in enumerate(cleaned) if not _VI_DIACRITIC_RE.search(line)]
+            has_non_vi_latin = any(_ASCII_LATIN_WORD_RE.search(cleaned[i]) for i in other_idx)
+            if vi_idx and other_idx and has_non_vi_latin:
+                vi_out = self._translate_batch_single([cleaned[i] for i in vi_idx], source="vi", target=target)
+                other_out = self._translate_batch_single([cleaned[i] for i in other_idx], source="auto", target=target)
+                if vi_out is None or other_out is None:
+                    return None
+                merged = [""] * len(cleaned)
+                for idx, val in zip(vi_idx, vi_out):
+                    merged[idx] = val
+                for idx, val in zip(other_idx, other_out):
+                    merged[idx] = val
+                return merged
+        return self._translate_batch_single(cleaned, source=source, target=target)
 
 
 _GOOGLE_DRAFT = GoogleDraftTranslator()

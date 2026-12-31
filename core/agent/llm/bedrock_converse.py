@@ -320,9 +320,9 @@ def _bedrock_max_tokens(default: int = 4096) -> int:
 class BedrockConverseCompletion:
     name = "bedrock-converse"
 
-    def __init__(self, *, model=None, timeout=120.0, client=None, max_tokens=None, temperature=None):
+    def __init__(self, *, model=None, timeout=120.0, client=None, max_tokens=None, temperature=None, region_name: str = ""):
         if client is None:
-            client = _cached_bedrock_client(timeout)
+            client = _cached_bedrock_client(timeout, region_name=region_name)
         self.client = client
         self.model = (model or "").strip() or os.environ.get("TINA_LLM_MODEL", "")
         self._max_tokens = int(max_tokens) if isinstance(max_tokens, int) and max_tokens > 0 else None

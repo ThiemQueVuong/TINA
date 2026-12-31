@@ -21,11 +21,19 @@ polling GET when it is false, and may POST on explicit retry. Top-level `service
 an owner-wide auth/configuration/rate-limit/unavailable cooldown; it never includes provider text.
 
 Consecutive finalized segments of the same speaker join until a sentence ending (at least
-three words), speaker change, a 1.8-second source pause, or a size/time bound (40 words,
-360 characters or 12 seconds). Oversized individual ASR segments remain intact. A live tail
+three words), speaker change, a 1.8-second source pause, or a size/time bound (28 words,
+240 characters or 8.5 seconds). Oversized individual ASR segments remain intact. A live tail
 waits two seconds without a newly observed finalized tail; stable capture timestamps alone
 do not bypass this wait because ASR delivery may be delayed. Completed/stopped/failed
-meetings flush their tail immediately. Empty/draft segments never enter translation.
+meetings flush their tail immediately. Empty segments never enter durable translation; while
+a meeting is active with live drafts enabled, unflushed Redis segments may surface as
+ephemeral `live:<segment_id>` waiting groups (`ready: false`) that are never written to the
+durable SQLite cache.
+
+Companion surfaces riding the same envelope:
+- `GET /api/meeting-translations/{meeting_id}/stream` (gateway `/agent/meeting-translations/{meeting_id}/stream`) pushes SSE `translation`, `transcript`, `status`, `reconnect`, and `done` events without invoking inference.
+- `GET/PUT /api/translation-glossary` and `POST /api/translation-glossary/terms` persist per-owner Word List terms used as prompt context and tenant-scoped TinyASR biasing.
+- Optional `?lang=vi` serves the separate Clean Vietnamese overlay (`clean-vi.sqlite3`, `target_language: "vi"`). Note: `translation.schema.json` remains frozen under `contracts.seal.json` (`target_language: const "en"`) until widened to `enum: ["en", "vi"]` in a `lane:contract` re-seal PR.
 
 GET authorizes the canonical transcript and meeting status, observes tail stability, and reads
 cached results without inference. POST `{"retry": false, "segment_ids": []}` advances

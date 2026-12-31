@@ -130,4 +130,59 @@ describe("WordListCard", () => {
     await waitFor(() => expect(screen.queryByText("MeetTina")).toBeNull());
     expect(screen.getByText("2 / 64")).toBeTruthy();
   });
+
+  it("P1-12: Retry re-runs failed bulk PUT without wiping edits, preserves dirty bulk on chip add, and merges concurrent terms on chip remove", async () => {
+    let store = ["TINA", "ECS Fargate"];
+    let failFirstPut = true;
+    let simulateConcurrentTerm = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/translation-glossary/terms" && init?.method === "POST") {
+        const body = JSON.parse(init.body as string) as { terms: string[] };
+        for (const t of body.terms) {
+          if (!store.some((s) => s.toLowerCase() === t.toLowerCase())) store = [...store, t];
+        }
+        return { ok: true, json: async () => ({ terms: store, max_terms: 64, added: body.terms.length }) };
+      }
+      if (init?.method === "PUT") {
+        if (failFirstPut) {
+          failFirstPut = false;
+          return { ok: false, status: 503, json: async () => ({ error: "Save failed" }) };
+        }
+        const body = JSON.parse(init.body as string) as { terms: string[] };
+        store = body.terms;
+        return { ok: true, json: async () => ({ terms: store, max_terms: 64 }) };
+      }
+      if (simulateConcurrentTerm) {
+        simulateConcurrentTerm = false;
+        if (!store.includes("AddedInOtherTab")) store = [...store, "AddedInOtherTab"];
+      }
+      return { ok: true, json: async () => ({ terms: store, max_terms: 64 }) };
+    });
+
+    render(<WordListCard />);
+    await screen.findByText("TINA");
+
+    // 1. Dirty bulk textarea survives adding a single chip via input.
+    const bulkArea = screen.getByLabelText("Bulk Word List") as HTMLTextAreaElement;
+    fireEvent.change(bulkArea, { target: { value: "TINA\nCustomDraftLine\nx" } });
+    const input = screen.getByLabelText("Add glossary term") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "TinyASR" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+    await screen.findByText("TinyASR");
+    expect(bulkArea.value).toBe("TINA\nCustomDraftLine\nx");
+
+    // 2. Failed bulk PUT + clicking Retry preserves bulk text, retries PUT, and reports skipped invalid entry `x`.
+    fireEvent.click(screen.getByRole("button", { name: "Save word list" }));
+    await screen.findByText("Save failed");
+    expect(bulkArea.value).toBe("TINA\nCustomDraftLine\nx");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("CustomDraftLine");
+    expect(screen.getByText(/1 duplicate, invalid, or excess entry skipped/)).toBeTruthy();
+
+    // 3. Removing one chip fetches fresh server state first so a term added in another tab is NOT clobbered.
+    simulateConcurrentTerm = true;
+    fireEvent.click(screen.getByRole("button", { name: "Remove TINA" }));
+    await screen.findByText("AddedInOtherTab");
+    expect(screen.queryByText("TINA")).toBeNull();
+  });
 });

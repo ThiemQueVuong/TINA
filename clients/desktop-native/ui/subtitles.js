@@ -5,12 +5,33 @@ const POLL_MS=600;
 const MIN_SIZE=14;
 const MAX_SIZE=38;
 const STORAGE_KEY='tina.caption.size';
+const MODE_STORAGE_KEY='tina.caption.mode';
+const DISPLAY_MODES=['bilingual','translated','original'];
 
 let fontSize=readSize();
+let displayMode=readMode();
 let signature='';
 let looping=false;
 let timer=0;
 let followTail=true;
+
+function readMode(){
+  const stored=localStorage.getItem(MODE_STORAGE_KEY);
+  return DISPLAY_MODES.includes(stored)?stored:'bilingual';
+}
+
+function modeLabel(mode){
+  if(mode==='translated')return 'Translated';
+  if(mode==='original')return 'Original';
+  return 'Bilingual';
+}
+
+function applyMode(){
+  const btn=$('modeToggle');
+  if(btn)btn.textContent=modeLabel(displayMode);
+  try{localStorage.setItem(MODE_STORAGE_KEY,displayMode);}catch{}
+  signature='';
+}
 
 function readSize(){
   const stored=Number(localStorage.getItem(STORAGE_KEY));
@@ -35,11 +56,15 @@ function line(speaker,text,pending,translation){
   }
   const body=document.createElement('span');
   body.className='caption-lines';
-  const original=document.createElement('span');
-  original.className='caption-original';
-  original.textContent=text;
-  body.append(original);
-  if(translation){
+  const showOriginal=displayMode!=='translated'||!translation;
+  const showTranslation=displayMode!=='original'&&Boolean(translation);
+  if(showOriginal){
+    const original=document.createElement('span');
+    original.className='caption-original';
+    original.textContent=text;
+    body.append(original);
+  }
+  if(showTranslation){
     const translated=document.createElement('span');
     translated.className='caption-translation';
     translated.textContent=translation;
@@ -53,9 +78,12 @@ function render(state){
   const segments=Array.isArray(state.segments)?state.segments:[];
   const pending=String(state.pending||'').trim();
   const error=typeof state.error==='string'?state.error:'';
+  const translationError=typeof state.translation_error==='string'?state.translation_error:'';
   const key=JSON.stringify([
+    displayMode,
     Boolean(state.connected),
     error,
+    translationError,
     state.target_language||'',
     segments.map(segment=>[
       segment.id,segment.speaker,segment.text,
@@ -81,9 +109,16 @@ function render(state){
   else container.scrollTop=previousTop;
   followTail=container.scrollHeight-container.scrollTop-container.clientHeight<32;
 
+  const notice=error||translationError;
+  const statusBar=$('statusBar');
   const status=$('status');
-  status.hidden=!error;
-  status.textContent=error;
+  const retryBtn=$('retrySub');
+  if(statusBar)statusBar.hidden=!notice;
+  if(status){
+    status.hidden=!notice;
+    status.textContent=notice;
+  }
+  if(retryBtn)retryBtn.hidden=!translationError;
 }
 
 async function poll(){
@@ -103,6 +138,16 @@ async function loop(){
   if(!document.hidden)timer=window.setTimeout(loop,POLL_MS);
 }
 
+$('modeToggle')?.addEventListener('click',()=>{
+  const nextIdx=(DISPLAY_MODES.indexOf(displayMode)+1)%DISPLAY_MODES.length;
+  displayMode=DISPLAY_MODES[nextIdx];
+  applyMode();
+  void poll();
+});
+$('retrySub')?.addEventListener('click',async()=>{
+  try{await invoke('retry_live_translations');}catch{}
+  void poll();
+});
 $('smaller').addEventListener('click',()=>{
   fontSize=Math.max(MIN_SIZE,fontSize-2);
   applySize();
@@ -154,5 +199,6 @@ if(opacityBtn&&opacityPop){
 }
 
 applySize();
+applyMode();
 applyOpacity();
 void loop();

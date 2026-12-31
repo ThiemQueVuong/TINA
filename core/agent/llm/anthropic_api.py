@@ -12,7 +12,7 @@ Config (constructor args win over env): ``TINA_LLM_BASE_URL`` (default ``https:/
 from __future__ import annotations
 
 import os
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit
 from typing import Optional
 
 import httpx
@@ -48,19 +48,38 @@ class AnthropicCompletion:
 
     def __init__(self, *, base_url: Optional[str] = None, api_key: Optional[str] = None,
                  model: Optional[str] = None, timeout: float = 120.0,
-                 transport: Optional[httpx.BaseTransport] = None) -> None:
+                 transport: Optional[httpx.BaseTransport] = None,
+                 client: Optional[httpx.Client] = None,
+                 max_tokens: Optional[int] = None,
+                 temperature: Optional[float] = None) -> None:
         self._base = (base_url or os.environ.get("TINA_LLM_BASE_URL")
                       or _DEFAULT_BASE).rstrip("/")
         self._key = (api_key or os.environ.get("TINA_LLM_API_KEY")
                      or os.environ.get("ANTHROPIC_AUTH_TOKEN")
                      or os.environ.get("ANTHROPIC_API_KEY") or "")
         self._model = model or os.environ.get("TINA_LLM_MODEL") or ""
-        self._client = httpx.Client(timeout=timeout, transport=transport)
+        self._owns_client = client is None
+        self._timeout = timeout
+        self._client = client if client is not None else httpx.Client(timeout=timeout, transport=transport, follow_redirects=False)
+        self._max_tokens = int(max_tokens) if isinstance(max_tokens, int) and max_tokens > 0 else None
+        self._temperature = float(temperature) if isinstance(temperature, (int, float)) else None
 
     def complete(self, prompt: str, *, system: Optional[str] = None,
                   model: Optional[str] = None, response_schema: Optional[dict] = None) -> CompletionResult:
         system = schema_system(system, response_schema)
         target = (model or "").strip() or self._model
+        parsed_base = urlsplit(self._base)
+        if (
+            parsed_base.scheme not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+            or parsed_base.query
+            or parsed_base.fragment
+            or "#" in self._base
+            or "?" in self._base
+        ):
+            raise LLMConfigError("invalid completion base_url: must be an http(s) URL without credentials, query, or fragment")
         if not target:
             raise LLMConfigError(
                 "no model: set TINA_LLM_MODEL (deployment default) or a model in the workspace's "
@@ -68,9 +87,11 @@ class AnthropicCompletion:
             )
         payload: dict = {
             "model": target,
-            "max_tokens": _max_tokens(),
+            "max_tokens": self._max_tokens if self._max_tokens is not None else _max_tokens(),
             "messages": [{"role": "user", "content": prompt}],
         }
+        if self._temperature is not None:
+            payload["temperature"] = self._temperature
         if system:
             payload["system"] = system
         headers = {"x-api-key": self._key, "anthropic-version": _API_VERSION}
@@ -79,7 +100,7 @@ class AnthropicCompletion:
         if native:
             url, payload, headers = native
         try:
-            r = self._client.post(url, json=payload, headers=headers)
+            r = self._client.post(url, json=payload, headers=headers, timeout=self._timeout)
         except httpx.HTTPError as exc:
             raise LLMError(f"completion transport failure against {self._base}: {exc}") from exc
         if r.status_code in (401, 403):
@@ -88,10 +109,14 @@ class AnthropicCompletion:
             raise LLMError(f"{r.status_code} from {self._base}: {r.text[:300]}", status_code=r.status_code)
         try:
             body = r.json()
+            if body.get('stop_reason') == 'max_tokens':
+                raise LLMResponseError('Anthropic completion truncated at max_tokens')
             blocks = body['content']
             if not isinstance(blocks, list):
                 raise TypeError('Expected content blocks')
             text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        except LLMResponseError:
+            raise
         except (ValueError, AttributeError, KeyError, TypeError) as exc:
             raise LLMResponseError('Malformed completion payload') from exc
         usage = body.get('usage') or {}

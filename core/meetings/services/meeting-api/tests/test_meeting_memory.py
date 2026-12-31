@@ -149,3 +149,109 @@ async def test_owner_endpoints_alignment_rename_edit_restore_and_deletion(monkey
         assert 'canonical_transcript' not in store._meetings[1]['data']
         assert 'meeting_memory' not in store._meetings[1]['data']
         assert (await client.get(path+'/memory')).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_get_meeting_memory_lock_free_read_and_for_update_write_path(monkeypatch):
+    """P1-6: unchanged /canonical reads skip SELECT ... FOR UPDATE; mutations rollback + lock + populate_existing."""
+    import sys
+    import types
+    from types import SimpleNamespace
+    from meeting_api.collector.adapters import SqlAlchemyTranscriptStore
+
+    class _FakeCol:
+        def __eq__(self, _other): return self
+        def asc(self): return self
+
+    class _FakeModel:
+        id = _FakeCol()
+        user_id = _FakeCol()
+        meeting_id = _FakeCol()
+        start_time = _FakeCol()
+
+    class _FakeQuery:
+        def __init__(self, target):
+            self.target = target
+            self.for_update = False
+            self.populate_existing = False
+        def where(self, *_a): return self
+        def order_by(self, *_a): return self
+        def limit(self, _n): return self
+        def with_for_update(self):
+            self.for_update = True
+            return self
+        def execution_options(self, **kw):
+            if kw.get('populate_existing'):
+                self.populate_existing = True
+            return self
+
+    fake_sa = types.ModuleType('sqlalchemy')
+    fake_sa.select = lambda target: _FakeQuery(target)  # type: ignore[attr-defined]
+    fake_models = types.ModuleType('meeting_api.collector.models')
+    fake_models.Meeting = type('Meeting', (_FakeModel,), {})  # type: ignore[attr-defined]
+    fake_models.Transcription = type('Transcription', (_FakeModel,), {})  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, 'sqlalchemy', fake_sa)
+    monkeypatch.setitem(sys.modules, 'meeting_api.collector.models', fake_models)
+
+    meeting_row = SimpleNamespace(
+        id=1, user_id=7, status='active', platform='google_meet',
+        platform_specific_id='demo', data={},
+    )
+    transcription_rows = [
+        SimpleNamespace(segment_id='s1', start_time=ORIGIN / 1000, end_time=ORIGIN / 1000 + 2,
+                        text='Tôi sẽ gửi báo cáo.', speaker='Lan', session_uid='sess-1'),
+    ]
+    ops: list[tuple[str, bool, bool]] = []
+
+    class _FakeResult:
+        def __init__(self, items):
+            self._items = items
+        def scalars(self):
+            return self
+        def first(self):
+            return self._items[0] if self._items else None
+        def all(self):
+            return list(self._items)
+
+    class _FakeSession:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def execute(self, stmt):
+            is_meeting = stmt.target is fake_models.Meeting
+            ops.append(('meeting' if is_meeting else 'transcriptions', stmt.for_update, stmt.populate_existing))
+            return _FakeResult([meeting_row] if is_meeting else transcription_rows)
+        async def rollback(self):
+            ops.append(('rollback', False, False))
+        async def commit(self):
+            ops.append(('commit', False, False))
+
+    store = SqlAlchemyTranscriptStore(lambda: _FakeSession())
+
+    # 1. First read initializes canonical revision: takes rollback -> FOR UPDATE + populate_existing -> commit.
+    first = await store.get_meeting_memory(7, 1)
+    assert first is not None and first['canonical']['revision'] == 1
+    assert ('meeting', False, False) in ops
+    assert ('rollback', False, False) in ops
+    assert ('meeting', True, True) in ops
+    assert ('commit', False, False) in ops
+
+    # 2. Second read with no segment changes: purely lock-free, ZERO FOR UPDATE, ZERO rollback, ZERO commit!
+    ops.clear()
+    second = await store.get_meeting_memory(7, 1)
+    assert second == first
+    assert ops == [('meeting', False, False), ('transcriptions', False, False)]
+
+    # 3. Adding a new transcription row re-triggers rollback -> FOR UPDATE + populate_existing -> commit.
+    ops.clear()
+    transcription_rows.append(
+        SimpleNamespace(segment_id='s2', start_time=ORIGIN / 1000 + 5, end_time=ORIGIN / 1000 + 7,
+                        text='Cảm ơn mọi người.', speaker='Nam', session_uid='sess-1'),
+    )
+    third = await store.get_meeting_memory(7, 1)
+    assert third is not None and len(third['canonical']['segments']) == 2
+    assert ('rollback', False, False) in ops
+    assert ('meeting', True, True) in ops
+    assert ('commit', False, False) in ops
+

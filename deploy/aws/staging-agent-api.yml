@@ -138,6 +138,11 @@ Parameters:
     Default: ''
     AllowedValues: ['', '0', '1', 'off', 'on', 'false', 'true']
     Description: Opt-in deterministic zero-LLM Strands Steering plugin (empty/0/off = disabled; 1/on/true = enabled).
+  TranslationDraftProvider:
+    Type: String
+    Default: llm
+    AllowedValues: [llm, google, off]
+    Description: Live translation ephemeral draft provider (llm = private configured Bedrock/LLM with zero third-party egress; google = opt-in unofficial gtx; off = disabled).
   StrandsCostEstimator:
     Type: String
     Default: ''
@@ -654,7 +659,7 @@ Resources:
             - !If [WithVoiceCompletion, {Name: TINA_LLM_MODEL, Value: 'amazon.nova-lite-v1:0'}, !Ref 'AWS::NoValue']
             - !If [WithVoiceCompletion, {Name: TINA_VOICE_REPAIR_MODEL, Value: 'amazon.nova-micro-v1:0'}, !Ref 'AWS::NoValue']
             - Name: TINA_TRANSLATION_DRAFT_PROVIDER
-              Value: google
+              Value: !Ref TranslationDraftProvider
             - Name: TINA_TRANSLATION_PROVIDER
               Value: llm
             - !If [WithVoiceCompletion, {Name: TINA_TRANSLATION_DRAFT_MODEL, Value: 'amazon.nova-micro-v1:0'}, !Ref 'AWS::NoValue']

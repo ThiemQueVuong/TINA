@@ -549,9 +549,12 @@ def _validate_config_fields(update: dict, *, kind: str) -> dict:
             if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must be an http(s) URL")
-            if field in ("funasr_url", "sherpa_url", "tinyasr_url") and (parsed.query or parsed.fragment):
+            if field in ("base_url", "funasr_url", "sherpa_url", "tinyasr_url") and (parsed.query or parsed.fragment):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must not include query parameters or fragments")
+            if field == "url" and parsed.fragment:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"{field} must not include fragments")
             if _is_blocked_metadata_host(parsed.hostname):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} points to a blocked metadata or link-local address")

@@ -251,7 +251,11 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
             else delete english.box.dataset.draft;
             text(english.body, result || pendingTranslation);
           }
-          const sourceId = segment.translation?.sourceIds?.find(sourceId => pinSources?.has(sourceId)) ?? segment.segment_id;
+          const candidateIds = segment.translation?.sourceIds ?? [];
+          const sourceId =
+            (pins ? candidateIds.find(cid => pinSources?.has(cid) && pins.pinned(cid)) : undefined)
+            ?? candidateIds.find(cid => pinSources?.has(cid))
+            ?? segment.segment_id;
           const source = pinSources?.get(sourceId);
           let content: HTMLElement = span;
           if (pins && source?.segment_id) {

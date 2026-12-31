@@ -8,7 +8,7 @@ export interface TranslationGroup {
   retry_after?: number; attempts?: number; error_code?: string;
 }
 
-interface SourceSegment { id?: string; text: string; completed?: boolean; tsMs?: number; endTsMs?: number; speakerId?: string; speaker?: string; revision?: number }
+interface SourceSegment { id?: string; text: string; completed?: boolean; tsMs?: number; endTsMs?: number; speakerId?: string; speakerKey?: string; speaker?: string; revision?: number }
 export interface PhraseTranslation { groupId: string; text: string | null; ready: boolean; memberIds: string[]; sourceParts?:string[]; status?: TranslationGroup['status']; sourceExact?: boolean }
 
 const GROUP_PAUSE_MS = 1800;
@@ -18,8 +18,8 @@ const GROUP_MAX_CHARS = 240;
 const GROUP_MIN_SENTENCE_WORDS = 3;
 const GROUP_SENTENCE_END = /[.!?。！？]["”’)\]]*$/;
 
-function segmentSpeakerKey(seg: Pick<SourceSegment, "speakerId" | "speaker">): string {
-  return (seg.speakerId || seg.speaker || "").trim();
+function segmentSpeakerKey(seg: Pick<SourceSegment, "speakerId" | "speakerKey" | "speaker">): string {
+  return (seg.speakerId || seg.speaker || seg.speakerKey || "").trim();
 }
 
 function segmentStartMs(seg: SourceSegment): number | undefined {
@@ -152,7 +152,9 @@ export function projectTranslationGroups<T extends SourceSegment>(segments: T[],
     // except ephemeral `live:` Redis groups which cover in-flight and unflushed segments.
     const known = group.members.filter(member => current.has(member.segment_id));
     const isLivePartial = isLiveGroup(group);
-    if (!known.length || known.some(member => {
+    // Require ALL members of a multi-segment canonical group to be present so retracted or
+    // filtered segments are never re-injected via `group.source_text`.
+    if (!known.length || (!isLivePartial && known.length !== group.members.length) || known.some(member => {
       const segment = current.get(member.segment_id)!;
       if (isLivePartial) {
         if (byMember.has(member.segment_id)) return true;

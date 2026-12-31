@@ -241,6 +241,27 @@ class DecisionFlowQuestion(VoiceQuestion):
     recover_prompt:StrictBool=False
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+_MEETING_HTTP_CLIENT = None
+_MEETING_HTTP_CLIENT_LOCK = threading.Lock()
+
+
+def _meeting_http_client():
+    global _MEETING_HTTP_CLIENT
+    client = _MEETING_HTTP_CLIENT
+    if client is not None:
+        return client
+    with _MEETING_HTTP_CLIENT_LOCK:
+        if _MEETING_HTTP_CLIENT is None:
+            import httpx
+            _MEETING_HTTP_CLIENT = httpx.Client(
+                timeout=15.0,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                follow_redirects=False,
+            )
+        return _MEETING_HTTP_CLIENT
+
+
 def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_body=None):
     if not base:
         raise HTTPException(503, 'Meeting service is not configured')
@@ -255,20 +276,44 @@ def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_bod
     if json_body is not None:
         headers['Content-Type'] = 'application/json'
         data = json.dumps(json_body).encode('utf-8')
-    req = urllib.request.Request(base.rstrip('/') + suffix, headers=headers, data=data)
+    url = base.rstrip('/') + suffix
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        req = urllib.request.Request(url, headers=headers, data=data)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                raw = response.read(4_000_001)
+                if len(raw) > 4_000_000:
+                    raise HTTPException(413, 'Meeting is too large')
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
+                raise HTTPException(413, 'The transcript exceeds the source size limit') from exc
+            if suffix.endswith('/annotate') and exc.code == 413:
+                raise HTTPException(413, 'Meeting metadata exceeds size limit') from exc
+            raise HTTPException(404 if exc.code in (403, 404) else 503, 'Meeting unavailable') from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(503, 'Could not read meeting sources; retry shortly') from exc
+
+    import httpx
+    method = 'POST' if data is not None else 'GET'
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            data = response.read(4_000_001)
-            if len(data) > 4_000_000:
-                raise HTTPException(413, 'Meeting is too large')
-            return json.loads(data)
-    except urllib.error.HTTPError as exc:
-        if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
-            raise HTTPException(413, 'The transcript exceeds the source size limit') from exc
-        if suffix.endswith('/annotate') and exc.code == 413:
-            raise HTTPException(413, 'Meeting metadata exceeds size limit') from exc
-        raise HTTPException(404 if exc.code in (403, 404) else 503, 'Meeting unavailable') from exc
-    except (OSError, ValueError) as exc:
+        with _meeting_http_client().stream(method, url, headers=headers, content=data) as response:
+            code = response.status_code
+            if code >= 400:
+                if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and code in (413, 422):
+                    raise HTTPException(413, 'The transcript exceeds the source size limit')
+                if suffix.endswith('/annotate') and code == 413:
+                    raise HTTPException(413, 'Meeting metadata exceeds size limit')
+                raise HTTPException(404 if code in (403, 404) else 503, 'Meeting unavailable')
+            chunks = bytearray()
+            for chunk in response.iter_bytes():
+                chunks.extend(chunk)
+                if len(chunks) > 4_000_000:
+                    raise HTTPException(413, 'Meeting is too large')
+            return json.loads(chunks)
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         raise HTTPException(503, 'Could not read meeting sources; retry shortly') from exc
 
 

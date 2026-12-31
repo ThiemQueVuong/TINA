@@ -124,4 +124,57 @@ assert.equal(isMeetPresenting(fakeDoc([{ label: 'Stop presenting' }])), true);
 assert.equal(isMeetPresenting(fakeDoc([{ text: 'Dừng trình bày' }])), true);
 assert.equal(isMeetPresenting(fakeDoc([{ label: 'Dừng chia sẻ màn hình' }])), true);
 
+// P1-13: Mixed [translated finalized s1, untranslated live draft s2] must NOT drop live draft s2 in EN mode,
+// bilingual pending shows isDraft=true + isFallbackOriginal=true, and vi active draft sets isDraft=true.
+const mixedSegments = [
+  { segment_id: 'm1', speaker: 'Lan', speaker_id: 'p2', text: 'Xin chào.', absolute_start_time: '2026-12-03T10:00:00Z', completed: true },
+  { segment_id: 'm2', speaker: 'Lan', speaker_id: 'p2', text: 'đang nói thêm câu mới', absolute_start_time: '2026-12-03T10:00:02Z', completed: false },
+];
+const mixedGroups: TranslationGroup[] = [
+  {
+    group_id: 'gm1',
+    members: [{ segment_id: 'm1', source_text: 'Xin chào.' }],
+    source_text: 'Xin chào.',
+    translated_text: 'Hello.',
+    ready: true,
+    status: 'complete',
+    speaker_id: 'p2',
+    speaker_name: 'Lan',
+    start_ms: 0,
+    end_ms: 1500,
+  },
+];
+const mixedSub = latestFloatingSubtitle(mixedSegments, mixedGroups)!;
+assert.equal(mixedSub.untranslatedTail, 'đang nói thêm câu mới');
+assert.equal(mixedSub.isDraft, true);
+assert.equal(mixedSub.hasLiveDraft, true);
+
+const enMixed = formatFloatingLines(mixedSub, 'en')!;
+assert.equal(enMixed.primary, 'Hello.');
+assert.equal(enMixed.secondary, 'đang nói thêm câu mới');
+assert.equal(enMixed.isDraft, true);
+
+const viLive = formatFloatingLines(mixedSub, 'vi')!;
+assert.equal(viLive.isDraft, true);
+
+const bilingualPending = formatFloatingLines({ stt: 'Chờ dịch', speaker: 'Lan', translation: null, isDraft: false }, 'bilingual')!;
+assert.equal(bilingualPending.isDraft, true);
+assert.equal(bilingualPending.isFallbackOriginal, true);
+
+// P1-14: Hidden / aria-hidden / zero-rect "Stop presenting" buttons must NOT trigger false-positive hiding.
+const fakeHiddenDoc = (buttons: Array<{ label?: string; hidden?: boolean; ariaHidden?: string; display?: string; rects?: number }>) => ({
+  querySelectorAll: () => buttons.map(b => ({
+    hidden: b.hidden ?? false,
+    style: b.display ? { display: b.display } : {},
+    getAttribute: (name: string) => (name === 'aria-label' ? b.label ?? null : name === 'aria-hidden' ? b.ariaHidden ?? null : null),
+    getClientRects: () => ({ length: b.rects ?? 1 }),
+    textContent: '',
+  })) as unknown as NodeListOf<Element>,
+});
+assert.equal(isMeetPresenting(fakeHiddenDoc([{ label: 'Stop presenting', hidden: true }])), false);
+assert.equal(isMeetPresenting(fakeHiddenDoc([{ label: 'Stop presenting', ariaHidden: 'true' }])), false);
+assert.equal(isMeetPresenting(fakeHiddenDoc([{ label: 'Stop presenting', display: 'none' }])), false);
+assert.equal(isMeetPresenting(fakeHiddenDoc([{ label: 'Stop presenting', rects: 0 }])), false);
+assert.equal(isMeetPresenting(fakeHiddenDoc([{ label: 'Stop presenting', rects: 1 }])), true);
+
 console.log('✅ subtitle-bar: floating subtitle modes, draft pairing, hotkeys, and Meet screen-share detection passed');

@@ -1038,15 +1038,12 @@ class SqlAlchemyTranscriptStore:
             return project_selection(identity, meeting.data or {}, segments)
 
     async def get_meeting_memory(self, user_id, meeting_id):
-        import asyncio
         import copy
         from sqlalchemy import select
         from .models import Meeting, Transcription
         from .memory import persist
-        async with self._session_factory() as db:
-            meeting = (await db.execute(select(Meeting).where(Meeting.id == meeting_id, Meeting.user_id == user_id).with_for_update())).scalars().first()
-            if not meeting or (meeting.data or {}).get("artifact_deletion"):
-                return None
+
+        async def _load_segments(db):
             rows = (
                 await db.execute(
                     select(Transcription)
@@ -1055,14 +1052,59 @@ class SqlAlchemyTranscriptStore:
                     .limit(2001)
                 )
             ).scalars().all()
-            segments = [{"segment_id": r.segment_id, "start": r.start_time, "end": r.end_time, "text": r.text,
-                         "speaker": r.speaker, "session_uid": r.session_uid} for r in rows]
+            return [
+                {"segment_id": r.segment_id, "start": r.start_time, "end": r.end_time, "text": r.text,
+                 "speaker": r.speaker, "session_uid": r.session_uid}
+                for r in rows
+            ]
+
+        async with self._session_factory() as db:
+            # Fast lock-free read path: avoid SELECT ... FOR UPDATE contention on high-frequency
+            # SSE/translation /canonical reads when canonical metadata is already up to date.
+            meeting = (
+                await db.execute(
+                    select(Meeting).where(Meeting.id == meeting_id, Meeting.user_id == user_id)
+                )
+            ).scalars().first()
+            if not meeting or (meeting.data or {}).get("artifact_deletion"):
+                return None
+            segments = await _load_segments(db)
             data = copy.deepcopy(meeting.data or {})
-            identity = {"id": meeting.id, "status": meeting.status, "platform": meeting.platform, "native_meeting_id": meeting.platform_specific_id}
-            # Bounded pure projection stays synchronous inside the revision row lock.
+            identity = {
+                "id": meeting.id,
+                "status": meeting.status,
+                "platform": meeting.platform,
+                "native_meeting_id": meeting.platform_specific_id,
+            }
             result = persist(identity, data, segments)
-            if data != (meeting.data or {}):
-                meeting.data = data
+            if data == (meeting.data or {}):
+                return result
+
+            # Canonical projection mutated meeting.data (new segments / revision advance):
+            # end the read-only snapshot, then re-read fresh state under row lock so
+            # concurrent writers serialize cleanly without stale identity-map overwrites.
+            await db.rollback()
+            locked = (
+                await db.execute(
+                    select(Meeting)
+                    .where(Meeting.id == meeting_id, Meeting.user_id == user_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().first()
+            if not locked or (locked.data or {}).get("artifact_deletion"):
+                return None
+            locked_segments = await _load_segments(db)
+            locked_data = copy.deepcopy(locked.data or {})
+            locked_identity = {
+                "id": locked.id,
+                "status": locked.status,
+                "platform": locked.platform,
+                "native_meeting_id": locked.platform_specific_id,
+            }
+            result = persist(locked_identity, locked_data, locked_segments)
+            if locked_data != (locked.data or {}):
+                locked.data = locked_data
                 await db.commit()
             return result
 

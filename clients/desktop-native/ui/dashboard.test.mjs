@@ -143,3 +143,83 @@ test("session transcript keeps timestamp and speaker as separate styled fields",
   assert.match(css, /\.transcript-speaker\.is-you/);
   assert.match(css, /font-variant-numeric:\s*tabular-nums/);
 });
+
+test("P1-5, P1-6 & P1-16: live translation queue clears queued keys on error, prevents refresh target overwrite, and syncs subtitle overlay/controls", async () => {
+  const appSrc = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const subHtml = readFileSync(new URL("./subtitles.html", import.meta.url), "utf8");
+  const subJs = readFileSync(new URL("./subtitles.js", import.meta.url), "utf8");
+  const captionsRs = readFileSync(new URL("../src-tauri/src/captions.rs", import.meta.url), "utf8");
+  const mainRs = readFileSync(new URL("../src-tauri/src/main.rs", import.meta.url), "utf8");
+  const overlayRs = readFileSync(new URL("../src-tauri/src/overlay.rs", import.meta.url), "utf8");
+
+  // 1. P1-5: Error path removes ALL dropped queue item keys from liveTranslationQueued,
+  //    success clears error+retry, and Retry invokes retry_live_translations + resets both elements.
+  assert.match(appSrc, /for\(const dropped of liveTranslationQueue\)liveTranslationQueued\.delete\(dropped\.key\)/);
+  assert.match(appSrc, /liveTranslationDone\.add\(item\.key\);[\s\S]{0,120}\$\('live-translation-error'\)\.hidden=true;[\s\S]{0,120}\$\('live-translation-retry'\)\.hidden=true;/);
+  assert.match(appSrc, /invoke\('retry_live_translations'\)/);
+
+  // 2. P1-6: Optimistic #live-target updates are guarded against stale 1s refresh() overwrites,
+  //    and drainLiveTranslations tracks liveTranslationGen so target switches are not blocked by stale drains.
+  assert.match(appSrc, /if\(!liveTargetUpdating&&s\.live_translation&&s\.meeting&&s\.running&&s\.translation_target!==undefined\)/);
+  assert.match(appSrc, /const gen=liveTranslationGen;/);
+  assert.match(appSrc, /if\(liveTranslationGen!==gen\)return;/);
+
+  // 3. P1-7: Rust Captions runs a native background translator thread unaffected by hidden WKWebView throttling.
+  assert.match(captionsRs, /tina-live-translator/);
+  assert.match(captionsRs, /"native_translator":\s*true/);
+  assert.match(captionsRs, /"translation_error":/);
+  assert.match(appSrc, /if\(snapshot\?\.native_translator\)/);
+
+  // 4. P1-16: Deterministic set_subtitles_visible eliminates 400ms open race, Hide subtitles syncs liveOutputMode,
+  //    #live-level-fill meter updates in refresh(), overlay includes caption_translation, and subtitles window has mode+retry.
+  assert.match(mainRs, /fn set_subtitles_visible/);
+  assert.match(appSrc, /invoke\('set_subtitles_visible',\{visible:Boolean\(visible\)\}\)/);
+  assert.match(appSrc, /setLiveOutputMode\(nextVisible\?'subtitle':'transcript',false\)/);
+  assert.match(appSrc, /const liveMeter=\$\('live-level-fill'\)/);
+  assert.match(overlayRs, /"caption_translation":\s*last\["translation"\]/);
+  assert.match(subHtml, /id="modeToggle"/);
+  assert.match(subHtml, /id="retrySub"/);
+  assert.match(subJs, /DISPLAY_MODES=\['bilingual','translated','original'\]/);
+  assert.match(subJs, /invoke\('retry_live_translations'\)/);
+
+  // 5. Behavioral runtime test: execute queueLiveTranslations + drainLiveTranslations on failure
+  //    and confirm liveTranslationQueued is completely emptied (no segments stranded on "Translating…").
+  const sliceStart = appSrc.indexOf("function liveTranslationKey(");
+  const sliceEnd = appSrc.indexOf("function renderLiveCaptions(");
+  assert.ok(sliceStart > 0 && sliceEnd > sliceStart);
+  const elements = {
+    "live-translation-error": { textContent: "", hidden: true },
+    "live-translation-retry": { hidden: true },
+  };
+  let invokeCalls = 0;
+  const ctx = {
+    liveTarget: "en",
+    latestCapture: { meeting: "m-1", running: true, live_translation: true, translation_target: "en" },
+    liveTranslationGen: 0,
+    liveTranslationBusy: false,
+    liveTranslationQueue: [],
+    liveTranslationQueued: new Set(),
+    liveTranslationDone: new Set(),
+    liveTranslationFailed: new Set(),
+    $: (id) => elements[id],
+    invoke: async (cmd) => {
+      invokeCalls += 1;
+      if (cmd === "translate_live_caption") throw new Error("agent offline");
+    },
+  };
+  vm.runInNewContext(appSrc.slice(sliceStart, sliceEnd), ctx);
+  ctx.queueLiveTranslations(ctx.latestCapture, {
+    segments: [
+      { id: 1, text: "Câu một" },
+      { id: 2, text: "Câu hai" },
+      { id: 3, text: "Câu ba" },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(invokeCalls, 1);
+  assert.equal(ctx.liveTranslationFailed.size, 1);
+  assert.equal(ctx.liveTranslationQueue.length, 0);
+  assert.equal(ctx.liveTranslationQueued.size, 0, "dropped queue items must not remain leaked in liveTranslationQueued");
+  assert.equal(elements["live-translation-error"].hidden, false);
+  assert.equal(elements["live-translation-retry"].hidden, false);
+});

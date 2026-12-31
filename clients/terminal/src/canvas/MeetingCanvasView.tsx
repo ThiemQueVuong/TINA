@@ -22,7 +22,7 @@ import { TranscriptReview } from "../surfaces/TranscriptReview";
 import { MeetingVoice } from "../surfaces/MeetingVoice";
 import { MeetingAudioPlayer, type MeetingAudioFragment, type MeetingAudioPlayerHandle, type MeetingAudioPosition } from "./MeetingAudioPlayer";
 import { TranslationControls, useMeetingTranslation, type TranscriptLanguage } from "./MeetingTranslation";
-import { projectTranslationGroups, type TranslationGroup } from "./translationGroups";
+import { projectOrGroupSegments, type TranslationGroup } from "./translationGroups";
 
 export const MEETING_CANVAS_CONTENT_INSET = 18;
 
@@ -51,7 +51,11 @@ function RawTranscript({ searchQuery, speakerFilter, onSegmentClick, playableSeg
 }) {
   const { transcript } = useMeeting();
   const source = language && language !== "vi" ? transcript.segments.map(segment => ({ ...segment, text: segment.sourceText ?? segment.text })) : transcript.segments;
-  const paired = projectTranslationGroups(source, language && language !== "vi" ? translationGroups : []);
+  const paired = projectOrGroupSegments(
+    source,
+    language && language !== "vi" ? translationGroups : [],
+    { groupFallback: Boolean(language && language !== "vi") },
+  );
   const searchable = paired.filter(segment => !searchQuery.trim() ||
     `${segment.speaker ?? ''} ${segment.text} ${formatTranscript(segment.text,segment.completed!==false,segment.translation?.sourceParts).text} ${segment.translation?.text ?? ''}`.toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase()));
   const segments = filterSegments(searchable, "", speakerFilter);
@@ -182,9 +186,31 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
     const reveal=(event:Event)=>{if((event as CustomEvent).detail?.meetingId===dialogMeetingId){setOverride(false);setSearchQuery('');setSpeakerFilter('');}};
     window.addEventListener(VOICE_SOURCE_REVEAL,reveal);return()=>window.removeEventListener(VOICE_SOURCE_REVEAL,reveal);
   },[dialogMeetingId]);
-  const [language, setLanguage] = useState<TranscriptLanguage>("bilingual");
-  const translation = useMeetingTranslation(dialogMeetingId, language,
-    transcript.segments.filter(segment => segment.completed !== false && !!segment.id).map(segment => segment.id!));
+  const [language, setLanguage] = useState<TranscriptLanguage>(() => {
+    if (typeof window === "undefined") return "bilingual";
+    try {
+      const saved = window.localStorage.getItem("tina.web.transcriptLanguage");
+      if (saved === "vi" || saved === "en" || saved === "bilingual") return saved;
+    } catch { /* ignore storage error */ }
+    return "bilingual";
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem("tina.web.transcriptLanguage", language);
+    } catch { /* ignore storage error */ }
+  }, [language]);
+  const canvasDraftDigest = transcript.segments
+    .filter((segment) => segment.completed === false && !!segment.id)
+    .slice(-4)
+    .map((segment) => `${segment.id}:${segment.text.length}`)
+    .join("|");
+  const translation = useMeetingTranslation(
+    dialogMeetingId,
+    language,
+    transcript.segments.filter(segment => !!segment.id).map(segment => segment.id!),
+    { draftDigest: canvasDraftDigest },
+  );
   // Canvas workbench keeps its explicit Original ASR / Processed view toggle;
   // guard against ever pairing non-English snapshots into EN/bilingual rendering.
   const enGroups =

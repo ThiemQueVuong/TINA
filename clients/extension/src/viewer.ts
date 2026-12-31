@@ -97,12 +97,28 @@ function renderTranslationControls(): void {
   $('retryTranslation').hidden = language === 'vi' || !(translationError || translation?.status === 'paused' || retrying || failed);
 }
 
+let activeTranslationMeetingId: number | null = null;
+
 function startTranslation(retry = false): void {
+  if (!selected || language === 'vi') {
+    stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
+    stopWatching.setPushActive(false);
+    activeTranslationMeetingId = null;
+    translationError = false;
+    renderTranslationControls();
+    return;
+  }
+  // Switching between `en` and `bilingual` keeps the active EN SSE stream and translations intact.
+  if (!retry && activeTranslationMeetingId === selected.id && !translationError) {
+    renderTranslationControls();
+    return;
+  }
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
   stopWatching.setPushActive(false);
+  translationError = false;
   renderTranslationControls();
-  if (!selected || language === 'vi') return;
   const token = scope, id = selected.id;
+  activeTranslationMeetingId = id;
   stopTranslation = watchTranslation(config, id, snapshot => {
     if (scope !== token || selected?.id !== id) return;
     translation = snapshot; translationError = false; renderTranscript();
@@ -409,15 +425,17 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
   $('emptyStateText').textContent = 'Waiting for transcript text…';
   const onUpdate = (rows: TranscriptSegment[], status: string, voice: VoiceReply[] = [], activity?: unknown) => {
     if (token !== scope || !selected || currentKey(selected) !== currentKey(meeting)) return;
+    let transitionedToTerminal = false;
     if (!TERMINAL_MEETING_STATUSES.has(meeting.status) && TERMINAL_MEETING_STATUSES.has(status)) {
+      transitionedToTerminal = true;
+      meeting = { ...meeting, status };
+      selected = meeting;
       meetings = meetings.map(row => currentKey(row) === currentKey(meeting) ? { ...row, status } : row);
+      if (otrPollTimer) { clearInterval(otrPollTimer); otrPollTimer = null; }
       const key = `${meeting.platform}|${meeting.nativeMeetingId}`;
       if (status === 'failed' && !meeting.shared) failBot(key);
-      returnToMeetingHome(status === 'failed'
-        ? 'The bot failed. Select the meeting from the list to inspect its saved transcript.'
-        : 'Meeting ended. Select it from the list to review the saved transcript.');
-      void refreshMeetings(true);
-      return;
+      $('meetingMeta').textContent = `${meeting.platform.replace(/_/g, ' ')}, ${status}`;
+      renderMeetings();
     }
     segments = rows;
     replies = voice;
@@ -437,8 +455,12 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
       otrActive = otrSnap.active;
     }
     renderOtrButton(status);
-    renderTranscript(status === 'active' ? 'Live transcript' : 'Saved transcript');
-    setStatus('Connected', 'ready');
+    renderTranscript(
+      transitionedToTerminal
+        ? (status === 'failed' ? 'The bot failed — showing saved transcript.' : 'Meeting ended — showing saved transcript.')
+        : (status === 'active' ? 'Live transcript' : 'Saved transcript'),
+    );
+    setStatus(transitionedToTerminal && status === 'failed' ? 'Bot failed' : 'Connected', transitionedToTerminal && status === 'failed' ? 'error' : 'ready');
   };
   const onError = (message: string, denied: boolean) => {
     if (token !== scope) return;

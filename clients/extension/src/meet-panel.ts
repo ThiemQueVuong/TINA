@@ -504,17 +504,28 @@ function renderTranslationStatus(): void {
     retry.hidden = true;
     return;
   }
-  const failed = translation?.groups.some(group => group.status === 'failed') ?? false;
-  const retrying = translation?.groups.some(group => group.status === 'retrying') ?? false;
+  const retryingCount = translation?.groups.filter(group => group.status === 'retrying').length ?? 0;
+  const failedCount = translation?.groups.filter(group => group.status === 'failed').length ?? 0;
+  const serviceMessages: Record<string, string> = {
+    auth: 'API từ chối quyền truy cập · kiểm tra khóa trong Settings → Models rồi thử lại',
+    configuration: 'Kiểm tra provider và model trong Settings → Models rồi thử lại',
+    rate_limit: 'API đang giới hạn lượt gọi · sẽ tự thử lại',
+    unavailable: 'Dịch vụ dịch chưa khả dụng · sẽ tự thử lại',
+  };
+  const serviceMsg = translation?.service_error ? serviceMessages[translation.service_error] : '';
+  const phraseIssues = [
+    retryingCount ? `${retryingCount} cụm chờ thử lại` : '',
+    failedCount ? `${failedCount} cụm cần thử lại` : '',
+  ].filter(Boolean).join(' · ');
   const message = translationError
     ? 'Dịch chưa khả dụng · transcript gốc vẫn hoạt động'
-    : translation?.service_error
-      ? 'Dịch vụ dịch đang bận · sẽ tự thử lại'
-      : '';
-  status.dataset.state = translationError ? 'error' : translation?.status || 'pending';
+    : serviceMsg || (translation?.status === 'paused' && !phraseIssues ? 'Dịch tạm dừng · sẽ tự thử lại' : phraseIssues);
+  status.dataset.state = translationError || translation?.service_error === 'auth' || translation?.service_error === 'configuration'
+    ? 'error'
+    : translation?.status || 'pending';
   status.textContent = message;
   status.hidden = !message;
-  retry.hidden = !(translationError || failed || retrying || translation?.status === 'paused');
+  retry.hidden = !(translationError || failedCount > 0 || retryingCount > 0 || translation?.status === 'paused' || Boolean(translation?.service_error));
 }
 
 function speakerPhoto(segment: TranscriptSegment): string | undefined {
@@ -615,12 +626,30 @@ function clearWatchers(): void {
   emitMiniCaption();
 }
 
+let activeTranslationMeetingId: number | null = null;
+
 function startTranslation(retry = false): void {
+  if (!selected || language === 'vi') {
+    stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
+    stopWatching.setPushActive(false);
+    activeTranslationMeetingId = null;
+    translation = null; translationError = false;
+    render();
+    return;
+  }
+  // Switching between `en` and `bilingual` shares the exact same EN translation stream:
+  // keep SSE alive and preserve cached translations so panel + floating subtitle bar never blank out.
+  if (!retry && activeTranslationMeetingId === selected.id) {
+    render();
+    return;
+  }
+  const sameMeetingRetry = retry && activeTranslationMeetingId === selected.id;
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
   stopWatching.setPushActive(false);
-  translation = null; translationError = false;
-  if (!selected || language === 'vi') { render(); return; }
+  if (!sameMeetingRetry) translation = null;
+  translationError = false;
   const token = scope, meetingId = selected.id;
+  activeTranslationMeetingId = meetingId;
   stopTranslation = watchTranslation(config, meetingId, snapshot => {
     if (disposed || token !== scope || selected?.id !== meetingId) return;
     translation = snapshot; translationError = false; render();
@@ -919,7 +948,18 @@ async function jumpToNote(
     return;
   }
   selectPanelView('transcript');
-  const phrase = language !== 'vi' && translation?.groups.find(group => group.members.some(member => member.segment_id === segmentId));
+  const currentById = new Map(segments.filter(s => s.segment_id).map(s => [s.segment_id!, s]));
+  const matchingGroups = language !== 'vi'
+    ? (translation?.groups ?? []).filter(group =>
+        group.members.some(member => member.segment_id === segmentId) &&
+        group.members.every(member => {
+          const row = currentById.get(member.segment_id);
+          return Boolean(row && row.text === member.source_text);
+        }),
+      )
+    : [];
+  // Prefer durable canonical phrase groups over ephemeral `live:` groups.
+  const phrase = matchingGroups.find(group => !group.group_id.startsWith('live:')) ?? matchingGroups[0];
   if (!feed.focusSegment(segmentId) && phrase) feed.focusSegment(phrase.group_id);
 }
 

@@ -23,6 +23,9 @@ let latestCapture=null;
 let liveSnapshot=null;
 let liveOutputMode='transcript';
 let liveTarget='off';
+let liveTargetEpoch=0;
+let liveTargetUpdating=false;
+let liveTranslationGen=0;
 let liveTranslationBusy=false;
 const liveTranslationQueue=[];
 const liveTranslationQueued=new Set();
@@ -296,6 +299,8 @@ function liveTranslationKey(session,segment,target){
 }
 
 function resetLiveTranslations(){
+  liveTranslationGen+=1;
+  liveTranslationBusy=false;
   liveTranslationQueue.length=0;
   liveTranslationQueued.clear();
   liveTranslationDone.clear();
@@ -307,6 +312,20 @@ function resetLiveTranslations(){
 function queueLiveTranslations(capture,snapshot){
   const target=capture?.translation_target;
   if(!capture?.running||!capture.live_translation||!target)return;
+  // When Rust Captions runs the native background translator (unthrottled even when main window is hidden),
+  // surface its error/retry state directly instead of duplicating /dictation/translate calls from WKWebView.
+  if(snapshot?.native_translator){
+    const nativeErr=typeof snapshot.translation_error==='string'&&snapshot.translation_error.trim()?snapshot.translation_error.trim():'';
+    if(nativeErr){
+      $('live-translation-error').textContent=nativeErr;
+      $('live-translation-error').hidden=false;
+      $('live-translation-retry').hidden=false;
+    }else{
+      $('live-translation-error').hidden=true;
+      $('live-translation-retry').hidden=true;
+    }
+    return;
+  }
   for(const segment of (snapshot?.segments||[]).slice(-20)){
     if(!segment.id||!segment.text?.trim()||segment.translation?.target_language===target)continue;
     const key=liveTranslationKey(capture.meeting,segment,target);
@@ -320,35 +339,45 @@ function queueLiveTranslations(capture,snapshot){
 
 async function drainLiveTranslations(){
   if(liveTranslationBusy)return;
+  const gen=liveTranslationGen;
   liveTranslationBusy=true;
-  while(liveTranslationQueue.length){
-    const item=liveTranslationQueue.shift();
-    if(!item)continue;
-    if(latestCapture?.meeting!==item.session||latestCapture?.translation_target!==item.target){
-      liveTranslationQueued.delete(item.key);
-      continue;
-    }
-    try{
-      await invoke('translate_live_caption',{
-        captionId:item.captionId,
-        sourceText:item.text,
-        targetLanguage:item.target,
-        session:item.session
-      });
-      liveTranslationDone.add(item.key);
-    }catch{
-      liveTranslationFailed.add(item.key);
-      if(latestCapture?.meeting===item.session&&latestCapture?.translation_target===item.target&&liveTarget===item.target){
-        $('live-translation-error').textContent='Translation is unavailable. Check TINA Agent and model settings.';
-        $('live-translation-error').hidden=false;
-        $('live-translation-retry').hidden=false;
-        liveTranslationQueue.length=0;
+  try{
+    while(liveTranslationQueue.length&&liveTranslationGen===gen){
+      const item=liveTranslationQueue.shift();
+      if(!item)continue;
+      if(latestCapture?.meeting!==item.session||latestCapture?.translation_target!==item.target){
+        liveTranslationQueued.delete(item.key);
+        continue;
       }
-    }finally{
-      liveTranslationQueued.delete(item.key);
+      try{
+        await invoke('translate_live_caption',{
+          captionId:item.captionId,
+          sourceText:item.text,
+          targetLanguage:item.target,
+          session:item.session
+        });
+        if(liveTranslationGen!==gen)return;
+        liveTranslationDone.add(item.key);
+        $('live-translation-error').hidden=true;
+        $('live-translation-retry').hidden=true;
+      }catch{
+        if(liveTranslationGen!==gen)return;
+        liveTranslationFailed.add(item.key);
+        if(latestCapture?.meeting===item.session&&latestCapture?.translation_target===item.target&&liveTarget===item.target){
+          $('live-translation-error').textContent='Translation is unavailable. Check TINA Agent and model settings.';
+          $('live-translation-error').hidden=false;
+          $('live-translation-retry').hidden=false;
+          // Clear queued keys for all dropped items so they never remain stranded on "Translating…".
+          for(const dropped of liveTranslationQueue)liveTranslationQueued.delete(dropped.key);
+          liveTranslationQueue.length=0;
+        }
+      }finally{
+        liveTranslationQueued.delete(item.key);
+      }
     }
+  }finally{
+    if(liveTranslationGen===gen)liveTranslationBusy=false;
   }
-  liveTranslationBusy=false;
 }
 
 function renderLiveCaptions(capture,snapshot){
@@ -378,9 +407,10 @@ function renderLiveCaptions(capture,snapshot){
     if(target){
       const available=segment.translation?.target_language===target&&segment.translation?.text;
       const key=liveTranslationKey(capture?.meeting,segment,target);
+      const nativeTranslating=Boolean(snapshot?.native_translator&&snapshot?.translating_id===segment.id);
       const translationText=available?segment.translation.text
         :liveTranslationFailed.has(key)?'Translation unavailable'
-          :liveTranslationQueued.has(key)?'Translating…':'';
+          :(nativeTranslating||liveTranslationQueued.has(key))?'Translating…':'';
       if(translationText){
         const translated=document.createElement('p');
         translated.className=available?'live-caption-translation':'live-caption-waiting';
@@ -402,8 +432,13 @@ function renderLiveCaptions(capture,snapshot){
 }
 
 async function setSubtitleOverlay(visible){
-  const state=await overlaySnapshot();
-  if(Boolean(state?.subtitles)!==visible)await invoke('toggle_subtitles');
+  try{
+    await invoke('set_subtitles_visible',{visible:Boolean(visible)});
+    return;
+  }catch{
+    const state=await overlaySnapshot();
+    if(Boolean(state?.subtitles)!==visible)await invoke('toggle_subtitles');
+  }
 }
 
 function setLiveOutputMode(mode,updateOverlay=true){
@@ -437,15 +472,19 @@ function initializeLiveTranslationControls(){
     syncSourceChecks();
   });
   $('live-target').addEventListener('change',async()=>{
+    const epoch=++liveTargetEpoch;
     liveTarget=$('live-target').value;
     localStorage.setItem(LIVE_TARGET_KEY,liveTarget);
     resetLiveTranslations();
     if(latestCapture?.running&&latestCapture.live_translation){
+      liveTargetUpdating=true;
       try{
         await invoke('set_live_translation_target',{targetLanguage:liveTarget==='off'?null:liveTarget});
       }catch(e){
         $('live-translation-error').textContent=String(e);
         $('live-translation-error').hidden=false;
+      }finally{
+        if(epoch===liveTargetEpoch)liveTargetUpdating=false;
       }
       await refresh();
     }
@@ -484,16 +523,16 @@ function initializeLiveTranslationControls(){
   $('live-subtitles-toggle').addEventListener('click',async()=>{
     if(busy)return;
     busy=true;
-    try{await invoke('toggle_subtitles');}
+    try{
+      const nextVisible=Boolean(await invoke('toggle_subtitles'));
+      setLiveOutputMode(nextVisible?'subtitle':'transcript',false);
+    }
     catch(e){$('live-translation-error').textContent=String(e);$('live-translation-error').hidden=false;}
     finally{busy=false;await refresh();}
   });
-  $('live-translation-retry').addEventListener('click',()=>{
-    liveTranslationFailed.clear();
-    liveTranslationDone.clear();
-    liveTranslationQueue.length=0;
-    liveTranslationQueued.clear();
-    $('live-translation-error').hidden=true;
+  $('live-translation-retry').addEventListener('click',async()=>{
+    resetLiveTranslations();
+    try{await invoke('retry_live_translations');}catch{}
     queueLiveTranslations(latestCapture,liveSnapshot);
   });
   $('live-save').addEventListener('click',async()=>{
@@ -643,11 +682,13 @@ async function refresh(){
     $('live-session-state').textContent=liveActive?(s.paused?'Paused':s.capturing?'Live session':'Connecting…')
       :s.live_translation&&s.meeting?'Session finished':s.running?'Another capture session is active':'Ready';
     $('live-elapsed').textContent=s.live_translation&&s.meeting?clock(s.elapsed_ms):'00:00';
+    const liveMeter=$('live-level-fill');
+    if(liveMeter)liveMeter.style.transform=`scaleX(${liveActive&&!s.paused?meter(s.level).toFixed(3):'0'})`;
     $('live-session-detail').textContent=s.running&&!s.live_translation
       ?'Stop the active Dictation or Meeting session before starting Live Translation.'
       :s.live_translation&&s.meeting?'Transcript is available in this session. Translation is a temporary display layer.'
         :'Choose an audio source and target language, then start a session.';
-    if(s.live_translation&&s.meeting&&s.running&&s.translation_target!==undefined){
+    if(!liveTargetUpdating&&s.live_translation&&s.meeting&&s.running&&s.translation_target!==undefined){
       const target=s.translation_target||'off';
       if($('live-target').value!==target){liveTarget=target;$('live-target').value=target;}
     }

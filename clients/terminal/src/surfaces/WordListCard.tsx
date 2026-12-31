@@ -20,6 +20,10 @@ export function WordListCard() {
   const [draft, setDraft] = useState("");
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
+  const [bulkDirty, setBulkDirty] = useState(false);
+  const bulkDirtyRef = useRef(false);
+  bulkDirtyRef.current = bulkDirty;
+  const lastFailedActionRef = useRef<(() => Promise<void>) | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
@@ -40,10 +44,14 @@ export function WordListCard() {
       if (!mounted.current || loadSeqRef.current !== seq) return;
       const list = Array.isArray(data.terms) ? data.terms.filter((t): t is string => typeof t === "string" && !!t.trim()) : [];
       setTerms(list);
-      setBulkText(list.join("\n"));
+      if (!bulkDirtyRef.current) setBulkText(list.join("\n"));
+      lastFailedActionRef.current = null;
       if (typeof data.max_terms === "number" && data.max_terms > 0) setMaxTerms(data.max_terms);
     } catch {
-      if (mounted.current && loadSeqRef.current === seq) setError("Could not load Word List right now.");
+      if (mounted.current && loadSeqRef.current === seq) {
+        lastFailedActionRef.current = loadGlossary;
+        setError("Could not load Word List right now.");
+      }
     } finally {
       if (mounted.current && loadSeqRef.current === seq) setLoading(false);
     }
@@ -52,7 +60,10 @@ export function WordListCard() {
   useEffect(() => {
     mounted.current = true;
     void loadGlossary();
-    const onExternalUpdate = () => { void loadGlossary(); };
+    const onExternalUpdate = (event: Event) => {
+      if ((event as CustomEvent<{ source?: string }>).detail?.source === "word-list-card") return;
+      void loadGlossary();
+    };
     window.addEventListener("tina:glossary-updated", onExternalUpdate);
     return () => {
       mounted.current = false;
@@ -60,7 +71,12 @@ export function WordListCard() {
     };
   }, []);
 
-  async function persist(nextTerms: string[], message: string): Promise<boolean> {
+  async function persist(
+    nextTerms: string[],
+    message: string,
+    options: { syncBulk?: boolean; retryAction?: () => Promise<void> } = {},
+  ): Promise<boolean> {
+    const syncBulk = options.syncBulk ?? true;
     setSaving(true);
     setError("");
     setStatus("");
@@ -79,11 +95,21 @@ export function WordListCard() {
       if (!mounted.current) return true;
       const saved = Array.isArray(data.terms) ? data.terms : nextTerms;
       setTerms(saved);
-      setBulkText(saved.join("\n"));
+      if (syncBulk || !bulkDirtyRef.current) {
+        setBulkText(saved.join("\n"));
+        setBulkDirty(false);
+      }
+      lastFailedActionRef.current = null;
       setStatus(message);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("tina:glossary-updated", { detail: { source: "word-list-card" } }));
+      }
       return true;
     } catch (err) {
-      if (mounted.current) setError(err instanceof Error ? err.message : "Could not save Word List.");
+      if (mounted.current) {
+        lastFailedActionRef.current = options.retryAction ?? (async () => { await persist(nextTerms, message, options); });
+        setError(err instanceof Error ? err.message : "Could not save Word List.");
+      }
       return false;
     } finally {
       if (mounted.current) setSaving(false);
@@ -122,15 +148,19 @@ export function WordListCard() {
       if (!mounted.current) return;
       const saved = Array.isArray(data.terms) ? data.terms : parseWordListInput([...terms, ...added].join("\n"), maxTerms);
       setTerms(saved);
-      setBulkText(saved.join("\n"));
+      if (!bulkDirtyRef.current) setBulkText(saved.join("\n"));
       setDraft("");
+      lastFailedActionRef.current = null;
       const countAdded = typeof data.added === "number" ? data.added : added.length;
       if (countAdded === 0) {
         setShakeKey((k) => k + 1);
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("tina:glossary-updated", { detail: { source: "word-list-card" } }));
       }
       setStatus(countAdded > 0 ? `Saved ${saved.length} term${saved.length === 1 ? "" : "s"}.` : "Already in Word List.");
     } catch (err) {
       if (mounted.current) {
+        lastFailedActionRef.current = commitDraft;
         setError(err instanceof Error ? err.message : "Could not save Word List.");
         setShakeKey((k) => k + 1);
       }
@@ -145,14 +175,29 @@ export function WordListCard() {
   }
 
   async function handleRemove(termToRemove: string) {
+    if (loading || saving) return;
     setRemovingTerms((prev) => {
       const nextSet = new Set(prev);
       nextSet.add(termToRemove);
       return nextSet;
     });
-    const next = terms.filter((item) => item !== termToRemove);
     try {
-      await persist(next, `Removed "${termToRemove}".`);
+      // Refresh latest glossary first so removing one chip never clobbers concurrent additions from another tab.
+      let baseTerms = terms;
+      try {
+        const fresh = await fetch("/api/translation-glossary", { cache: "no-store" });
+        if (fresh.ok) {
+          const data = (await fresh.json()) as GlossaryPayload;
+          if (Array.isArray(data.terms)) {
+            baseTerms = data.terms.filter((t): t is string => typeof t === "string" && !!t.trim());
+          }
+        }
+      } catch { /* fall back to local list */ }
+      const next = baseTerms.filter((item) => item !== termToRemove);
+      await persist(next, `Removed "${termToRemove}".`, {
+        syncBulk: !bulkDirtyRef.current,
+        retryAction: () => handleRemove(termToRemove),
+      });
     } finally {
       if (mounted.current) {
         setRemovingTerms((prev) => {
@@ -166,8 +211,17 @@ export function WordListCard() {
   }
 
   async function handleBulkSave() {
+    if (loading || saving) return;
+    const rawEntries = bulkText
+      .split(/[\n,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
     const parsed = parseWordListInput(bulkText, maxTerms);
-    await persist(parsed, `Saved ${parsed.length} term${parsed.length === 1 ? "" : "s"}.`);
+    const skipped = Math.max(0, rawEntries.length - parsed.length);
+    const msg = skipped > 0
+      ? `Saved ${parsed.length} term${parsed.length === 1 ? "" : "s"} (${skipped} duplicate, invalid, or excess entr${skipped === 1 ? "y" : "ies"} skipped).`
+      : `Saved ${parsed.length} term${parsed.length === 1 ? "" : "s"}.`;
+    await persist(parsed, msg, { syncBulk: true, retryAction: handleBulkSave });
   }
 
   return (
@@ -196,7 +250,7 @@ export function WordListCard() {
       {error && (
         <div role="alert" style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid var(--danger)", background: "var(--dangerbg)", color: "var(--danger)", fontSize: 13, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <span>{error}</span>
-          <button type="button" disabled={loading || saving} onClick={() => void loadGlossary()} style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid currentColor", background: "transparent", color: "inherit", cursor: "pointer", fontSize: 12 }}>
+          <button type="button" disabled={loading || saving} onClick={() => void (lastFailedActionRef.current ? lastFailedActionRef.current() : loadGlossary())} style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid currentColor", background: "transparent", color: "inherit", cursor: "pointer", fontSize: 12 }}>
             Retry
           </button>
         </div>
@@ -264,7 +318,7 @@ export function WordListCard() {
             disabled={loading || saving}
             maxLength={4096}
             placeholder={"TINA\nECS Fargate\nTi na -> TINA"}
-            onChange={(e) => setBulkText(e.target.value)}
+            onChange={(e) => { setBulkText(e.target.value); setBulkDirty(true); }}
             style={{
               width: "100%",
               boxSizing: "border-box",

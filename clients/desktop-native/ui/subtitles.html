@@ -22,6 +22,7 @@
       </div>
 
       <div class="sub-controls">
+        <button id="modeToggle" class="ctrl-btn" type="button" aria-label="Switch subtitle display mode" title="Switch display mode (Bilingual / Translated / Original)">Bilingual</button>
         <button id="smaller" class="ctrl-btn" type="button" aria-label="Smaller captions" title="Smaller font">A−</button>
         <button id="larger" class="ctrl-btn" type="button" aria-label="Larger captions" title="Larger font">A+</button>
         <button id="opacityBtn" class="ctrl-btn" type="button" aria-label="Adjust opacity" title="Adjust background opacity">
@@ -44,7 +45,10 @@
     </div>
 
     <!-- Error / Status Notice -->
-    <p id="status" class="status" role="status" hidden></p>
+    <div id="statusBar" class="status-bar" hidden>
+      <p id="status" class="status" role="status"></p>
+      <button id="retrySub" class="ctrl-btn" type="button" hidden>Retry</button>
+    </div>
 
     <!-- Subtitle Scrolling Content -->
     <div id="lines" class="lines" aria-live="polite" aria-relevant="additions text"></div>
