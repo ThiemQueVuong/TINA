@@ -801,14 +801,19 @@ class LiveKitCredentialTests(unittest.TestCase):
     def test_tinyasr_token_auto_enables_local_profile_and_respects_remote_url(self):
         fake = Docker()
         tok = "tinyasr-fixture-token-0123456789abcdef"
+        env_file = str(ROOT / "deploy/compose/.env.example")
         with patch.object(stack, "run", side_effect=fake):
-            local_stack = stack.Stack("plan", env={"TINA_TINYASR_TOKEN": tok})
+            local_stack = stack.Stack("plan", env={"ENV_FILE": env_file, "TINA_TINYASR_TOKEN": tok})
             self.assertIn("tinyasr", local_stack.env["COMPOSE_PROFILES"].split(","))
             self.assertEqual(local_stack.env["TINA_TINYASR_URL"], "http://tinyasr:8000")
 
             remote_stack = stack.Stack(
                 "plan",
-                env={"TINA_TINYASR_TOKEN": tok, "TINA_TINYASR_URL": "https://asr.remote.example"},
+                env={
+                    "ENV_FILE": env_file,
+                    "TINA_TINYASR_TOKEN": tok,
+                    "TINA_TINYASR_URL": "https://asr.remote.example",
+                },
             )
             self.assertNotIn("tinyasr", remote_stack.env["COMPOSE_PROFILES"].split(","))
 
