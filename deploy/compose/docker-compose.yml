@@ -510,6 +510,8 @@ services:
       - DISCORD_MAX_CHANNELS=${DISCORD_MAX_CHANNELS:-16}
       # Text-in-Voice chat capture (falls back cleanly without MessageContent intent if disabled on the app).
       - DISCORD_CHAT_ENABLED=${DISCORD_CHAT_ENABLED:-1}
+      - KWS_WAKE_THRESHOLD=${KWS_WAKE_THRESHOLD:-}
+      - KWS_MAX_SAMPLE_JUMP_SAMPLES=${KWS_MAX_SAMPLE_JUMP_SAMPLES:-}
       - TINA_VOICE_MODEL_DIR=/models/meeting-voice
     volumes:
       - meeting-voice-models:/models/meeting-voice:ro

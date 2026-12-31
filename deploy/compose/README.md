@@ -50,12 +50,16 @@ this file by `gate:config-contract`.
 `discord-connector` is the Discord voice bot and it is behind the `discord` profile for two
 reasons: it refuses to boot without `DISCORD_BOT_TOKEN` (a stock stack would restart-loop), and it
 must run as exactly **one** replica — one bot token holds one Discord Gateway session, and a
-second process with the same token evicts the first mid-meeting. Enable it with a token and
-`docker compose --profile discord up -d --build`; the bot needs the privileged **Server Members
-Intent** plus View Channels / Connect / Speak, and `DISCORD_GUILD_ALLOWLIST` is recommended unless
-the bot is single-tenant. meeting-api reaches it through `DISCORD_CONNECTOR_URL` (compose defaults
-it to the service; an explicitly empty value disables Discord, and a spawn without the profile
-fails at the connect with a 502 — enable the profile). See
+second process with the same token evicts the first mid-meeting. When `DISCORD_BOT_TOKEN` is set
+(plain or dotenvx-encrypted in `deploy/compose/.env`) and `DISCORD_CONNECTOR_URL` is unset or
+points at the local `discord-connector` service, `make all` automatically activates the `discord`
+profile (you can also run `docker compose --profile discord up -d --build` directly); the bot needs
+the privileged **Server Members Intent** plus View Channels / Connect / Speak (and optionally
+Message Content Intent + Send Messages for Text-in-Voice), and `DISCORD_GUILD_ALLOWLIST` is
+recommended unless the bot is single-tenant. meeting-api reaches it through `DISCORD_CONNECTOR_URL`
+(compose defaults it to the service; pointing it at a remote connector skips the local container,
+an explicitly empty value disables Discord, and a spawn without the profile fails at the connect
+with a 502 — enable the profile). See
 [`core/meetings/services/discord/README.md`](../../core/meetings/services/discord/README.md).
 
 The Runtime spawns the source-built bot and agent-worker images on demand; they are not

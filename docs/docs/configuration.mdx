@@ -375,6 +375,43 @@ deployment loader. If a flow reports missing `TINA_MAIL_ADDR` or `TINA_MAIL_APP_
 that the updated env file was decrypted and loaded into the recreated service. Never commit
 the private key or plaintext credentials.
 
+## Discord voice connector
+
+`discord-connector` is a single-replica long-lived service (Compose profile `discord`, host port
+`18101`) that holds one Discord Gateway session and joins voice channels on demand with full
+feature parity alongside Google Meet and Microsoft Teams (TinyASR streaming, WAV recording,
+Meeting Voice Assistant, TTS Opus playback, Off-the-Record RAM firewall, CDN avatars, and
+Text-in-Voice chat).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DISCORD_BOT_TOKEN` | — | Bot token from the Discord Developer Portal. When set (plain or dotenvx-encrypted) and `DISCORD_CONNECTOR_URL` is unset or local, `make all` automatically enables the `discord` profile. Leave empty to keep the connector off. |
+| `DISCORD_GUILD_ALLOWLIST` | empty | Comma-separated numeric Discord Server (Guild) IDs allowed to receive the bot. Empty permits every guild the bot has been invited to; recommended for shared deployments. |
+| `DISCORD_CHAT_ENABLED` | `1` | Requests `MessageContent` intent for Text-in-Voice chat capture (`source: 'chat'`); falls back cleanly to voice-only if disabled in the Discord Developer Portal. |
+| `DISCORD_CONNECTOR_URL` | `http://discord-connector:8091` | `meeting-api`'s dispatch address for `discord-bot` workloads. Pointing at a remote host skips the local container; explicitly empty disables Discord. |
+| `DISCORD_MAX_SESSIONS` / `DISCORD_MAX_CHANNELS` | `4` / `16` | Concurrent voice sessions per connector and speaker lane pool per session. |
+| `KWS_WAKE_THRESHOLD` | `0.35` | Optional wake-word score threshold (`0.1`–`0.99`) shared by the Python KWS worker and bot/Discord controllers. |
+
+### Shared Discord bot configuration & teammate quickstart
+
+The shared deployment's `deploy/compose/.env` stores dotenvx-encrypted values for
+`DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ALLOWLIST`, `DISCORD_CHAT_ENABLED`, and
+`DISCORD_CONNECTOR_URL` using the existing deployment public key (without rotating `.env.keys`).
+
+1. **Pull & start:** place the team's private `.env.keys` at the repository root (outside Git) and
+   run `make all`. `deploy/compose/bin/stack.py` decrypts `deploy/compose/.env`, detects
+   `DISCORD_BOT_TOKEN`, and builds/starts `discord-connector` automatically.
+2. **Join a voice channel:** in Discord enable **User Settings → Advanced → Developer Mode**,
+   right-click the voice channel → **Copy Link** (`https://discord.com/channels/<guildId>/<channelId>`),
+   and paste it into **Meetings → Join Meeting** in TINA.
+3. **Creating your own local dev bot (recommended for concurrent testing):** one bot token can hold
+   only one voice connection per Discord server at a time. To test concurrently without pulling a
+   teammate's bot out of a voice channel, either disable the local connector (`DISCORD_BOT_TOKEN=""`)
+   or create a personal bot in the Discord Developer Portal:
+   - **Bot → Privileged Gateway Intents:** enable **Server Members Intent** (required) and **Message Content Intent** (recommended for Text-in-Voice).
+   - **OAuth2 URL Generator → Scopes:** `bot`; **Permissions:** `View Channels`, `Connect`, `Speak`, and optionally `Send Messages` (permission integer `3148800`).
+   - Invite the bot to your test server and set `DISCORD_BOT_TOKEN` in your private local `ENV_FILE`. Never commit plaintext tokens or `.env.keys`.
+
 ## Images & runtime
 
 | Variable | Default | Purpose |
@@ -397,6 +434,7 @@ Host ports the compose stack publishes on `127.0.0.1` (override any of them in `
 | `RUNTIME_API_PORT` | `18090` | runtime |
 | `AGENT_API_PORT` | `18100` | agent-api |
 | `TERMINAL_PORT` | `13000` | web UI / terminal |
+| `DISCORD_CONNECTOR_HOST_PORT` | `18101` | discord-connector (`runtime.v1` workload surface, profile `discord`) |
 | `STORAGE_HOST_PORT` | `18900` | storage (versitygw) S3 API; no web console |
 
 <Note>

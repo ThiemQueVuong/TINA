@@ -167,6 +167,13 @@ class Stack:
                 profiles.append("tinyasr")
             if not tinyasr_url:
                 self.env["TINA_TINYASR_URL"] = "http://tinyasr:8000"
+        discord_token = (values.get("DISCORD_BOT_TOKEN") or "").strip()
+        discord_url = (values.get("DISCORD_CONNECTOR_URL") or "").strip()
+        discord_host = urlsplit(discord_url).hostname if discord_url else None
+        if (discord_token and not discord_token.startswith("encrypted:")
+                and (not discord_url or discord_host == "discord-connector")):
+            if "discord" not in profiles:
+                profiles.append("discord")
         self.voice_enabled = values.get('TINA_MEETING_VOICE', '').lower() in {'1', 'true', 'yes'}
         if (values.get('LIVEKIT_AGENT_URL') and not self.voice_enabled
                 and action in ('all', 'build', 'doctor')):
@@ -537,6 +544,7 @@ class Stack:
         print("Agent: user model/subscription credentials are checked in Settings → Models.")
         print("Host services: Desktop, native Capture, extension, diarization and alignment are managed separately.")
         print(f"TinyASR: {'enabled (CPU true-streaming)' if 'tinyasr' in self.services else 'not enabled locally'}.")
+        print(f"Discord: {'enabled (local connector)' if 'discord-connector' in self.services else 'not enabled locally'}.")
 
     def plan_data(self):
         self.validate_bindings()
@@ -547,6 +555,7 @@ class Stack:
                           "tts_credentials_ready": self.voice_credentials_ready,
                           "kws_models_source": str(self.kws_models_dir),
                           "container_tinyasr": "tinyasr" in self.services,
+                          "discord_connector": "discord-connector" in self.services,
                           "images": self.images(),
                           "volumes": {key: value.get("name") for key, value in self.config.get("volumes", {}).items()},
                           "order": ["bootstrap", "preflight", "build bot/services/worker",

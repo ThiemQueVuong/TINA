@@ -71,7 +71,7 @@ class Docker:
                     keys = ("TINA_TINYASR_TOKEN", "TINA_TINYASR_URL", "COMPOSE_PROFILES",
                             "COMPOSE_FILE", "TINA_MEETING_VOICE", "TTS_API_TOKEN",
                             "LIVEKIT_AGENT_URL", "TRANSCRIPTION_SERVICE_URL", "TRANSCRIPTION_SERVICE_TOKEN",
-                            "TRANSCRIPTION_MODEL")
+                            "TRANSCRIPTION_MODEL", "DISCORD_BOT_TOKEN", "DISCORD_CONNECTOR_URL")
                     values.update({k: (env or {})[k] for k in keys if k in (env or {})})
                     out = "\n".join(f"{k}={v}" for k, v in values.items())
                 else:
@@ -678,6 +678,43 @@ class LiveKitCredentialTests(unittest.TestCase):
                  patch.object(remote_stack, "readiness"):
                 with self.assertRaisesRegex(stack.StackError, "tinyasr"):
                     remote_stack.doctor_readiness()
+
+    def test_discord_token_auto_enables_local_profile_and_respects_remote_url(self):
+        fake = Docker()
+        tok = "discord-fixture-token-0123456789abcdef"
+        env_file = str(ROOT / "deploy/compose/.env.example")
+        with patch.object(stack, "run", side_effect=fake):
+            no_tok_stack = stack.Stack("plan", env={"ENV_FILE": env_file})
+            self.assertNotIn("discord", no_tok_stack.env["COMPOSE_PROFILES"].split(","))
+
+            local_stack = stack.Stack("plan", env={"ENV_FILE": env_file, "DISCORD_BOT_TOKEN": tok})
+            self.assertIn("discord", local_stack.env["COMPOSE_PROFILES"].split(","))
+
+            explicit_local_stack = stack.Stack(
+                "plan",
+                env={
+                    "ENV_FILE": env_file,
+                    "DISCORD_BOT_TOKEN": tok,
+                    "DISCORD_CONNECTOR_URL": "http://discord-connector:8091",
+                },
+            )
+            self.assertIn("discord", explicit_local_stack.env["COMPOSE_PROFILES"].split(","))
+
+            remote_stack = stack.Stack(
+                "plan",
+                env={
+                    "ENV_FILE": env_file,
+                    "DISCORD_BOT_TOKEN": tok,
+                    "DISCORD_CONNECTOR_URL": "https://discord.remote.example",
+                },
+            )
+            self.assertNotIn("discord", remote_stack.env["COMPOSE_PROFILES"].split(","))
+
+            encrypted_stack = stack.Stack(
+                "plan",
+                env={"ENV_FILE": env_file, "DISCORD_BOT_TOKEN": "encrypted:not-decrypted"},
+            )
+            self.assertNotIn("discord", encrypted_stack.env["COMPOSE_PROFILES"].split(","))
 
     def test_guard_existing_config_ignores_retired_cuda_overlay_for_upgrade_and_down(self):
         base_file = str((stack.HERE / "docker-compose.yml").resolve())
