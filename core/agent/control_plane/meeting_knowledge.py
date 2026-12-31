@@ -646,8 +646,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if body.get('source_profile_id') and any(p not in documents for p in (*body.get('documents', []), *body.get('private_documents', []))):
             raise HTTPException(409, 'A profile document is unavailable')
         if body.get('enabled'):
-            if row.get('platform') not in ('google_meet', 'teams'):
-                raise HTTPException(422, 'Voice assistant requires Google Meet or Microsoft Teams')
+            if row.get('platform') not in ('google_meet', 'teams', 'discord'):
+                raise HTTPException(422, 'Voice assistant requires Google Meet, Microsoft Teams, or Discord')
             if getattr(request.state, 'chatgpt_voice_pilot', False) and not (os.environ.get('TINA_CHATGPT_VOICE_MODEL') or '').strip():
                 raise HTTPException(503, 'ChatGPT voice pilot model is not configured')
             if prewarm_voice is not None:
@@ -676,7 +676,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         chatgpt_rooms = set((os.environ.get('TINA_CHATGPT_VOICE_ROOM') or '').replace(',', ' ').split())
         room_id = str(row.get('platform_specific_id') or row.get('native_meeting_id') or '').strip()
         if (chatgpt_owner and subject == chatgpt_owner
-                and row.get('platform') in ('google_meet', 'teams')
+                and row.get('platform') in ('google_meet', 'teams', 'discord')
                 and room_id and room_id in chatgpt_rooms
                 and os.environ.get('TINA_CHATGPT_VOICE_SECRET_ARN')):
             if (not policy.get('include_transcript') or policy.get('agent_backend') != 'completion'
@@ -805,8 +805,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     def voice_ready(request: Request, meeting_id: int):
         request, row, _, _, documents = voice_context(request, meeting_id, with_canonical=False)
         voice_shared_rows(request,row)
-        if row.get('platform') not in ('google_meet', 'teams'):
-            raise HTTPException(422, 'Voice assistant requires Google Meet or Microsoft Teams')
+        if row.get('platform') not in ('google_meet', 'teams', 'discord'):
+            raise HTTPException(422, 'Voice assistant requires Google Meet, Microsoft Teams, or Discord')
         if getattr(request.state, 'chatgpt_voice_pilot', False) and not (os.environ.get('TINA_CHATGPT_VOICE_MODEL') or '').strip():
             raise HTTPException(503, 'ChatGPT voice pilot model is not configured')
         if prewarm_voice is not None:
@@ -1022,7 +1022,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if turn_id:
             request, row, base, _, _ = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
             policy = (row.get('data') or {}).get('voice_assistant') or {}
-            if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
+            if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams', 'discord')
                     or not policy.get('enabled') or policy.get('revision') != body.revision):
                 raise HTTPException(409, 'Voice sharing policy changed')
             if (row.get('data') or {}).get('artifact_deletion'):
@@ -1057,7 +1057,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             return request, row, base, policy, candidates
         request, row, base, canonical, documents = voice_context(request, meeting_id)
         policy = (row.get('data') or {}).get('voice_assistant') or {}
-        if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
+        if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams', 'discord')
                 or not policy.get('enabled') or policy.get('revision') != body.revision):
             raise HTTPException(409, 'Voice sharing policy changed')
         paths = policy.get('documents', [])
@@ -1587,7 +1587,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if fast_public:
             request, row, base, _, documents = voice_context(request, meeting_id, with_canonical=False, with_documents=False)
             policy = (row.get('data') or {}).get('voice_assistant') or {}
-            if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams')
+            if (row.get('status') != 'active' or row.get('platform') not in ('google_meet', 'teams', 'discord')
                     or not policy.get('enabled') or policy.get('revision') != body.revision):
                 raise HTTPException(409, 'Voice sharing policy changed')
             if (row.get('data') or {}).get('artifact_deletion'):

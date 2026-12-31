@@ -1240,6 +1240,37 @@ def test_teams_platform_supports_voice_ready_agent_and_answer_while_zoom_remains
     assert client.post(URL, headers=HEADERS, json={'question': 'What is the approved budget?', 'revision': 1}).status_code == 409
 
 
+def test_discord_platform_supports_voice_ready_profile_agent_and_answer(voice):
+    client, row, _, _, mutate = voice
+    row['platform'] = 'discord'
+    row['native_meeting_id'] = '123456789012345678:987654321098765432'
+    row['data']['voice_assistant'].update(engine='livekit', allow_general_knowledge=True)
+
+    ready = client.get('/api/internal/meeting-voice/1/ready', headers=HEADERS)
+    assert ready.status_code == 200
+    assert ready.json()['documents'] == ['wiki/shared.md']
+
+    profile = client.post(
+        '/api/internal/meeting-voice/1/profile',
+        headers=HEADERS,
+        json=row['data']['voice_assistant'],
+    )
+    assert profile.status_code == 200
+
+    ctx = client.post('/api/internal/meeting-voice/1/agent', headers=HEADERS, json={
+        'question': 'What is the approved budget?', 'revision': 1, 'operation': 'context',
+    })
+    assert ctx.status_code == 200
+    assert 'search_shared_documents' in ctx.json()['available_tools']
+
+    ans = client.post(URL, headers=HEADERS, json={'question': 'What is the approved budget?', 'revision': 1})
+    assert ans.status_code == 200 and '100' in ans.json()['text']
+
+    mutate[0] = lambda: json.dumps({'text': 'Discord voice assistant sẵn sàng.'})
+    fast_ans = client.post(URL, headers=HEADERS, json={'question': 'ASR là gì?', 'revision': 1})
+    assert fast_ans.status_code == 200 and 'Discord' in fast_ans.json()['text']
+
+
 def test_primary_provider_cooldown_falls_back_to_bedrock_instead_of_429(monkeypatch):
     from contextlib import contextmanager
     from types import SimpleNamespace
