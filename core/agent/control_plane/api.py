@@ -3424,12 +3424,12 @@ def create_app(
                             isinstance(last_err, _ur.HTTPError) and last_err.code in (404, 405)
                         ):
                             logger.warning(
-                                "VieGem custom-words sync failed for scope=%s: %s",
+                                "TinyASR custom-words sync failed for scope=%s: %s",
                                 scope,
                                 type(last_err).__name__,
                             )
                     except Exception as exc:  # noqa: BLE001 — fail-open
-                        logger.warning("VieGem custom-words sync error for scope=%s: %s", scope, type(exc).__name__)
+                        logger.warning("TinyASR custom-words sync error for scope=%s: %s", scope, type(exc).__name__)
             finally:
                 with _asr_sync_lock:
                     _asr_sync_active.discard(subject)
@@ -3472,7 +3472,7 @@ def create_app(
         promoted_rules, fw_ver = asr_flywheel_store.active_lexicon(subj)
         user_terms, updated_at = translation_store.get_glossary(subj)
         # Only Replay-verified promoted Flywheel rules drive unconditional <1ms deterministic rewrites
-        # and BM25 alias expansion; raw Word List terms still enrich LLM repair glossary & VieGem KenLM.
+        # and BM25 alias expansion; raw Word List terms still enrich LLM repair glossary & TinyASR.
         ver_tag = f"{fw_ver}:{int((updated_at or 0) * 1000)}"
         return list(promoted_rules), list(user_terms), ver_tag
 
@@ -3488,7 +3488,7 @@ def create_app(
                     if saved_owner not in seen_owners:
                         seen_owners.add(saved_owner)
                         synced_owners.append((saved_owner, []))
-                # Pace startup warmup syncs to avoid overwhelming VieGem's bounded request queue.
+                # Pace startup warmup syncs to avoid overwhelming TinyASR's bounded request queue.
                 for idx, (saved_owner, saved_terms) in enumerate(synced_owners):
                     _enqueue_asr_glossary_sync(saved_owner, saved_terms, lazy=False)
                     if idx + 1 < len(synced_owners):

@@ -500,7 +500,7 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
     <details><summary>Closed-Loop ASR Flywheel (Learn domain terms from edits)</summary>
       <div style={{ display: "grid", gap: 8 }}>
         <p style={{ margin: 0, fontSize: 12, color: "var(--t2)" }}>
-          Trích xuất cặp từ nghe sai từ các câu đã sửa (tự động loại trừ đoạn Off-the-Record), chạy Replay Gate kiểm chứng giảm WER trước khi nạp vào Voice ASR &amp; VieGem KenLM.
+          Trích xuất cặp từ nghe sai từ các câu đã sửa (tự động loại trừ đoạn Off-the-Record), chạy Replay Gate kiểm chứng giảm WER trước khi nạp vào Voice ASR &amp; TinyASR.
         </p>
         <div className={styles.actions}>
           <button

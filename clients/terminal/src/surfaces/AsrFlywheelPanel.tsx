@@ -2,7 +2,7 @@
 /** AsrFlywheelPanel — User-friendly Closed-Loop Domain ASR Flywheel controls.
  *  Lets users either add a `heard -> correct` fix directly or scan recent meetings
  *  for edited transcripts, verify each rule through the Replay Safety Gate, and sync
- *  approved fixes to Word List, Voice Q&A, Search, and VieGem KenLM. */
+ *  approved fixes to Word List, Voice Q&A, Search, and TinyASR. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { platformDisplayLabel } from "./meetingId";
 import { LucianSelectListbox, type SelectListboxOption } from "../web/lucian/LucianSelectListbox";
@@ -439,7 +439,7 @@ export function AsrFlywheelPanel() {
         throw new Error(extractErrorMessage(body, `Could not revert rule (HTTP ${res.status})`));
       }
       if (!mounted.current) return;
-      setStatus(`Reverted "${rule.heard} → ${rule.canonical}" and synced back to Word List & VieGem.`);
+      setStatus(`Reverted "${rule.heard} → ${rule.canonical}" and synced back to Word List & TinyASR.`);
       emitWebToast(`Reverted "${rule.heard} → ${rule.canonical}"`);
       notifyGlossarySync();
       await loadStatus();
@@ -465,7 +465,7 @@ export function AsrFlywheelPanel() {
         <div>
           <h3 id="asr-flywheel-heading">ASR Flywheel (Auto-Learn Speech Fixes)</h3>
           <p>
-            Teach TINA phrases that get misheard in meetings. Every fix passes an automatic safety check before syncing to Word List, Voice Q&amp;A, Search, and VieGem ASR.
+            Teach TINA phrases that get misheard in meetings. Every fix passes an automatic safety check before syncing to Word List, Voice Q&amp;A, Search, and TinyASR.
           </p>
         </div>
         <button
@@ -490,7 +490,7 @@ export function AsrFlywheelPanel() {
         {[
           { step: "1", title: "Add or scan", desc: "Type a misheard word below or scan recent meetings." },
           { step: "2", title: "Auto safety check", desc: "Replay Gate checks normal sentences for regressions." },
-          { step: "3", title: "Synced everywhere", desc: "Auto-updates Word List, Voice Q&A & VieGem." },
+          { step: "3", title: "Synced everywhere", desc: "Auto-updates Word List, Voice Q&A & TinyASR." },
         ].map((item) => (
           <div
             key={item.step}
@@ -639,7 +639,7 @@ export function AsrFlywheelPanel() {
           Waiting review: <strong>{candidates.length}</strong>
         </span>
         <span style={pillStyle}>
-          VieGem boost tokens: <strong>{kenlmCount}</strong>
+          TinyASR boost tokens: <strong>{kenlmCount}</strong>
         </span>
         {typeof lastDelta === "number" && (
           <span
@@ -735,7 +735,7 @@ export function AsrFlywheelPanel() {
                 </div>
                 <div style={{ fontSize: 12, color: "var(--t2)" }}>
                   {formatWerDelta(rule.last_eval?.metrics)}
-                  {rule.kenlm_tokens.length > 0 && ` · VieGem tokens: ${rule.kenlm_tokens.join(", ")}`}
+                  {rule.kenlm_tokens.length > 0 && ` · TinyASR tokens: ${rule.kenlm_tokens.join(", ")}`}
                 </div>
                 {rule.samples[0] && (
                   <div style={{ fontSize: 12, color: "var(--t3)" }}>
@@ -797,7 +797,7 @@ export function AsrFlywheelPanel() {
                     <strong>{rule.canonical}</strong>
                     {rule.kenlm_tokens.length > 0 && (
                       <span style={{ fontSize: 11, color: "var(--t3)" }}>
-                        VieGem: {rule.kenlm_tokens.join(", ")}
+                        TinyASR: {rule.kenlm_tokens.join(", ")}
                       </span>
                     )}
                   </div>
