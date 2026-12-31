@@ -18,7 +18,6 @@ import { LucianEmptyState } from "./lucian/LucianEmptyState";
 import { LucianGlidingTooltipGroup, type GlidingTipContent } from "./lucian/LucianGlidingTooltip";
 import {
   LucianPromptChips,
-  LucianRotatingPlaceholder,
   useLucianChipTyper,
   type PromptSuggestionChip,
 } from "./lucian/LucianPromptRotator";
@@ -41,11 +40,6 @@ import "./home-composer.css";
 
 const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft", "widget"];
 const MAX_TASK_READ_CONCURRENCY = 6;
-
-function truncateLabel(raw: string, max = 34): string {
-  const clean = raw.trim();
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
-}
 
 function resolveComposerButtonTip(button: HTMLElement): GlidingTipContent | null {
   const aria = button.getAttribute("aria-label") ?? "";
@@ -308,24 +302,6 @@ export function HomeView({
   const latestRecentFullTitle = recentMeetings[0]
     ? (recentMeetings[0].title_custom || recentMeetings[0].title).trim()
     : null;
-  const latestRecentTitle = latestRecentFullTitle ? truncateLabel(latestRecentFullTitle) : null;
-  const nextUpcomingTitle = upcomingMeetings[0]
-    ? truncateLabel(upcomingMeetings[0].title_custom || upcomingMeetings[0].title)
-    : null;
-
-  const rotatingExamples = useMemo(
-    () => [
-      latestRecentTitle
-        ? `Summarize key decisions from "${latestRecentTitle}"`
-        : "Summarize key decisions from my recent meetings",
-      "Which open action items need follow-up this week?",
-      nextUpcomingTitle
-        ? `Prepare talking points for "${nextUpcomingTitle}"`
-        : "Prepare an agenda for my next meeting",
-      "/recap what did we agree on yesterday?",
-    ],
-    [latestRecentTitle, nextUpcomingTitle],
-  );
 
   const promptChips = useMemo<PromptSuggestionChip[]>(
     () => [
@@ -375,8 +351,6 @@ export function HomeView({
     },
     [micBusy, pickers, typePrompt],
   );
-
-  const showRotatingPlaceholder = !draft && !micBusy && !pickers.mentionOpen && !pickers.slashOpen && !pickers.activeSlash;
 
   const cancelMic = useCallback(() => {
     const session = dictRef.current;
@@ -795,7 +769,7 @@ export function HomeView({
               onSelect={handleSelectPromptChip}
             />
             <AgentComposerBeam
-              borderRadius={14}
+              borderRadius={16}
               mode={micBusy ? "input" : "idle"}
               className="tina-web-home-composer-beam"
               data-testid="lucian-prompt-glow-frame"
@@ -880,7 +854,7 @@ export function HomeView({
                         onKeyDown={micBusy ? undefined : pickers.handleKeyDown}
                         placeholder={
                           pickers.activeSlash?.placeholder ??
-                          (showRotatingPlaceholder ? "" : "Ask about your meetings…")
+                          "Ask about your meetings, @ to cite, / for commands…"
                         }
                         aria-label="Ask Tina"
                         aria-describedby={[micError && micErrorId, promptError && promptErrorId].filter(Boolean).join(" ") || undefined}
@@ -888,7 +862,6 @@ export function HomeView({
                         readOnly={micBusy}
                       />
                     </LucianMentionMirror>
-                    <LucianRotatingPlaceholder examples={rotatingExamples} active={showRotatingPlaceholder} />
                   </div>
                 </div>
                 <LucianGlidingTooltipGroup

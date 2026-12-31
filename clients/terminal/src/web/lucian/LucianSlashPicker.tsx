@@ -670,6 +670,8 @@ export function LucianSlashPopover({
   return (
     <div
       className={`ux u451-pop u451-slash-pop ${open ? "is-open" : ""}`}
+      aria-hidden={!open || undefined}
+      inert={!open || undefined}
       data-testid="lucian-slash-popover"
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}

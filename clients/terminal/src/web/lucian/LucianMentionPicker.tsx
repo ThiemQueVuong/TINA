@@ -353,6 +353,8 @@ export function LucianMentionPopover({
   return (
     <div
       className={`ux u451-pop u451-mention-pop ${open ? "is-open" : ""}`}
+      aria-hidden={!open || undefined}
+      inert={!open || undefined}
       data-testid="lucian-mention-popover"
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}

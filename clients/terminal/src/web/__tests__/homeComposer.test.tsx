@@ -339,20 +339,15 @@ it("renders Lucian Package A (#228 spotlight, #426 rolling stats, #233 chips & p
     fireEvent.click(screen.getByRole("button", { name: "Connect calendar" }));
     expect(onNavigate).toHaveBeenCalledWith("settings");
 
-    // #233 rotating placeholder types out when draft is empty, and clicking a suggestion chip types its prompt
-    const rotatingPh = screen.getByTestId("lucian-rotating-placeholder");
-    act(() => {
-      vi.advanceTimersByTime(600);
-    });
-    expect(rotatingPh.textContent?.length).toBeGreaterThan(3);
-
+    // Calm static placeholder replaces unfocused blinking typewriter; clicking a suggestion chip still types its prompt
+    expect(screen.queryByTestId("lucian-rotating-placeholder")).toBeNull();
     const draft = screen.getByRole<HTMLTextAreaElement>("combobox", { name: "Ask Tina" });
+    expect(draft.placeholder).toBe("Ask about your meetings, @ to cite, / for commands…");
     fireEvent.click(screen.getByRole("button", { name: "Open tasks" }));
     act(() => {
       vi.advanceTimersByTime(2200);
     });
     expect(draft.value).toBe("List my open action items and drafts across all workspaces");
-    expect(screen.queryByTestId("lucian-rotating-placeholder")).toBeNull();
     expect(screen.getByTestId("lucian-prompt-chips").className).toContain("is-hidden");
 
     // #437 gliding tooltip opens on pointer hover after 400ms, glides to sibling immediately, and dismisses on Esc
