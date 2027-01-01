@@ -335,7 +335,11 @@
   min-height: 0;
   border-right: var(--mt-hairline) solid var(--mt-line-soft);
   background: var(--mt-bg);
-  overflow-y: auto;
+}
+
+.smartRailScroll {
+  flex: 1;
+  min-height: 0;
 }
 
 .smartHead {
@@ -886,7 +890,6 @@
 }
 
 .compareTableWrap {
-  overflow-x: auto;
   border: var(--mt-hairline) solid var(--mt-line);
   border-radius: var(--mt-r);
   background: var(--mt-surface);
@@ -1454,10 +1457,14 @@
   gap: var(--space-1);
 }
 
+.docScrollWrap {
+  flex: 1;
+  min-height: 0;
+}
+
 .docScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding: var(--space-8) var(--space-8) var(--space-12);
 }
 
@@ -2941,23 +2948,21 @@
 .skillOutput {
   width: 100%;
   box-sizing: border-box;
-  padding: var(--space-4);
   border-radius: var(--mt-r);
   border: var(--mt-hairline) solid var(--mt-line-soft);
   background: var(--mt-surface);
   color: var(--mt-ink-2);
   font-size: 13.5px;
   line-height: 1.6;
-  max-height: 440px;
-  overflow-y: auto;
-  overflow-x: auto;
   overflow-wrap: anywhere;
+}
+
+.skillOutputViewport {
+  padding: var(--space-4);
 }
 
 .skillOutputExpanded {
   max-height: none;
-  overflow-y: visible;
-  overflow-x: auto;
 }
 
 .skillFooter {
@@ -3037,7 +3042,9 @@
 .liveAssistPane {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+}
+
+.liveAssistViewport {
   padding: var(--space-6) var(--space-6) var(--space-8);
 }
 
@@ -3163,16 +3170,24 @@
   gap: var(--space-2);
 }
 
-.sideBody {
+.sideBodyWrap {
   position: relative;
   z-index: 1;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+}
+
+.sideBody {
+  flex: 1;
+  min-height: 0;
   padding: var(--space-4);
+}
+
+.sideBodyContent {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-height: 100%;
 }
 
 .askHero {
@@ -3761,11 +3776,18 @@
   flex-direction: column;
 }
 
+.transcriptScrollWrap {
+  flex: 1;
+  min-height: 0;
+}
+
 .transcriptScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding: var(--space-2) var(--space-4) var(--space-6);
+}
+
+.transcriptScrollContent {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -5441,7 +5463,18 @@
   background: var(--mt-chrome);
   color: var(--mt-ink);
   box-shadow: var(--mt-shadow-dialog);
-  overflow: auto;
+  overflow: hidden;
+}
+
+.sourceDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.sourceDialogScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 82vh;
 }
 
 .sourceDialog::backdrop {

@@ -12,10 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 import json
+import logging
 import math
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Annotated
@@ -59,8 +62,199 @@ MAX_LIVE_PARTIAL_GROUPS = 16
 MAX_DRAFTS_PER_ADVANCE = 6
 STREAM_KEEPALIVE_SECONDS = 15.0
 STREAM_MAX_LIFETIME_SECONDS = 600.0
-STREAM_DEBOUNCE_SECONDS = 0.04
+STREAM_DEBOUNCE_SECONDS = 0.25
 STREAM_POLL_CHECK_SECONDS = 1.0
+_FAST_LANE_MAX_STREAK = 1
+_STORE_ONLY_LOAD_TTL_SECONDS = 5.0
+_WORD_TOKEN_RE = re.compile(r'\w+', re.UNICODE)
+logger = logging.getLogger('agent_api.meeting_translation')
+
+
+def _strip_accents(value: str) -> str:
+    decomposed = unicodedata.normalize('NFKD', value)
+    return ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _norm_tokens(value: str) -> list[str]:
+    return _WORD_TOKEN_RE.findall(_strip_accents(value.lower()))
+
+
+def _draft_source_matches(stored_source: str, current_source: str) -> bool:
+    """True when ``current_source`` is a continuation or minor ASR revision of ``stored_source``."""
+    stored = stored_source.strip()
+    current = current_source.strip()
+    if not stored or not current:
+        return False
+    if current.startswith(stored):
+        return True
+    stored_tokens = _norm_tokens(stored)
+    curr_tokens = _norm_tokens(current)
+    if not stored_tokens or not curr_tokens:
+        return False
+    if curr_tokens[:len(stored_tokens)] == stored_tokens:
+        return True
+    if len(curr_tokens) < max(1, len(stored_tokens) - 1):
+        return False
+    # Tolerate mid-turn TinyASR punctuation/casing/diacritic/single-word self-corrections
+    # while still rejecting unrelated utterances.
+    window = curr_tokens[:len(stored_tokens) + 3]
+    remaining: dict[str, int] = {}
+    for tok in window:
+        remaining[tok] = remaining.get(tok, 0) + 1
+    matched = 0
+    for tok in stored_tokens:
+        cnt = remaining.get(tok, 0)
+        if cnt > 0:
+            matched += 1
+            remaining[tok] = cnt - 1
+    return (matched / len(stored_tokens)) >= 0.75
+
+
+class _RedisMeetingHub:
+    """Multiplexes one shared Redis pub/sub connection across SSE streams for this app instance."""
+
+    def __init__(self, redis_url: str):
+        self._redis_url = redis_url
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._lock: asyncio.Lock | None = None
+        self._redis = None
+        self._pubsub = None
+        self._pump_task: asyncio.Task | None = None
+        self._subs: dict[int, dict[asyncio.Event, dict[str, object]]] = {}
+
+    def _ensure_loop_lock(self, loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+        if self._loop is not loop or self._lock is None:
+            self._loop = loop
+            self._lock = asyncio.Lock()
+            self._redis = None
+            self._pubsub = None
+            self._pump_task = None
+            self._subs = {}
+        return self._lock
+
+    async def _teardown_locked(self) -> None:
+        task = self._pump_task
+        self._pump_task = None
+        pubsub = self._pubsub
+        self._pubsub = None
+        redis_client = self._redis
+        self._redis = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        if pubsub is not None:
+            try:
+                await pubsub.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+        if redis_client is not None:
+            try:
+                await redis_client.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _pump(self, pubsub) -> None:
+        try:
+            async for msg in pubsub.listen():
+                if not isinstance(msg, dict) or msg.get('type') != 'message':
+                    continue
+                ch = str(msg.get('channel') or '')
+                if ch.startswith('tc:meeting:') and ch.endswith(':mutable'):
+                    raw_mid = ch[len('tc:meeting:'):-len(':mutable')]
+                    if raw_mid.isdigit():
+                        for wake, pending in list((self._subs.get(int(raw_mid)) or {}).items()):
+                            pending['transcript'] = True
+                            wake.set()
+                elif ch.startswith('bm:meeting:') and ch.endswith(':status'):
+                    raw_mid = ch[len('bm:meeting:'):-len(':status')]
+                    if raw_mid.isdigit():
+                        try:
+                            frame = json.loads(msg.get('data') or '{}')
+                            st = (frame.get('payload') or {}).get('status') if isinstance(frame, dict) else None
+                        except ValueError:
+                            st = None
+                        for wake, pending in list((self._subs.get(int(raw_mid)) or {}).items()):
+                            if isinstance(st, str) and st:
+                                pending['status'] = st
+                            pending['transcript'] = True
+                            wake.set()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+        # EOF or connection error from pubsub.listen(): notify all attached streams to reconnect.
+        for bucket in list(self._subs.values()):
+            for wake, pending in list(bucket.items()):
+                pending['redis_broken'] = True
+                wake.set()
+        self._subs.clear()
+        lock = self._lock
+        if lock is not None:
+            async with lock:
+                if self._pubsub is pubsub:
+                    await self._teardown_locked()
+
+    async def subscribe(self, meeting_id: int, wake: asyncio.Event, pending: dict[str, object]) -> bool:
+        loop = asyncio.get_running_loop()
+        lock = self._ensure_loop_lock(loop)
+        async with lock:
+            if self._pubsub is None or self._pump_task is None or self._pump_task.done():
+                await self._teardown_locked()
+                try:
+                    import redis.asyncio as aioredis
+                    redis_client = aioredis.from_url(self._redis_url, decode_responses=True, socket_connect_timeout=2)
+                    pubsub = redis_client.pubsub(ignore_subscribe_messages=True)
+                    await pubsub.subscribe(f'tc:meeting:{meeting_id}:mutable', f'bm:meeting:{meeting_id}:status')
+                except Exception:  # noqa: BLE001
+                    if 'pubsub' in locals() and pubsub is not None:
+                        try:
+                            await pubsub.aclose()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if 'redis_client' in locals() and redis_client is not None:
+                        try:
+                            await redis_client.aclose()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return False
+                self._redis = redis_client
+                self._pubsub = pubsub
+                self._subs.setdefault(meeting_id, {})[wake] = pending
+                self._pump_task = asyncio.create_task(self._pump(pubsub))
+                return True
+            bucket = self._subs.get(meeting_id)
+            if not bucket:
+                try:
+                    await self._pubsub.subscribe(f'tc:meeting:{meeting_id}:mutable', f'bm:meeting:{meeting_id}:status')
+                except Exception:  # noqa: BLE001
+                    return False
+                self._subs[meeting_id] = {wake: pending}
+            else:
+                bucket[wake] = pending
+            return True
+
+    async def unsubscribe(self, meeting_id: int, wake: asyncio.Event, pending: dict[str, object]) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop or self._lock is None:
+            return
+        async with self._lock:
+            bucket = self._subs.get(meeting_id)
+            if bucket is not None:
+                bucket.pop(wake, None)
+                if not bucket:
+                    self._subs.pop(meeting_id, None)
+                    if self._pubsub is not None and hasattr(self._pubsub, 'unsubscribe'):
+                        try:
+                            await self._pubsub.unsubscribe(
+                                f'tc:meeting:{meeting_id}:mutable', f'bm:meeting:{meeting_id}:status',
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+            if not self._subs:
+                await self._teardown_locked()
 
 
 def _snapshot_digest(snap: dict) -> str:
@@ -88,7 +282,7 @@ def _parse_epoch_ms(value, fallback_seconds=None) -> float:
         except ValueError:
             pass
     if isinstance(fallback_seconds, (int, float)) and not isinstance(fallback_seconds, bool) and math.isfinite(fallback_seconds):
-        return float(fallback_seconds * 1000.0 if 0 <= fallback_seconds < 100_000_000 else fallback_seconds)
+        return float(fallback_seconds * 1000.0 if 0 <= fallback_seconds < 100_000_000_000 else fallback_seconds)
     return 0.0
 
 
@@ -163,15 +357,96 @@ def failure_code(exc):
 
 
 class TranslationStore:
-    def __init__(self, path: Path, *, service_store: TranslationStore | None = None):
+    def __init__(self, path: Path, *, service_store: TranslationStore | None = None, lang: str = 'en', s3_store=None):
         self.path = path
         self._service_store = service_store
+        self._peer_stores: list[TranslationStore] = []
+        if service_store is not None:
+            service_store._peer_stores.append(self)
+        self._lang = lang if lang in ('en', 'vi') else 'en'
+        self._s3_store = s3_store
+        self._init_lock = threading.Lock()
+        self._initialized = False
+        self._last_observed: dict[tuple[str, int], str] = {}
         self._draft_lock = threading.Lock()
         self._drafts: dict[tuple[str, int, str], tuple[str, str, str, float]] = {}
         self._draft_attempted: dict[tuple[str, int, str], tuple[str, float]] = {}
-        self._draft_inflight: dict[tuple[str, int, str, str], float] = {}
+        self._draft_latest_claim: dict[tuple[str, int, str], tuple[str, int, float]] = {}
+        self._draft_inflight: dict[tuple[str, int, str, str], tuple[int, int, float]] = {}
+        self._draft_owner_gen: dict[str, int] = {}
+        self._draft_seq = 0
         self._watch_lock = threading.Lock()
         self._watchers: dict[tuple[str, int], set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+
+    def _hydrate_meeting_from_s3(self, owner: str, meeting: int) -> None:
+        loader = getattr(self._s3_store, 'load_meeting_translations', None)
+        if not callable(loader):
+            return
+        entries = loader(owner, meeting, self._lang)
+        if not isinstance(entries, dict) or not entries:
+            return
+        rows = [
+            (owner, meeting, str(phrase_id), str(item['source_hash']), str(item['translated']))
+            for phrase_id, item in entries.items()
+            if isinstance(item, dict) and item.get('source_hash') and item.get('translated')
+        ]
+        if not rows:
+            return
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.executemany(
+                'INSERT OR IGNORE INTO phrase_translations(owner, meeting, phrase, source_hash, translated) VALUES (?,?,?,?,?)',
+                rows,
+            )
+            db.commit()
+
+    def _persist_meeting_to_s3(self, owner: str, meeting: int) -> None:
+        saver = getattr(self._s3_store, 'save_meeting_translations', None)
+        if not callable(saver):
+            return
+        with self.connect() as db:
+            rows = db.execute(
+                'SELECT phrase, source_hash, translated FROM phrase_translations WHERE owner=? AND meeting=?',
+                (owner, meeting),
+            ).fetchall()
+        if not rows:
+            return
+        entries = {
+            str(r['phrase']): {'source_hash': str(r['source_hash']), 'translated': str(r['translated'])}
+            for r in rows
+            if r['phrase'] and r['source_hash'] and r['translated']
+        }
+        if entries:
+            saver(owner, meeting, self._lang, entries)
+
+    def _hydrate_glossary_from_s3(self, owner: str) -> None:
+        loader = getattr(self._s3_store, 'load_translation_glossary', None)
+        if not callable(loader):
+            return
+        doc = loader(owner)
+        if not isinstance(doc, dict):
+            return
+        raw_terms = doc.get('terms')
+        terms = normalize_glossary_terms(raw_terms if isinstance(raw_terms, list) else [], max_terms=MAX_USER_GLOSSARY_TERMS)
+        remote_ts = float(doc.get('updated_at') or 0.0)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            local = db.execute(
+                'SELECT updated_at FROM translation_glossary WHERE owner=?',
+                (owner,),
+            ).fetchone()
+            local_ts = float(local['updated_at']) if local and local['updated_at'] else 0.0
+            if local is None or remote_ts > local_ts:
+                db.execute(
+                    'INSERT OR REPLACE INTO translation_glossary(owner, terms_json, updated_at) VALUES (?,?,?)',
+                    (owner, json.dumps(terms, ensure_ascii=False), remote_ts or time.time()),
+                )
+            db.commit()
+
+    def _persist_glossary_to_s3(self, owner: str, terms: list[str], updated_at: float) -> None:
+        saver = getattr(self._s3_store, 'save_translation_glossary', None)
+        if callable(saver):
+            saver(owner, terms, updated_at)
 
     def add_watcher(self, owner: str, meeting: int, loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
         key = (owner, meeting)
@@ -248,7 +523,7 @@ class TranslationStore:
             return translated
 
     def get_display_draft(self, owner: str, meeting: int, phrase: str, source_hash: str, current_source_text: str) -> str | None:
-        """Return exact draft or, for a growing live partial, the previous prefix draft to avoid blank flicker."""
+        """Return exact draft or, for a growing/revised live partial, the previous matching draft to avoid blank flicker."""
         now = time.time()
         key = (owner, meeting, phrase)
         with self._draft_lock:
@@ -261,18 +536,67 @@ class TranslationStore:
                 return None
             if stored_hash == source_hash:
                 return translated
-            if phrase.startswith(LIVE_PARTIAL_GROUP_PREFIX) and stored_source and current_source_text.strip().startswith(stored_source):
+            if phrase.startswith(LIVE_PARTIAL_GROUP_PREFIX) and stored_source and _draft_source_matches(stored_source, current_source_text):
                 return translated
             return None
+
+    def get_inherited_live_draft(self, owner: str, meeting: int, group: dict) -> tuple[str | None, bool]:
+        """Carry over an unexpired ``live:<sid>`` draft onto a freshly flushed canonical phrase to avoid blank flicker & duplicate drafts."""
+        members = group.get('members') or []
+        if not members:
+            return None, False
+        now = time.time()
+        with self._draft_lock:
+            if len(members) == 1:
+                sid = members[0].get('segment_id')
+                if not isinstance(sid, str) or not sid:
+                    return None, False
+                key = (owner, meeting, f'{LIVE_PARTIAL_GROUP_PREFIX}{sid}')
+                entry = self._drafts.get(key)
+                if entry is None:
+                    return None, False
+                _stored_hash, stored_source, translated, stored_at = entry
+                if now - stored_at > DRAFT_TTL_SECONDS:
+                    self._drafts.pop(key, None)
+                    return None, False
+                group_src = str(group.get('source_text') or '').strip()
+                if stored_source and stored_source == group_src:
+                    return translated, True
+                if stored_source and _draft_source_matches(stored_source, group_src):
+                    return translated, False
+                return None, False
+            parts: list[str] = []
+            all_exact = True
+            for member in members:
+                sid = member.get('segment_id')
+                if not isinstance(sid, str) or not sid:
+                    return None, False
+                key = (owner, meeting, f'{LIVE_PARTIAL_GROUP_PREFIX}{sid}')
+                entry = self._drafts.get(key)
+                if entry is None:
+                    return None, False
+                _stored_hash, stored_source, translated, stored_at = entry
+                if now - stored_at > DRAFT_TTL_SECONDS:
+                    self._drafts.pop(key, None)
+                    return None, False
+                member_src = str(member.get('source_text') or '').strip()
+                if stored_source == member_src:
+                    parts.append(translated)
+                elif stored_source and _draft_source_matches(stored_source, member_src):
+                    parts.append(translated)
+                    all_exact = False
+                else:
+                    return None, False
+            return ' '.join(parts), all_exact
 
     def needs_draft(self, owner: str, meeting: int, phrase: str, source_hash: str) -> bool:
         """True only if no draft exists, is in-flight, or was already attempted for this exact source_hash."""
         now = time.time()
         key = (owner, meeting, phrase)
         with self._draft_lock:
-            started = self._draft_inflight.get((owner, meeting, phrase, source_hash))
-            if started is not None:
-                if now - started <= DRAFT_TTL_SECONDS:
+            inflight = self._draft_inflight.get((owner, meeting, phrase, source_hash))
+            if inflight is not None:
+                if now - inflight[2] <= DRAFT_TTL_SECONDS:
                     return False
                 self._draft_inflight.pop((owner, meeting, phrase, source_hash), None)
             cached = self._drafts.get(key)
@@ -292,8 +616,8 @@ class TranslationStore:
         key = (owner, meeting, phrase)
         inflight_key = (owner, meeting, phrase, source_hash)
         with self._draft_lock:
-            started = self._draft_inflight.get(inflight_key)
-            if started is not None and now - started <= DRAFT_TTL_SECONDS:
+            inflight = self._draft_inflight.get(inflight_key)
+            if inflight is not None and now - inflight[2] <= DRAFT_TTL_SECONDS:
                 return False
             cached = self._drafts.get(key)
             if cached is not None and cached[0] == source_hash and now - cached[-1] <= DRAFT_TTL_SECONDS:
@@ -303,15 +627,46 @@ class TranslationStore:
                 return False
             if key not in self._draft_attempted:
                 self._evict_dict_locked(self._draft_attempted, now)
+            if key not in self._draft_latest_claim:
+                self._evict_dict_locked(self._draft_latest_claim, now)
+            self._draft_seq += 1
+            seq = self._draft_seq
+            owner_gen = self._draft_owner_gen.get(owner, 0)
             self._draft_attempted[key] = (source_hash, now)
-            self._draft_inflight[inflight_key] = now
+            self._draft_latest_claim[key] = (source_hash, seq, now)
+            self._draft_inflight[inflight_key] = (owner_gen, seq, now)
             return True
 
-    def finish_draft(self, owner: str, meeting: int, phrase: str, source_hash: str, translated: str | None, *, source_text: str = '') -> None:
-        with self._draft_lock:
-            self._draft_inflight.pop((owner, meeting, phrase, source_hash), None)
+    def finish_draft(self, owner: str, meeting: int, phrase: str, source_hash: str, translated: str | None, *, source_text: str = '') -> bool:
+        """Commit a claimed draft only if neither a newer claim nor a glossary/final clear superseded it."""
+        clean = None
         if isinstance(translated, str) and translated.strip():
-            self.store_draft(owner, meeting, phrase, source_hash, translated, source_text=source_text)
+            try:
+                clean = visible_translation(translated)
+            except ValueError:
+                clean = None
+        now = time.time()
+        key = (owner, meeting, phrase)
+        stored = False
+        with self._draft_lock:
+            inflight = self._draft_inflight.pop((owner, meeting, phrase, source_hash), None)
+            if clean is not None and inflight is not None:
+                claim_owner_gen, claim_seq, _started = inflight
+                current_owner_gen = self._draft_owner_gen.get(owner, 0)
+                latest = self._draft_latest_claim.get(key)
+                if (
+                    claim_owner_gen == current_owner_gen
+                    and latest is not None
+                    and latest[0] == source_hash
+                    and latest[1] == claim_seq
+                ):
+                    if key not in self._drafts:
+                        self._evict_dict_locked(self._drafts, now)
+                    self._drafts[key] = (source_hash, source_text.strip(), clean, now)
+                    stored = True
+        if stored:
+            self.notify(owner, meeting)
+        return stored
 
     def release_draft(self, owner: str, meeting: int, phrase: str, source_hash: str) -> None:
         """Undo an unclaimed batch-draft slot so a fallback single-draft pass can pick it up."""
@@ -321,84 +676,119 @@ class TranslationStore:
             attempted = self._draft_attempted.get(key)
             if attempted is not None and attempted[0] == source_hash:
                 self._draft_attempted.pop(key, None)
+            latest = self._draft_latest_claim.get(key)
+            if latest is not None and latest[0] == source_hash:
+                self._draft_latest_claim.pop(key, None)
 
     def clear_draft(self, owner: str, meeting: int, phrase: str) -> None:
         key = (owner, meeting, phrase)
         with self._draft_lock:
             self._drafts.pop(key, None)
             self._draft_attempted.pop(key, None)
+            self._draft_latest_claim.pop(key, None)
+            for ik in [ik for ik in self._draft_inflight if ik[:3] == key]:
+                self._draft_inflight.pop(ik, None)
 
     def clear_owner_drafts(self, owner: str) -> None:
         """Drop all in-memory ephemeral drafts for ``owner`` (e.g. after updating Word List mid-meeting)."""
         with self._draft_lock:
+            self._draft_owner_gen[owner] = self._draft_owner_gen.get(owner, 0) + 1
             for k in [k for k in self._drafts if k[0] == owner]:
                 self._drafts.pop(k, None)
             for k in [k for k in self._draft_attempted if k[0] == owner]:
                 self._draft_attempted.pop(k, None)
+            for k in [k for k in self._draft_latest_claim if k[0] == owner]:
+                self._draft_latest_claim.pop(k, None)
             for k in [k for k in self._draft_inflight if k[0] == owner]:
                 self._draft_inflight.pop(k, None)
         self.notify_owner(owner)
 
+    def _ensure_initialized(self) -> None:
+        if self._initialized and self.path.exists():
+            return
+        with self._init_lock:
+            if self._initialized and self.path.exists():
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            connection.row_factory = sqlite3.Row
+            try:
+                connection.execute('PRAGMA journal_mode=WAL')
+                connection.execute('PRAGMA synchronous=NORMAL')
+                connection.execute('PRAGMA busy_timeout=5000')
+                connection.executescript('''
+                    CREATE TABLE IF NOT EXISTS phrase_translations (
+                        owner TEXT, meeting INTEGER, phrase TEXT, source_hash TEXT, translated TEXT,
+                        PRIMARY KEY(owner, meeting, phrase));
+                    CREATE TABLE IF NOT EXISTS translation_tails (
+                        owner TEXT, meeting INTEGER, source_hash TEXT, observed_at REAL,
+                        PRIMARY KEY(owner, meeting));
+                    CREATE TABLE IF NOT EXISTS translation_jobs (
+                        owner TEXT, meeting INTEGER, token TEXT DEFAULT '', lease REAL DEFAULT 0,
+                        failures INTEGER DEFAULT 0, retry_at REAL DEFAULT 0,
+                        PRIMARY KEY(owner, meeting));
+                    CREATE TABLE IF NOT EXISTS translation_phrase_attempts (
+                        owner TEXT, meeting INTEGER, phrase TEXT, source_hash TEXT,
+                        attempts INTEGER DEFAULT 0, failures INTEGER DEFAULT 0,
+                        retry_at REAL DEFAULT 0, error_code TEXT DEFAULT '',
+                        PRIMARY KEY(owner, meeting, phrase));
+                    CREATE TABLE IF NOT EXISTS translation_services (
+                        owner TEXT PRIMARY KEY, failures INTEGER DEFAULT 0, retry_at REAL DEFAULT 0,
+                        error_code TEXT DEFAULT '', generation INTEGER DEFAULT 0);
+                    CREATE TABLE IF NOT EXISTS translation_glossary (
+                        owner TEXT PRIMARY KEY,
+                        terms_json TEXT NOT NULL DEFAULT '[]',
+                        updated_at REAL NOT NULL DEFAULT 0);
+                ''')
+                if connection.execute('PRAGMA user_version').fetchone()[0] < 1:
+                    connection.execute('BEGIN IMMEDIATE')
+                    # Another API process may have migrated while this connection waited.
+                    if connection.execute('PRAGMA user_version').fetchone()[0] < 1:
+                        columns = {row['name'] for row in connection.execute('PRAGMA table_info(translation_jobs)')}
+                        for name, definition in (('phrase', "TEXT DEFAULT ''"), ('source_hash', "TEXT DEFAULT ''"),
+                                                 ('service_generation', 'INTEGER DEFAULT 0')):
+                            if name not in columns:
+                                connection.execute(f'ALTER TABLE translation_jobs ADD COLUMN {name} {definition}')
+                        # Legacy errors have no phrase identity/type. Preserve their remaining
+                        # cooldown as a conservative owner service failure, and preserve leases.
+                        for row in connection.execute('SELECT owner, MAX(retry_at) AS retry_at, MAX(failures) AS failures FROM translation_jobs WHERE retry_at > 0 GROUP BY owner').fetchall():
+                            connection.execute('INSERT OR IGNORE INTO translation_services(owner, failures, retry_at, error_code) VALUES (?,?,?,?)',
+                                               (row['owner'], row['failures'], row['retry_at'], 'unavailable'))
+                        connection.execute('UPDATE translation_jobs SET failures=0, retry_at=0')
+                        connection.execute('PRAGMA user_version=1')
+                    connection.commit()
+                self._last_observed.clear()
+                self._initialized = True
+            finally:
+                connection.close()
+
     @contextmanager
     def connect(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_initialized()
         connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
-        connection.executescript('''
-            CREATE TABLE IF NOT EXISTS phrase_translations (
-                owner TEXT, meeting INTEGER, phrase TEXT, source_hash TEXT, translated TEXT,
-                PRIMARY KEY(owner, meeting, phrase));
-            CREATE TABLE IF NOT EXISTS translation_tails (
-                owner TEXT, meeting INTEGER, source_hash TEXT, observed_at REAL,
-                PRIMARY KEY(owner, meeting));
-            CREATE TABLE IF NOT EXISTS translation_jobs (
-                owner TEXT, meeting INTEGER, token TEXT DEFAULT '', lease REAL DEFAULT 0,
-                failures INTEGER DEFAULT 0, retry_at REAL DEFAULT 0,
-                PRIMARY KEY(owner, meeting));
-            CREATE TABLE IF NOT EXISTS translation_phrase_attempts (
-                owner TEXT, meeting INTEGER, phrase TEXT, source_hash TEXT,
-                attempts INTEGER DEFAULT 0, failures INTEGER DEFAULT 0,
-                retry_at REAL DEFAULT 0, error_code TEXT DEFAULT '',
-                PRIMARY KEY(owner, meeting, phrase));
-            CREATE TABLE IF NOT EXISTS translation_services (
-                owner TEXT PRIMARY KEY, failures INTEGER DEFAULT 0, retry_at REAL DEFAULT 0,
-                error_code TEXT DEFAULT '', generation INTEGER DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS translation_glossary (
-                owner TEXT PRIMARY KEY,
-                terms_json TEXT NOT NULL DEFAULT '[]',
-                updated_at REAL NOT NULL DEFAULT 0);
-        ''')
         try:
-            if connection.execute('PRAGMA user_version').fetchone()[0] < 1:
-                connection.execute('BEGIN IMMEDIATE')
-                # Another API process may have migrated while this connection waited.
-                if connection.execute('PRAGMA user_version').fetchone()[0] < 1:
-                    columns = {row['name'] for row in connection.execute('PRAGMA table_info(translation_jobs)')}
-                    for name, definition in (('phrase', "TEXT DEFAULT ''"), ('source_hash', "TEXT DEFAULT ''"),
-                                             ('service_generation', 'INTEGER DEFAULT 0')):
-                        if name not in columns:
-                            connection.execute(f'ALTER TABLE translation_jobs ADD COLUMN {name} {definition}')
-                    # Legacy errors have no phrase identity/type. Preserve their remaining
-                    # cooldown as a conservative owner service failure, and preserve leases.
-                    for row in connection.execute('SELECT owner, MAX(retry_at) AS retry_at, MAX(failures) AS failures FROM translation_jobs WHERE retry_at > 0 GROUP BY owner').fetchall():
-                        connection.execute('INSERT OR IGNORE INTO translation_services(owner, failures, retry_at, error_code) VALUES (?,?,?,?)',
-                                           (row['owner'], row['failures'], row['retry_at'], 'unavailable'))
-                    connection.execute('UPDATE translation_jobs SET failures=0, retry_at=0')
-                    connection.execute('PRAGMA user_version=1')
-                connection.commit()
+            connection.execute('PRAGMA busy_timeout=5000')
             yield connection
         finally:
             connection.close()
 
     def observe(self, owner, meeting, segments):
         """Use observed stability, not capture wall time: delayed ASR must still be buffered."""
-        digest, now = tail_fingerprint(segments), time.time()
+        digest = tail_fingerprint(segments)
+        obs_key = (owner, meeting)
+        if self._initialized and self.path.exists() and self._last_observed.get(obs_key) == digest:
+            return
+        now = time.time()
         with self.connect() as db:
             db.execute('''INSERT INTO translation_tails VALUES (?,?,?,?)
                           ON CONFLICT(owner, meeting) DO UPDATE SET
                           source_hash=excluded.source_hash, observed_at=excluded.observed_at
                           WHERE translation_tails.source_hash != excluded.source_hash''',
                        (owner, meeting, digest, now))
+        if len(self._last_observed) >= 2048:
+            self._last_observed.clear()
+        self._last_observed[obs_key] = digest
 
     def _read_shared_service(self, owner: str) -> dict:
         target = self._service_store or self
@@ -433,6 +823,7 @@ class TranslationStore:
             db.commit()
 
     def snapshot(self, owner, meeting, segments, live=False, *, draft_enabled=False, live_partials=None, draft_independent=False, target_language='en'):
+        self._hydrate_meeting_from_s3(owner, meeting)
         with self.connect() as db:
             db.execute('BEGIN')
             cached = {row['phrase']: row for row in db.execute(
@@ -461,6 +852,7 @@ class TranslationStore:
                 running_phrases = {(pid, shash) for pid, shash in parsed_running.items()}
             else:
                 running_phrases = {(job['phrase'], job['source_hash'])}
+        inherited_exact_ids: set[str] = set()
         for group in phrases(segments, tail_ready=tail_ready):
             digest = source_fingerprint(group)
             attempt = attempts.get(group['group_id'])
@@ -471,6 +863,10 @@ class TranslationStore:
             if translated:
                 status = 'complete'
                 self.clear_draft(owner, meeting, group['group_id'])
+                for member in group.get('members') or ():
+                    sid = member.get('segment_id')
+                    if isinstance(sid, str) and sid:
+                        self.clear_draft(owner, meeting, f'{LIVE_PARTIAL_GROUP_PREFIX}{sid}')
             elif not group['ready']:
                 status = 'waiting'
             elif (group['group_id'], digest) in running_phrases:
@@ -483,6 +879,12 @@ class TranslationStore:
             if display_translated is None and live and status in ('waiting', 'pending', 'running'):
                 # Surface matching ephemeral live-tail draft without counting it as finalized/complete.
                 display_translated = self.get_draft(owner, meeting, group['group_id'], digest)
+                if display_translated is None:
+                    inherited, inherited_exact = self.get_inherited_live_draft(owner, meeting, group)
+                    if inherited is not None:
+                        display_translated = inherited
+                        if inherited_exact:
+                            inherited_exact_ids.add(group['group_id'])
             row = {**group, 'translated_text': display_translated, 'status': status,
                    'attempts': attempt['attempts'] if attempt else 0,
                    'retry_after': max(0, int(attempt['retry_at'] - now) + 1) if status == 'retrying' else 0}
@@ -511,6 +913,7 @@ class TranslationStore:
             and draft_enabled
             and any(
                 row['status'] == 'waiting'
+                and row['group_id'] not in inherited_exact_ids
                 and len(row['source_text'].strip()) >= MIN_DRAFT_SOURCE_CHARS
                 and self.needs_draft(owner, meeting, row['group_id'], source_fingerprint(row))
                 for row in rows
@@ -657,18 +1060,37 @@ class TranslationStore:
                 # An older in-flight success must not undo a newer failure from another meeting.
                 db.execute('UPDATE translation_services SET failures=0, retry_at=0, error_code=? WHERE owner=? AND generation=?',
                            ('', owner, job_generation))
-            db.execute('UPDATE translation_jobs SET token=?, lease=0, phrase=?, source_hash=? WHERE owner=? AND meeting=?',
-                       ('', '', '', owner, meeting))
+            defer_lease_release = bool(service_failed and self._service_store is not None)
+            if not defer_lease_release:
+                db.execute('UPDATE translation_jobs SET token=?, lease=0, phrase=?, source_hash=? WHERE owner=? AND meeting=?',
+                           ('', '', '', owner, meeting))
             db.commit()
         if self._service_store is not None:
             if service_failed:
-                self._record_shared_service_failure(owner, service_error_code)
+                # Commit the shared owner-wide service pause BEFORE releasing this lane's lease
+                # so another concurrent request cannot sneak in during the cross-DB TOCTOU gap.
+                try:
+                    self._record_shared_service_failure(owner, service_error_code)
+                finally:
+                    with self.connect() as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        db.execute(
+                            'UPDATE translation_jobs SET token=?, lease=0, phrase=?, source_hash=? WHERE owner=? AND meeting=? AND token=?',
+                            ('', '', '', owner, meeting, token),
+                        )
+                        db.commit()
             elif any_succeeded:
                 self._clear_shared_service_if_generation(owner, job_generation)
-        if any_succeeded or service_failed or results:
-            self.notify(owner, meeting)
-            if service_failed and self._service_store is not None:
+        if any_succeeded:
+            self._persist_meeting_to_s3(owner, meeting)
+        if service_failed:
+            self.notify_owner(owner)
+            if self._service_store is not None:
                 self._service_store.notify_owner(owner)
+            for peer in list(self._peer_stores):
+                peer.notify_owner(owner)
+        elif any_succeeded or results:
+            self.notify(owner, meeting)
 
     def finish(self, owner, meeting, token, group, translated, error_code=None, *, current=True):
         self.finish_batch(owner, meeting, token, [(group, translated, error_code, current)])
@@ -688,6 +1110,7 @@ class TranslationStore:
         return out
 
     def get_glossary(self, owner: str) -> tuple[list[str], float | None]:
+        self._hydrate_glossary_from_s3(owner)
         with self.connect() as db:
             row = db.execute(
                 'SELECT terms_json, updated_at FROM translation_glossary WHERE owner=?',
@@ -713,9 +1136,11 @@ class TranslationStore:
                 (owner, json.dumps(terms, ensure_ascii=False), now),
             )
             db.commit()
+        self._persist_glossary_to_s3(owner, terms, now)
         return terms, now
 
     def add_glossary_terms(self, owner: str, raw: list[str] | str | None) -> tuple[list[str], float, int]:
+        self._hydrate_glossary_from_s3(owner)
         incoming = normalize_glossary_terms(raw, max_terms=MAX_USER_GLOSSARY_TERMS)
         now = time.time()
         with self.connect() as db:
@@ -741,6 +1166,7 @@ class TranslationStore:
                     (owner, json.dumps(merged, ensure_ascii=False), now),
                 )
                 db.commit()
+                self._persist_glossary_to_s3(owner, merged, now)
                 return merged, now, added
             db.commit()
             return merged, (prev_ts or now), 0
@@ -762,16 +1188,22 @@ def register(
     clean_draft_enabled_check=None,
     on_glossary_change=None,
     on_glossary_loaded=None,
+    s3_store=None,
     redis_url: str | None = None,
     stream_keepalive_s: float = STREAM_KEEPALIVE_SECONDS,
     stream_max_lifetime_s: float = STREAM_MAX_LIFETIME_SECONDS,
 ):
-    # Outside workspace Git trees; persisted by the existing agent workspace volume.
-    store = TranslationStore(root / '.meeting-translations' / 'translations.sqlite3')
-    clean_store = TranslationStore(root / '.meeting-translations' / 'clean-vi.sqlite3', service_store=store)
+    # Outside workspace Git trees; persisted by the existing agent workspace volume (and S3 when enabled).
+    store = TranslationStore(root / '.meeting-translations' / 'translations.sqlite3', lang='en', s3_store=s3_store)
+    clean_store = TranslationStore(
+        root / '.meeting-translations' / 'clean-vi.sqlite3', service_store=store, lang='vi', s3_store=s3_store,
+    )
     _fetch_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix='tina-trans-load')
     _known_live_lock = threading.Lock()
     _known_live_meetings: set[int] = set()
+    redis_hub = _RedisMeetingHub(redis_url) if redis_url else None
+    fast_lane_lock = threading.Lock()
+    fast_lane_streak: dict[tuple[str, int, str], int] = {}
 
     def _resolve_lang(raw: str | None) -> str:
         lang = (raw or 'en').strip().lower()
@@ -848,10 +1280,16 @@ def register(
             f_live = None
         segments = [row for row in canonical.get('segments', [])
                     if row.get('segment_id') and row.get('completed') is not False and row.get('text', '').strip()]
-        # The canonical contract bounds the archive; reject unsupported inputs before inference.
-        if len(segments) > 2000 or any(len(row['text']) > 10000 for row in segments):
+        def _sort_start_ms(row):
+            raw = row.get('start_ms')
+            return raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) else 0
+        segments.sort(key=_sort_start_ms)
+        # Keep the trailing 2,000-segment sliding window so 2+ hour meetings stay within the
+        # meeting-translation.v2 2,000-group schema cap instead of failing permanently with 413.
+        if len(segments) > 2000:
+            segments = segments[-2000:]
+        if any(len(row['text']) > 10000 for row in segments):
             raise HTTPException(413, 'Transcript exceeds translation limits')
-        segments.sort(key=lambda row: row.get('start_ms', 0))
         live = meeting.get('status') not in {'completed', 'stopped', 'failed', 'past', 'cancelled'}
         with _known_live_lock:
             if live:
@@ -970,60 +1408,10 @@ def register(
             pending: dict[str, object] = {'transcript': False, 'status': None, 'redis_broken': False}
             lane_store.add_watcher(subject, meeting_id, loop, wake)
 
-            redis_client = None
-            pubsub = None
-            redis_task: asyncio.Task | None = None
-            mutable_ch = f'tc:meeting:{meeting_id}:mutable'
-            status_ch = f'bm:meeting:{meeting_id}:status'
-            if redis_url:
-                try:
-                    import redis.asyncio as aioredis
-                    redis_client = aioredis.from_url(redis_url, decode_responses=True, socket_connect_timeout=2)
-                    pubsub = redis_client.pubsub(ignore_subscribe_messages=True)
-                    await pubsub.subscribe(mutable_ch, status_ch)
-
-                    async def _pump_redis():
-                        try:
-                            async for msg in pubsub.listen():
-                                if not isinstance(msg, dict) or msg.get('type') != 'message':
-                                    continue
-                                ch = msg.get('channel')
-                                if ch == mutable_ch:
-                                    pending['transcript'] = True
-                                    wake.set()
-                                elif ch == status_ch:
-                                    try:
-                                        frame = json.loads(msg.get('data') or '{}')
-                                        st = (frame.get('payload') or {}).get('status') if isinstance(frame, dict) else None
-                                    except ValueError:
-                                        st = None
-                                    if isinstance(st, str) and st:
-                                        pending['status'] = st
-                                    pending['transcript'] = True
-                                    wake.set()
-                            # Unexpected EOF from pubsub.listen() — force clean client reconnect.
-                            pending['redis_broken'] = True
-                            wake.set()
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:  # noqa: BLE001 — close stream so client falls back to poll & reconnects to Redis
-                            pending['redis_broken'] = True
-                            wake.set()
-
-                    redis_task = asyncio.create_task(_pump_redis())
-                except Exception:  # noqa: BLE001 — don't park client on a push-dead stream for 10 minutes
-                    if pubsub is not None:
-                        try:
-                            await pubsub.aclose()
-                        except Exception:  # noqa: BLE001
-                            pass
-                        pubsub = None
-                    if redis_client is not None:
-                        try:
-                            await redis_client.aclose()
-                        except Exception:  # noqa: BLE001
-                            pass
-                        redis_client = None
+            subscribed_redis = False
+            if redis_hub is not None:
+                subscribed_redis = await redis_hub.subscribe(meeting_id, wake, pending)
+                if not subscribed_redis:
                     lane_store.remove_watcher(subject, meeting_id, loop, wake)
                     yield f"data: {json.dumps({'type': 'reconnect', 'reason': 'redis_unavailable'})}\n\n"
                     return
@@ -1031,11 +1419,28 @@ def register(
             started_at = loop.time()
             last_byte_at = started_at
             last_refresh_at = started_at
+            last_load_at = started_at
+            last_snap_at = started_at
+            last_segs = segments
+            last_live = live
+            last_partials = live_partials
             last_snap = initial
             last_digest = _snapshot_digest(initial)
             keepalive_s = max(0.05, float(stream_keepalive_s))
             max_life_s = max(0.1, float(stream_max_lifetime_s))
             wait_step = min(STREAM_POLL_CHECK_SECONDS, keepalive_s, max_life_s)
+
+            def _next_retry_after(snap: dict) -> int:
+                waits: list[int] = []
+                top_wait = snap.get('retry_after')
+                if isinstance(top_wait, int) and top_wait > 0:
+                    waits.append(top_wait)
+                for row in (snap.get('groups') or ()):
+                    if row.get('status') == 'retrying':
+                        rw = row.get('retry_after')
+                        if isinstance(rw, int) and rw > 0:
+                            waits.append(rw)
+                return min(waits) if waits else 0
 
             try:
                 while True:
@@ -1061,6 +1466,8 @@ def register(
                         for row in (last_snap.get('groups') or [])
                     )
                     tail_check_due = has_canonical_waiting and (now_mono - last_refresh_at) >= 1.0
+                    min_retry_wait = _next_retry_after(last_snap)
+                    retry_check_due = min_retry_wait > 0 and (now_mono - last_snap_at) >= float(min_retry_wait)
                     if pending['redis_broken']:
                         yield f"data: {json.dumps({'type': 'reconnect', 'reason': 'redis_disconnected'})}\n\n"
                         break
@@ -1076,14 +1483,27 @@ def register(
                         yield f"data: {json.dumps({'type': 'transcript'})}\n\n"
                         last_byte_at = loop.time()
 
-                    if woke or tail_check_due:
+                    if woke or tail_check_due or retry_check_due:
                         last_refresh_at = loop.time()
                         d_on = is_draft_enabled(target_lang)
                         d_indep = is_draft_independent(target_lang)
+                        store_only_wake = (
+                            woke
+                            and not had_transcript
+                            and not next_status
+                            and not tail_check_due
+                            and not retry_check_due
+                            and (last_refresh_at - last_load_at) < _STORE_ONLY_LOAD_TTL_SECONDS
+                        )
                         try:
-                            subj_now, segs_now, live_now, _, partials_now = await run_in_threadpool(
-                                load, request, meeting_id, include_context=False, include_partials=d_on, target_store=lane_store,
-                            )
+                            if store_only_wake:
+                                subj_now, segs_now, live_now, partials_now = subject, last_segs, last_live, last_partials
+                            else:
+                                subj_now, segs_now, live_now, _, partials_now = await run_in_threadpool(
+                                    load, request, meeting_id, include_context=False, include_partials=d_on, target_store=lane_store,
+                                )
+                                last_load_at = loop.time()
+                                last_segs, last_live, last_partials = segs_now, live_now, partials_now
                             snap_now = await run_in_threadpool(
                                 lambda: lane_store.snapshot(
                                     subj_now, meeting_id, segs_now, live_now,
@@ -1095,9 +1515,14 @@ def register(
                             if exc.status_code in (401, 403, 404, 410):
                                 break
                             continue
-                        except Exception:  # noqa: BLE001
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                'meeting translation stream refresh failed meeting_id=%s lang=%s error=%s',
+                                meeting_id, target_lang, type(exc).__name__,
+                            )
                             continue
                         last_snap = snap_now
+                        last_snap_at = loop.time()
                         digest_now = _snapshot_digest(snap_now)
                         if digest_now != last_digest:
                             last_digest = digest_now
@@ -1111,22 +1536,8 @@ def register(
                         last_byte_at = loop.time()
             finally:
                 lane_store.remove_watcher(subject, meeting_id, loop, wake)
-                if redis_task is not None:
-                    redis_task.cancel()
-                    try:
-                        await redis_task
-                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                        pass
-                if pubsub is not None:
-                    try:
-                        await pubsub.aclose()
-                    except Exception:  # noqa: BLE001
-                        pass
-                if redis_client is not None:
-                    try:
-                        await redis_client.aclose()
-                    except Exception:  # noqa: BLE001
-                        pass
+                if subscribed_redis and redis_hub is not None:
+                    await redis_hub.unsubscribe(meeting_id, wake, pending)
 
         return StreamingResponse(
             _events(),
@@ -1151,6 +1562,9 @@ def register(
             if row['group_id'].startswith(LIVE_PARTIAL_GROUP_PREFIX):
                 live_rows.append(row)
             else:
+                _inherited, inherited_exact = lane_store.get_inherited_live_draft(subject, meeting_id, row)
+                if inherited_exact:
+                    continue
                 tail_rows.append(row)
         targets = list(reversed(live_rows))[:MAX_DRAFTS_PER_ADVANCE]
         if tail_rows and len(targets) < MAX_DRAFTS_PER_ADVANCE:
@@ -1173,7 +1587,7 @@ def register(
         if not claimed_jobs:
             return False
 
-        def _run_one(tail, digest):
+        def _run_one(tail, digest) -> bool:
             draft_text = None
             try:
                 draft_text = lane_draft_complete(
@@ -1184,11 +1598,10 @@ def register(
                 )
             except Exception:  # noqa: BLE001 — ephemeral draft failures stay silent and never pause durable translation
                 draft_text = None
-            finally:
-                lane_store.finish_draft(
-                    subject, meeting_id, tail['group_id'], digest, draft_text,
-                    source_text=tail['source_text'],
-                )
+            return lane_store.finish_draft(
+                subject, meeting_id, tail['group_id'], digest, draft_text,
+                source_text=tail['source_text'],
+            )
 
         if lane_draft_batch_complete is not None and len(claimed_jobs) > 1:
             batch_out = None
@@ -1197,23 +1610,26 @@ def register(
             except Exception:  # noqa: BLE001 — ephemeral draft failures stay silent and never pause durable translation
                 batch_out = None
             if isinstance(batch_out, list) and len(batch_out) == len(claimed_jobs):
+                stored_any = False
                 for (tail, digest), translated in zip(claimed_jobs, batch_out):
-                    lane_store.finish_draft(
+                    if lane_store.finish_draft(
                         subject, meeting_id, tail['group_id'], digest,
                         translated if isinstance(translated, str) else None,
                         source_text=tail['source_text'],
-                    )
-                return True
+                    ):
+                        stored_any = True
+                return stored_any
             # Batch returned None (e.g. 429 cooldown or rare newline mismatch): release older
             # claims so subsequent ticks can translate them individually, and run the newest live turn now.
             for tail, digest in claimed_jobs[1:]:
                 lane_store.release_draft(subject, meeting_id, tail['group_id'], digest)
-            _run_one(*claimed_jobs[0])
-            return True
+            return _run_one(*claimed_jobs[0])
 
+        stored_any = False
         for tail, digest in claimed_jobs:
-            _run_one(tail, digest)
-        return True
+            if _run_one(tail, digest):
+                stored_any = True
+        return stored_any
 
     @app.post('/api/meeting-translations/{meeting_id}')
     def advance(request: Request, meeting_id: int, body: Advance, lang: str = 'en'):
@@ -1233,8 +1649,25 @@ def register(
         pending = [row for row in state['groups'] if row['ready'] and row['status'] != 'complete']
         # Fast-lane: an independent draft provider (Google gtx) serves live Redis ASR & waiting tail
         # concurrently without waiting behind slow durable LLM batches or LLM rate-limit cooldowns.
-        if live and draft_on and draft_indep and _undrafted_waiting_targets(lane_store, subject, meeting_id, state):
+        # Guard against starving durable finals during continuous TinyASR speech and never hijack retry=True.
+        has_claimable_pending = bool(pending) and state['status'] != 'running' and not state.get('service_error')
+        fast_lane_key = (subject, meeting_id, target_lang)
+        with fast_lane_lock:
+            current_streak = fast_lane_streak.get(fast_lane_key, 0)
+        allow_fast_lane = (
+            live
+            and draft_on
+            and draft_indep
+            and not body.retry
+            and (not has_claimable_pending or current_streak < _FAST_LANE_MAX_STREAK)
+        )
+        if allow_fast_lane and _undrafted_waiting_targets(lane_store, subject, meeting_id, state):
             if _maybe_draft_waiting_tail(request, target_lang, subject, meeting_id, state, live, meeting_ctx, allow_multi=True):
+                with fast_lane_lock:
+                    if has_claimable_pending:
+                        fast_lane_streak[fast_lane_key] = fast_lane_streak.get(fast_lane_key, 0) + 1
+                    else:
+                        fast_lane_streak.pop(fast_lane_key, None)
                 return lane_store.snapshot(
                     subject, meeting_id, segments, live,
                     draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
@@ -1271,108 +1704,123 @@ def register(
                 draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
                 target_language=target_lang,
             )
+        with fast_lane_lock:
+            fast_lane_streak.pop(fast_lane_key, None)
         token, claimed_groups = claimed
         results_by_id = {}
+        current_by_id = {}
         fallback_done: dict[str, str] = {}
-        group_index_by_id = {row['group_id']: idx for idx, row in enumerate(state['groups'])}
-        def _context_for(target_group):
-            idx = group_index_by_id.get(target_group['group_id'], 0)
-            ctx = []
-            for prev in state['groups'][max(0, idx - 2):idx]:
-                fresh = fallback_done.get(prev['group_id'])
-                if fresh is not None:
-                    raw_translated = fresh
-                elif prev.get('status') == 'complete':
-                    raw_translated = prev.get('translated_text')
-                else:
-                    continue
-                if not raw_translated:
-                    continue
-                try:
-                    clean_translated = visible_translation(raw_translated)
-                except ValueError:
-                    continue
-                ctx.append({
-                    'speaker': prev.get('speaker_name') or prev.get('speaker_id') or '',
-                    'source': prev['source_text'],
-                    'translated': clean_translated,
-                })
-            return ctx
-        def _following_for(last_group):
-            idx = group_index_by_id.get(last_group['group_id'], -1)
-            if idx < 0 or idx + 1 >= len(state['groups']):
-                return None
-            nxt = state['groups'][idx + 1]
-            src = (nxt.get('source_text') or '').strip()
-            return [src[:400]] if src else None
-        def _call_complete(text_payload, *, context=None, speaker='', speakers=None, following=None):
-            kwargs = {}
-            if speakers is not None and getattr(lane_complete, 'supports_batch_speakers', False):
-                kwargs['speakers'] = speakers
-            if getattr(lane_complete, 'supports_meeting_context', False):
-                return lane_complete(
-                    request, text_payload, context=context, speaker=speaker,
-                    meeting_context=meeting_ctx, following=following, **kwargs,
+        try:
+            group_index_by_id = {row['group_id']: idx for idx, row in enumerate(state['groups'])}
+            def _context_for(target_group):
+                idx = group_index_by_id.get(target_group['group_id'], 0)
+                ctx = []
+                for prev in state['groups'][max(0, idx - 2):idx]:
+                    fresh = fallback_done.get(prev['group_id'])
+                    if fresh is not None:
+                        raw_translated = fresh
+                    elif prev.get('status') == 'complete':
+                        raw_translated = prev.get('translated_text')
+                    else:
+                        continue
+                    if not raw_translated:
+                        continue
+                    try:
+                        clean_translated = visible_translation(raw_translated)
+                    except ValueError:
+                        continue
+                    ctx.append({
+                        'speaker': prev.get('speaker_name') or prev.get('speaker_id') or '',
+                        'source': prev['source_text'],
+                        'translated': clean_translated,
+                    })
+                return ctx
+            def _following_for(last_group):
+                idx = group_index_by_id.get(last_group['group_id'], -1)
+                if idx < 0 or idx + 1 >= len(state['groups']):
+                    return None
+                nxt = state['groups'][idx + 1]
+                src = (nxt.get('source_text') or '').strip()
+                return [src[:400]] if src else None
+            def _call_complete(text_payload, *, context=None, speaker='', speakers=None, following=None, is_batch=False):
+                kwargs = {}
+                if speakers is not None and getattr(lane_complete, 'supports_batch_speakers', False):
+                    kwargs['speakers'] = speakers
+                if getattr(lane_complete, 'supports_is_batch', False):
+                    kwargs['is_batch'] = is_batch
+                if getattr(lane_complete, 'supports_meeting_context', False):
+                    return lane_complete(
+                        request, text_payload, context=context, speaker=speaker,
+                        meeting_context=meeting_ctx, following=following, **kwargs,
+                    )
+                if getattr(lane_complete, 'supports_context', False):
+                    return lane_complete(request, text_payload, context=context, speaker=speaker, **kwargs)
+                return lane_complete(request, text_payload)
+            claimed_indices = [group_index_by_id.get(row['group_id'], -1) for row in claimed_groups]
+            contiguous_chronological = (
+                all(idx >= 0 for idx in claimed_indices)
+                and all(
+                    claimed_indices[i] == claimed_indices[i - 1] + 1
+                    for i in range(1, len(claimed_indices))
                 )
-            if getattr(lane_complete, 'supports_context', False):
-                return lane_complete(request, text_payload, context=context, speaker=speaker, **kwargs)
-            return lane_complete(request, text_payload)
-        can_join_batch = (
-            getattr(lane_complete, 'supports_batch', False)
-            and len(claimed_groups) > 1
-            and all(BATCH_SEPARATOR not in row['source_text'] for row in claimed_groups)
-        )
-        if can_join_batch:
-            joined_source = BATCH_SEPARATOR.join(row['source_text'] for row in claimed_groups)
-            group_speakers = [row.get('speaker_name') or row.get('speaker_id') or '' for row in claimed_groups]
-            distinct_speakers = {s for s in group_speakers if s}
-            batch_speaker = next(iter(distinct_speakers)) if len(distinct_speakers) == 1 else ''
-            try:
-                candidate = _call_complete(
-                    joined_source,
-                    context=_context_for(claimed_groups[0]),
-                    speaker=batch_speaker,
-                    speakers=group_speakers,
-                    following=_following_for(claimed_groups[-1]),
-                )
-                if not isinstance(candidate, str):
-                    raise ValueError('Invalid translation')
-                parts = candidate.split(BATCH_SEPARATOR)
-                if len(parts) != len(claimed_groups):
-                    raise ValueError('Invalid batch translation count')
-                for missing, part in zip(claimed_groups, parts):
-                    results_by_id[missing['group_id']] = (visible_translation(part), None)
-            except Exception as exc:
-                code = failure_code(exc)
-                if code in SERVICE_FAILURES:
-                    for missing in claimed_groups:
-                        results_by_id[missing['group_id']] = (None, code)
-                else:
-                    can_join_batch = False
-                    results_by_id.clear()
-        if not can_join_batch:
-            for idx, missing in enumerate(claimed_groups):
-                translated, error = None, None
+            )
+            can_join_batch = (
+                getattr(lane_complete, 'supports_batch', False)
+                and len(claimed_groups) > 1
+                and contiguous_chronological
+                and all(BATCH_SEPARATOR not in row['source_text'] for row in claimed_groups)
+            )
+            if can_join_batch:
+                joined_source = BATCH_SEPARATOR.join(row['source_text'] for row in claimed_groups)
+                group_speakers = [row.get('speaker_name') or row.get('speaker_id') or '' for row in claimed_groups]
+                distinct_speakers = {s for s in group_speakers if s}
+                batch_speaker = next(iter(distinct_speakers)) if len(distinct_speakers) == 1 else ''
                 try:
                     candidate = _call_complete(
-                        missing['source_text'],
-                        context=_context_for(missing),
-                        speaker=missing.get('speaker_name') or missing.get('speaker_id') or '',
-                        following=_following_for(missing),
+                        joined_source,
+                        context=_context_for(claimed_groups[0]),
+                        speaker=batch_speaker,
+                        speakers=group_speakers,
+                        following=_following_for(claimed_groups[-1]),
+                        is_batch=True,
                     )
                     if not isinstance(candidate, str):
                         raise ValueError('Invalid translation')
-                    translated = visible_translation(candidate)
-                    fallback_done[missing['group_id']] = translated
-                except Exception as exc:  # Provider details, credentials and transcript stay private.
-                    error = failure_code(exc)
-                results_by_id[missing['group_id']] = (translated, error)
-                if error in SERVICE_FAILURES:
-                    for remaining in claimed_groups[idx + 1:]:
-                        results_by_id[remaining['group_id']] = (None, error)
-                    break
-        current_by_id = {}
-        try:
+                    parts = candidate.split(BATCH_SEPARATOR)
+                    if len(parts) != len(claimed_groups):
+                        raise ValueError('Invalid batch translation count')
+                    for missing, part in zip(claimed_groups, parts):
+                        results_by_id[missing['group_id']] = (visible_translation(part), None)
+                except Exception as exc:
+                    code = failure_code(exc)
+                    if code in SERVICE_FAILURES:
+                        for missing in claimed_groups:
+                            results_by_id[missing['group_id']] = (None, code)
+                    else:
+                        can_join_batch = False
+                        results_by_id.clear()
+            if not can_join_batch:
+                for idx, missing in enumerate(claimed_groups):
+                    translated, error = None, None
+                    try:
+                        candidate = _call_complete(
+                            missing['source_text'],
+                            context=_context_for(missing),
+                            speaker=missing.get('speaker_name') or missing.get('speaker_id') or '',
+                            following=_following_for(missing),
+                            is_batch=False,
+                        )
+                        if not isinstance(candidate, str):
+                            raise ValueError('Invalid translation')
+                        translated = visible_translation(candidate)
+                        fallback_done[missing['group_id']] = translated
+                    except Exception as exc:  # Provider details, credentials and transcript stay private.
+                        error = failure_code(exc)
+                    results_by_id[missing['group_id']] = (translated, error)
+                    if error in SERVICE_FAILURES:
+                        for remaining in claimed_groups[idx + 1:]:
+                            results_by_id[remaining['group_id']] = (None, error)
+                        break
             # Reauthorize and reread after inference: edits, deletion or regrouping
             # while a model was running must not publish an old response.
             _, segments, live, meeting_ctx, live_partials = load(

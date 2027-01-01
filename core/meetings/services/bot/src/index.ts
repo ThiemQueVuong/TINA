@@ -30,7 +30,7 @@ import { createHttpLifecycleSink } from './adapters/lifecycle-http.js';
 import { MeetingVoice, voiceApi, voiceAsrReady, nativeCombinedVoiceWorker, nativeTurnWorker, type OffTheRecordSyncPayload } from './meeting-voice.js';
 import { NoiseSuppressor, livekitNoiseFactory } from './noise-suppression.js';
 import { LiveKitStt } from './livekit-stt.js';
-import { TinyAsrStreamClient, probeStreamingCapabilities } from './tinyasr-stream.js';
+import { TinyAsrStreamClient, asrScopeFromMeetingToken, probeStreamingCapabilities } from './tinyasr-stream.js';
 import { livekitVadFactory } from './vad-shadow.js';
 import { createTtsPlayback } from './tts-playback.js';
 import { createSpeechHandler, createSpeechReporter } from './speech-status.js';
@@ -332,12 +332,14 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     const streamingCap = inv.platform === 'google_meet' || inv.platform === 'zoom' || inv.platform === 'teams'
       ? await probeStreamingCapabilities(inv, env)
       : { streaming: false };
+    const asrScope = asrScopeFromMeetingToken(inv.token);
     const rawLiveAsrStream = streamingCap.streaming && streamingCap.wsUrl && streamingCap.mode
       ? new TinyAsrStreamClient({
           url: streamingCap.wsUrl,
           token: streamingCap.token || '',
           mode: streamingCap.mode,
           language: inv.language ?? 'auto',
+          scope: asrScope,
         })
       : undefined;
     const liveAsrStream = rawLiveAsrStream ? offTheRecord.wrapLiveAsrStream(rawLiveAsrStream) : undefined;

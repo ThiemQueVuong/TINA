@@ -114,10 +114,13 @@
   border-color: var(--line2);
 }
 
+.preScroll {
+  min-width: 0;
+}
+
 .pre {
   margin: 0;
   padding: 10px 0;
-  overflow-x: auto;
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.58;

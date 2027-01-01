@@ -8,6 +8,7 @@ import { Brain, GitCommitHorizontal, Loader2 } from "lucide-react";
 import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
 import {
   STRANDS_PLUGIN_STRIP_TOOLS,
@@ -982,9 +983,14 @@ export function AgentActivitySteps({
                         <span>{copiedThinking ? "Copied" : "Copy"}</span>
                       </button>
                     </div>
-                    <div ref={reasoningBodyRef} className={styles.reasoningBody}>
+                    <ScrollArea
+                      viewportRef={reasoningBodyRef}
+                      maxHeight={200}
+                      className={styles.reasoningBody}
+                      contentClassName={styles.reasoningBodyContent}
+                    >
                       {trimmedThinking}
-                    </div>
+                    </ScrollArea>
                   </div>
                 </div>
               </li>
@@ -1115,7 +1121,9 @@ export function AgentActivitySteps({
                                 <span>Input</span>
                                 <code>{step.tool}</code>
                               </div>
-                              <pre className={styles.ioPre}>{formatToolArgs(step.args)}</pre>
+                              <ScrollArea orientation="both" maxHeight={150} className={styles.ioPre}>
+                                <pre className={styles.ioPreCode}>{formatToolArgs(step.args)}</pre>
+                              </ScrollArea>
                             </div>
                           )}
                           {hasSummary && step.summary && (
@@ -1126,9 +1134,13 @@ export function AgentActivitySteps({
                                   {isErr ? "Error" : "Completed"}
                                 </span>
                               </div>
-                              <pre className={`${styles.ioPre} ${isErr ? styles.ioOutputErr : ""}`}>
-                                {step.summary}
-                              </pre>
+                              <ScrollArea
+                                orientation="both"
+                                maxHeight={150}
+                                className={`${styles.ioPre} ${isErr ? styles.ioOutputErr : ""}`}
+                              >
+                                <pre className={styles.ioPreCode}>{step.summary}</pre>
+                              </ScrollArea>
                             </div>
                           )}
                         </div>

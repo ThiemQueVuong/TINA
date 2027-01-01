@@ -5,6 +5,7 @@ import { CalendarDays, ChevronDown, Clock, Settings2, Sparkles, Timer } from "lu
 import { presentError } from "../surfaces/apiClient";
 import { ROUTINES_CHANGED_EVENT, createWorkspaceRoutine } from "../surfaces/routinesApi";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { emitWebToast } from "./lucian/webToast";
 import styles from "./automationSentence.module.css";
 
@@ -199,9 +200,9 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
     <dialog ref={dialog} className="tina-web-modal tina-web-meeting-workspace-dialog"
       aria-labelledby="create-routine-title"
       onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}>
-      <form onSubmit={(event) => void submit(event)}>
+      <form className="tina-web-modal-form" onSubmit={(event) => void submit(event)}>
         <div className="tina-web-modal-head"><h2 id="create-routine-title">Create routine</h2></div>
-        <div className="tina-web-modal-body">
+        <ScrollArea className="tina-web-modal-body" contentClassName="tina-web-modal-body-content">
           <section className={styles.card} data-testid="automation-sentence" aria-label="Automation sentence">
             <span className={styles.eyebrow}>
               <Sparkles size={12} strokeWidth={1.9} aria-hidden="true" />
@@ -328,7 +329,7 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
               {saving ? "Saving…" : "Save and enable"}
             </button>
           </div>
-        </div>
+        </ScrollArea>
       </form>
     </dialog>
   );

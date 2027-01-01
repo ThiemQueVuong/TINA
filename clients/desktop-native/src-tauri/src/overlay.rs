@@ -161,6 +161,7 @@ fn tick(app: &AppHandle, control: &Arc<Control>) {
         "subtitles": control.subtitles.load(Ordering::Relaxed),
         "caption": last["text"],
         "caption_speaker": last["speaker"],
+        "caption_translation": last["translation"],
         "pending": captions["pending"],
     });
     apply(app, &mut state);

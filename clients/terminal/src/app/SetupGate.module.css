@@ -118,13 +118,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 22px 24px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-
-.stepContent::-webkit-scrollbar { width: 4px; }
-.stepContent::-webkit-scrollbar-track { background: transparent; }
-.stepContent::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--scrollbar-thumb); }
 
 .stepIntro {
   display: flex;

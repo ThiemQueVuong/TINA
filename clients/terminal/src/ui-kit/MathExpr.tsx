@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { ScrollArea } from "./ScrollArea";
 import richStyles from "./markdownRich.module.css";
 
 export function MathExpr({
@@ -39,11 +40,14 @@ export function MathExpr({
 
   if (display) {
     return (
-      <div
+      <ScrollArea
+        orientation="horizontal"
         className={richStyles.mathBlock}
-        data-testid="math-block"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+        viewportClassName={richStyles.mathBlockViewport}
+        viewportProps={{ "data-testid": "math-block" }}
+      >
+        <div dangerouslySetInnerHTML={{ __html: html }} />
+      </ScrollArea>
     );
   }
 

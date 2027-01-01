@@ -91,6 +91,8 @@ export interface TranscriptionClientConfig {
   /** Whether the target backend uses continuity `prompt` context. Default: true. Set false for
    *  CTC-only workers (e.g. Gipformer) to avoid sending unused prompt text every request. */
   supportsPrompt?: boolean;
+  /** Optional opaque tenant scope (`u-<hash>`) for per-owner TinyASR custom-word isolation. */
+  asrScope?: string;
 }
 
 /** The STT boundary's FAILURE vocabulary (P5 + P18: an adapter must translate the
@@ -196,6 +198,7 @@ export class TranscriptionClient {
   private minSilenceDurationMs: number | undefined;
   private model: string;
   private supportsPrompt: boolean;
+  private asrScope: string | undefined;
   private responseFormat: 'verbose_json' | 'json' = 'verbose_json';
   private source: string;
   constructor(config: TranscriptionClientConfig) {
@@ -219,6 +222,7 @@ export class TranscriptionClient {
     this.minSilenceDurationMs = config.minSilenceDurationMs;
     this.model = config.model ?? 'whisper-1';
     this.supportsPrompt = config.supportsPrompt ?? true;
+    this.asrScope = config.asrScope?.trim() || undefined;
   }
 
   /**
@@ -406,6 +410,9 @@ export class TranscriptionClient {
     }
     if (this.apiToken) {
       headers['Authorization'] = `Bearer ${this.apiToken}`;
+    }
+    if (this.asrScope) {
+      headers['X-TINA-ASR-Scope'] = this.asrScope;
     }
 
     const controller = new AbortController();

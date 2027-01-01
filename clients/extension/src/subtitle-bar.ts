@@ -10,6 +10,10 @@ export interface FloatingSubtitle {
   speaker: string;
   translation: string | null;
   isDraft: boolean;
+  /** Trailing live/untranslated portion of `window` after the last translated phrase (prevents dropping live speech in `en` mode). */
+  untranslatedTail?: string;
+  /** True when any segment in `window` is still an active unconfirmed ASR draft (`completed === false`). */
+  hasLiveDraft?: boolean;
 }
 
 export interface RenderedSubtitleLines {
@@ -70,14 +74,33 @@ export function latestFloatingSubtitle(
   const translation = translatedParts.length
     ? translatedParts.join(' ').slice(0, 1000)
     : null;
-  const lastTranslated = [...window].reverse().find(item => !!item.translation?.text?.trim());
-  const isDraft = !!lastTranslated && (
+  let lastTranslatedIndex = -1;
+  for (let i = window.length - 1; i >= 0; i--) {
+    if (window[i].translation?.text?.trim()) {
+      lastTranslatedIndex = i;
+      break;
+    }
+  }
+  const lastTranslated = lastTranslatedIndex >= 0 ? window[lastTranslatedIndex] : undefined;
+  const trailingUntranslated = lastTranslatedIndex >= 0 && lastTranslatedIndex < window.length - 1
+    ? window.slice(lastTranslatedIndex + 1).map(item => item.text.trim()).filter(Boolean).join(' ').slice(0, 400)
+    : '';
+  const hasLiveDraft = window.some(item => item.completed === false);
+  const lastTranslatedIsDraft = !!lastTranslated && (
     lastTranslated.translation?.ready === false
     || (lastTranslated.translation?.status !== undefined && lastTranslated.translation.status !== 'complete')
   );
+  const isDraft = lastTranslatedIsDraft || Boolean(trailingUntranslated) || (hasLiveDraft && !translation);
   const speaker = (last.speaker || '').trim().slice(0, 80);
 
-  return { stt, speaker, translation, isDraft };
+  return {
+    stt,
+    speaker,
+    translation,
+    isDraft,
+    ...(trailingUntranslated ? { untranslatedTail: trailingUntranslated } : {}),
+    ...(hasLiveDraft ? { hasLiveDraft: true } : {}),
+  };
 }
 
 /** Resolve primary/secondary caption lines according to Gốc / Dịch / Song ngữ mode. */
@@ -88,13 +111,14 @@ export function formatFloatingLines(
   if (!caption || !caption.stt.trim()) return null;
   const original = caption.stt.trim();
   const translated = caption.translation?.trim() || '';
+  const untranslatedTail = caption.untranslatedTail?.trim() || '';
 
   if (mode === 'vi') {
     return {
       speaker: caption.speaker,
       primary: original,
       secondary: '',
-      isDraft: false,
+      isDraft: Boolean(caption.hasLiveDraft),
       isFallbackOriginal: false,
     };
   }
@@ -103,8 +127,8 @@ export function formatFloatingLines(
       return {
         speaker: caption.speaker,
         primary: translated,
-        secondary: '',
-        isDraft: caption.isDraft,
+        secondary: untranslatedTail,
+        isDraft: caption.isDraft || Boolean(untranslatedTail),
         isFallbackOriginal: false,
       };
     }
@@ -116,13 +140,13 @@ export function formatFloatingLines(
       isFallbackOriginal: true,
     };
   }
-  // Bilingual: show translated text prominently with original above/below; if translation pending, show original cleanly.
+  // Bilingual: show translated text prominently with original above/below; if translation pending, show original cleanly with pending badge.
   if (translated) {
     return {
       speaker: caption.speaker,
       primary: translated,
       secondary: original,
-      isDraft: caption.isDraft,
+      isDraft: caption.isDraft || Boolean(untranslatedTail),
       isFallbackOriginal: false,
     };
   }
@@ -130,7 +154,7 @@ export function formatFloatingLines(
     speaker: caption.speaker,
     primary: original,
     secondary: '',
-    isDraft: false,
+    isDraft: true,
     isFallbackOriginal: true,
   };
 }
@@ -170,12 +194,29 @@ export function matchSubtitleShortcut(event: ShortcutKeyLike): 'cycle-mode' | 't
 
 const PRESENTING_STOP_RE = /(?<![\p{L}\p{N}_])(?:stop presenting|stop sharing|dừng trình bày|ngừng trình bày|dừng chia sẻ)(?![\p{L}\p{N}_])/iu;
 
+function isElementVisible(el: Element): boolean {
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.hidden === true) return false;
+  if (el.getAttribute('aria-hidden') === 'true') return false;
+  if (typeof el.closest === 'function' && el.closest('[hidden], [aria-hidden="true"]')) return false;
+  if (typeof htmlEl.style === 'object' && htmlEl.style !== null) {
+    if (htmlEl.style.display === 'none' || htmlEl.style.visibility === 'hidden') return false;
+  }
+  if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && typeof Node !== 'undefined' && el instanceof Node) {
+    const cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+  }
+  return true;
+}
+
 /** Best-effort detection of active Google Meet screen sharing so the bar hides itself during presentation. */
 export function isMeetPresenting(root: Pick<Document, 'querySelectorAll'> | null | undefined): boolean {
   if (!root || typeof root.querySelectorAll !== 'function') return false;
   const nodes = root.querySelectorAll('button, [role="button"]');
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i] as Element;
+    if (!isElementVisible(el)) continue;
     const label = `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`.normalize('NFC').trim();
     if (label && PRESENTING_STOP_RE.test(label)) return true;
   }

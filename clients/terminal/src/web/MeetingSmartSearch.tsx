@@ -4,6 +4,7 @@
  *  (real WPM + share donut rings with click-to-filter), and Topic Trackers (real chapters/docs + custom keywords). */
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ChevronsLeft } from "lucide-react";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { WebIcon } from "./Icons";
 import {
   assessTalkToListen,
@@ -287,6 +288,7 @@ export function MeetingSmartSearch({
         </div>
       </header>
 
+      <ScrollArea orientation="vertical" className={styles.smartRailScroll}>
       {/* AI Filters */}
       <section className={styles.smartGroup} aria-label="AI filters">
         <button
@@ -779,7 +781,11 @@ export function MeetingSmartSearch({
                 )}
 
                 {compareSpeakers && stats.speakers.length >= 2 && (
-                  <div className={styles.compareTableWrap} role="region" aria-label="Speaker comparison table">
+                  <ScrollArea
+                    orientation="horizontal"
+                    className={styles.compareTableWrap}
+                    viewportProps={{ role: "region", "aria-label": "Speaker comparison table" }}
+                  >
                     <table className={styles.compareTable}>
                       <thead>
                         <tr>
@@ -829,7 +835,7 @@ export function MeetingSmartSearch({
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </ScrollArea>
                 )}
               </>
             )}
@@ -966,6 +972,7 @@ export function MeetingSmartSearch({
           </>
         )}
       </section>
+      </ScrollArea>
     </aside>
   );
 }

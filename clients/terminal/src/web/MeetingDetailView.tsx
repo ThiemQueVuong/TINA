@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
 import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
@@ -729,6 +730,7 @@ export function mergeMeetingTranscriptLines(
       speaker: seg.speaker?.trim() || (seg.speakerStatus === "unknown" ? "Unknown speaker" : "Speaker"),
       text: seg.text || "",
       tsMs: seg.tsMs,
+      endTsMs: seg.endTsMs,
       speakerId: seg.speakerId,
       speakerKey: seg.speakerKey,
       speakerStatus: seg.speakerStatus,
@@ -757,7 +759,7 @@ export function mergeMeetingTranscriptLines(
       ...mapped,
       t: mapped.t || existing.t,
       tsMs: mapped.tsMs ?? existing.tsMs,
-      endTsMs: existing.endTsMs,
+      endTsMs: mapped.endTsMs ?? existing.endTsMs,
       sessionUid: existing.sessionUid,
       revision: existing.revision,
       text: keepCanonicalText ? existing.text : mapped.text,
@@ -876,6 +878,7 @@ export function MeetingDetailView({
   const [smartTopic, setSmartTopic] = useState<{ key: string; title: string } | null>(null);
   const [trackerFilter, setTrackerFilter] = useState("");
   const [language, setLanguage] = useState<TranscriptLanguage>("bilingual");
+  const effectiveLanguage: TranscriptLanguage = meetingsOnly ? "vi" : language;
   const updateLanguage = useCallback((next: TranscriptLanguage) => {
     setLanguage(next);
     writeStoredTranscriptLanguage(next);
@@ -1656,11 +1659,16 @@ export function MeetingDetailView({
   );
 
   // Bilingual translation + clean Vietnamese ASR overlay hook (skip planned/loading or meetings-only mode)
+  const liveDraftDigest = allLines
+    .filter((seg) => seg.completed === false && !!seg.id)
+    .slice(-4)
+    .map((seg) => `${seg.id}:${seg.text.length}`)
+    .join("|");
   const translation = useMeetingTranslation(
-    phase === "prep" || phase === "loading" ? "" : resolvedId,
-    language,
-    allLines.filter((seg) => !!seg.id && seg.completed !== false).map((seg) => seg.id!),
-    { cleanVietnamese: !meetingsOnly },
+    phase === "prep" || phase === "loading" || meetingsOnly ? "" : resolvedId,
+    effectiveLanguage,
+    allLines.filter((seg) => !!seg.id).map((seg) => seg.id!),
+    { cleanVietnamese: !meetingsOnly, draftDigest: liveDraftDigest },
   );
 
   // Compute segment <-> audio seek mapping (including audio-aligned virtual bounds for karaoke & timestamps)
@@ -4120,11 +4128,15 @@ export function MeetingDetailView({
               </div>
 
               {docTab === "live-assist" && liveAssistEnabled && liveAssistState && (
-                <div
-                  role="tabpanel"
-                  id={`${docTabsIdPrefix}-panel-live-assist`}
-                  aria-labelledby={`${docTabsIdPrefix}-tab-live-assist`}
+                <ScrollArea
+                  orientation="vertical"
                   className={styles.liveAssistPane}
+                  viewportClassName={styles.liveAssistViewport}
+                  viewportProps={{
+                    role: "tabpanel",
+                    id: `${docTabsIdPrefix}-panel-live-assist`,
+                    "aria-labelledby": `${docTabsIdPrefix}-tab-live-assist`,
+                  }}
                 >
                   <LiveAssistRunningView
                     key={resolvedId}
@@ -4164,12 +4176,14 @@ export function MeetingDetailView({
                     onDismissLookup={handleDismissLookup}
                     onClearLookups={handleClearLookups}
                   />
-                </div>
+                </ScrollArea>
               )}
 
-              <div
-                ref={notesScrollRef}
-                className={styles.docScroll}
+              <ScrollArea
+                orientation="vertical"
+                className={styles.docScrollWrap}
+                viewportRef={notesScrollRef}
+                viewportClassName={styles.docScroll}
                 hidden={docTab === "live-assist" && liveAssistEnabled && Boolean(liveAssistState)}
               >
                   <LucianSelectionTooltip
@@ -4336,24 +4350,26 @@ export function MeetingDetailView({
                           {durationLabel && <span className={styles.docMetaDuration}>{durationLabel}</span>}
                         </div>
                         <div className={styles.docMetaControls}>
-                          <Select
-                            ariaLabel="Transcript language"
-                            size="sm"
-                            fieldClassName={styles.metaSelectField}
-                            className={styles.metaSelectTrigger}
-                            contentClassName={styles.metaSelectContent}
-                            value={language}
-                            onValueChange={(next) => updateLanguage(next as TranscriptLanguage)}
-                            options={TRANSCRIPT_LANGUAGE_OPTIONS}
-                            leading={
-                              <>
-                                <span className={styles.langSelectIcon} aria-hidden="true">
-                                  <Languages size={13} strokeWidth={1.65} aria-hidden="true" />
-                                </span>
-                                <span className={styles.langSelectLabel}>Transcript:</span>
-                              </>
-                            }
-                          />
+                          {!meetingsOnly && (
+                            <Select
+                              ariaLabel="Transcript language"
+                              size="sm"
+                              fieldClassName={styles.metaSelectField}
+                              className={styles.metaSelectTrigger}
+                              contentClassName={styles.metaSelectContent}
+                              value={effectiveLanguage}
+                              onValueChange={(next) => updateLanguage(next as TranscriptLanguage)}
+                              options={TRANSCRIPT_LANGUAGE_OPTIONS}
+                              leading={
+                                <>
+                                  <span className={styles.langSelectIcon} aria-hidden="true">
+                                    <Languages size={13} strokeWidth={1.65} aria-hidden="true" />
+                                  </span>
+                                  <span className={styles.langSelectLabel}>Transcript:</span>
+                                </>
+                              }
+                            />
+                          )}
                           {canEditSummary && (
                             <Select
                               ariaLabel="Meeting type preset"
@@ -4706,12 +4722,15 @@ export function MeetingDetailView({
                                 </div>
                               )}
                               {customRun?.text && (
-                                <div
+                                <ScrollArea
+                                  orientation={customExpanded ? "horizontal" : "both"}
+                                  maxHeight={customExpanded ? undefined : 440}
                                   className={`${styles.skillOutput} ${customExpanded ? styles.skillOutputExpanded : ""}`}
+                                  viewportClassName={styles.skillOutputViewport}
                                   data-expanded={customExpanded ? "true" : "false"}
                                 >
                                   <Markdown>{customRun.text}</Markdown>
-                                </div>
+                                </ScrollArea>
                               )}
                               <div className={styles.skillFooter}>
                                 {customRun?.loading ? (
@@ -4831,12 +4850,15 @@ export function MeetingDetailView({
                                 )}
                                 {run?.text && (
                                   <>
-                                    <div
+                                    <ScrollArea
+                                      orientation={isExpanded ? "horizontal" : "both"}
+                                      maxHeight={isExpanded ? undefined : 440}
                                       className={`${styles.skillOutput} ${isExpanded ? styles.skillOutputExpanded : ""}`}
+                                      viewportClassName={styles.skillOutputViewport}
                                       data-expanded={isExpanded ? "true" : "false"}
                                     >
                                       <Markdown>{run.text}</Markdown>
-                                    </div>
+                                    </ScrollArea>
                                     {!run.loading && (
                                       <div className={styles.skillFooter}>
                                         <button
@@ -4885,7 +4907,7 @@ export function MeetingDetailView({
                     )}
                     </div>
                   </div>
-                </div>
+                </ScrollArea>
             </section>
             )}
 
@@ -4910,7 +4932,8 @@ export function MeetingDetailView({
               }}
               meetingStartMs={m?.start_time ? Date.parse(m.start_time) : undefined}
               isLive={isLive}
-              language={language}
+              language={effectiveLanguage}
+              onLanguageChange={updateLanguage}
               translationSnapshot={translation.snapshot}
               translationError={translation.error}
               onRetryTranslation={translation.retry}

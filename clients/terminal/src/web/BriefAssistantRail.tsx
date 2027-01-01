@@ -11,6 +11,7 @@ import {
   type FormEvent,
   type SetStateAction,
 } from "react";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { TinaBrandMark } from "../ui-kit/TinaBrandMark";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
@@ -303,17 +304,19 @@ export function BriefAssistantRail({
         )}
       </div>
 
-      <div className={styles.chatScrollWrap}>
-        <ScrollFade progress={scrollFadeProgress} />
-        <div
-          className={styles.chatBody}
-          ref={chatBodyRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
-            syncScrollFade();
-          }}
-        >
+      <ScrollArea
+        orientation="vertical"
+        className={styles.chatScrollWrap}
+        viewportRef={chatBodyRef}
+        viewportClassName={styles.chatBody}
+        contentClassName={styles.chatBodyContent}
+        overlaySlot={<ScrollFade progress={scrollFadeProgress} />}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
+          syncScrollFade();
+        }}
+      >
           {messages.length === 0 ? (
             <div className={styles.chatHero}>
               <span className={styles.chatHeroIcon} aria-hidden="true">
@@ -602,8 +605,7 @@ export function BriefAssistantRail({
             })
           )}
           <div ref={chatEndRef} />
-        </div>
-      </div>
+      </ScrollArea>
 
       <div className={styles.chatFoot}>
         {messages.length > 0 && (

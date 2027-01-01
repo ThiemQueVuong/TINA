@@ -43,27 +43,31 @@ class ReadError extends Error {
   }
 }
 
-export async function botFetch(config: BotConnection, path: string, options: RequestInit = {}): Promise<Response> {
+export type BotFetchOptions = RequestInit & { retryOn401?: boolean };
+
+export async function botFetch(config: BotConnection, path: string, options: BotFetchOptions = {}): Promise<Response> {
+  const { retryOn401, ...fetchOptions } = options;
   const gateway = apiBase(config.botGatewayUrl);
   const account = config.account;
   // The separate legacy capture panel is outside the shipped Viewer build.
   if (!account && config.legacyKey?.trim()) return fetch(gateway + path, {
-    ...options, headers: { ...options.headers, 'X-API-Key': config.legacyKey },
+    ...fetchOptions, headers: { ...fetchOptions.headers, 'X-API-Key': config.legacyKey },
     credentials: 'omit', redirect: 'error', cache: 'no-store',
   });
   if (!account || account.gateway !== gateway) throw new ReadError(401);
   const access = (rejected?: string) => sessionCommand({ action: 'access', key: account.key, gateway, rejected });
   const send = ({ token, apiKey }: SessionResult) => {
-    options.signal?.throwIfAborted();
+    fetchOptions.signal?.throwIfAborted();
     if (!token) throw new ReadError(401);
     return fetch(gateway + path, {
-      ...options, headers: { ...options.headers, ...(apiKey ? { 'X-API-Key': token } : { Authorization: `Bearer ${token}` }) },
+      ...fetchOptions, headers: { ...fetchOptions.headers, ...(apiKey ? { 'X-API-Key': token } : { Authorization: `Bearer ${token}` }) },
       credentials: 'omit', redirect: 'error', cache: 'no-store',
     });
   };
   const auth = await access();
   const response = await send(auth);
-  if (auth.apiKey || response.status !== 401 || (options.method && options.method !== 'GET')) return response;
+  const canRetry401 = !fetchOptions.method || fetchOptions.method === 'GET' || retryOn401 === true;
+  if (auth.apiKey || response.status !== 401 || !canRetry401) return response;
   return send(await access(auth.token));
 }
 

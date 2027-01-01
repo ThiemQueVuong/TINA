@@ -222,16 +222,33 @@ export function LiveTranscriptEngine({
         let pendingTranslation = draft ? "Chờ đoạn nói hoàn tất…" : translationPaused ? "Chưa dịch được · bản gốc vẫn được giữ" : segment.translation?.ready ? "Đang dịch…" : "Đang gom câu…";
         if (!draft && segment.translation?.status === "failed") pendingTranslation = "Chưa dịch được đoạn này · bấm Thử lại";
         if (!draft && segment.translation?.status === "retrying") pendingTranslation = "Đoạn này đang chờ thử lại…";
-        const playable = !!segment.id && playableSegmentIds?.has(segment.id) && !!onSegmentClick;
-        return <article data-segment-ids={segment.id || undefined} data-transcript-segments={JSON.stringify(segment.id ? [segment.id] : [])} tabIndex={-1} className={styles.turn} data-active={!!segment.id && segment.id === activeSegmentId} key={segment.translation?.groupId ?? segment.id ?? index}>
+        const memberIds = segment.translation?.memberIds?.length
+          ? segment.translation.memberIds
+          : segment.id ? [segment.id] : [];
+        const active = !!activeSegmentId && memberIds.includes(activeSegmentId);
+        const playableId = onSegmentClick
+          ? (memberIds.find((id) => playableSegmentIds?.has(id)) ?? (segment.id && playableSegmentIds?.has(segment.id) ? segment.id : undefined))
+          : undefined;
+        const playable = !!playableId && !!onSegmentClick;
+        const translationReady = Boolean(
+          translated && segment.translation?.ready !== false && segment.translation?.status !== "waiting",
+        );
+        return <article data-segment-ids={memberIds.join(",") || undefined} data-transcript-segments={JSON.stringify(memberIds)} tabIndex={-1} className={styles.turn} data-active={active} key={segment.translation?.groupId ?? segment.id ?? index}>
           {head(segment.speaker, segment.tsMs)}
           {originalVisible && <div className={styles.original} data-draft={draft}>
-            {playable ? <button type="button" onClick={() => onSegmentClick?.(segment.id!)} aria-label="Play transcript segment"
-              className={styles.play} aria-current={segment.id === activeSegmentId ? "true" : undefined}>{segment.display.text}</button> : segment.display.text}
+            {playable ? <button type="button" onClick={() => onSegmentClick?.(playableId!)} aria-label="Play transcript segment"
+              className={styles.play} aria-current={active ? "true" : undefined}><BlockText text={segment.display.text} entities={entities} actions={actions} /></button> : <BlockText text={segment.display.text} entities={entities} actions={actions} />}
           </div>}
-          <div lang="en" className={styles.english} data-ready={String(!!translated)}>
+          <div lang="en" className={styles.english} data-ready={String(translationReady)}>
             <span className={styles.languageLabel} aria-hidden="true">EN</span>
-            <span className={styles.englishText}>{translated || pendingTranslation}</span>
+            {!originalVisible && playable ? (
+              <button type="button" onClick={() => onSegmentClick?.(playableId!)} aria-label="Play transcript segment"
+                className={styles.play} aria-current={active ? "true" : undefined}>
+                <span className={styles.englishText}>{translated || pendingTranslation}</span>
+              </button>
+            ) : (
+              <span className={styles.englishText}>{translated || pendingTranslation}</span>
+            )}
           </div>
         </article>;
       })}

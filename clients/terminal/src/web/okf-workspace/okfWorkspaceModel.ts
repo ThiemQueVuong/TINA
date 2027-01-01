@@ -10,6 +10,7 @@ export type OkfTrustTier = "human-reviewed" | "machine-confirmed" | "unverified"
 export type OkfLifecycleStatus = "draft" | "stable" | "deprecated" | "unknown";
 export type OkfViewLayout = "table" | "board";
 export type OkfBoardColumnId = "draft" | "unverified" | "human-reviewed" | "contested" | "deprecated";
+export type OkfBoardGroupBy = "trust" | "object" | "priority";
 
 export type OkfObjectId =
   | "all"
@@ -131,6 +132,14 @@ export interface OkfBoardColumn {
   rows: OkfRecord[];
 }
 
+export interface OkfBoardLane {
+  id: string;
+  label: string;
+  icon?: WebIconName;
+  tone?: "draft" | "unverified" | "human-reviewed" | "contested" | "deprecated" | "high" | "medium" | "low" | "neutral";
+  rows: OkfRecord[];
+}
+
 export interface OkfFilterResult {
   rows: OkfRecord[];
   totalInObject: number;
@@ -139,30 +148,30 @@ export interface OkfFilterResult {
 }
 
 export const OKF_COLUMNS: Record<OkfColumnId, OkfColumnDef> = {
-  name: { id: "name", label: "Name", width: 224, sortable: "name", sticky: true },
-  entity_type: { id: "entity_type", label: "Object", width: 108 },
-  trust: { id: "trust", label: "Trust", width: 146, sortable: "trust" },
-  lifecycle: { id: "lifecycle", label: "Lifecycle", width: 104, sortable: "lifecycle" },
-  stale_after: { id: "stale_after", label: "Review by", width: 112, sortable: "stale_after" },
-  sources: { id: "sources", label: "Sources", width: 78, sortable: "sources", align: "right" },
-  updated: { id: "updated", label: "Updated", width: 112, sortable: "updated" },
+  name: { id: "name", label: "Name", width: 216, sortable: "name", sticky: true },
+  entity_type: { id: "entity_type", label: "Object", width: 106 },
+  trust: { id: "trust", label: "Trust", width: 148, sortable: "trust" },
+  lifecycle: { id: "lifecycle", label: "Lifecycle", width: 100, sortable: "lifecycle" },
+  stale_after: { id: "stale_after", label: "Review by", width: 118, sortable: "stale_after" },
+  sources: { id: "sources", label: "Sources", width: 84, sortable: "sources", align: "right" },
+  updated: { id: "updated", label: "Updated", width: 120, sortable: "updated" },
   tags: { id: "tags", label: "Tags", width: 152 },
-  folder: { id: "folder", label: "Location", width: 140 },
-  domain: { id: "domain", label: "Domain", width: 140 },
-  industry: { id: "industry", label: "Industry", width: 120 },
-  owner: { id: "owner", label: "Owner", width: 118 },
-  role: { id: "role", label: "Role", width: 136 },
+  folder: { id: "folder", label: "Location", width: 138 },
+  domain: { id: "domain", label: "Domain", width: 128 },
+  industry: { id: "industry", label: "Industry", width: 108 },
+  owner: { id: "owner", label: "Owner", width: 148 },
+  role: { id: "role", label: "Role", width: 134 },
   company: { id: "company", label: "Company", width: 134 },
   email: { id: "email", label: "Email", width: 168 },
-  date: { id: "date", label: "Date", width: 112 },
-  participants: { id: "participants", label: "Participants", width: 142 },
-  decision_status: { id: "decision_status", label: "Decision", width: 114 },
-  superseded_by: { id: "superseded_by", label: "Superseded by", width: 156 },
-  task_status: { id: "task_status", label: "Status", width: 110 },
-  assignee: { id: "assignee", label: "Assignee", width: 120 },
-  due: { id: "due", label: "Due", width: 112 },
-  priority: { id: "priority", label: "Priority", width: 92 },
-  phase: { id: "phase", label: "Phase", width: 112 },
+  date: { id: "date", label: "Date", width: 118 },
+  participants: { id: "participants", label: "Participants", width: 140 },
+  decision_status: { id: "decision_status", label: "Decision", width: 108 },
+  superseded_by: { id: "superseded_by", label: "Superseded by", width: 138 },
+  task_status: { id: "task_status", label: "Status", width: 124 },
+  assignee: { id: "assignee", label: "Assignee", width: 162 },
+  due: { id: "due", label: "Due", width: 118 },
+  priority: { id: "priority", label: "Priority", width: 106 },
+  phase: { id: "phase", label: "Phase", width: 114 },
 };
 
 const CORE_ALL_COLUMNS: readonly OkfColumnId[] = [
@@ -673,6 +682,52 @@ export function groupRecordsForBoard(rows: readonly OkfRecord[]): OkfBoardColumn
   }));
 }
 
+export function groupRecordsForBoardBy(
+  rows: readonly OkfRecord[],
+  groupBy: OkfBoardGroupBy,
+): OkfBoardLane[] {
+  if (groupBy === "trust") {
+    return groupRecordsForBoard(rows).map((col) => ({
+      id: col.id,
+      label: col.label,
+      tone: col.id,
+      rows: col.rows,
+    }));
+  }
+
+  if (groupBy === "priority") {
+    const order = [
+      { id: "high", label: "High", tone: "high" as const },
+      { id: "medium", label: "Medium", tone: "medium" as const },
+      { id: "low", label: "Low", tone: "low" as const },
+      { id: "none", label: "No priority", tone: "neutral" as const },
+    ];
+    const buckets = new Map<string, OkfRecord[]>(order.map((o) => [o.id, []]));
+    for (const rec of rows) {
+      const raw = (rec.properties.priority || "").trim().toLowerCase();
+      const key = raw === "high" || raw === "medium" || raw === "low" ? raw : "none";
+      buckets.get(key)!.push(rec);
+    }
+    return order
+      .map((o) => ({ id: o.id, label: o.label, tone: o.tone, rows: buckets.get(o.id) ?? [] }))
+      .filter((lane) => lane.id !== "none" || lane.rows.length > 0);
+  }
+
+  const byType = new Map<string, OkfRecord[]>();
+  for (const rec of rows) {
+    const key = rec.entityType || "note";
+    const list = byType.get(key);
+    if (list) list.push(rec);
+    else byType.set(key, [rec]);
+  }
+  return Array.from(byType.entries())
+    .map(([type, items]) => {
+      const meta = getObjectDisplayMeta(type);
+      return { id: type, label: meta.label, icon: meta.icon, tone: "neutral" as const, rows: items };
+    })
+    .sort((a, b) => b.rows.length - a.rows.length || a.label.localeCompare(b.label));
+}
+
 export function canDropOnBoardColumn(
   rec: OkfRecord,
   targetCol: OkfBoardColumnId,
@@ -820,6 +875,31 @@ export function getRecordMonogram(title: string): string {
   return `${Array.from(words[0])[0] ?? ""}${Array.from(words[1])[0] ?? ""}`.toUpperCase();
 }
 
+export const OKF_PERSON_AVATAR_TONES = [
+  "sage",
+  "terracotta",
+  "cobalt",
+  "amber",
+  "plum",
+  "teal",
+  "rose",
+  "indigo",
+] as const;
+
+export type OkfPersonAvatarTone = (typeof OKF_PERSON_AVATAR_TONES)[number];
+
+/** Deterministic, harmonious avatar palette tone for a Person name (consistent across Table, Board, and Record Panel). */
+export function getPersonAvatarTone(name: string): OkfPersonAvatarTone {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return OKF_PERSON_AVATAR_TONES[0];
+  let hash = 2166136261;
+  for (const ch of normalized) {
+    hash ^= ch.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 16777619);
+  }
+  return OKF_PERSON_AVATAR_TONES[(hash >>> 0) % OKF_PERSON_AVATAR_TONES.length];
+}
+
 export interface OkfStoredObjectPrefs {
   viewId?: string;
   layout?: OkfViewLayout;
@@ -830,6 +910,71 @@ export interface OkfStoredObjectPrefs {
 
 const PREFS_STORAGE_KEY = "tina.okfWorkspace.prefs.v1";
 const MORE_OBJECTS_STORAGE_KEY = "tina.okfWorkspace.sidebarMoreObjects.v1";
+const TABLE_DENSITY_STORAGE_KEY = "tina.okfWorkspace.density.v1";
+const TABLE_PAGE_SIZE_STORAGE_KEY = "tina.okfWorkspace.pageSize.v1";
+const BOARD_GROUP_BY_STORAGE_KEY = "tina.okfWorkspace.boardGroupBy.v1";
+
+export type OkfTableDensity = "normal" | "compact";
+export type OkfTablePageSize = 25 | 50 | "all";
+
+export function readOkfBoardGroupBy(): OkfBoardGroupBy {
+  if (typeof window === "undefined") return "trust";
+  try {
+    const raw = window.localStorage.getItem(BOARD_GROUP_BY_STORAGE_KEY);
+    if (raw === "object" || raw === "priority") return raw;
+    return "trust";
+  } catch {
+    return "trust";
+  }
+}
+
+export function writeOkfBoardGroupBy(groupBy: OkfBoardGroupBy): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BOARD_GROUP_BY_STORAGE_KEY, groupBy);
+  } catch {
+    // Ignore storage quota or private-mode failures cleanly
+  }
+}
+
+export function readOkfTableDensity(): OkfTableDensity {
+  if (typeof window === "undefined") return "normal";
+  try {
+    return window.localStorage.getItem(TABLE_DENSITY_STORAGE_KEY) === "compact" ? "compact" : "normal";
+  } catch {
+    return "normal";
+  }
+}
+
+export function writeOkfTableDensity(density: OkfTableDensity): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TABLE_DENSITY_STORAGE_KEY, density);
+  } catch {
+    // Ignore storage quota or private-mode failures cleanly
+  }
+}
+
+export function readOkfTablePageSize(): OkfTablePageSize {
+  if (typeof window === "undefined") return 25;
+  try {
+    const raw = window.localStorage.getItem(TABLE_PAGE_SIZE_STORAGE_KEY);
+    if (raw === "50") return 50;
+    if (raw === "all") return "all";
+    return 25;
+  } catch {
+    return 25;
+  }
+}
+
+export function writeOkfTablePageSize(size: OkfTablePageSize): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TABLE_PAGE_SIZE_STORAGE_KEY, String(size));
+  } catch {
+    // Ignore storage quota or private-mode failures cleanly
+  }
+}
 
 export function readOkfMoreObjectsExpanded(): boolean {
   if (typeof window === "undefined") return false;

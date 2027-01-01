@@ -27,6 +27,7 @@ import * as runtime from "react/jsx-runtime";
 import { evaluate } from "@mdx-js/mdx";
 import remarkGfm from "remark-gfm";
 import { CodeBlock, ENTITY_PATH, Markdown, WIKILINK_CODE } from "./Markdown";
+import { ScrollArea } from "./ScrollArea";
 import { Icon } from "./index";
 import {
   Card, CardGroup, DocMetaContext, DocNavContext, ENTITY_CHIP, DEFAULT_ENTITY_CHIP, EntityPathChip,
@@ -167,7 +168,11 @@ function MdxPre({ children }: { children?: ReactNode }) {
       </div>
     );
   }
-  return <pre className={styles.pre}>{children}</pre>;
+  return (
+    <ScrollArea orientation="horizontal" className={styles.pre}>
+      <pre className={styles.preInner}>{children}</pre>
+    </ScrollArea>
+  );
 }
 
 function escapeCsvCell(value: string): string {
@@ -286,11 +291,11 @@ function MdxTable({ children }: { children?: ReactNode }) {
           </button>
         </span>
       </div>
-      <div className={richStyles.tableScroll}>
+      <ScrollArea orientation="horizontal" className={richStyles.tableScroll}>
         <table ref={tableRef} className={styles.table}>
           {children}
         </table>
-      </div>
+      </ScrollArea>
     </div>
   );
 }

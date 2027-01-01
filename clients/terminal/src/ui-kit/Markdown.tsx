@@ -11,6 +11,7 @@ import { AlertTriangle, Check, Copy, Info, Lightbulb, OctagonAlert, Sparkles, Ta
 import { Card, CardGroup, EntityPathChip, InternalLink, Wikilink, isInternalHref } from "./docLinks";
 import { InlineCitationBadge, type InlineCitationSource } from "./InlineCitationBadge";
 import { MathExpr } from "./MathExpr";
+import { ScrollArea } from "./ScrollArea";
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 import { highlightCodeLines, normalizeCodeLang, type HighlightKind } from "./codeHighlight";
 import codeStyles from "./codeBlock.module.css";
@@ -185,8 +186,9 @@ export function CodeBlock({ lang, code, isStreaming = false }: { lang: string; c
           </button>
         </span>
       </div>
-      <pre id={codeId} className={`${codeStyles.pre} ${wrapped ? codeStyles.preWrapped : ""}`}>
-        <code className={codeStyles.code}>
+      <ScrollArea orientation="horizontal" className={codeStyles.preScroll}>
+        <pre id={codeId} className={`${codeStyles.pre} ${wrapped ? codeStyles.preWrapped : ""}`}>
+          <code className={codeStyles.code}>
           {visibleLines.map((tokens, lineIdx) => {
             const firstKind = tokens[0]?.kind;
             const lineTone =
@@ -220,7 +222,8 @@ export function CodeBlock({ lang, code, isStreaming = false }: { lang: string; c
             );
           })}
         </code>
-      </pre>
+        </pre>
+      </ScrollArea>
       {collapsible && (
         <button
           type="button"
@@ -955,7 +958,7 @@ function MarkdownTable({
           </button>
         </span>
       </div>
-      <div className={richStyles.tableScroll}>
+      <ScrollArea orientation="horizontal" className={richStyles.tableScroll}>
         <table className={richStyles.table}>
           <thead>
             <tr>
@@ -987,7 +990,7 @@ function MarkdownTable({
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
     </div>
   );
 }

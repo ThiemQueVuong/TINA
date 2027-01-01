@@ -729,8 +729,38 @@ async function testGmeetAndTeamsTrueStreamingBypassesHttpWindowing() {
   await tSplitPipeline.stop();
 }
 
+async function testTenantScopeFromMeetingTokenAndFrames(): Promise<void> {
+  const { asrScopeFromMeetingToken } = await import('./tinyasr-stream.js');
+  const { createHash } = await import('node:crypto');
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ meeting_id: 10, user_id: 42 })).toString('base64url');
+  const token = `${header}.${payload}.sig`;
+  const expected = `u-${createHash('sha256').update('42', 'utf8').digest('hex').slice(0, 16)}`;
+  assert.equal(asrScopeFromMeetingToken(token), expected);
+  assert.equal(asrScopeFromMeetingToken('not-a-jwt'), undefined);
+  assert.equal(asrScopeFromMeetingToken(undefined), undefined);
+
+  const fakeWs = new FakeWebSocket('ws://tinyasr:8000/v1/audio/stream', ['tinyasr-ws-v1']);
+  const client = new TinyAsrStreamClient({
+    url: 'ws://tinyasr:8000/v1/audio/stream',
+    token: 'tok',
+    mode: 'direct',
+    language: 'auto',
+    scope: expected,
+    webSocketFactory: () => fakeWs as unknown as WebSocket,
+  });
+  client.startTurn('ch-0:1', 1_700_000_000_000);
+  fakeWs.receive({ type: 'ready' });
+  await new Promise((r) => setTimeout(r, 5));
+  const parsed = fakeWs.sent.filter((s): s is string => typeof s === 'string').map((s) => JSON.parse(s));
+  assert.equal(parsed.some((m) => m.type === 'config' && m.scope === expected), true);
+  assert.equal(parsed.some((m) => m.type === 'start' && m.stream === 'ch-0:1' && m.scope === expected), true);
+  client.close();
+}
+
 await testBinaryEncoding();
 await testProbeCapabilities();
 await testClientStreamingAndOtrDiscard();
 await testGmeetAndTeamsTrueStreamingBypassesHttpWindowing();
+await testTenantScopeFromMeetingTokenAndFrames();
 console.log('tinyasr-stream tests passed');

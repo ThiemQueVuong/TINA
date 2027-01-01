@@ -48,7 +48,12 @@ def _build_subprocess_env(model_env: dict[str, str] | None, *, extra: dict[str, 
         "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL",
         "TINA_STATE_FAST_MODEL", "TINA_STATE_REASON_MODEL",
     ]
-    if (os.environ.get("TINA_LLM_PROVIDER") or "").strip() != "bedrock-converse":
+    if (os.environ.get("TINA_LLM_PROVIDER") or "").strip() == "bedrock-converse":
+        base_keys.extend((
+            "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+            "AWS_BEARER_TOKEN_BEDROCK",
+        ))
+    else:
         base_keys.extend(("TINA_LLM_BASE_URL", "TINA_LLM_API_KEY"))
     env = {key: os.environ[key] for key in base_keys if key in os.environ}
     env.update(HOME="/tmp", TINA_LOCAL_COMPLETION_POOL="1", **extra)
@@ -60,7 +65,22 @@ def _build_subprocess_env(model_env: dict[str, str] | None, *, extra: dict[str, 
             if key in _VOICE_MODEL_ENV_KEYS and value:
                 env[key] = value
         if env.get("TINA_LLM_PROVIDER") != "bedrock-converse":
-            env.pop("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", None)
+            for aws_key in (
+                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN",
+                "AWS_BEARER_TOKEN_BEDROCK",
+            ):
+                env.pop(aws_key, None)
+        elif (model_env.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip():
+            for host_aws_key in (
+                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN",
+            ):
+                env.pop(host_aws_key, None)
     return env
 
 
@@ -155,14 +175,19 @@ def dispatch_background_post_meeting_memory_job(
                 )
                 fallback_extra = {k: v for k, v in extra_env.items() if k != "GEMINI_API_KEY"}
                 fallback_env = _build_subprocess_env(None, extra=fallback_extra)
-                result = subprocess.run(
-                    [sys.executable, "-m", "worker.local_completion"],
-                    input=json.dumps({"task": "post_meeting_memory", "inline": payload_inline}, ensure_ascii=False),
-                    text=True, encoding="utf-8",
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    cwd="/tmp", env=fallback_env,
-                    timeout=max(15.0, float(timeout_seconds)),
-                )
+                fb_scope = provider_scope_from_env(fallback_env)
+                with provider_gate.slot(fb_scope, PRIORITY_NOTES, timeout=15.0) as got_fb:
+                    if not got_fb:
+                        log.warning("post-meeting memory Bedrock fallback yielded job=%s", job_id)
+                        return
+                    result = subprocess.run(
+                        [sys.executable, "-m", "worker.local_completion"],
+                        input=json.dumps({"task": "post_meeting_memory", "inline": payload_inline}, ensure_ascii=False),
+                        text=True, encoding="utf-8",
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        cwd="/tmp", env=fallback_env,
+                        timeout=max(15.0, float(timeout_seconds)),
+                    )
             if result.returncode:
                 log.warning(
                     "post-meeting memory subprocess failed job=%s meeting_id=%s rc=%s err=%s",
@@ -284,14 +309,19 @@ def dispatch_background_meeting_job(
                         if default_state_model:
                             fallback_extra["TINA_FALLBACK_MODEL"] = default_state_model
                     fallback_env = _build_subprocess_env(None, extra=fallback_extra)
-                    result = subprocess.run(
-                        [sys.executable, "-m", "worker.local_completion"],
-                        input=stdin_json,
-                        text=True, encoding="utf-8",
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        cwd="/tmp", env=fallback_env,
-                        timeout=max(5.0, float(timeout_seconds)),
-                    )
+                    fb_scope = provider_scope_from_env(fallback_env)
+                    with provider_gate.slot(fb_scope, PRIORITY_NOTES, timeout=15.0) as got_fb:
+                        if not got_fb:
+                            log.warning("background meeting Bedrock fallback yielded task=%s unit=%s", task, unit_id)
+                            return
+                        result = subprocess.run(
+                            [sys.executable, "-m", "worker.local_completion"],
+                            input=stdin_json,
+                            text=True, encoding="utf-8",
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            cwd="/tmp", env=fallback_env,
+                            timeout=max(5.0, float(timeout_seconds)),
+                        )
             if result.returncode:
                 log.warning("background meeting job failed task=%s unit=%s rc=%s err=%s",
                             task, unit_id, result.returncode, _stderr_tail(getattr(result, "stderr", None)))
@@ -368,14 +398,18 @@ def complete(
                     task, fallback_reason,
                 )
                 fallback_env = _build_subprocess_env(None, extra={"TINA_CHAT_SESSION": session_id})
-                result = subprocess.run(
-                    [sys.executable, "-m", "worker.local_completion"],
-                    input=payload_json,
-                    text=True, encoding="utf-8",
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    cwd="/tmp", env=fallback_env,
-                    timeout=max(1.0, float(timeout_seconds)),
-                )
+                fb_scope = provider_scope_from_env(fallback_env)
+                with provider_gate.slot(fb_scope, priority, timeout=10.0) as got_fb:
+                    if not got_fb:
+                        raise HTTPException(429, f"{label} is busy; retry shortly")
+                    result = subprocess.run(
+                        [sys.executable, "-m", "worker.local_completion"],
+                        input=payload_json,
+                        text=True, encoding="utf-8",
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        cwd="/tmp", env=fallback_env,
+                        timeout=max(1.0, float(timeout_seconds)),
+                    )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, f"{label} timed out") from exc
     finally:

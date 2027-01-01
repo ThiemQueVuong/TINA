@@ -13,6 +13,7 @@ import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebAvatar, resolveSpeakerAvatarImage, validSpeakerAvatarUrl } from "./Avatar";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -259,6 +260,7 @@ type SegmentTimelineItem = {
   primaryText: string;
   secondaryText: string;
   hasTranslation?: boolean;
+  translationStatus?: "waiting" | "pending" | "running" | "retrying" | "failed" | "complete";
   isDraft: boolean;
   playable: boolean;
 };
@@ -414,6 +416,10 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
         </p>
       ) : item.isDraft && language !== "vi" && !item.hasTranslation ? (
         <p className={styles.transcriptDraftHint}>Waiting for utterance to finish…</p>
+      ) : !item.isDraft && language !== "vi" && !item.hasTranslation && item.translationStatus === "failed" ? (
+        <p className={styles.transcriptDraftHint}>Translation failed · click Retry</p>
+      ) : !item.isDraft && language !== "vi" && !item.hasTranslation && item.translationStatus === "retrying" ? (
+        <p className={styles.transcriptDraftHint}>Retrying translation…</p>
       ) : null}
     </div>
   );
@@ -436,6 +442,7 @@ export function MeetingSidePanel({
   meetingStartMs,
   isLive,
   language,
+  onLanguageChange,
   translationSnapshot,
   translationError,
   onRetryTranslation,
@@ -482,6 +489,7 @@ export function MeetingSidePanel({
   meetingStartMs?: number;
   isLive: boolean;
   language: TranscriptLanguage;
+  onLanguageChange?: (next: TranscriptLanguage) => void;
   translationSnapshot: TranslationSnapshot | null;
   translationError: string;
   onRetryTranslation: () => void;
@@ -1627,7 +1635,7 @@ export function MeetingSidePanel({
       !translationSnapshot?.target_language || translationSnapshot.target_language === "en"
         ? (translationSnapshot?.groups ?? [])
         : [];
-    return projectTranslationGroups(lines, enGroups);
+    return projectOrGroupSegments(lines, enGroups, { groupFallback: true });
   }, [lines, language, smartFilterLines, translationSnapshot?.groups, translationSnapshot?.target_language]);
 
   const avatarBySpeakerId = useMemo(() => {
@@ -1687,8 +1695,12 @@ export function MeetingSidePanel({
           const exactDraftTranslation = !isDraft || seg.translation?.sourceExact !== false;
           const useTranslatedPrimary = (language === "en" || language === "vi") && Boolean(translated) && exactDraftTranslation;
           const primaryText = useTranslatedPrimary ? translated : seg.text;
-          const secondaryText = language === "bilingual" && translated ? translated : "";
+          const secondaryText =
+            (language === "bilingual" || (language === "en" && isDraft && !exactDraftTranslation)) && translated
+              ? translated
+              : "";
           const hasTranslation = useTranslatedPrimary || Boolean(secondaryText);
+          const translationStatus = seg.translation?.status;
           const memberIds = seg.translation?.memberIds ?? (seg.id ? [seg.id] : []);
           const playableId = memberIds.find((id) => playableSegmentIds.has(id)) ?? seg.id;
           const matchedSpans = segmentAudioSpans
@@ -1745,6 +1757,7 @@ export function MeetingSidePanel({
             primaryText,
             secondaryText,
             hasTranslation,
+            translationStatus,
             isDraft,
             playable: !isDraft && !!playableId && playableSegmentIds.has(playableId),
           });
@@ -2288,9 +2301,12 @@ export function MeetingSidePanel({
 
           return (
             <>
-              <div
-                className={styles.sideBody}
-                ref={chatBodyRef}
+              <ScrollArea
+                orientation="vertical"
+                className={styles.sideBodyWrap}
+                viewportRef={chatBodyRef}
+                viewportClassName={styles.sideBody}
+                contentClassName={styles.sideBodyContent}
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
@@ -2714,7 +2730,7 @@ export function MeetingSidePanel({
                     <div ref={chatEndRef} />
                   </div>
                 )}
-              </div>
+              </ScrollArea>
 
               <div className={styles.sideFoot}>
                 {citeMode && (
@@ -2997,6 +3013,20 @@ export function MeetingSidePanel({
                   onChange={(e) => setTranscriptQuery(e.target.value)}
                 />
               </div>
+              {expanded && !meetingsOnly && onLanguageChange && (
+                <select
+                  aria-label="Transcript language"
+                  title="Transcript language"
+                  value={language}
+                  onChange={(e) => onLanguageChange(e.currentTarget.value as TranscriptLanguage)}
+                  className={styles.ghostBtn}
+                  style={{ minHeight: 30, padding: "0 8px", fontSize: 12 }}
+                >
+                  <option value="bilingual">Bilingual</option>
+                  <option value="en">English</option>
+                  <option value="vi">Tiếng Việt</option>
+                </select>
+              )}
               {onCopyTranscript && (
                 <button
                   type="button"
@@ -3124,38 +3154,69 @@ export function MeetingSidePanel({
               </div>
             )}
 
-            {!smartFilter && language !== "vi" && (translationError || translationSnapshot?.status === "paused") && (
-              <div className={styles.translationNotice}>
-                <span role="status">
-                  {translationError || "Translation paused"}
-                </span>
-                <button
-                  type="button"
-                  className={styles.ghostBtn}
-                  style={{ minHeight: 24, padding: "0 8px", fontSize: 11.5 }}
-                  onClick={onRetryTranslation}
-                >
-                  Retry
-                </button>
-              </div>
-            )}
+            {!smartFilter && language !== "vi" && (() => {
+              const serviceError = translationSnapshot?.service_error;
+              const retryingCount = translationSnapshot?.groups.filter((g) => g.status === "retrying").length ?? 0;
+              const failedCount = translationSnapshot?.groups.filter((g) => g.status === "failed").length ?? 0;
+              const showNotice = Boolean(
+                translationError ||
+                translationSnapshot?.status === "paused" ||
+                serviceError ||
+                retryingCount > 0 ||
+                failedCount > 0,
+              );
+              if (!showNotice) return null;
+              const serviceMessages: Record<string, string> = {
+                auth: "API key rejected · check Settings → Models and retry",
+                configuration: "Check provider and model in Settings → Models and retry",
+                rate_limit: "Translation rate limited · retrying automatically",
+                unavailable: "Translation service unavailable · retrying automatically",
+              };
+              const phraseSummary = [
+                failedCount > 0 ? `${failedCount} phrase${failedCount === 1 ? "" : "s"} failed` : "",
+                retryingCount > 0 ? `${retryingCount} retrying` : "",
+              ].filter(Boolean).join(" · ");
+              const noticeText =
+                translationError ||
+                (serviceError ? serviceMessages[serviceError] : "") ||
+                phraseSummary ||
+                "Translation paused";
+              return (
+                <div className={styles.translationNotice}>
+                  <span role="status">{noticeText}</span>
+                  <button
+                    type="button"
+                    className={styles.ghostBtn}
+                    style={{ minHeight: 24, padding: "0 8px", fontSize: 11.5 }}
+                    onClick={onRetryTranslation}
+                  >
+                    Retry
+                  </button>
+                </div>
+              );
+            })()}
           </div>
 
           <div className={styles.transcriptBody}>
-          <div
-            className={styles.transcriptScroll}
-            ref={transcriptRef}
-            onWheel={(e) => {
-              const el = e.currentTarget;
-              if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
-              lastManualTranscriptScrollAtRef.current = Date.now();
-              if (isAudioPlaying && followPlayback) setFollowPlayback(false);
-            }}
-            onTouchMove={(e) => {
-              const el = e.currentTarget;
-              if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
-              lastManualTranscriptScrollAtRef.current = Date.now();
-              if (isAudioPlaying && followPlayback) setFollowPlayback(false);
+          <ScrollArea
+            orientation="vertical"
+            className={styles.transcriptScrollWrap}
+            viewportRef={transcriptRef}
+            viewportClassName={styles.transcriptScroll}
+            contentClassName={styles.transcriptScrollContent}
+            viewportProps={{
+              onWheel: (e) => {
+                const el = e.currentTarget;
+                if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
+                lastManualTranscriptScrollAtRef.current = Date.now();
+                if (isAudioPlaying && followPlayback) setFollowPlayback(false);
+              },
+              onTouchMove: (e) => {
+                const el = e.currentTarget;
+                if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
+                lastManualTranscriptScrollAtRef.current = Date.now();
+                if (isAudioPlaying && followPlayback) setFollowPlayback(false);
+              },
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
@@ -3364,7 +3425,7 @@ export function MeetingSidePanel({
                 })}
               </>
             )}
-          </div>
+          </ScrollArea>
           {isAudioPlaying && activeSegmentItem && !followPlayback && (
             <button
               type="button"

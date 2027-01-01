@@ -2,20 +2,29 @@
 /** OkfObjectBoard — Twenty-style OKF Lifecycle Kanban board with full-height lanes,
  *  drag-and-drop transitions (`Draft`, `Human-reviewed`, `Deprecated`), object badges,
  *  tags, Draft quick-add, and reconciled bottom summary bar. */
-import { useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
   canDropOnBoardColumn,
+  classifyBoardColumn,
   computeTableSummary,
   getObjectDisplayMeta,
+  getPersonAvatarTone,
   getRecordMonogram,
-  groupRecordsForBoard,
+  groupRecordsForBoardBy,
+  readOkfBoardGroupBy,
+  writeOkfBoardGroupBy,
   type OkfBoardColumnId,
+  type OkfBoardGroupBy,
+  type OkfBoardLane,
   type OkfObjectDef,
   type OkfRecord,
 } from "./okfWorkspaceModel";
 import styles from "./okfObjectWorkspace.module.css";
+
+const BOARD_LANE_INITIAL_LIMIT = 12;
 
 export interface OkfObjectBoardProps {
   activeObject: OkfObjectDef;
@@ -33,19 +42,31 @@ export interface OkfObjectBoardProps {
   onCreateNew?: (objectDef: OkfObjectDef) => void;
 }
 
-function columnDotClass(id: OkfBoardColumnId): string {
-  switch (id) {
+function laneDotClass(tone?: OkfBoardLane["tone"]): string {
+  switch (tone) {
     case "draft":
+    case "medium":
       return styles.dotDraft;
     case "human-reviewed":
       return styles.dotVerified;
     case "contested":
+    case "high":
       return styles.dotDanger;
     case "deprecated":
+    case "low":
       return styles.dotDeprecated;
     default:
       return styles.dotUnverified;
   }
+}
+
+function trustBadgeLabel(rec: OkfRecord): string {
+  const col = classifyBoardColumn(rec);
+  if (col === "human-reviewed") return "Verified";
+  if (col === "contested") return "Contested";
+  if (col === "deprecated") return "Deprecated";
+  if (col === "draft") return "Draft";
+  return "Unverified";
 }
 
 function cardPersonName(rec: OkfRecord): string | null {
@@ -80,11 +101,53 @@ export function OkfObjectBoard({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [draggingPath, setDraggingPath] = useState<string | null>(null);
   const [hoverColId, setHoverColId] = useState<OkfBoardColumnId | null>(null);
-  const { progress, syncScrollFade } = useScrollFade(scrollRef, `${activeObject.id}:${rows.length}`);
+  const [groupByPref, setGroupByPref] = useState<OkfBoardGroupBy>(() => readOkfBoardGroupBy());
+  const [expandedLanes, setExpandedLanes] = useState<Record<string, boolean>>({});
 
-  const columns = useMemo(() => groupRecordsForBoard(rows), [rows]);
+  const groupOptions = useMemo<ReadonlyArray<{ id: OkfBoardGroupBy; label: string }>>(() => {
+    const opts: Array<{ id: OkfBoardGroupBy; label: string }> = [{ id: "trust", label: "Trust" }];
+    if (activeObject.id === "all" || activeObject.id === "needs_review") {
+      opts.push({ id: "object", label: "Object" });
+    }
+    const hasPriority = rows.some((r) => Boolean((r.properties.priority || "").trim()));
+    if (activeObject.id === "task" || hasPriority) {
+      opts.push({ id: "priority", label: "Priority" });
+    }
+    return opts;
+  }, [activeObject.id, rows]);
+
+  const effectiveGroupBy: OkfBoardGroupBy = groupOptions.some((o) => o.id === groupByPref)
+    ? groupByPref
+    : "trust";
+  const isTrustMode = effectiveGroupBy === "trust";
+
+  const { progress, syncScrollFade } = useScrollFade(
+    scrollRef,
+    `${activeObject.id}:${rows.length}:${effectiveGroupBy}`,
+  );
+
+  useEffect(() => {
+    setExpandedLanes({});
+    setDraggingPath(null);
+    setHoverColId(null);
+  }, [activeObject.id, effectiveGroupBy]);
+
+  const handleGroupByChange = (next: OkfBoardGroupBy) => {
+    setGroupByPref(next);
+    writeOkfBoardGroupBy(next);
+  };
+
+  const toggleLaneExpand = (laneId: string) => {
+    setExpandedLanes((prev) => ({ ...prev, [laneId]: !prev[laneId] }));
+  };
+
+  const columns = useMemo(
+    () => groupRecordsForBoardBy(rows, effectiveGroupBy),
+    [rows, effectiveGroupBy],
+  );
   const summary = useMemo(() => computeTableSummary(rows), [rows]);
-  const showObjectType = activeObject.id === "all" || activeObject.id === "needs_review";
+  const showObjectType =
+    effectiveGroupBy !== "object" && (activeObject.id === "all" || activeObject.id === "needs_review");
 
   const draggingRecord = useMemo(
     () => (draggingPath ? rows.find((r) => r.path === draggingPath) ?? null : null),
@@ -201,14 +264,55 @@ export function OkfObjectBoard({
 
   return (
     <div className={styles.surfaceWrap}>
-      <div className={styles.surfaceWrap}>
-        <ScrollFade progress={progress} />
-        <div ref={scrollRef} className={styles.boardScroll} onScroll={syncScrollFade} data-testid="okf-object-board">
-          <div className={styles.boardGrid}>
+      {groupOptions.length > 1 && (
+        <div className={styles.boardTopBar}>
+          <div className={styles.boardGroupBar} role="group" aria-label="Group board by" data-testid="okf-board-group-by">
+            <span className={styles.boardGroupLabel}>Group by</span>
+            <div className={styles.densityToggle}>
+              {groupOptions.map((opt) => {
+                const active = effectiveGroupBy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`${styles.densityBtn} ${active ? styles.densityBtnActive : ""}`}
+                    aria-pressed={active}
+                    onClick={() => handleGroupByChange(opt.id)}
+                    data-testid={`okf-board-group-${opt.id}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ScrollArea
+        orientation="both"
+        className={styles.surfaceWrap}
+        viewportRef={scrollRef}
+        viewportClassName={styles.boardScroll}
+        contentClassName={styles.boardContent}
+        viewportProps={{ "data-testid": "okf-object-board" }}
+        overlaySlot={<ScrollFade progress={progress} />}
+        onScroll={syncScrollFade}
+      >
+        <div className={styles.boardGrid}>
             {columns.map((col) => {
-              const dropMeta = draggingRecord ? canDropOnBoardColumn(draggingRecord, col.id) : null;
-              const isDropAllowed = Boolean(draggingRecord && canHandleDropOn(draggingRecord, col.id));
-              const isHovering = hoverColId === col.id && isDropAllowed;
+              const trustColId = isTrustMode ? (col.id as OkfBoardColumnId) : null;
+              const dropMeta =
+                isTrustMode && draggingRecord && trustColId
+                  ? canDropOnBoardColumn(draggingRecord, trustColId)
+                  : null;
+              const isDropAllowed = Boolean(
+                isTrustMode && draggingRecord && trustColId && canHandleDropOn(draggingRecord, trustColId),
+              );
+              const isHovering = Boolean(trustColId && hoverColId === trustColId && isDropAllowed);
+              const isExpanded = Boolean(expandedLanes[col.id]);
+              const hiddenCount = Math.max(0, col.rows.length - BOARD_LANE_INITIAL_LIMIT);
+              const visibleRows = isExpanded ? col.rows : col.rows.slice(0, BOARD_LANE_INITIAL_LIMIT);
               const colClassName = [
                 styles.boardCol,
                 col.rows.length === 0 ? styles.boardColEmpty : "",
@@ -224,14 +328,18 @@ export function OkfObjectBoard({
                   className={colClassName}
                   aria-label={`${col.label} (${col.rows.length})`}
                   data-empty={col.rows.length === 0 ? "true" : undefined}
-                  onDragOver={(e) => handleColumnDragOver(e, col.id)}
-                  onDragLeave={(e) => handleColumnDragLeave(e, col.id)}
-                  onDrop={(e) => handleColumnDrop(e, col.id)}
+                  onDragOver={trustColId ? (e) => handleColumnDragOver(e, trustColId) : undefined}
+                  onDragLeave={trustColId ? (e) => handleColumnDragLeave(e, trustColId) : undefined}
+                  onDrop={trustColId ? (e) => handleColumnDrop(e, trustColId) : undefined}
                   data-testid={`okf-board-col-${col.id}`}
                 >
                   <header className={styles.boardColHead}>
                     <span className={styles.boardColTitle}>
-                      <span className={`${styles.dot} ${columnDotClass(col.id)}`} aria-hidden="true" />
+                      {col.icon ? (
+                        <WebIcon name={col.icon} size={13} className={styles.boardColIcon} />
+                      ) : (
+                        <span className={`${styles.dot} ${laneDotClass(col.tone)}`} aria-hidden="true" />
+                      )}
                       <span>{col.label}</span>
                     </span>
                     <span className={styles.boardColCount} data-testid={`okf-board-count-${col.id}`}>
@@ -239,7 +347,7 @@ export function OkfObjectBoard({
                     </span>
                   </header>
 
-                  {draggingRecord && dropMeta?.hint && (
+                  {isTrustMode && draggingRecord && dropMeta?.hint && (
                     <div
                       className={isDropAllowed ? styles.boardColDropHint : styles.boardColDropHintMuted}
                       data-testid={`okf-board-hint-${col.id}`}
@@ -252,7 +360,7 @@ export function OkfObjectBoard({
                     {col.rows.length === 0 ? (
                       <div className={styles.boardEmptyCol}>No records</div>
                     ) : (
-                      col.rows.map((rec) => {
+                      visibleRows.map((rec) => {
                         const detail = secondaryCardDetail(rec);
                         const person = cardPersonName(rec);
                         const objMeta = showObjectType ? getObjectDisplayMeta(rec.entityType) : null;
@@ -266,7 +374,8 @@ export function OkfObjectBoard({
                             rec.verifiedBeforeLastChange);
                         const isVerifying = verifyingPath === rec.path;
                         const isDragging = draggingPath === rec.path;
-                        const isDraggable = writable && rec.lifecycleStatus !== "deprecated" && !isVerifying;
+                        const isDraggable =
+                          isTrustMode && writable && rec.lifecycleStatus !== "deprecated" && !isVerifying;
 
                         return (
                           <article
@@ -299,9 +408,22 @@ export function OkfObjectBoard({
                               )}
 
                               <div
-                                className={`${styles.boardCardTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
+                                className={`${styles.boardCardTitle} ${rec.entityType === "person" ? styles.boardCardTitlePerson : ""} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
                               >
-                                {rec.title}
+                                {rec.entityType === "person" && (
+                                  <span
+                                    className={styles.boardPersonAvatar}
+                                    aria-hidden="true"
+                                    data-lead-shape="circle"
+                                    data-avatar-style="orb"
+                                    data-person-tone={getPersonAvatarTone(rec.title)}
+                                  >
+                                    <span className={styles.personOrbSr}>{getRecordMonogram(rec.title)}</span>
+                                  </span>
+                                )}
+                                <span className={styles.boardCardTitleText} title={rec.title}>
+                                  {rec.title}
+                                </span>
                               </div>
 
                               {detail && (
@@ -319,8 +441,10 @@ export function OkfObjectBoard({
                                     className={styles.boardPersonAvatar}
                                     aria-hidden="true"
                                     data-lead-shape="circle"
+                                    data-avatar-style="orb"
+                                    data-person-tone={getPersonAvatarTone(person)}
                                   >
-                                    {getRecordMonogram(person)}
+                                    <span className={styles.personOrbSr}>{getRecordMonogram(person)}</span>
                                   </span>
                                   <span className={styles.boardPersonName} title={person}>
                                     {person}
@@ -350,14 +474,24 @@ export function OkfObjectBoard({
                                     : rec.staleAfter
                                       ? `Review ${rec.staleAfter}`
                                       : rec.updatedAt
-                                        ? `Updated ${rec.updatedAt.slice(0, 10)}`
+                                        ? isTrustMode
+                                          ? `Updated ${rec.updatedAt.slice(0, 10)}`
+                                          : rec.updatedAt.slice(0, 10)
                                         : rec.folder}
                                 </span>
-                                {rec.sourcesCount > 0 && (
+                                {!isTrustMode ? (
+                                  <span className={styles.boardTrustHint}>
+                                    <span
+                                      className={`${styles.dot} ${laneDotClass(classifyBoardColumn(rec))}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{trustBadgeLabel(rec)}</span>
+                                  </span>
+                                ) : rec.sourcesCount > 0 ? (
                                   <span>
                                     {rec.sourcesCount} {rec.sourcesCount === 1 ? "source" : "sources"}
                                   </span>
-                                )}
+                                ) : null}
                               </div>
                             </button>
 
@@ -404,7 +538,19 @@ export function OkfObjectBoard({
                     )}
                   </div>
 
-                  {col.id === "draft" && onCreateNew && writable && (
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      className={styles.boardExpandBtn}
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleLaneExpand(col.id)}
+                      data-testid={`okf-board-expand-${col.id}`}
+                    >
+                      {isExpanded ? "Show less" : `Show ${hiddenCount} more`}
+                    </button>
+                  )}
+
+                  {isTrustMode && col.id === "draft" && onCreateNew && writable && (
                     <button
                       type="button"
                       className={styles.boardQuickAddBtn}
@@ -419,41 +565,48 @@ export function OkfObjectBoard({
               );
             })}
           </div>
-        </div>
-      </div>
+      </ScrollArea>
 
       <footer className={styles.tableFooter} data-testid="okf-board-footer" aria-label="Board summary">
         <div className={styles.tableFooterStats}>
           <span>
             {summary.total} {summary.total === 1 ? "record" : "records"}
           </span>
-          <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-          <span>{summary.verified} verified</span>
-          <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-          <span>{summary.needsReview} needs review</span>
-          {summary.stale > 0 && (
-            <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span className={styles.tableFooterWarn}>{summary.stale} overdue</span>
-            </>
-          )}
-          {summary.contested > 0 && (
-            <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span className={styles.tableFooterWarn}>{summary.contested} contested</span>
-            </>
-          )}
-          {summary.deprecated > 0 && (
-            <>
-              <span className={styles.tableFooterSep} aria-hidden="true">·</span>
-              <span>{summary.deprecated} deprecated</span>
-            </>
-          )}
+          <span className={styles.tableFooterBreakdowns}>
+            <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+            <span>{summary.verified} verified</span>
+            <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+            <span>{summary.needsReview} needs review</span>
+            {summary.stale > 0 && (
+              <>
+                <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                <span className={styles.tableFooterWarn}>{summary.stale} overdue</span>
+              </>
+            )}
+            {summary.contested > 0 && (
+              <>
+                <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                <span className={styles.tableFooterWarn}>{summary.contested} contested</span>
+              </>
+            )}
+            {summary.deprecated > 0 && (
+              <>
+                <span className={styles.tableFooterSep} aria-hidden="true">·</span>
+                <span>{summary.deprecated} deprecated</span>
+              </>
+            )}
+          </span>
         </div>
 
         <div className={styles.tableFooterActions}>
           {isFilteredView && <span>Filtered from {effectiveTotalInObject}</span>}
-          {writable && <span>Drag cards to Verify, Draft, or Deprecate</span>}
+          {writable && (
+            <span>
+              {isTrustMode
+                ? "Drag cards to Verify, Draft, or Deprecate"
+                : "Switch to Trust grouping to drag cards"}
+            </span>
+          )}
         </div>
       </footer>
     </div>

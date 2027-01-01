@@ -1337,19 +1337,172 @@ def _require_owned_meeting(
     return row
 
 
-_DIRECT_TRANSLATE_HTTP_CLIENT = None
+_DIRECT_TRANSLATE_HTTP_CLIENTS: dict[bool, object] = {}
+_DIRECT_TRANSLATE_HTTP_LOCK = threading.Lock()
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "metadata",
+    "169.254.169.254",
+})
+_VALID_SUBJECT_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
 
 
-def _pooled_translate_http_client():
-    """Shared keep-alive httpx.Client for live translation (avoids per-phrase TCP/TLS handshakes)."""
-    global _DIRECT_TRANSLATE_HTTP_CLIENT
-    if _DIRECT_TRANSLATE_HTTP_CLIENT is None:
-        import httpx
-        _DIRECT_TRANSLATE_HTTP_CLIENT = httpx.Client(
-            timeout=30.0,
-            limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
-        )
-    return _DIRECT_TRANSLATE_HTTP_CLIENT
+def _check_outbound_ip(raw_ip: str, *, block_private: bool) -> None:
+    import ipaddress
+
+    ip = ipaddress.ip_address(raw_ip)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError("Outbound URL targets a blocked metadata or reserved address")
+    if isinstance(ip, ipaddress.IPv6Address) and ip in ipaddress.ip_network("fd00:ec2::254/128"):
+        raise ValueError("Outbound URL targets a blocked metadata address")
+    if block_private:
+        if ip.is_loopback or ip.is_private or ip.is_reserved:
+            raise ValueError("Outbound custom model URL may not target private or loopback addresses")
+        if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("100.64.0.0/10"):
+            raise ValueError("Outbound custom model URL may not target shared address space")
+
+
+def _is_obfuscated_numeric_host(host: str) -> bool:
+    parts = host.split(".")
+    if not parts:
+        return False
+    for part in parts:
+        if not part:
+            return False
+        p = part.lower()
+        if p.isdigit():
+            continue
+        if p.startswith("0x") and len(p) > 2 and all(c in "0123456789abcdef" for c in p[2:]):
+            continue
+        return False
+    return True
+
+
+def _validate_outbound_llm_base_url(raw_url: str, *, block_private: bool) -> str:
+    """Validate an outbound LLM base_url against fragment/query hijack and SSRF targets."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    url = (raw_url or "").strip()
+    if not url or "#" in url or "?" in url:
+        raise ValueError("Outbound model base_url must not contain query parameters or fragments")
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Outbound model base_url must use http or https")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Outbound model base_url must not embed credentials")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Outbound model base_url has an invalid port") from exc
+    host = parsed.hostname.strip().rstrip(".").lower()
+    if not host or host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("Outbound model base_url targets a blocked metadata host")
+    if block_private and (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or host.endswith(".cluster.local")
+        or ("." not in host and ":" not in host)
+    ):
+        raise ValueError("Outbound custom model base_url may not target internal hostnames")
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            packed = socket.inet_aton(host)
+            ip_obj = ipaddress.IPv4Address(packed)
+        except OSError:
+            if _is_obfuscated_numeric_host(host):
+                raise ValueError("Outbound model base_url must use a canonical IP or hostname") from None
+    if ip_obj is not None:
+        _check_outbound_ip(str(ip_obj), block_private=block_private)
+    return url.rstrip("/")
+
+
+def _ssrf_safe_http_transport(*, block_private: bool, limits):
+    """Build an httpx.HTTPTransport whose SyncBackend validates and pins DNS IPs before connect."""
+    import socket
+    import httpx
+    import httpcore
+
+    class _SSRFSafeSyncBackend(httpcore.SyncBackend):
+        def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options=None,
+        ):
+            clean_host = (host or "").strip().rstrip(".").lower()
+            if not clean_host or clean_host in _BLOCKED_METADATA_HOSTS:
+                raise httpcore.ConnectError("Blocked outbound metadata host")
+            try:
+                infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise httpcore.ConnectError(f"DNS lookup failed for {clean_host}") from exc
+            if not infos:
+                raise httpcore.ConnectError(f"No addresses resolved for {clean_host}")
+            resolved_ips: list[str] = []
+            for _fam, _stype, _proto, _canon, sockaddr in infos:
+                ip_str = str(sockaddr[0])
+                try:
+                    _check_outbound_ip(ip_str, block_private=block_private)
+                except ValueError as exc:
+                    raise httpcore.ConnectError(str(exc)) from exc
+                if ip_str not in resolved_ips:
+                    resolved_ips.append(ip_str)
+            last_exc: Exception | None = None
+            for ip_str in resolved_ips:
+                try:
+                    return super().connect_tcp(
+                        ip_str,
+                        port,
+                        timeout=timeout,
+                        local_address=local_address,
+                        socket_options=socket_options,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if last_exc is not None:
+                raise last_exc
+            raise httpcore.ConnectError(f"Could not connect to {clean_host}")
+
+    transport = httpx.HTTPTransport(limits=limits)
+    if hasattr(transport, "_pool") and hasattr(transport._pool, "_network_backend"):
+        transport._pool._network_backend = _SSRFSafeSyncBackend()
+    return transport
+
+
+def _pooled_translate_http_client(*, block_private: bool = False):
+    """Shared keep-alive, redirect-disabled, SSRF-pinned httpx.Client for live translation."""
+    key = bool(block_private)
+    client = _DIRECT_TRANSLATE_HTTP_CLIENTS.get(key)
+    if client is not None:
+        return client
+    with _DIRECT_TRANSLATE_HTTP_LOCK:
+        client = _DIRECT_TRANSLATE_HTTP_CLIENTS.get(key)
+        if client is None:
+            import httpx
+
+            limits = httpx.Limits(max_connections=16, max_keepalive_connections=8)
+            transport = _ssrf_safe_http_transport(block_private=key, limits=limits)
+            client = httpx.Client(
+                timeout=30.0,
+                limits=limits,
+                follow_redirects=False,
+                transport=transport,
+            )
+            _DIRECT_TRANSLATE_HTTP_CLIENTS[key] = client
+    return client
 
 
 _BEDROCK_MODEL_PREFIXES = (
@@ -1373,12 +1526,21 @@ def _is_bedrock_model_id(model_id: str) -> bool:
     return "/" not in lower and lower.startswith(_BEDROCK_MODEL_PREFIXES)
 
 
-def _compatible_translation_model(provider: str, base_model: str | None, *, draft: bool) -> str | None:
-    """Pick a Live Translate model override only when it matches the active provider's ID format.
+def _compatible_translation_model(
+    provider: str,
+    base_model: str | None,
+    *,
+    draft: bool,
+    base_url: str = "",
+    mode: str = "",
+) -> str | None:
+    """Pick a Live Translate model override only when it matches the active provider/host's ID format.
 
-    Prevents platform defaults like ``TINA_TRANSLATION_DRAFT_MODEL=amazon.nova-micro-v1:0`` from
-    overriding BYOK subjects using OpenAI, Groq, Anthropic, or ChatGPT Subscription models.
+    Prevents platform defaults like ``TINA_TRANSLATION_DRAFT_MODEL=amazon.nova-micro-v1:0`` or
+    ``TINA_TRANSLATION_MODEL=gpt-4o-mini`` from overriding incompatible BYOK subjects using
+    Groq, DeepSeek, Gemini, Ollama/Custom, Anthropic, or ChatGPT Subscription models.
     """
+    from urllib.parse import urlsplit
     from shared.translation_draft import (
         translation_draft_model_override,
         translation_model_override,
@@ -1389,20 +1551,60 @@ def _compatible_translation_model(provider: str, base_model: str | None, *, draf
         if draft
         else [translation_model_override()]
     )
+    low_mode = (mode or "").strip().lower()
+    host = (urlsplit((base_url or "").strip()).hostname or "").rstrip(".").lower()
     for candidate in candidates:
         if not candidate:
             continue
+        low_cand = candidate.strip().lower()
         is_bedrock = _is_bedrock_model_id(candidate)
         if provider == "bedrock-converse":
             if is_bedrock:
                 return candidate
         elif provider == "anthropic":
-            if not is_bedrock and candidate.lower().startswith("claude"):
+            if not is_bedrock and low_cand.startswith("claude"):
+                return candidate
+        elif provider == "chatgpt-plan" or low_mode == "openai-subscription":
+            continue
+        elif low_mode in ("custom", "groq") or host == "api.groq.com" or host.endswith(".groq.com"):
+            continue
+        elif low_mode == "deepseek" or host == "api.deepseek.com" or host.endswith(".deepseek.com"):
+            if not is_bedrock and low_cand.startswith("deepseek"):
+                return candidate
+        elif low_mode == "gemini" or host == "generativelanguage.googleapis.com":
+            if not is_bedrock and low_cand.startswith("gemini"):
+                return candidate
+        elif low_mode == "openai-api" or host == "api.openai.com" or host.endswith(".openai.com"):
+            if not is_bedrock and low_cand.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")):
                 return candidate
         else:
-            if not is_bedrock and not candidate.lower().startswith("claude"):
+            if not is_bedrock and not low_cand.startswith("claude"):
                 return candidate
     return base_model
+
+
+def _translation_max_tokens(
+    text: str,
+    *,
+    draft: bool,
+    reasoning_active: bool = False,
+    is_batch: bool | None = None,
+) -> int:
+    """Scale max_tokens with source length, batch size, and thinking-token overhead."""
+    from shared.translation_prompt import TRANSLATION_BATCH_SEPARATOR
+
+    split_batch = (not draft) and (
+        (is_batch is True) or (is_batch is None and TRANSLATION_BATCH_SEPARATOR in text)
+    )
+    parts = text.split(TRANSLATION_BATCH_SEPARATOR) if split_batch else [text]
+    src_len = sum(len(p) for p in parts)
+    if draft:
+        budget = max(384, min(1024, int(src_len * 1.5) + 128))
+    else:
+        budget = max(1024, min(4096, int(src_len * 2.0) + 256 * max(1, len(parts))))
+    if reasoning_active:
+        budget = min(4096, budget + 1024)
+    return budget
 
 
 def _direct_translate_completion(
@@ -1418,6 +1620,7 @@ def _direct_translate_completion(
     following: list[str] | None = None,
     draft: bool = False,
     mode: Literal["translate", "clean"] = "translate",
+    is_batch: bool | None = None,
 ) -> str | None:
     """Fast-path live translation directly over HTTP/Bedrock CompletionPort (no worker cold-start).
 
@@ -1433,8 +1636,8 @@ def _direct_translate_completion(
     from llm.anthropic_api import AnthropicCompletion
     from llm.errors import completion_failure_code, http_status_code
     from llm.gemini_api import GeminiCompletion, is_gemini_api_host
-    from llm.openai_compat import OpenAICompatCompletion
-    from llm.openai_responses import OpenAIResponsesCompletion
+    from llm.openai_compat import OpenAICompatCompletion, _no_thinking_hint
+    from llm.openai_responses import ChatGPTPlanCompletion, OpenAIResponsesCompletion
     from shared.llm_priority_gate import PRIORITY_TRANSLATE, default_provider_gate, scope_for_url
     from shared.translation_prompt import (
         TRANSLATION_BATCH_SEPARATOR,
@@ -1462,14 +1665,17 @@ def _direct_translate_completion(
     # Cicada ultra-fast Google-only mode for finalized live translation (~400ms vs ~8-10s heavy LLM).
     # Falls through gracefully to the configured LLM if gtx is transiently rate-limited/unavailable.
     # Never route same-language clean ASR through Google Translate.
+    split_batch = (not draft) and (
+        (is_batch is True) or (is_batch is None and TRANSLATION_BATCH_SEPARATOR in text)
+    )
     if mode != "clean" and not draft and translation_provider_mode() == "google":
-        parts = text.split(TRANSLATION_BATCH_SEPARATOR) if TRANSLATION_BATCH_SEPARATOR in text else [text]
+        parts = text.split(TRANSLATION_BATCH_SEPARATOR) if split_batch else [text]
         if parts and len(parts) <= 8 and all(p.strip() for p in parts):
             translated_parts = default_google_draft_translator().translate_batch(
                 parts, source="auto", target=target_language or "en",
             )
             if translated_parts is not None and len(translated_parts) == len(parts):
-                return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
+                return TRANSLATION_BATCH_SEPARATOR.join(translated_parts) if split_batch else translated_parts[0]
 
     settings = dispatcher.settings
     env: dict[str, str] = {}
@@ -1483,9 +1689,13 @@ def _direct_translate_completion(
         if settings.llm_model:
             env["TINA_LLM_MODEL"] = settings.llm_model
     model_config = dispatcher.resolve_model_config(subject)
-    if isinstance(model_config, dict) and str(model_config.get("meeting_use_default") or "").strip().lower() == "true":
-        return None
-    if model_config:
+    use_default_meeting = (
+        isinstance(model_config, dict)
+        and str(model_config.get("meeting_use_default") or "").strip().lower() == "true"
+    )
+    effective_mode = ""
+    if model_config and not use_default_meeting:
+        effective_mode = str(model_config.get("mode") or "").strip().lower()
         overlay_model_config(
             env,
             model_config,
@@ -1498,12 +1708,27 @@ def _direct_translate_completion(
             env[key] = val
 
     provider = (env.get("TINA_LLM_PROVIDER") or "").strip() or "openai-compat"
+    is_chatgpt_plan = provider == "openai-responses" and (env.get("TINA_CODEX_AUTH_MODE") or "").strip() == "chatgpt-plan"
     base_model = (env.get("TINA_MEETING_MODEL") or env.get("TINA_LLM_MODEL") or "").strip() or None
-    model = _compatible_translation_model(provider, base_model, draft=draft)
+    effective_base_url = (env.get("TINA_LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "").strip()
+    model = _compatible_translation_model(
+        "chatgpt-plan" if is_chatgpt_plan else provider,
+        base_model,
+        draft=draft,
+        base_url=effective_base_url,
+        mode=effective_mode,
+    )
     req_timeout = 8.0 if draft else 30.0
-    max_toks = 160 if draft else 768
     gate_scope = f"provider:{provider}"
+    user_supplied_base = bool(
+        not use_default_meeting
+        and isinstance(model_config, dict)
+        and str(model_config.get("base_url") or "").strip()
+    )
+    require_gateway = os.environ.get("TINA_REQUIRE_GATEWAY_IDENTITY", "").strip().lower() in ("1", "true", "yes")
+    block_private_base = bool(user_supplied_base and require_gateway)
     comp = None
+    max_toks = _translation_max_tokens(text, draft=draft, is_batch=split_batch)
     if provider == "openai-compat":
         base_url = (env.get("TINA_LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "").strip()
         api_key = (
@@ -1515,6 +1740,12 @@ def _direct_translate_completion(
         ).strip()
         if not base_url:
             return None
+        try:
+            base_url = _validate_outbound_llm_base_url(base_url, block_private=block_private_base)
+        except ValueError as exc:
+            if draft:
+                return None
+            raise HTTPException(status_code=400, detail="Invalid custom model base URL") from exc
         gate_scope = scope_for_url(base_url, fallback=gate_scope)
         if is_gemini_api_host(base_url) and api_key:
             comp = GeminiCompletion(
@@ -1522,22 +1753,26 @@ def _direct_translate_completion(
                 api_key=api_key,
                 model=model,
                 timeout=req_timeout,
-                client=_pooled_translate_http_client(),
+                client=_pooled_translate_http_client(block_private=block_private_base),
                 temperature=0.0 if draft else 0.2,
                 max_tokens=max_toks,
                 disable_thinking=True,
             )
         else:
             extra_kwargs: dict = {"disable_thinking": True}
-            if "api.groq.com" in base_url.lower() and model and "gpt-oss" in model.lower():
+            is_groq_oss = "api.groq.com" in base_url.lower() and bool(model) and "gpt-oss" in (model or "").lower()
+            if is_groq_oss:
                 extra_kwargs["reasoning_effort"] = "low"
+            hint = _no_thinking_hint(base_url, model or "")
+            reasoning_active = is_groq_oss or hint.get("reasoning_effort") == "low"
+            max_toks = _translation_max_tokens(text, draft=draft, reasoning_active=reasoning_active, is_batch=split_batch)
             try:
                 comp = OpenAICompatCompletion(
                     base_url=base_url,
                     api_key=api_key,
                     model=model,
                     timeout=req_timeout,
-                    client=_pooled_translate_http_client(),
+                    client=_pooled_translate_http_client(block_private=block_private_base),
                     temperature=0.0 if draft else 0.2,
                     max_tokens=max_toks,
                     **extra_kwargs,
@@ -1554,15 +1789,35 @@ def _direct_translate_completion(
         ).strip()
         if not api_key:
             return None
-        gate_scope = scope_for_url(base_url, fallback=gate_scope)
         try:
-            comp = OpenAIResponsesCompletion(
-                base_url=base_url, api_key=api_key, model=model, timeout=req_timeout,
-                client=_pooled_translate_http_client(),
-                max_output_tokens=max_toks, disable_thinking=True,
-            )
-        except TypeError:
-            comp = OpenAIResponsesCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
+            base_url = _validate_outbound_llm_base_url(base_url, block_private=block_private_base)
+        except ValueError as exc:
+            if draft:
+                return None
+            raise HTTPException(status_code=400, detail="Invalid custom model base URL") from exc
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        low_model = (model or "").lower()
+        prefers_none = any(tok in low_model for tok in ("gpt-6", "gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4"))
+        reasoning_active = (not prefers_none) and any(tok in low_model for tok in ("gpt-5", "o1", "o3", "o4"))
+        max_toks = _translation_max_tokens(text, draft=draft, reasoning_active=reasoning_active, is_batch=split_batch)
+        if is_chatgpt_plan:
+            try:
+                comp = ChatGPTPlanCompletion(
+                    api_key=api_key, model=model, timeout=req_timeout,
+                    client=_pooled_translate_http_client(block_private=block_private_base),
+                    max_output_tokens=max_toks, disable_thinking=True,
+                )
+            except TypeError:
+                comp = ChatGPTPlanCompletion(timeout=req_timeout)
+        else:
+            try:
+                comp = OpenAIResponsesCompletion(
+                    base_url=base_url, api_key=api_key, model=model, timeout=req_timeout,
+                    client=_pooled_translate_http_client(block_private=block_private_base),
+                    max_output_tokens=max_toks, disable_thinking=True,
+                )
+            except TypeError:
+                comp = OpenAIResponsesCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "anthropic":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.anthropic.com").strip()
         api_key = (
@@ -1573,16 +1828,41 @@ def _direct_translate_completion(
         ).strip()
         if not api_key:
             return None
+        try:
+            base_url = _validate_outbound_llm_base_url(base_url, block_private=block_private_base)
+        except ValueError as exc:
+            if draft:
+                return None
+            raise HTTPException(status_code=400, detail="Invalid custom model base URL") from exc
         gate_scope = scope_for_url(base_url, fallback=gate_scope)
-        comp = AnthropicCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
+        try:
+            comp = AnthropicCompletion(
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                timeout=req_timeout,
+                client=_pooled_translate_http_client(block_private=block_private_base),
+                max_tokens=max_toks,
+                temperature=0.0 if draft else 0.2,
+            )
+        except TypeError:
+            comp = AnthropicCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "bedrock-converse":
         if not model:
             return None
         from llm.bedrock_converse import BedrockConverseCompletion
         gate_scope = "bedrock-converse"
+        bedrock_region = (
+            env.get("AWS_REGION")
+            or env.get("AWS_DEFAULT_REGION")
+            or os.environ.get("AWS_REGION")
+            or os.environ.get("AWS_DEFAULT_REGION")
+            or ""
+        ).strip()
         try:
             comp = BedrockConverseCompletion(
                 model=model, timeout=req_timeout, max_tokens=max_toks, temperature=0.0,
+                region_name=bedrock_region,
             )
         except TypeError:
             comp = BedrockConverseCompletion(model=model, timeout=req_timeout)
@@ -1610,7 +1890,7 @@ def _direct_translate_completion(
             return draft_fn(
                 adapter, text, language_name, target_model, glossary=glossary, speaker=clean_speaker,
             )
-        if TRANSLATION_BATCH_SEPARATOR in text:
+        if split_batch:
             parts = text.split(TRANSLATION_BATCH_SEPARATOR)
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
@@ -1619,6 +1899,7 @@ def _direct_translate_completion(
                 adapter, parts, language_name, target_model,
                 context=clean_context, speaker=clean_speaker, speakers=speakers,
                 meeting_context=clean_meta, following=clean_following,
+                allow_single_fallback=False,
             )
             return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         single_fn = clean_single_phrase if is_clean else translate_single_phrase
@@ -1629,16 +1910,18 @@ def _direct_translate_completion(
         )
 
     def _google_final_fallback() -> str | None:
-        if mode == "clean" or draft or draft_provider_mode() != "google":
+        # Never leak private finalized transcripts to unofficial public Google gtx unless the
+        # operator explicitly opted into Google for finalized translations (`TINA_TRANSLATION_PROVIDER=google`).
+        if mode == "clean" or draft or translation_provider_mode() != "google":
             return None
-        parts = text.split(TRANSLATION_BATCH_SEPARATOR) if TRANSLATION_BATCH_SEPARATOR in text else [text]
+        parts = text.split(TRANSLATION_BATCH_SEPARATOR) if split_batch else [text]
         if not parts or len(parts) > 8 or not all(p.strip() for p in parts):
             return None
         translated_parts = default_google_draft_translator().translate_batch(
             parts, source="auto", target=target_language or "en",
         )
         if translated_parts is not None and len(translated_parts) == len(parts):
-            return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
+            return TRANSLATION_BATCH_SEPARATOR.join(translated_parts) if split_batch else translated_parts[0]
         return None
 
     gate = default_provider_gate()
@@ -1682,25 +1965,35 @@ def _direct_translate_completion(
             gate.note_draft_cooldown(gate_scope, 15.0)
         if draft:
             return None
-        if (
+        default_bedrock_model = (os.environ.get("TINA_LLM_MODEL") or "").strip() or None
+        can_bedrock_fallback = (
             code in ("auth", "rate_limit")
-            and provider != "bedrock-converse"
             and (os.environ.get("TINA_LLM_PROVIDER") or "").strip() == "bedrock-converse"
-        ):
+            and (
+                provider != "bedrock-converse"
+                or (bool(model) and bool(default_bedrock_model) and model != default_bedrock_model)
+            )
+        )
+        if can_bedrock_fallback:
             logger.warning(
-                "direct live translation external provider failed provider=%s reason=%s; falling back to Amazon Bedrock",
+                "direct live translation provider failed provider=%s reason=%s; falling back to Amazon Bedrock",
                 provider, code,
             )
             try:
                 from llm.bedrock_converse import BedrockConverseCompletion
-                fallback_model = (os.environ.get("TINA_LLM_MODEL") or "").strip() or None
-                try:
-                    bedrock_comp = BedrockConverseCompletion(
-                        model=fallback_model, timeout=30.0, max_tokens=max_toks, temperature=0.0,
-                    )
-                except TypeError:
-                    bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
-                return _run_translation_with(bedrock_comp, fallback_model)
+                fallback_model = default_bedrock_model
+                with gate.slot("bedrock-converse", PRIORITY_TRANSLATE, timeout=10.0) as fb_acquired:
+                    if not fb_acquired:
+                        raise HTTPException(status_code=429, detail="Live translation provider is busy")
+                    try:
+                        bedrock_comp = BedrockConverseCompletion(
+                            model=fallback_model, timeout=30.0, max_tokens=max_toks, temperature=0.0,
+                        )
+                    except TypeError:
+                        bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
+                    return _run_translation_with(bedrock_comp, fallback_model)
+            except HTTPException:
+                raise
             except Exception as fallback_exc:  # noqa: BLE001
                 fb_code = completion_failure_code(fallback_exc)
                 fb_status = http_status_code(fallback_exc, include_cause=True)
@@ -2091,10 +2384,16 @@ def create_app(
                                 detail="gateway-signed identity required (TINA_REQUIRE_GATEWAY_IDENTITY)")
         uid = request.headers.get("x-user-id")
         if uid:
-            return uid
+            cleaned_uid = uid.strip()
+            if not _VALID_SUBJECT_RE.fullmatch(cleaned_uid) or ".." in cleaned_uid:
+                raise HTTPException(status_code=400, detail="invalid X-User-Id header")
+            return cleaned_uid
         fallback = settings.agent_default_subject if settings is not None else ""
         if fallback:
-            return fallback
+            cleaned_fb = fallback.strip()
+            if not _VALID_SUBJECT_RE.fullmatch(cleaned_fb) or ".." in cleaned_fb:
+                raise HTTPException(status_code=500, detail="invalid default subject configuration")
+            return cleaned_fb
         raise HTTPException(status_code=401, detail="missing X-User-Id (agent-api is fronted by the gateway)")
 
     from control_plane.live_assist_documents import register as register_state_research
@@ -2270,6 +2569,7 @@ def create_app(
         meeting_context: dict | None = None,
         following: list[str] | None = None,
         mode: Literal["translate", "clean"] = "translate",
+        is_batch: bool | None = None,
     ) -> str:
         label = {'polish': 'Text polish', 'translate': 'Live translation', 'knowledge': 'Meeting answer', 'discussion': 'Discussion review'}[task]
         if dispatcher is None or stream_reader is None:
@@ -2287,6 +2587,7 @@ def create_app(
                 meeting_context=meeting_context,
                 following=following,
                 mode=mode,
+                is_batch=is_batch,
             )
             if direct is not None:
                 return direct
@@ -2355,6 +2656,8 @@ def create_app(
             payload["meeting_context"] = meeting_context
         if following:
             payload["following"] = following[:2]
+        if is_batch is not None:
+            payload["is_batch"] = bool(is_batch)
         inline = prefix + json.dumps(payload, ensure_ascii=False)
         knowledge_mode = str(source.get("mode", "")) if task == "knowledge" and not ecs_draft else ""
         if (os.environ.get("TINA_LOCAL_COMPLETION_POOL") == "1"
@@ -3220,7 +3523,7 @@ def create_app(
         meeting_ctx = {"glossary": user_terms} if user_terms else None
         translated = _transcript_completion(
             request, text=body.text, task="translate", target_language=body.target_language,
-            meeting_context=meeting_ctx,
+            meeting_context=meeting_ctx, is_batch=False,
         )
         return {"translated_text": translated}
 
@@ -3234,14 +3537,17 @@ def create_app(
         speakers: list[str] | None = None,
         meeting_context: dict | None = None,
         following: list[str] | None = None,
+        is_batch: bool = False,
     ) -> str:
         return _transcript_completion(
             request, text=text, task='translate', target_language='en',
             context=context, speaker=speaker, speakers=speakers,
             meeting_context=meeting_context, following=following,
+            is_batch=is_batch,
         )
     _translate_meeting_phrase.supports_batch = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_batch_speakers = True  # type: ignore[attr-defined]
+    _translate_meeting_phrase.supports_is_batch = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_context = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_meeting_context = True  # type: ignore[attr-defined]
 
@@ -3279,14 +3585,17 @@ def create_app(
         speakers: list[str] | None = None,
         meeting_context: dict | None = None,
         following: list[str] | None = None,
+        is_batch: bool = False,
     ) -> str:
         return _transcript_completion(
             request, text=text, task='translate', target_language='vi',
             context=context, speaker=speaker, speakers=speakers,
             meeting_context=meeting_context, following=following, mode='clean',
+            is_batch=is_batch,
         )
     _clean_meeting_phrase.supports_batch = True  # type: ignore[attr-defined]
     _clean_meeting_phrase.supports_batch_speakers = True  # type: ignore[attr-defined]
+    _clean_meeting_phrase.supports_is_batch = True  # type: ignore[attr-defined]
     _clean_meeting_phrase.supports_context = True  # type: ignore[attr-defined]
     _clean_meeting_phrase.supports_meeting_context = True  # type: ignore[attr-defined]
 
@@ -3317,10 +3626,12 @@ def create_app(
         cfg_settings = dispatcher.settings
         admin = (cfg_settings.admin_api_url or "").rstrip("/") if cfg_settings is not None else ""
         if admin:
+            import urllib.parse as _up
             import urllib.request as _ur
+            safe_subject = _up.quote(subject, safe="")
             try:
                 req = _ur.Request(
-                    f"{admin}/internal/users/{subject}/transcription",
+                    f"{admin}/internal/users/{safe_subject}/transcription",
                     headers={"X-Internal-Secret": cfg_settings.internal_api_secret.get_secret_value()},
                 )
                 with _ur.urlopen(req, timeout=5) as r:
@@ -3354,7 +3665,10 @@ def create_app(
     _asr_sync_active: set[str] = set()
     _asr_sync_last_ok: dict[str, float] = {}
     _asr_sync_last_ok_wall: dict[str, float] = {}
+    _asr_sync_retry_after: dict[str, float] = {}
     _ASR_SYNC_REFRESH_TTL_S = 300.0
+    _ASR_SYNC_FAILURE_BACKOFF_S = 60.0
+    _ASR_SYNC_UNSUPPORTED_BACKOFF_S = 300.0
     asr_flywheel_store_ref: list[Any] = []
 
     def _merged_viegem_words_for(subject: str, glossary_terms: list[str] | None = None) -> list[str]:
@@ -3374,8 +3688,13 @@ def create_app(
         """Serialized, fail-open, no-redirect async sync of canonical Word List + Flywheel tokens to TinyASR POST /custom-words."""
         now_mono = time.monotonic()
         with _asr_sync_lock:
-            if lazy and (now_mono - _asr_sync_last_ok.get(subject, -1e9)) < _ASR_SYNC_REFRESH_TTL_S:
-                return
+            if lazy:
+                if (now_mono - _asr_sync_last_ok.get(subject, -1e9)) < _ASR_SYNC_REFRESH_TTL_S:
+                    return
+                if now_mono < _asr_sync_retry_after.get(subject, 0.0):
+                    return
+            else:
+                _asr_sync_retry_after.pop(subject, None)
             # Store fallback terms snapshot only when store isn't available yet; `_drain` re-reads
             # authoritative glossary + promoted flywheel rules under lock to prevent rollback TOCTOU.
             _asr_sync_pending[subject] = list(terms) if terms is not None else []
@@ -3405,9 +3724,13 @@ def create_app(
                         url, token, _source, _model, configured_backend, disabled = _resolve_user_transcription(subject)
                         # Never leak user glossary terms to third-party `custom` or non-TinyASR STT backends.
                         if disabled or not url or configured_backend not in (None, "tinyasr"):
+                            with _asr_sync_lock:
+                                _asr_sync_retry_after[subject] = time.monotonic() + _ASR_SYNC_UNSUPPORTED_BACKOFF_S
                             continue
                         target = _asr_custom_words_url(url, allow_public_host=(configured_backend == "tinyasr"))
                         if not target:
+                            with _asr_sync_lock:
+                                _asr_sync_retry_after[subject] = time.monotonic() + _ASR_SYNC_UNSUPPORTED_BACKOFF_S
                             continue
                         payload_bytes = json.dumps({"scope": scope, "words": batch}, ensure_ascii=False).encode("utf-8")
                         headers = {"Content-Type": "application/json"}
@@ -3422,11 +3745,12 @@ def create_app(
                                         with _asr_sync_lock:
                                             _asr_sync_last_ok[subject] = time.monotonic()
                                             _asr_sync_last_ok_wall[subject] = time.time()
+                                            _asr_sync_retry_after.pop(subject, None)
                                         last_err = None
                                         break
-                            except _ur.HTTPError as exc:
+                            except _ue.HTTPError as exc:
                                 last_err = exc
-                                if exc.code in (404, 405, 401, 403):
+                                if exc.code in (401, 403, 404, 405):
                                     break
                                 if attempt == 0:
                                     time.sleep(0.5)
@@ -3434,15 +3758,20 @@ def create_app(
                                 last_err = exc
                                 if attempt == 0:
                                     time.sleep(0.5)
-                        if last_err is not None and not (
-                            isinstance(last_err, _ur.HTTPError) and last_err.code in (404, 405)
-                        ):
-                            logger.warning(
-                                "TinyASR custom-words sync failed for scope=%s: %s",
-                                scope,
-                                type(last_err).__name__,
-                            )
+                        if last_err is not None:
+                            is_unsupported = isinstance(last_err, _ue.HTTPError) and last_err.code in (404, 405)
+                            backoff = _ASR_SYNC_UNSUPPORTED_BACKOFF_S if is_unsupported else _ASR_SYNC_FAILURE_BACKOFF_S
+                            with _asr_sync_lock:
+                                _asr_sync_retry_after[subject] = time.monotonic() + backoff
+                            if not is_unsupported:
+                                logger.warning(
+                                    "TinyASR custom-words sync failed for scope=%s: %s",
+                                    scope,
+                                    type(last_err).__name__,
+                                )
                     except Exception as exc:  # noqa: BLE001 — fail-open
+                        with _asr_sync_lock:
+                            _asr_sync_retry_after[subject] = time.monotonic() + _ASR_SYNC_FAILURE_BACKOFF_S
                         logger.warning("TinyASR custom-words sync error for scope=%s: %s", scope, type(exc).__name__)
             finally:
                 with _asr_sync_lock:
@@ -3462,6 +3791,7 @@ def create_app(
         clean_draft_enabled_check=lambda: draft_provider_mode() != "off",
         on_glossary_change=lambda subj, terms: _enqueue_asr_glossary_sync(subj, terms, lazy=False),
         on_glossary_loaded=lambda subj, terms: _enqueue_asr_glossary_sync(subj, terms, lazy=True),
+        s3_store=s3_store,
         redis_url=redis_url,
     )
     translation_store_ref.append(translation_store)
@@ -5227,7 +5557,9 @@ def create_app(
                 for seg in payload.get("segments", []):
                     yield ({"type": "transcript", "speaker": seg.get("speaker"),
                             "text": seg.get("text"), "t": seg.get("start"),
+                            **({"end": seg["end"]} if seg.get("end") is not None else {}),
                             "tsMs": seg.get("abs_start_ms"),
+                            **({"endTsMs": seg["abs_end_ms"]} if seg.get("abs_end_ms") is not None else {}),
                             "completed": seg.get("completed", True),
                             "id": seg.get("segment_id"), **({"speakerKey": seg["speaker_key"]} if seg.get("speaker_key") else {}),
                             **({"speakerStatus": seg["speaker_status"]} if seg.get("speaker_status") else {}),

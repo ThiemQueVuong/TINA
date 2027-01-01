@@ -11,6 +11,7 @@ import {
   Video,
 } from "lucide-react";
 // Lucian UX/UI Prompt #451 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#451
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-451.css";
 import type { FocusPayload } from "../../surfaces/chatContext";
 
@@ -377,7 +378,13 @@ export function LucianMentionPopover({
           })}
         </div>
       )}
-      <div ref={scrollRef} className="u451-scroll" data-testid="lucian-mention-scroll">
+      <ScrollArea
+        viewportRef={scrollRef}
+        maxHeight={248}
+        className="u451-scroll"
+        contentClassName="u451-scroll-content"
+        viewportProps={{ "data-testid": "lucian-mention-scroll" }}
+      >
         {items.length > 0 ? (
           <div className="u451-lb" id={listboxId} role="listbox" aria-label="Mention meetings or knowledge">
             <i
@@ -420,7 +427,7 @@ export function LucianMentionPopover({
             <span>Try prefix filters: <code>meeting:</code> · <code>page:</code> · <code>task:</code> · <code>person:</code></span>
           </div>
         )}
-      </div>
+      </ScrollArea>
       <div className="u451-ft" aria-hidden="true">
         <span><kbd>↑↓</kbd> move</span>
         <span><kbd>↵</kbd> pick</span>

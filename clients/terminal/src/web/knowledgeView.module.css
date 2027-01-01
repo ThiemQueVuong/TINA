@@ -291,7 +291,9 @@
 .treeWrap {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+}
+
+.treeWrapViewport {
   padding: 8px 8px 14px;
 }
 
@@ -1147,7 +1149,6 @@
 .docScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
   padding: 28px 32px 52px;
 }
 
@@ -1428,15 +1429,17 @@ button.okfSourceLink:hover {
 }
 
 .supersedeList {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   max-height: 240px;
-  overflow-y: auto;
-  padding: 4px;
   border-radius: 8px;
   border: 1px solid var(--tw-line-soft);
   background: var(--tw-bg);
+}
+
+.supersedeListContent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
 }
 
 .supersedeOption {
@@ -1496,12 +1499,14 @@ button.okfSourceLink:hover {
 }
 
 .okfIssueList {
+  max-height: 280px;
+}
+
+.okfIssueListContent {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 280px;
-  overflow-y: auto;
-  padding-inline-end: 2px;
+  padding-inline-end: 6px;
 }
 
 .okfIssueRow {
@@ -1695,16 +1700,19 @@ button.okfSourceLink:hover {
 
 .filePreviewPre {
   margin: 0;
-  padding: 14px;
   border-radius: 10px;
   border: 1px solid var(--tw-line-soft);
   background: var(--tw-bg);
+  max-height: 420px;
+}
+
+.filePreviewPreCode {
+  margin: 0;
+  padding: 14px;
   color: var(--tw-text-2);
   font-size: 12.5px;
   line-height: 1.55;
   white-space: pre-wrap;
-  max-height: 420px;
-  overflow-y: auto;
 }
 
 .docProse {
@@ -1876,7 +1884,9 @@ button.okfSourceLink:hover {
 
 .linkPickerList {
   max-height: 220px;
-  overflow-y: auto;
+}
+
+.linkPickerListContent {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1927,11 +1937,13 @@ button.okfSourceLink:hover {
 .editorPreviewPane {
   min-height: 420px;
   max-height: 640px;
-  overflow-y: auto;
-  padding: 16px 18px;
   border-radius: 11px;
   border: 1px solid var(--tw-line-soft);
   background: var(--tw-card);
+}
+
+.editorPreviewPaneViewport {
+  padding: 16px 18px;
 }
 
 .editorPreviewPaneSplit {
@@ -2307,9 +2319,12 @@ button.okfSourceLink:hover {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
   cursor: grab;
   background: var(--tw-bg);
+}
+
+.graphCanvasViewport {
+  cursor: grab;
 }
 
 :global(html[data-theme="light"]) .graphCanvas {
@@ -2696,12 +2711,17 @@ button.okfSourceLink:hover {
 .graphInspector {
   border-left: 1px solid var(--tw-line-soft);
   background: var(--tw-chrome);
-  overflow-y: auto;
+  animation: graphInspectorIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.graphInspectorViewport {
   padding: 16px;
+}
+
+.graphInspectorContent {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  animation: graphInspectorIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :global(html[data-theme="light"]) .graphInspector {
@@ -2914,7 +2934,9 @@ button.okfSourceLink:hover {
 .syncScroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+}
+
+.syncScrollViewport {
   padding: 24px 28px 48px;
 }
 
@@ -3171,13 +3193,16 @@ button.okfSourceLink:hover {
 
 .diffPre {
   margin: 0;
-  padding: 12px;
   border-top: 1px solid var(--tw-line-soft);
   background: var(--tw-chrome);
+}
+
+.diffPreCode {
+  margin: 0;
+  padding: 12px;
   font-family: var(--mono);
   font-size: 11.5px;
   line-height: 1.5;
-  overflow-x: auto;
   white-space: pre;
 }
 
@@ -3228,6 +3253,36 @@ button.okfSourceLink:hover {
   flex-wrap: wrap;
 }
 
+.settingsFieldList {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settingsFieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settingsFieldLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+}
+
+.settingsFieldRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.settingsFieldBtn {
+  min-width: 88px;
+  justify-content: center;
+}
+
 /* ── Modals & Visual Template Cards ──────────────────────────────────── */
 .modalBackdrop {
   position: fixed;
@@ -3243,15 +3298,25 @@ button.okfSourceLink:hover {
 .modalCard {
   width: min(500px, 100%);
   max-height: 85vh;
-  overflow-y: auto;
+  overflow: hidden;
   border-radius: 14px;
   border: 1px solid var(--tw-line-strong);
   background: var(--tw-card);
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+
+.modalCardScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.modalCardContent {
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 13px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
 }
 
 .modalTitle {
@@ -3315,10 +3380,15 @@ button.okfSourceLink:hover {
 .outlineRail {
   width: 244px;
   flex: 0 0 244px;
-  overflow-y: auto;
-  padding: 20px 14px;
   border-left: 1px solid var(--tw-line-soft);
   background: var(--tw-chrome);
+}
+
+.outlineRailViewport {
+  padding: 20px 14px;
+}
+
+.outlineRailContent {
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -3508,10 +3578,16 @@ button.okfSourceLink:hover {
   z-index: 1;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+}
+
+.copilotFeedViewport {
   padding: 16px 14px 12px;
+}
+
+.copilotFeedContent {
   display: flex;
   flex-direction: column;
+  min-height: 100%;
 }
 
 /* Empty Hero + Starter Cards */
@@ -4272,8 +4348,15 @@ button.okfSourceLink:hover {
     display: block;
     overflow-y: auto;
   }
-  .docBodySplit:has(.outlineRail) > .docScroll {
+  .docBodySplit:has(.outlineRail) > .docScrollWrap {
+    flex: none;
     overflow: visible;
+  }
+  .docBodySplit:has(.outlineRail) > .docScrollWrap :global(.ui-sac__viewport) {
+    overflow: visible;
+  }
+  .docBodySplit:has(.outlineRail) > .docScrollWrap :global(.ui-sac__bar) {
+    display: none;
   }
   .outlineRail {
     width: auto;
@@ -4321,6 +4404,9 @@ button.okfSourceLink:hover {
   .docScroll {
     padding: 18px 16px 36px;
   }
+  .syncScrollViewport {
+    padding: 16px 12px 32px;
+  }
   .dangerRow,
   .archivedRow {
     flex-direction: column;
@@ -4342,7 +4428,7 @@ button.okfSourceLink:hover {
 
 @media (max-width: 520px) {
   .syncScroll {
-    padding: 16px 12px 32px;
+    padding: 0;
   }
   .card {
     padding: 16px;

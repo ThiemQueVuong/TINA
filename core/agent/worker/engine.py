@@ -1632,7 +1632,9 @@ def _run_dictation_translate(stream, out_topic: str, start: dict) -> None:
         raw_following = payload.get("following")
         following = raw_following if isinstance(raw_following, list) else None
         is_clean = payload.get("mode") == "clean"
-        if _TRANSLATION_BATCH_SEPARATOR in text:
+        raw_is_batch = payload.get("is_batch")
+        split_batch = (raw_is_batch is True) or (raw_is_batch is None and _TRANSLATION_BATCH_SEPARATOR in text)
+        if split_batch:
             parts = [part for part in text.split(_TRANSLATION_BATCH_SEPARATOR)]
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
@@ -1641,6 +1643,7 @@ def _run_dictation_translate(stream, out_topic: str, start: dict) -> None:
                 comp, parts, language_name, model,
                 context=context, speaker=speaker, speakers=speakers,
                 meeting_context=meeting_context, following=following,
+                allow_single_fallback=False,
             )
             translated = _TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         else:

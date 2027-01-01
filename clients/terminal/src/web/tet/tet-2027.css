@@ -707,13 +707,22 @@ html[data-ui-theme="tet-2027"][data-theme="light"] .tina-web .tina-web-ask-scrol
   background: var(--tet-crimson);
 }
 
-/* Lucian Voice Orb fallback & Dynamic Island avatar */
+/* Lucian Voice Orb fallback & Dynamic Island Tết accent */
 html[data-ui-theme="tet-2027"] .u458-fallback {
   color: var(--tet-crimson);
 }
 
-html[data-ui-theme="tet-2027"] .u459-av {
-  background: linear-gradient(150deg, #b91c1c, #d97706);
+html[data-ui-theme="tet-2027"] .u459[data-tone="live"] {
+  --u459-accent: var(--tet-gold, #f59e0b);
+}
+
+html[data-ui-theme="tet-2027"] .u459-open-btn {
+  background: var(--tet-crimson, #b91c1c);
+  color: #fff7ed;
+}
+
+html[data-ui-theme="tet-2027"] .u459-open-btn:hover {
+  background: var(--tet-crimson-deep, #991b1b);
 }
 
 /* ── "All caught up!" Badge — Warm Paper & Gold (zero mint tint) ──────────── */

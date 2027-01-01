@@ -43,6 +43,16 @@ function actorLabel(commit: ActivityCommitEntry): string {
   return "You";
 }
 
+function friendlyActivityMessage(msg: string): string {
+  const trimmed = msg.trim();
+  if (!trimmed) return "Saved workspace update";
+  if (/^tina:\s*sync workspace changes$/i.test(trimmed)) return "Synced workspace updates";
+  const withoutOkf = trimmed.replace(/\s*\(OKF\s+v[\d.]+\)\s*$/i, "").trim();
+  const withoutPrefix = withoutOkf.replace(/^tina:\s*/i, "");
+  if (!withoutPrefix) return "Saved workspace update";
+  return withoutPrefix.charAt(0).toUpperCase() + withoutPrefix.slice(1);
+}
+
 export function LucianActivityChangelog({
   commits,
   expandedSha,
@@ -156,7 +166,9 @@ export function LucianActivityChangelog({
                             <time className="u271-when">{commit.when}</time>
                             {idx === 0 && <span className="u271-nw">Latest</span>}
                           </div>
-                          <span className="u271-msg">{commit.msg}</span>
+                          <span className="u271-msg">
+                            {devView ? commit.msg : friendlyActivityMessage(commit.msg)}
+                          </span>
                         </button>
                         {open && <div className="u271-body">{renderExpandedBody(commit)}</div>}
                       </div>

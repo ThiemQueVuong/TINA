@@ -106,6 +106,18 @@ class OpenAICompatCompletion:
                 "no completion endpoint: set TINA_LLM_BASE_URL (e.g. https://openrouter.ai/api/v1, "
                 "http://ollama:11434/v1) — the openai-compat provider has no default host"
             )
+        parsed_base = urlsplit(self._base)
+        if (
+            parsed_base.scheme not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+            or parsed_base.query
+            or parsed_base.fragment
+            or "#" in self._base
+            or "?" in self._base
+        ):
+            raise LLMConfigError("invalid completion base_url: must be an http(s) URL without credentials, query, or fragment")
         if not target:
             raise LLMConfigError(
                 "no model: set TINA_LLM_MODEL (deployment default) or a model in the workspace's "
@@ -168,10 +180,15 @@ class OpenAICompatCompletion:
             raise LLMError(f"{r.status_code} from {self._base}: {detail[:300]}", status_code=r.status_code)
         try:
             body = r.json()
-            content = body['choices'][0]['message'].get('content')
+            choice = body['choices'][0]
+            if choice.get('finish_reason') == 'length':
+                raise LLMResponseError('Completion truncated at max_tokens')
+            content = choice['message'].get('content')
             if content is not None and not isinstance(content, str):
                 raise TypeError('Expected completion text')
             text = content or ''
+        except LLMResponseError:
+            raise
         except (ValueError, AttributeError, KeyError, IndexError, TypeError) as exc:
             raise LLMResponseError('Malformed completion payload') from exc
         usage = body.get('usage') or {}

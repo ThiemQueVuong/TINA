@@ -10,6 +10,7 @@
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -18,8 +19,11 @@ use std::time::Duration;
 use tungstenite::{client::IntoClientRequest, Message};
 
 const GATEWAY: &str = "ws://127.0.0.1:8056/ws";
+const TRANSLATE_URL: &str = "http://127.0.0.1:8057/dictation/translate";
 const READ_TIMEOUT: Duration = Duration::from_millis(800);
 const RECONNECT: Duration = Duration::from_millis(1500);
+const TRANSLATE_POLL: Duration = Duration::from_millis(250);
+const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_SEGMENTS: usize = 400;
 static NEXT_SEGMENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -52,6 +56,10 @@ pub struct Captions {
     stop: AtomicBool,
     connected: AtomicBool,
     error: Mutex<Option<String>>,
+    translation_error: Mutex<Option<String>>,
+    failed_translations: Mutex<HashSet<(u64, String)>>,
+    translating_id: AtomicU64,
+    translation_gen: AtomicU64,
     segments: Mutex<Vec<Segment>>,
     pending: Mutex<Vec<Segment>>,
     target_language: Mutex<Option<String>>,
@@ -59,12 +67,17 @@ pub struct Captions {
 
 impl Captions {
     /// Subscribe to `meeting` (`tina-native-<uuid>`). Returns immediately; the
-    /// socket is owned by a background thread until [`stop`](Self::stop).
+    /// socket and native background translator run on Rust threads (unaffected by
+    /// macOS WKWebView throttling when the main window is hidden) until [`stop`](Self::stop).
     pub fn start(meeting: String) -> Arc<Self> {
         let state = Arc::new(Self {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             error: Mutex::new(None),
+            translation_error: Mutex::new(None),
+            failed_translations: Mutex::new(HashSet::new()),
+            translating_id: AtomicU64::new(0),
+            translation_gen: AtomicU64::new(0),
             segments: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
             target_language: Mutex::new(None),
@@ -74,6 +87,11 @@ impl Captions {
             .name("tina-live-captions".into())
             .spawn(move || worker.run(meeting))
             .expect("spawn captions worker");
+        let translator = state.clone();
+        std::thread::Builder::new()
+            .name("tina-live-translator".into())
+            .spawn(move || translator.run_translator())
+            .expect("spawn live translator worker");
         state
     }
 
@@ -87,9 +105,109 @@ impl Captions {
             return;
         }
         *target = language;
+        self.translation_gen.fetch_add(1, Ordering::Relaxed);
+        self.translating_id.store(0, Ordering::Relaxed);
+        *self.translation_error.lock().unwrap() = None;
+        self.failed_translations.lock().unwrap().clear();
         for segment in self.segments.lock().unwrap().iter_mut() {
             segment.translation = None;
         }
+    }
+
+    pub fn retry_translations(&self) {
+        self.translation_gen.fetch_add(1, Ordering::Relaxed);
+        self.translating_id.store(0, Ordering::Relaxed);
+        *self.translation_error.lock().unwrap() = None;
+        self.failed_translations.lock().unwrap().clear();
+    }
+
+    fn next_untranslated(&self) -> Option<(u64, String, String, u64)> {
+        let target = self.target_language.lock().unwrap().clone()?;
+        if !supports_translation_language(&target) {
+            return None;
+        }
+        if self.translation_error.lock().unwrap().is_some() {
+            return None;
+        }
+        let gen = self.translation_gen.load(Ordering::Relaxed);
+        let failed = self.failed_translations.lock().unwrap();
+        let segments = self.segments.lock().unwrap();
+        let start = segments.len().saturating_sub(20);
+        for seg in &segments[start..] {
+            if seg.id == 0 || seg.text.trim().is_empty() {
+                continue;
+            }
+            if seg
+                .translation
+                .as_ref()
+                .map(|t| t.target_language == target)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if failed.contains(&(seg.id, target.clone())) {
+                continue;
+            }
+            return Some((seg.id, seg.text.clone(), target, gen));
+        }
+        None
+    }
+
+    fn run_translator(self: Arc<Self>) {
+        let agent = ureq::AgentBuilder::new().timeout(TRANSLATE_TIMEOUT).build();
+        while !self.stop.load(Ordering::Relaxed) {
+            let Some((id, source_text, target, gen)) = self.next_untranslated() else {
+                self.translating_id.store(0, Ordering::Relaxed);
+                std::thread::sleep(TRANSLATE_POLL);
+                continue;
+            };
+            self.translating_id.store(id, Ordering::Relaxed);
+            let outcome = (|| -> Result<String, String> {
+                let response = agent
+                    .post(TRANSLATE_URL)
+                    .send_json(json!({
+                        "text": source_text,
+                        "target_language": target,
+                    }))
+                    .map_err(|_| {
+                        "Live translation is unavailable. Check TINA Agent and model settings."
+                            .to_string()
+                    })?;
+                use std::io::Read;
+                let mut reader = response.into_reader();
+                let mut encoded = Vec::new();
+                reader
+                    .by_ref()
+                    .take(256 * 1024)
+                    .read_to_end(&mut encoded)
+                    .map_err(|_| "Live translation returned an invalid response.".to_string())?;
+                let body: Value = serde_json::from_slice(&encoded)
+                    .map_err(|_| "Live translation returned an invalid response.".to_string())?;
+                body["translated_text"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty() && text.chars().count() <= 50_000)
+                    .map(str::to_string)
+                    .ok_or_else(|| "Live translation returned an invalid response.".to_string())
+            })();
+            self.translating_id.store(0, Ordering::Relaxed);
+            if self.stop.load(Ordering::Relaxed)
+                || self.translation_gen.load(Ordering::Relaxed) != gen
+            {
+                continue;
+            }
+            match outcome {
+                Ok(translated) => {
+                    self.set_translation(id, &source_text, &target, translated);
+                    *self.translation_error.lock().unwrap() = None;
+                }
+                Err(message) => {
+                    self.failed_translations.lock().unwrap().insert((id, target));
+                    *self.translation_error.lock().unwrap() = Some(message);
+                }
+            }
+        }
+        self.translating_id.store(0, Ordering::Relaxed);
     }
 
     pub fn set_translation(
@@ -129,9 +247,13 @@ impl Captions {
             .map(|segment| segment.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
+        let translating = self.translating_id.load(Ordering::Relaxed);
         json!({
             "connected": self.connected.load(Ordering::Relaxed),
             "error": self.error.lock().unwrap().clone(),
+            "translation_error": self.translation_error.lock().unwrap().clone(),
+            "translating_id": if translating > 0 { Value::from(translating) } else { Value::Null },
+            "native_translator": true,
             "segments": &segments[start..],
             "pending": pending,
             "target_language": target_language,
@@ -271,6 +393,10 @@ mod tests {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             error: Mutex::new(None),
+            translation_error: Mutex::new(None),
+            failed_translations: Mutex::new(HashSet::new()),
+            translating_id: AtomicU64::new(0),
+            translation_gen: AtomicU64::new(0),
             segments: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
             target_language: Mutex::new(None),

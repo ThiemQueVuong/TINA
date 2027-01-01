@@ -206,27 +206,13 @@
 }
 
 .u046-body {
-  position: relative;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--ux-line-2) transparent;
-  overscroll-behavior: contain;
+}
+
+.u046-body-content {
+  position: relative;
   padding: 6px 8px;
-}
-
-.u046-body::-webkit-scrollbar {
-  width: 6px;
-}
-
-.u046-body::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.u046-body::-webkit-scrollbar-thumb {
-  background: var(--ux-line-2);
-  border-radius: 999px;
 }
 
 .u046-hl {

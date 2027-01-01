@@ -1,6 +1,7 @@
 "use client";
 // Lucian UX/UI Prompt #075 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#075
 import { useEffect, useRef, useState } from "react";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import "./lucian-075.css";
 
 export interface UploadTaskItem {
@@ -174,6 +175,7 @@ export function LucianUploadProgressPanel({
         </div>
 
         <div className="u075-body" aria-hidden={folded || undefined} inert={folded || undefined}>
+          <ScrollArea maxHeight={240} className="u075-list-scroll">
           <ul>
             {items.map((item) => {
               const ext = extMeta(item.name);
@@ -245,6 +247,7 @@ export function LucianUploadProgressPanel({
               );
             })}
           </ul>
+          </ScrollArea>
         </div>
       </section>
     </aside>

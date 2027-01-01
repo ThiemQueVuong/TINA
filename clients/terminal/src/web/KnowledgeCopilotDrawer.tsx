@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
@@ -1448,7 +1449,12 @@ export function KnowledgeCopilotDrawer({
         </div>
       </header>
 
-      <div className={styles.copilotFeed}>
+      <ScrollArea
+        orientation="vertical"
+        className={styles.copilotFeed}
+        viewportClassName={styles.copilotFeedViewport}
+        contentClassName={styles.copilotFeedContent}
+      >
         {messages.length === 0 ? (
           <div className={styles.copilotEmpty}>
             <h3 className={styles.copilotHeroTitle}>
@@ -1814,7 +1820,7 @@ export function KnowledgeCopilotDrawer({
           </div>
         )}
         <div ref={endRef} />
-      </div>
+      </ScrollArea>
 
       <div className={styles.copilotDock}>
         {messages.length > 0 && !hasContextualFollowUps && !hasActiveHitlQuestion(messages) && (

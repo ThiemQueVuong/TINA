@@ -1317,6 +1317,11 @@ def create_app(
                 return path_err or _invalid_path_param_response()
             if request.method == 'GET' and re.fullmatch(r'meeting-translations/[1-9]\d*/stream', safe_path):
                 return await _forward_stream_verbatim('GET', _agent(safe_path), request)
+            if request.method == 'POST' and (
+                re.fullmatch(r'meeting-translations/[1-9]\d*', safe_path)
+                or safe_path == 'dictation/translate'
+            ):
+                return await _forward_stream_verbatim('POST', _agent(safe_path), request, read_timeout=120.0)
             if request.method == 'GET' and safe_path == 'workspace/okf/export':
                 return await _forward_stream_verbatim('GET', _agent(safe_path), request, read_timeout=120.0)
             if request.method == 'POST' and safe_path == 'workspace/okf/import':

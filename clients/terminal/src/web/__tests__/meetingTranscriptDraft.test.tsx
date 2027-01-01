@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { mergeMeetingTranscriptLines } from "../MeetingDetailView";
 import { MeetingSidePanel } from "../MeetingSidePanel";
 import type { TranscriptLine } from "../../surfaces/meetingModel";
@@ -310,5 +310,90 @@ describe("MeetingSidePanel — draft -> final visual progression", () => {
     expect(screen.getByText("Hôm nay chúng ta review VieGem nhé.")).toBeTruthy();
     expect(screen.queryByText("ờ hôm nay chúng ta review viegem nhé")).toBeNull();
     expect(screen.queryByRole("button", { name: /original/i })).toBeNull();
+  });
+
+  it("P1-4 & P1-11: keeps English prefix draft visible while growing in EN mode, surfaces service_error/partial retry, and shows language select when expanded", () => {
+    const onRetry = vi.fn();
+    const onLanguageChange = vi.fn();
+    const baseProps = {
+      meetingId: "26",
+      firstName: "Quang",
+      meetingsOnly: false,
+      sideTab: "transcript" as const,
+      onSideTabChange: () => {},
+      processedNotes: [],
+      voiceReplies: [],
+      isLive: true,
+      language: "en" as const,
+      onLanguageChange,
+      translationError: "",
+      onRetryTranslation: onRetry,
+      speakerFilter: "",
+      trackerFilter: "",
+      onClearSpeaker: () => {},
+      onClearTracker: () => {},
+      playableSegmentIds: new Set<string>(),
+      activeSegmentId: null,
+      pendingPrompt: null,
+      onConsumePendingPrompt: () => {},
+      expanded: true,
+    };
+    const lines: TranscriptLine[] = [
+      { id: "s-fail", t: "10:00:01", speaker: "Lan", text: "Câu bị lỗi dịch.", tsMs: 1_795_683_401_000, completed: true },
+      { id: "seg-live", t: "10:00:05", speaker: "Lan", text: "chúng ta cần kiểm tra thêm pipeline ASR mới", tsMs: 1_795_683_405_000, completed: false },
+    ];
+    const snapshot = {
+      version: "meeting-translation.v2" as const,
+      meeting_id: 26,
+      target_language: "en" as const,
+      status: "running" as const,
+      retry_after: 0,
+      total: 2,
+      completed: 0,
+      service_error: "auth",
+      groups: [
+        {
+          group_id: "phrase:s-fail",
+          members: [{ segment_id: "s-fail", source_text: "Câu bị lỗi dịch." }],
+          source_text: "Câu bị lỗi dịch.",
+          translated_text: null,
+          ready: true,
+          status: "failed" as const,
+          speaker_id: "",
+          speaker_name: "Lan",
+          start_ms: 1_795_683_401_000,
+          end_ms: 1_795_683_402_000,
+        },
+        {
+          group_id: "live:seg-live",
+          members: [{ segment_id: "seg-live", source_text: "chúng ta cần kiểm tra" }],
+          source_text: "chúng ta cần kiểm tra",
+          translated_text: "we need to check",
+          ready: false,
+          status: "waiting" as const,
+          speaker_id: "",
+          speaker_name: "Lan",
+          start_ms: 1_795_683_405_000,
+          end_ms: 1_795_683_406_000,
+        },
+      ],
+    };
+
+    render(<MeetingSidePanel {...baseProps} lines={lines} translationSnapshot={snapshot} />);
+
+    // P1-4: Full growing live draft stays primary while prefix English draft stays visible underneath (no "Waiting for utterance to finish…").
+    expect(screen.getByText("chúng ta cần kiểm tra thêm pipeline ASR mới…")).toBeTruthy();
+    expect(screen.getByText("we need to check")).toBeTruthy();
+    expect(screen.queryByText("Waiting for utterance to finish…")).toBeNull();
+
+    // P1-11: Actionable service_error hint + Retry button shown even when status !== "paused", plus per-row failed hint & fullscreen language select.
+    expect(screen.getByText(/API key rejected · check Settings → Models and retry/)).toBeTruthy();
+    expect(screen.getByText(/Translation failed · click Retry/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    const langSelect = screen.getByLabelText("Transcript language") as HTMLSelectElement;
+    fireEvent.change(langSelect, { target: { value: "bilingual" } });
+    expect(onLanguageChange).toHaveBeenCalledWith("bilingual");
   });
 });

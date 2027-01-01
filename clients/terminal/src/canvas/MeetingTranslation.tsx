@@ -18,24 +18,28 @@ export function useMeetingTranslation(
   meetingId: string,
   language: TranscriptLanguage,
   segmentIds: string[] = [],
-  options: { cleanVietnamese?: boolean } = {},
+  options: { cleanVietnamese?: boolean; draftDigest?: string } = {},
 ) {
   const cleanVietnamese = Boolean(options.cleanVietnamese);
+  const draftDigest = options.draftDigest ?? "";
   const targetLang: "en" | "vi" = language === "vi" ? "vi" : "en";
   const enabled = /^[1-9]\d*$/.test(meetingId) && (language !== "vi" || cleanVietnamese);
   const [snapshot, setSnapshot] = useState<TranslationSnapshot | null>(null);
-  const [error, setError] = useState("");
+  const scopeKey = `${meetingId}:${targetLang}`;
+  const [errorState, setErrorState] = useState<{ scope: string; message: string }>({ scope: "", message: "" });
+  const setScopedError = (message: string) => setErrorState({ scope: scopeKey, message });
+  const error = errorState.scope === scopeKey ? errorState.message : "";
   const [retry, setRetry] = useState(0);
   const retryRequested = useRef(false);
   const recentIds = segmentIds.length > 128 ? segmentIds.slice(-128) : segmentIds;
   const priority = useRef(recentIds);
   priority.current = recentIds;
   const nudgeRef = useRef<(force?: boolean) => void>(() => {});
-  const segmentDigest = recentIds.join("|");
+  const segmentDigest = `${recentIds.join("|")}#${draftDigest}`;
   const valid = /^[1-9]\d*$/.test(meetingId);
   useEffect(() => {
-    setSnapshot(null); setError(""); retryRequested.current = false;
-  }, [meetingId, targetLang]);
+    setSnapshot(null); setErrorState({ scope: scopeKey, message: "" }); retryRequested.current = false;
+  }, [meetingId, targetLang, scopeKey]);
   useEffect(() => {
     if (!enabled) return;
     nudgeRef.current();
@@ -43,23 +47,80 @@ export function useMeetingTranslation(
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let nextPollAt: number | null = null;
+    let sseReconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let es: EventSource | null = null;
     let sseOpen = false;
     let sseErrors = 0;
     let terminalDone = false;
     let permanentStopped = false;
+    let deferredWhileHidden = false;
     let lastSseSnapshotAt = 0;
     let advancing = false;
     let drafting = false;
     let polling = false;
     let queuedNudge = false;
+    let requestSeq = 0;
+    let lastAppliedSeq = 0;
+    let latestApplied: TranslationSnapshot | null = null;
+    const isHidden = () => typeof document !== "undefined" && document.hidden === true;
+    const isTerminalComplete = () => terminalDone && latestApplied?.status === "complete";
+    const clearPollTimer = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      nextPollAt = null;
+    };
     const baseDelay = () => (terminalDone ? 10000 : sseOpen ? 5000 : 500);
+    const applySnapshot = (incoming: TranslationSnapshot, snapSeq: number): TranslationSnapshot => {
+      if (abort.signal.aborted) return latestApplied ?? incoming;
+      if (!latestApplied || snapSeq >= lastAppliedSeq) {
+        lastAppliedSeq = snapSeq;
+        latestApplied = incoming;
+        setSnapshot(incoming);
+        setScopedError("");
+        return incoming;
+      }
+      // Out-of-order response started before a newer SSE/POST snapshot was applied:
+      // never regress finalized translations back to pending/draft, while preserving
+      // genuinely new completions or newly filled drafts for identical source text.
+      const prev = latestApplied;
+      const incomingById = new Map(incoming.groups.map((g) => [g.group_id, g]));
+      let changed = false;
+      const mergedGroups = prev.groups.map((prevGroup) => {
+        const inc = incomingById.get(prevGroup.group_id);
+        if (!inc || inc.source_text !== prevGroup.source_text) return prevGroup;
+        if (prevGroup.status !== "complete" && inc.status === "complete" && inc.translated_text) {
+          changed = true;
+          return inc;
+        }
+        if (prevGroup.status === "waiting" && !prevGroup.translated_text && inc.translated_text) {
+          changed = true;
+          return { ...prevGroup, translated_text: inc.translated_text };
+        }
+        return prevGroup;
+      });
+      if (!changed) return prev;
+      const completedCount = mergedGroups.filter((g) => g.status === "complete").length;
+      const merged: TranslationSnapshot = {
+        ...prev,
+        completed: Math.max(prev.completed, completedCount),
+        status: completedCount >= mergedGroups.length && mergedGroups.length > 0 ? "complete" : prev.status,
+        groups: mergedGroups,
+      };
+      latestApplied = merged;
+      setSnapshot(merged);
+      setScopedError("");
+      return merged;
+    };
     const stopPermanently = () => {
       permanentStopped = true;
       terminalDone = true;
       sseOpen = false;
-      clearTimeout(timer);
+      deferredWhileHidden = false;
+      clearPollTimer();
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = undefined;
       es?.close();
       es = null;
     };
@@ -80,6 +141,7 @@ export function useMeetingTranslation(
     const url = `/api/meeting-translations/${meetingId}${querySuffix}`;
     const streamUrl = `/api/meeting-translations/${meetingId}/stream${querySuffix}`;
     const read = async (method = "GET", force = false): Promise<TranslationSnapshot> => {
+      const reqSeq = ++requestSeq;
       const response = await fetch(url, { method, cache: "no-store", signal: abort.signal,
         ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ retry: force, segment_ids: priority.current.slice(0, 128) }) } : {}) });
       if (!response.ok) {
@@ -89,13 +151,30 @@ export function useMeetingTranslation(
       }
       const state = await response.json() as unknown;
       if (!isValidSnapshot(state)) throw new Error("Translation unavailable.");
-      if (!abort.signal.aborted) { setSnapshot(state); setError(""); }
-      return state;
+      return applySnapshot(state, reqSeq);
     };
-    const schedule = (delay: number) => {
+    const schedule = (delay: number, { preserveEarlier = false }: { preserveEarlier?: boolean } = {}) => {
       if (abort.signal.aborted || permanentStopped) return;
-      clearTimeout(timer);
-      timer = setTimeout(poll, delay);
+      if (delay > 0 && isTerminalComplete()) {
+        clearPollTimer();
+        return;
+      }
+      if (delay > 0 && isHidden()) {
+        clearPollTimer();
+        deferredWhileHidden = true;
+        return;
+      }
+      const targetAt = Date.now() + Math.max(0, delay);
+      if (preserveEarlier && timer !== undefined && nextPollAt !== null && nextPollAt <= targetAt) {
+        return;
+      }
+      clearPollTimer();
+      nextPollAt = targetAt;
+      timer = setTimeout(() => {
+        timer = undefined;
+        nextPollAt = null;
+        void poll();
+      }, delay);
     };
     const draftOnce = async () => {
       if (drafting || abort.signal.aborted) return;
@@ -118,13 +197,19 @@ export function useMeetingTranslation(
         }
       } catch (err) {
         const status = (err as { status?: number } | null)?.status;
-        if (targetLang === "vi" && (status === 401 || status === 403 || status === 404)) {
+        if (status === 401 || status === 403 || status === 404) {
+          if (!abort.signal.aborted && targetLang !== "vi") {
+            setScopedError("Translation unavailable. Vietnamese transcript is still available.");
+          }
           stopPermanently();
           return;
         }
-        if (!abort.signal.aborted && targetLang !== "vi") setError("Translation unavailable. Vietnamese transcript is still available.");
+        if (!abort.signal.aborted && targetLang !== "vi") setScopedError("Translation unavailable. Vietnamese transcript is still available.");
       } finally {
         advancing = false;
+        if (isTerminalComplete()) {
+          clearPollTimer();
+        }
         if (queuedNudge && !abort.signal.aborted) {
           queuedNudge = false;
           schedule(0);
@@ -154,11 +239,14 @@ export function useMeetingTranslation(
         handleSnapshot(state);
       } catch (err) {
         const status = (err as { status?: number } | null)?.status;
-        if (targetLang === "vi" && (status === 401 || status === 403 || status === 404)) {
+        if (status === 401 || status === 403 || status === 404) {
+          if (!abort.signal.aborted && targetLang !== "vi") {
+            setScopedError("Translation unavailable. Vietnamese transcript is still available.");
+          }
           stopPermanently();
           return;
         }
-        if (!abort.signal.aborted && targetLang !== "vi") setError("Translation unavailable. Vietnamese transcript is still available.");
+        if (!abort.signal.aborted && targetLang !== "vi") setScopedError("Translation unavailable. Vietnamese transcript is still available.");
         delay = 10000;
       } finally {
         polling = false;
@@ -173,7 +261,16 @@ export function useMeetingTranslation(
     nudgeRef.current = (force = false) => {
       if (abort.signal.aborted || permanentStopped) return;
       if (!force && sseOpen && Date.now() - lastSseSnapshotAt < 500) return;
-      if (polling || advancing) { queuedNudge = true; return; }
+      if (!force && isHidden()) {
+        deferredWhileHidden = true;
+        return;
+      }
+      if (advancing) {
+        queuedNudge = true;
+        if (!drafting) void draftOnce();
+        return;
+      }
+      if (polling) { queuedNudge = true; return; }
       schedule(0);
     };
     const onTranscriptCorrected = (event: Event) => {
@@ -181,56 +278,110 @@ export function useMeetingTranslation(
       if (detail?.meetingId == null || String(detail.meetingId) !== String(meetingId)) return;
       nudgeRef.current(true);
     };
+    const onGlossaryUpdated = () => {
+      if (abort.signal.aborted || permanentStopped) return;
+      nudgeRef.current(true);
+    };
     window.addEventListener("tina:transcript-corrected", onTranscriptCorrected);
-    if (typeof EventSource !== "undefined") {
+    window.addEventListener("tina:glossary-updated", onGlossaryUpdated);
+    const openEventSource = () => {
+      if (abort.signal.aborted || terminalDone || permanentStopped || typeof EventSource === "undefined") return;
       try {
-        es = new EventSource(streamUrl);
-        es.onopen = () => {
-          if (abort.signal.aborted || terminalDone) return;
+        const source = new EventSource(streamUrl);
+        es = source;
+        source.onopen = () => {
+          if (abort.signal.aborted || terminalDone || es !== source) return;
           sseOpen = true;
           sseErrors = 0;
           if (!polling) schedule(baseDelay());
         };
-        es.onmessage = event => {
-          if (abort.signal.aborted) return;
+        source.onmessage = event => {
+          if (abort.signal.aborted || es !== source) return;
           try {
             const payload = JSON.parse(event.data) as { type?: string; snapshot?: unknown };
             if (payload.type === "translation" && isValidSnapshot(payload.snapshot)) {
               sseErrors = 0;
               lastSseSnapshotAt = Date.now();
-              setSnapshot(payload.snapshot);
-              setError("");
-              handleSnapshot(payload.snapshot);
+              const applied = applySnapshot(payload.snapshot, ++requestSeq);
+              handleSnapshot(applied);
               if (!polling) schedule(baseDelay());
             } else if (payload.type === "done") {
               terminalDone = true;
               sseOpen = false;
-              es?.close();
-              es = null;
-              if (!polling) schedule(10000);
+              source.close();
+              if (es === source) es = null;
+              if (!polling) {
+                if (isTerminalComplete()) clearPollTimer();
+                else schedule(10000);
+              }
             }
           } catch { /* ignore malformed SSE comment/frame */ }
         };
-        es.onerror = () => {
-          if (abort.signal.aborted || terminalDone || permanentStopped) return;
+        source.onerror = () => {
+          if (abort.signal.aborted || terminalDone || permanentStopped || es !== source) return;
           sseOpen = false;
           sseErrors += 1;
-          const retryDelay = Math.min(10000, 500 * Math.pow(2, Math.min(sseErrors - 1, 5)));
-          if (!polling) schedule(retryDelay);
+          const fallbackDelay = Math.min(2000, 500 * Math.pow(2, Math.min(sseErrors - 1, 2)));
+          // Never push back or cancel an already-scheduled earlier HTTP fallback poll.
+          if (!polling) schedule(fallbackDelay, { preserveEarlier: true });
+          // After repeated SSE failures, close the native ~3s EventSource reconnect loop and
+          // retry SSE on an explicit backoff so HTTP fallback polling stays responsive without spam.
+          if (sseErrors >= 3) {
+            source.close();
+            if (es === source) es = null;
+            clearTimeout(sseReconnectTimer);
+            const sseBackoff = Math.min(60000, 10000 * Math.pow(2, Math.min(sseErrors - 3, 3)));
+            sseReconnectTimer = setTimeout(() => {
+              sseReconnectTimer = undefined;
+              if (!isHidden()) openEventSource();
+              else deferredWhileHidden = true;
+            }, sseBackoff);
+          }
         };
-        schedule(500);
+        schedule(500, { preserveEarlier: true });
       } catch {
         es = null;
         void poll();
       }
-    } else {
+    };
+    const onVisibilityChange = () => {
+      if (abort.signal.aborted || permanentStopped) return;
+      if (isHidden()) {
+        if (timer !== undefined) {
+          clearPollTimer();
+          deferredWhileHidden = true;
+        }
+        return;
+      }
+      if (deferredWhileHidden) {
+        deferredWhileHidden = false;
+        if (!polling && !advancing && !isTerminalComplete()) schedule(0);
+      }
+      if (!terminalDone && es === null && typeof EventSource !== "undefined" && !sseReconnectTimer) {
+        openEventSource();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof EventSource !== "undefined") {
+      openEventSource();
+    } else if (!isHidden()) {
       void poll();
+    } else {
+      deferredWhileHidden = true;
     }
     return () => {
       window.removeEventListener("tina:transcript-corrected", onTranscriptCorrected);
+      window.removeEventListener("tina:glossary-updated", onGlossaryUpdated);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       nudgeRef.current = () => {};
       abort.abort();
-      clearTimeout(timer);
+      clearPollTimer();
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = undefined;
       es?.close();
       es = null;
     };
@@ -259,7 +410,7 @@ export function TranslationControls({ language, onChange, snapshot, error, onRet
   const hasWaitingDraft = snapshot?.groups.some(g => (!g.ready || (g.status !== undefined && g.status !== "complete")) && !!g.translated_text) ?? false;
   const hasWaitingEmpty = snapshot?.groups.some(g => !g.ready && !g.translated_text) ?? false;
   const progress = snapshot ? [
-    `VI → EN · ${snapshot.completed}/${snapshot.total} cụm`,
+    `EN · ${snapshot.completed}/${snapshot.total} cụm`,
     retrying ? `${retrying} cụm chờ thử lại` : "",
     failed ? `${failed} cụm cần thử lại` : "",
     hasWaitingDraft ? "Đang dịch live…" : hasWaitingEmpty ? "Đang gom câu…" : "",

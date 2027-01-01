@@ -12,7 +12,7 @@ from typing import Optional
 
 import httpx
 
-from llm.errors import (LLMAuthError, LLMConfigError, LLMError,
+from llm.errors import (LLMAuthError, LLMConfigError, LLMError, LLMResponseError,
                         LLMStructuredOutputUnsupported, structured_output_unsupported)
 from llm.ports import CompletionResult
 from llm.citations import safe_web_source
@@ -187,11 +187,11 @@ class OpenAIResponsesCompletion:
                                 detail = detail or event.get("message") or "Responses stream failed"
                                 raise LLMError(f"OpenAI Responses stream failed: {str(detail)[:300]}")
                             elif event_type == "response.incomplete":
-                                raise LLMError("OpenAI Responses stream did not complete")
+                                raise LLMResponseError("OpenAI Responses stream did not complete")
                             elif event_type == "response.completed":
                                 body = event.get("response") or {}
                                 if body.get('status', 'completed') != 'completed':
-                                    raise LLMError("OpenAI Responses stream did not complete")
+                                    raise LLMResponseError("OpenAI Responses stream did not complete")
                                 completed = True
                                 output = body.get('output', []) or []
                                 searched = searched or any(item.get('type') == 'web_search_call' and item.get('status') == 'completed' for item in output)
@@ -226,12 +226,30 @@ class ChatGPTPlanCompletion(OpenAIResponsesCompletion):
     name = "chatgpt-plan"
     plan_usage = True
 
-    def __init__(self, *, timeout=120.0, transport=None):
-        token = os.environ.get("ACCESS_TOKEN", "")
+    def __init__(
+        self,
+        *,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout: float = 120.0,
+        transport: Optional[httpx.BaseTransport] = None,
+        client: Optional[httpx.Client] = None,
+        max_output_tokens: Optional[int] = None,
+        disable_thinking: bool = False,
+    ):
+        token = (api_key or os.environ.get("ACCESS_TOKEN") or "").strip()
         if not token:
             raise LLMConfigError("Connect ChatGPT plan before requesting a completion")
-        super().__init__(base_url="https://api.openai.com/v1", api_key=token,
-                         timeout=timeout, transport=transport)
+        super().__init__(
+            base_url="https://api.openai.com/v1",
+            api_key=token,
+            model=model,
+            timeout=timeout,
+            transport=transport,
+            client=client,
+            max_output_tokens=max_output_tokens,
+            disable_thinking=disable_thinking,
+        )
 
     def _complete(self, *args, **kwargs):
         try:

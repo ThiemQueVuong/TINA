@@ -46,6 +46,7 @@ export interface OkfObjectWorkspaceProps {
   bulkBusy?: boolean;
   bulkStatusMessage?: string | null;
   verifyingPath?: string | null;
+  isLoading?: boolean;
   sidebarHeaderSlot?: ReactNode;
   upgradeBannerSlot?: ReactNode;
   alertBannerSlot?: ReactNode;
@@ -140,6 +141,7 @@ export function OkfObjectWorkspace({
   bulkBusy = false,
   bulkStatusMessage = null,
   verifyingPath = null,
+  isLoading = false,
   sidebarHeaderSlot,
   upgradeBannerSlot,
   alertBannerSlot,
@@ -487,9 +489,32 @@ export function OkfObjectWorkspace({
     persistPrefs({ columnWidths: {} });
   };
 
+  const syncActiveViewForFilters = useCallback(
+    (nextFilters: OkfFilterState) => {
+      const matched = savedViews.find(
+        (v) =>
+          v.filters.trust === nextFilters.trust &&
+          v.filters.lifecycle === nextFilters.lifecycle &&
+          v.filters.review === nextFilters.review &&
+          v.filters.tag === nextFilters.tag,
+      );
+      if (matched && matched.id !== activeViewId) {
+        setActiveViewId(matched.id);
+        persistPrefs({ viewId: matched.id });
+      }
+    },
+    [savedViews, activeViewId, persistPrefs],
+  );
+
+  const handleChangeFilters = (nextFilters: OkfFilterState) => {
+    setFilters(nextFilters);
+    syncActiveViewForFilters(nextFilters);
+  };
+
   const handleResetFilters = () => {
     setQuery("");
     setFilters(EMPTY_OKF_FILTERS);
+    syncActiveViewForFilters(EMPTY_OKF_FILTERS);
   };
 
   const handleToggleSelect = (path: string) => {
@@ -663,7 +688,7 @@ export function OkfObjectWorkspace({
               onSelectView={handleSelectView}
               onChangeLayout={handleChangeLayout}
               onChangeQuery={setQuery}
-              onChangeFilters={setFilters}
+              onChangeFilters={handleChangeFilters}
               onResetFilters={handleResetFilters}
               onChangeSort={handleChangeSort}
               onToggleColumn={handleToggleColumn}
@@ -709,6 +734,7 @@ export function OkfObjectWorkspace({
                 selectedPaths={selectedPaths}
                 activeFilterCount={filtered.activeFilterCount}
                 writable={writable}
+                isLoading={isLoading}
                 verifyingPath={verifyingPath}
                 bulkBusy={bulkBusy}
                 bulkStatusMessage={bulkStatusMessage}

@@ -217,13 +217,14 @@ function updateSubtitleGhosting(): void {
 }
 
 function onSubtitlePointerMove(event: PointerEvent): void {
+  if (!subtitleBarEnabled || !subtitleHost || disposed || subtitleGhostRaf || subtitleSilenceHidden || meetPresenting || !latestSubtitle) return;
   lastPointerX = event.clientX;
   lastPointerY = event.clientY;
-  if (!subtitleHost || disposed || subtitleGhostRaf) return;
   subtitleGhostRaf = requestAnimationFrame(updateSubtitleGhosting);
 }
 
 function refreshPresentingState(force = false): boolean {
+  if (!subtitleBarEnabled && !force) return meetPresenting;
   const now = Date.now();
   if (!force && now - lastPresentingCheck < 800) return meetPresenting;
   lastPresentingCheck = now;
@@ -258,9 +259,12 @@ function setFloatingSubtitleBarEnabled(next: boolean, announce = false): void {
   try {
     void chrome.storage.local.set({ [SUBTITLE_BAR_ENABLED_KEY]: next }).catch(handleExtensionContextError);
   } catch (error) { handleExtensionContextError(error); }
-  if (next && latestSubtitle) {
-    subtitleSilenceHidden = false;
-    resetSubtitleSilenceTimer();
+  if (next) {
+    refreshPresentingState(true);
+    if (latestSubtitle) {
+      subtitleSilenceHidden = false;
+      resetSubtitleSilenceTimer();
+    }
   }
   if (announce && next) showSubtitleToast('Đã bật phụ đề nổi');
   else renderSubtitleBar();
@@ -312,23 +316,28 @@ function mountSubtitleBar(): void {
       .secondary[hidden] { display: none; }
       .primary { margin: 0; font-size: 17px; font-weight: 550; line-height: 1.42; color: var(--sb-ink); overflow-wrap: anywhere; }
       .primary[data-draft="true"] { opacity: .82; font-style: italic; }
+      .toast-inline { font-size: 11px; font-weight: 600; color: var(--sb-accent); padding: 1px 7px; border-radius: 999px; background: var(--sb-pill-bg); }
+      .toast-inline[hidden] { display: none; }
       .toast-only { margin: 0; font-size: 13px; font-weight: 600; color: var(--sb-accent); text-align: center; }
       .toast-only[hidden] { display: none; }
     </style>
-    <aside class="subtitle-bar" role="status" aria-live="polite" aria-label="Phụ đề nổi trực tiếp TINA" hidden>
+    <aside class="subtitle-bar" aria-label="Phụ đề nổi trực tiếp TINA" hidden>
       <div class="bar-head">
         <span class="speaker-row">
           <span class="speaker-name"></span>
           <span class="live-badge" hidden>Live</span>
+          <span class="toast-inline" role="status" aria-live="polite" hidden></span>
         </span>
         <div class="bar-actions">
           <button type="button" class="pill mode-btn" title="Đổi chế độ phụ đề (Ctrl+Alt+S)"></button>
           <button type="button" class="pill hide-btn" title="Ẩn phụ đề nổi (Ctrl+Alt+H)">Ẩn</button>
         </div>
       </div>
-      <p class="secondary" hidden></p>
-      <p class="primary"></p>
-      <p class="toast-only" hidden></p>
+      <div class="caption-live" role="status" aria-live="polite">
+        <p class="secondary" hidden></p>
+        <p class="primary"></p>
+        <p class="toast-only" hidden></p>
+      </div>
     </aside>`;
   shadow.querySelector('.mode-btn')!.addEventListener('click', () => cycleFloatingSubtitleMode());
   shadow.querySelector('.hide-btn')!.addEventListener('click', () => setFloatingSubtitleBarEnabled(false));
@@ -346,16 +355,16 @@ function renderSubtitleBar(): void {
   if (subtitleModeToast) modeBtn.dataset.flash = 'true';
   else delete modeBtn.dataset.flash;
 
-  if (disposed || !currentMeetId || meetPresenting) {
+  if (disposed || !currentMeetId) {
     bar.hidden = true;
     bar.removeAttribute('data-ghost');
     return;
   }
-  const rendered = subtitleBarEnabled && !subtitleSilenceHidden
+  const rendered = !meetPresenting && subtitleBarEnabled && !subtitleSilenceHidden
     ? formatFloatingLines(latestSubtitle, subtitleMode)
     : null;
-  const showToast = !rendered && !!subtitleModeToast;
-  if (!rendered && !showToast) {
+  const showToastOnly = !rendered && !!subtitleModeToast;
+  if (!rendered && !showToastOnly) {
     bar.hidden = true;
     bar.removeAttribute('data-ghost');
     return;
@@ -364,25 +373,31 @@ function renderSubtitleBar(): void {
   const head = shadow.querySelector<HTMLElement>('.bar-head')!;
   const speakerEl = shadow.querySelector<HTMLElement>('.speaker-name')!;
   const badgeEl = shadow.querySelector<HTMLElement>('.live-badge')!;
+  const toastInlineEl = shadow.querySelector<HTMLElement>('.toast-inline');
   const secondaryEl = shadow.querySelector<HTMLElement>('.secondary')!;
   const primaryEl = shadow.querySelector<HTMLElement>('.primary')!;
   const toastEl = shadow.querySelector<HTMLElement>('.toast-only')!;
 
-  if (showToast) {
+  if (showToastOnly) {
     head.hidden = true;
     secondaryEl.hidden = true;
     primaryEl.hidden = true;
+    if (toastInlineEl) toastInlineEl.hidden = true;
     toastEl.hidden = false;
-    toastEl.textContent = subtitleModeToast;
+    toastEl.textContent = meetPresenting ? `${subtitleModeToast} (tạm ẩn khi chia sẻ màn hình)` : subtitleModeToast;
     bar.hidden = false;
     return;
   }
 
   head.hidden = false;
   toastEl.hidden = true;
+  if (toastInlineEl) {
+    toastInlineEl.hidden = !subtitleModeToast;
+    toastInlineEl.textContent = subtitleModeToast;
+  }
   primaryEl.hidden = false;
   speakerEl.textContent = rendered!.speaker || 'TINA Live';
-  badgeEl.hidden = !rendered!.isDraft;
+  badgeEl.hidden = !(rendered!.isDraft || rendered!.isFallbackOriginal);
   badgeEl.textContent = rendered!.isFallbackOriginal ? 'Đang dịch…' : 'Live';
   secondaryEl.hidden = !rendered!.secondary;
   secondaryEl.textContent = rendered!.secondary;
@@ -506,6 +521,8 @@ function retireInvalidatedContext(): void {
   routeTimer = undefined;
   observer?.disconnect();
   observer = null;
+  thoughtResizeObserver?.disconnect();
+  thoughtResizeObserver = null;
   meetAvatarCache.clear();
   destroyPanelFrame();
   subtitleHost?.remove();
@@ -513,8 +530,10 @@ function retireInvalidatedContext(): void {
   if (subtitleToastTimer) { clearTimeout(subtitleToastTimer); subtitleToastTimer = undefined; }
   if (subtitleGhostRaf) { cancelAnimationFrame(subtitleGhostRaf); subtitleGhostRaf = 0; }
   window.removeEventListener('message', onPanelMessage);
+  window.removeEventListener('resize', positionLauncher);
   window.removeEventListener('keydown', onSubtitleKeydown, true);
   window.removeEventListener('pointermove', onSubtitlePointerMove);
+  try { chrome.storage.onChanged.removeListener(onStorageChanged); } catch { /* context already gone */ }
   const shadow = buttonHost?.shadowRoot;
   const button = shadow?.querySelector<HTMLButtonElement>('.tina-button');
   if (button) {

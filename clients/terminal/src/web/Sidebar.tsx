@@ -10,6 +10,7 @@ import { formatWorkspaceDisplay, resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { TinaBrandMark, type TinaBrandMarkState } from "../ui-kit/TinaBrandMark";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import type { AskActivityStatus } from "./AskTinaView";
 import type { WebUser } from "./useWebIdentity";
 
@@ -581,7 +582,7 @@ export function WebSidebar({
             <span>Memory</span>
             <span className="tina-web-rail-popover-count">{knowledgeWorkspaces.length}</span>
           </div>
-          <div className="tina-web-rail-popover-list">
+          <ScrollArea className="tina-web-rail-popover-list" contentClassName="tina-web-rail-popover-list-content">
             {knowledgeWorkspaces.map((ws) => {
               const displayName = formatWorkspaceDisplay(ws.label);
               const WsIcon = resolveWorkspaceIcon(displayName);
@@ -608,7 +609,7 @@ export function WebSidebar({
                 </button>
               );
             })}
-          </div>
+          </ScrollArea>
         </div>,
         document.querySelector(".tina-web") ?? document.body,
       )}

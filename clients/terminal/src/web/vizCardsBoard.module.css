@@ -463,7 +463,6 @@
 
 .card .tableScrollSticky {
   max-height: 360px;
-  overflow-y: auto;
 }
 
 .card .tableScrollSticky table {

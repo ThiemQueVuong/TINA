@@ -17,6 +17,7 @@ import { CreateTaskModal } from "./CreateTaskModal";
 import { emitWebToast } from "./lucian/webToast";
 import { patchFrontmatterField } from "./knowledgeFriendly";
 import { Select, type SelectOption } from "../ui-kit/Select";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import {
   deleteWorkspaceDocument,
@@ -1517,7 +1518,7 @@ export function TasksView({
   );
 
   return (
-    <div className={`tina-web-view-scroll ${styles.scroll}`}>
+    <ScrollArea orientation="vertical" className={`tina-web-view-scroll ${styles.scroll}`}>
       <div className={styles.screen}>
         <header className={styles.header}>
           <div>
@@ -1620,6 +1621,7 @@ export function TasksView({
                       exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -3 }}
                       transition={{ duration: prefersReduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] }}
                     >
+                      <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
                       <p className={styles.popoverHeading}>Swimlanes</p>
                       {laneOptions.map((opt) => {
                         const active = boardSwimlane === opt.id;
@@ -1640,6 +1642,7 @@ export function TasksView({
                           </button>
                         );
                       })}
+                      </ScrollArea>
                     </motion.section>
                   )}
                 </AnimatePresence>
@@ -1672,6 +1675,7 @@ export function TasksView({
                       exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -3 }}
                       transition={{ duration: prefersReduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] }}
                     >
+                      <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
                       {SORT_MENU_OPTIONS.map((opt) => {
                         const active = sortBy === opt.value;
                         return (
@@ -1691,6 +1695,7 @@ export function TasksView({
                           </button>
                         );
                       })}
+                      </ScrollArea>
                     </motion.section>
                   )}
                 </AnimatePresence>
@@ -1727,6 +1732,7 @@ export function TasksView({
                       exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -3 }}
                       transition={{ duration: prefersReduced ? 0 : 0.14, ease: [0.22, 1, 0.36, 1] }}
                     >
+                      <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
                       <p className={styles.popoverHeading}>Quick</p>
                       {hasCurrentUser && (
                         <button
@@ -1888,6 +1894,7 @@ export function TasksView({
                           </button>
                         </div>
                       )}
+                      </ScrollArea>
                     </motion.section>
                   )}
                 </AnimatePresence>
@@ -2097,6 +2104,6 @@ export function TasksView({
           )}
         />
       </div>
-    </div>
+    </ScrollArea>
   );
 }

@@ -67,8 +67,9 @@
   width: 286px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px);
-  overflow-y: auto;
-  padding: 6px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(18, 22, 21, 0.98);
@@ -76,6 +77,15 @@
   font-family: var(--tw-font-body, "Inter", system-ui, sans-serif);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(12px);
+}
+
+.menuScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.menuContent {
+  padding: 6px;
 }
 
 .listbox {
@@ -154,7 +164,9 @@
 
 .scrollList {
   max-height: 180px;
-  overflow-y: auto;
+}
+
+.scrollListContent {
   display: flex;
   flex-direction: column;
   gap: 2px;

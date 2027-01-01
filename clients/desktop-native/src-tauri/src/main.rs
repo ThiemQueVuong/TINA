@@ -486,7 +486,7 @@ async fn translate_live_caption(
     let request_language = target_language.clone();
     let translated = tauri::async_runtime::spawn_blocking(move || {
         let response = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(45))
+            .timeout(Duration::from_secs(20))
             .build()
             .post("http://127.0.0.1:8057/dictation/translate")
             .send_json(serde_json::json!({
@@ -531,15 +531,51 @@ async fn translate_live_caption(
 }
 
 #[tauri::command]
+fn retry_live_translations(control: tauri::State<'_, Arc<Control>>) {
+    let shared = control.shared.lock().unwrap().clone();
+    if let Some(captions) = shared.captions.lock().unwrap().clone() {
+        captions.retry_translations();
+    }
+}
+
+#[tauri::command]
+fn set_subtitles_visible(
+    visible: bool,
+    app: AppHandle,
+    control: tauri::State<'_, Arc<Control>>,
+) -> bool {
+    let shared = control.shared.lock().unwrap().clone();
+    let effective = visible && shared.running.load(Ordering::Relaxed) && !shared.dictation;
+    control.subtitles.store(effective, Ordering::Relaxed);
+    if let Ok(mut overlay) = control.overlay.lock() {
+        if let Some(obj) = overlay.payload.as_object_mut() {
+            obj.insert("subtitles".into(), serde_json::json!(effective));
+        }
+    }
+    overlay::set_subtitles(&app, effective);
+    effective
+}
+
+#[tauri::command]
 fn toggle_subtitles(app: AppHandle, control: tauri::State<'_, Arc<Control>>) -> bool {
     let shared = control.shared.lock().unwrap().clone();
     if !shared.running.load(Ordering::Relaxed) || shared.dictation {
         control.subtitles.store(false, Ordering::Relaxed);
+        if let Ok(mut overlay) = control.overlay.lock() {
+            if let Some(obj) = overlay.payload.as_object_mut() {
+                obj.insert("subtitles".into(), serde_json::json!(false));
+            }
+        }
         overlay::set_subtitles(&app, false);
         return false;
     }
     let next = !control.subtitles.load(Ordering::Relaxed);
     control.subtitles.store(next, Ordering::Relaxed);
+    if let Ok(mut overlay) = control.overlay.lock() {
+        if let Some(obj) = overlay.payload.as_object_mut() {
+            obj.insert("subtitles".into(), serde_json::json!(next));
+        }
+    }
     overlay::set_subtitles(&app, next);
     next
 }
@@ -669,6 +705,11 @@ async fn start_capture(
 pub(crate) fn stop_session(control: &Arc<Control>) -> Result<(), String> {
     let session = control.session.lock().unwrap().take();
     control.subtitles.store(false, Ordering::Relaxed);
+    if let Ok(mut overlay) = control.overlay.lock() {
+        if let Some(obj) = overlay.payload.as_object_mut() {
+            obj.insert("subtitles".into(), serde_json::json!(false));
+        }
+    }
     let mut stopped_meeting = false;
     if let Some(session) = session {
         stopped_meeting = !session.stop.dictation;
@@ -1129,8 +1170,10 @@ fn main() {
             captions_snapshot,
             set_live_translation_target,
             translate_live_caption,
+            retry_live_translations,
             overlay_state,
             overlay_action,
+            set_subtitles_visible,
             toggle_subtitles,
             export_transcript,
             reveal_path,

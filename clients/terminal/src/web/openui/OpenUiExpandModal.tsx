@@ -5,6 +5,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { WebIcon } from "../Icons";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import styles from "./openui.module.css";
 
 const FOCUSABLE_SELECTOR =
@@ -142,7 +143,9 @@ export function OpenUiExpandModal({
             <span>Close</span>
           </button>
         </div>
-        <div className={styles.modalContent}>{children}</div>
+        <ScrollArea className={styles.modalContent} viewportClassName={styles.modalContentViewport}>
+          {children}
+        </ScrollArea>
       </div>
     </div>,
     portalRoot,

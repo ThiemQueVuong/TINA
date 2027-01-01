@@ -10,6 +10,7 @@ import {
   shareEnableWorkspace,
 } from "../surfaces/workspaceApi";
 import type { MeetingMock } from "../surfaces/meetingModel";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 
 interface WorkspaceChoice {
   value: string;
@@ -202,11 +203,11 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
       aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}
     >
-      <form onSubmit={(event) => void save(event)}>
+      <form className="tina-web-modal-form" onSubmit={(event) => void save(event)}>
         <div className="tina-web-modal-head">
           <h2 id={titleId}>{current ? "Change workspace" : "Add to workspace"}</h2>
         </div>
-        <div className="tina-web-modal-body">
+        <ScrollArea className="tina-web-modal-body" contentClassName="tina-web-modal-body-content">
           <p>{meeting.title_custom ?? meeting.title}</p>
           <label className="tina-web-field">
             <span>Workspace</span>
@@ -266,7 +267,7 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
               {saving ? "Saving…" : selection ? "Save workspace" : "Remove from workspace"}
             </button>
           </div>
-        </div>
+        </ScrollArea>
       </form>
     </dialog>
   );

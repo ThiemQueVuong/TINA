@@ -42,9 +42,13 @@ export function WebTopBar({
   onOpenCapture: (mode?: CaptureModalMode) => void;
   onCloseCapture: () => void;
 }) {
+  const activeLiveMeetings =
+    liveMeetings && liveMeetings.length > 0 ? liveMeetings : liveMeeting ? [liveMeeting] : [];
+  const hasLive = activeLiveMeetings.length > 0;
+
   return (
     <>
-      {!hideBar && <header className="tina-web-topbar">
+      {!hideBar && <header className="tina-web-topbar" data-has-live={hasLive ? "true" : undefined}>
         <div className="tina-web-topbar-left">
           <button
             type="button"
@@ -72,6 +76,15 @@ export function WebTopBar({
           )}
         </div>
 
+        {hasLive && (
+          <div className="tina-web-topbar-center">
+            <LucianDynamicIsland
+              liveMeetings={activeLiveMeetings}
+              onOpenMeeting={onOpenMeeting}
+            />
+          </div>
+        )}
+
         <div className="tina-web-topbar-right">
           <TetHeaderLanterns variant="app" />
           <button
@@ -83,10 +96,6 @@ export function WebTopBar({
           >
             <Search size={16} strokeWidth={1.85} aria-hidden="true" />
           </button>
-          <LucianDynamicIsland
-            liveMeetings={liveMeetings && liveMeetings.length > 0 ? liveMeetings : liveMeeting ? [liveMeeting] : []}
-            onOpenMeeting={onOpenMeeting}
-          />
           <LucianCaptureSplitButton
             onJoin={() => onOpenCapture("live")}
             onSchedule={() => onOpenCapture("schedule")}

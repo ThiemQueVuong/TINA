@@ -28,11 +28,13 @@
 }
 
 .u195 .chapters {
+  min-width: 0;
+}
+
+.u195 .chapters-content {
   display: flex;
   gap: 8px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding-bottom: 2px;
+  padding-bottom: 6px;
 }
 
 .u195 .chapters button {

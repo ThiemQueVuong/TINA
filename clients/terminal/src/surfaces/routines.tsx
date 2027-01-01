@@ -7,6 +7,7 @@ import { LayoutServiceId, type TabDescriptor } from "../workbench/layout";
 import { registerList, registerTab } from "../contributions";
 import { meetingsOnly } from "../app/mode";
 import { Icon } from "../ui-kit";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { usePreviewPinTab } from "./previewPinTab";
 import nativeStyles from "./routines.module.css";
 import webStyles from "./routinesWeb.module.css";
@@ -167,7 +168,11 @@ export function RoutinesBoard({ web }: {
 
   const BoardElement = isWeb ? "section" : "main";
   return (
-    <BoardElement className={`${styles.page} ${isWeb ? webStyles.screen : ""}`} aria-label="Routines">
+    <ScrollArea
+      orientation="vertical"
+      className={`${styles.page} ${isWeb ? webStyles.screen : ""}`}
+      viewportProps={{ role: BoardElement === "main" ? "main" : "region", "aria-label": "Routines" }}
+    >
       <div className={styles.content}>
         {!isWeb && <div className={styles.eyebrow}>AUTOMATIONS / ROUTINES</div>}
         <header className={styles.heading}>
@@ -218,7 +223,7 @@ export function RoutinesBoard({ web }: {
           </div>
         )}
 
-        <div className={styles.tableWrap} aria-busy={loading || busy}>
+        <ScrollArea orientation="horizontal" className={styles.tableWrap} viewportProps={{ "aria-busy": loading || busy }}>
           <table className={styles.table} role="table" aria-label="Scheduled routines">
             <thead><tr role="row">
               <th scope="col">Routine</th><th scope="col">Schedule</th><th scope="col">Time zone</th><th scope="col">Workspace</th>
@@ -307,11 +312,11 @@ export function RoutinesBoard({ web }: {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollArea>
         <p className={styles.footerNote}>Disabling or deleting prevents future runs. A task already accepted by an agent may still finish.</p>
         {isWeb && <p className={styles.footerNote}>Scheduled times use each routine’s time zone. You can also create routines in Chat with <code>/routine</code>.</p>}
       </div>
-    </BoardElement>
+    </ScrollArea>
   );
 }
 

@@ -5,6 +5,7 @@
  *  a bounded syntax-colored unified diff via readWorkspaceGitDiff. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { normalizeAgentToolName } from "./AgentActivitySteps";
 import { friendlyPageTitle } from "./knowledgeFriendly";
 import { buildGenUiCardPlan, type GenUiCardPlanOptions } from "./genUiCardPlan";
@@ -627,7 +628,12 @@ export function WorkspaceCommitCard({
                   </div>
 
                   {activeDiffMode === "visual" ? (
-                    <div className={styles.diffTableWrap} data-testid="commit-diff-table">
+                    <ScrollArea
+                      orientation="both"
+                      maxHeight={290}
+                      className={styles.diffTableWrap}
+                      viewportProps={{ "data-testid": "commit-diff-table" }}
+                    >
                       {(() => {
                         let remaining = diffExpanded ? Number.POSITIVE_INFINITY : DIFF_TABLE_PREVIEW_ROWS;
                         return parsedDiff.files.map((file, fileIdx) => {
@@ -691,28 +697,30 @@ export function WorkspaceCommitCard({
                           );
                         });
                       })()}
-                    </div>
+                    </ScrollArea>
                   ) : (
-                    <pre className={styles.diffPre}>
-                      <code>
-                        {visibleDiffLines.map((line, idx) => {
-                          const cls = line.startsWith("@@")
-                            ? styles.diffHunk
-                            : line.startsWith("+++") || line.startsWith("---")
-                              ? styles.diffMeta
-                              : line.startsWith("+")
-                                ? styles.diffAdd
-                                : line.startsWith("-")
-                                  ? styles.diffDel
-                                  : styles.diffCtx;
-                          return (
-                            <span key={idx} className={cls}>
-                              {line}
-                            </span>
-                          );
-                        })}
-                      </code>
-                    </pre>
+                    <ScrollArea orientation="both" maxHeight={280} className={styles.diffPre}>
+                      <pre className={styles.diffPreCode}>
+                        <code>
+                          {visibleDiffLines.map((line, idx) => {
+                            const cls = line.startsWith("@@")
+                              ? styles.diffHunk
+                              : line.startsWith("+++") || line.startsWith("---")
+                                ? styles.diffMeta
+                                : line.startsWith("+")
+                                  ? styles.diffAdd
+                                  : line.startsWith("-")
+                                    ? styles.diffDel
+                                    : styles.diffCtx;
+                            return (
+                              <span key={idx} className={cls}>
+                                {line}
+                              </span>
+                            );
+                          })}
+                        </code>
+                      </pre>
+                    </ScrollArea>
                   )}
 
                   {(activeDiffMode === "visual"

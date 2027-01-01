@@ -89,7 +89,11 @@ def test_user_models_validation(client):
     h = {"X-API-Key": tok}
     assert client.put("/user/models", headers=h, json={"mode": "yolo"}).status_code == 422
     assert client.put("/user/models", headers=h, json={"base_url": "not-a-url"}).status_code == 422
+    assert client.put("/user/models", headers=h, json={"base_url": "https://llm.example.com/v1#hijack"}).status_code == 422
+    assert client.put("/user/models", headers=h, json={"base_url": "https://llm.example.com/v1?x=1"}).status_code == 422
+    assert client.put("/user/models", headers=h, json={"base_url": "http://169.254.169.254/latest"}).status_code == 422
     assert client.put("/user/transcription", headers=h, json={"url": "ftp://x"}).status_code == 422
+    assert client.put("/user/transcription", headers=h, json={"url": "https://stt.example.com/v1#frag"}).status_code == 422
 
 
 @pytest.mark.parametrize("provider,chat_model,meeting_model", PROVIDER_MODELS)

@@ -268,6 +268,18 @@ def create_app(
         logger.info(json.dumps({'event': 'tinyasr_warmup', 'warmup_ms': warmup_ms}))
         return {'status': 'warm', 'warmup_ms': warmup_ms}
 
+    def _parse_scope(raw_scope: object) -> str | None:
+        if raw_scope is None:
+            return None
+        if not isinstance(raw_scope, str):
+            raise ValueError('Invalid custom words scope')
+        val = raw_scope.strip()
+        if not val:
+            return None
+        if not (1 <= len(val) <= 64) or not all(c.isalnum() or c in '_.:-' for c in val):
+            raise ValueError('Invalid custom words scope')
+        return val
+
     @app.post('/custom-words')
     async def update_custom_words(request: Request):
         if not _bearer_authorized(request.headers.get('authorization'), getattr(app.state, 'token', '')):
@@ -292,14 +304,11 @@ def create_app(
         raw_words = payload['words']
         if len(raw_words) > 256 or any(not isinstance(item, str) or len(item) > 128 for item in raw_words):
             raise HTTPException(422, 'Custom words must be <=256 strings of <=128 characters')
-        raw_scope = payload.get('scope')
-        scope = 'default'
-        if raw_scope is not None:
-            if not isinstance(raw_scope, str) or not (1 <= len(raw_scope) <= 64) or not all(
-                c.isalnum() or c in '_.:-' for c in raw_scope
-            ):
-                raise HTTPException(422, 'Invalid custom words scope')
-            scope = raw_scope
+        try:
+            parsed_scope = _parse_scope(payload.get('scope'))
+        except ValueError:
+            raise HTTPException(422, 'Invalid custom words scope') from None
+        scope = parsed_scope or 'default'
         return engine.set_extra_custom_words(raw_words, scope=scope)
 
     @app.post('/v1/audio/transcriptions')
@@ -309,6 +318,7 @@ def create_app(
         model: str = Form('tinyasr'),
         language: str | None = Form(None),
         prompt: str | None = Form(None),
+        scope: str | None = Form(None),
         response_format: str = Form('json'),
     ):
         if not _bearer_authorized(request.headers.get('authorization'), getattr(app.state, 'token', '')):
@@ -322,6 +332,11 @@ def create_app(
             raise HTTPException(400, f'This endpoint serves {MODEL_ID}')
         if response_format not in ('json', 'verbose_json', 'text'):
             raise HTTPException(422, 'Unsupported response format')
+        raw_scope = scope if scope is not None else request.headers.get('x-tina-asr-scope')
+        try:
+            resolved_scope = _parse_scope(raw_scope)
+        except ValueError:
+            raise HTTPException(422, 'Invalid custom words scope') from None
         try:
             normalize_language(language, engine.runtime.languages)
         except ValueError:
@@ -364,6 +379,7 @@ def create_app(
                     content,
                     language=language,
                     prompt=prompt,
+                    scope=resolved_scope,
                 )
                 sample['inference_ms'] = (time.perf_counter() - inf_started) * 1000.0
                 sample['audio_ms'] = float(result['duration']) * 1000.0
@@ -433,6 +449,10 @@ def create_app(
         default_language = 'auto'
         sticky_language: str | None = None
         default_context: dict[str, Any] | None = None
+        try:
+            default_scope: str | None = _parse_scope(websocket.query_params.get('scope'))
+        except ValueError:
+            default_scope = None
         started_mono = time.monotonic()
         chunks_received = 0
 
@@ -506,6 +526,7 @@ def create_app(
                                 fallback_language=sticky_language,
                                 sticky_established=sticky_language is not None,
                                 context=default_context,
+                                scope=default_scope,
                             )
                         except Exception as exc:
                             await websocket.send_json({
@@ -573,10 +594,19 @@ def create_app(
                             except ValueError as exc:
                                 await websocket.send_json({'type': 'error', 'code': 'bad_language', 'detail': str(exc)})
                                 continue
+                        if 'scope' in ctrl:
+                            try:
+                                default_scope = _parse_scope(ctrl.get('scope'))
+                            except ValueError as exc:
+                                await websocket.send_json({'type': 'error', 'code': 'bad_scope', 'detail': str(exc)})
+                                continue
                         ctx_val = ctrl.get('context')
                         if isinstance(ctx_val, dict):
                             default_context = ctx_val
-                        await websocket.send_json({'type': 'configured', 'language': default_language})
+                        reply = {'type': 'configured', 'language': default_language}
+                        if default_scope is not None:
+                            reply['scope'] = default_scope
+                        await websocket.send_json(reply)
                     elif cmd == 'start':
                         stream_id = ctrl.get('stream')
                         if not isinstance(stream_id, str) or not (1 <= len(stream_id) <= 128):
@@ -607,6 +637,14 @@ def create_app(
                             continue
                         lang_val = ctrl.get('language') if isinstance(ctrl.get('language'), str) else default_language
                         ctx_val = ctrl.get('context') if isinstance(ctrl.get('context'), dict) else default_context
+                        if 'scope' in ctrl:
+                            try:
+                                scope_val = _parse_scope(ctrl.get('scope'))
+                            except ValueError as exc:
+                                await websocket.send_json({'type': 'error', 'stream': stream_id, 'code': 'bad_scope', 'detail': str(exc)})
+                                continue
+                        else:
+                            scope_val = default_scope
                         try:
                             turn = engine.create_turn(
                                 stream_id,
@@ -615,6 +653,7 @@ def create_app(
                                 fallback_language=sticky_language,
                                 sticky_established=sticky_language is not None,
                                 context=ctx_val,
+                                scope=scope_val,
                             )
                         except ValueError as exc:
                             await websocket.send_json({'type': 'error', 'stream': stream_id, 'code': 'bad_language', 'detail': str(exc)})

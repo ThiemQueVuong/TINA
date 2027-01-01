@@ -242,18 +242,22 @@ class DecisionFlowQuestion(VoiceQuestion):
 
 
 _ORIG_URLOPEN = urllib.request.urlopen
-_MEETING_HTTP_LOCK = threading.Lock()
 _MEETING_HTTP_CLIENT = None
+_MEETING_HTTP_CLIENT_LOCK = threading.Lock()
 
 
-def _pooled_meeting_http_client():
+def _meeting_http_client():
     global _MEETING_HTTP_CLIENT
-    with _MEETING_HTTP_LOCK:
+    client = _MEETING_HTTP_CLIENT
+    if client is not None and not client.is_closed:
+        return client
+    with _MEETING_HTTP_CLIENT_LOCK:
         if _MEETING_HTTP_CLIENT is None or _MEETING_HTTP_CLIENT.is_closed:
             import httpx
             _MEETING_HTTP_CLIENT = httpx.Client(
                 timeout=15.0,
-                limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=30.0),
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                follow_redirects=False,
             )
         return _MEETING_HTTP_CLIENT
 
@@ -273,42 +277,43 @@ def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_bod
         headers['Content-Type'] = 'application/json'
         data = json.dumps(json_body).encode('utf-8')
     url = base.rstrip('/') + suffix
-    if urllib.request.urlopen is _ORIG_URLOPEN:
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        req = urllib.request.Request(url, headers=headers, data=data)
         try:
-            client = _pooled_meeting_http_client()
-            method = 'POST' if data is not None else 'GET'
-            with client.stream(method, url, headers=headers, content=data, timeout=15.0) as response:
-                status = response.status_code
-                if status >= 400:
-                    if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and status in (413, 422):
-                        raise HTTPException(413, 'The transcript exceeds the source size limit')
-                    if suffix.endswith('/annotate') and status == 413:
-                        raise HTTPException(413, 'Meeting metadata exceeds size limit')
-                    raise HTTPException(404 if status in (403, 404) else 503, 'Meeting unavailable')
-                buf = bytearray()
-                for chunk in response.iter_bytes():
-                    buf.extend(chunk)
-                    if len(buf) > 4_000_000:
-                        raise HTTPException(413, 'Meeting is too large')
-                return json.loads(bytes(buf))
-        except HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001
+            with urllib.request.urlopen(req, timeout=15) as response:
+                raw = response.read(4_000_001)
+                if len(raw) > 4_000_000:
+                    raise HTTPException(413, 'Meeting is too large')
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
+                raise HTTPException(413, 'The transcript exceeds the source size limit') from exc
+            if suffix.endswith('/annotate') and exc.code == 413:
+                raise HTTPException(413, 'Meeting metadata exceeds size limit') from exc
+            raise HTTPException(404 if exc.code in (403, 404) else 503, 'Meeting unavailable') from exc
+        except (OSError, ValueError) as exc:
             raise HTTPException(503, 'Could not read meeting sources; retry shortly') from exc
-    req = urllib.request.Request(url, headers=headers, data=data)
+
+    import httpx
+    method = 'POST' if data is not None else 'GET'
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            data = response.read(4_000_001)
-            if len(data) > 4_000_000:
-                raise HTTPException(413, 'Meeting is too large')
-            return json.loads(data)
-    except urllib.error.HTTPError as exc:
-        if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
-            raise HTTPException(413, 'The transcript exceeds the source size limit') from exc
-        if suffix.endswith('/annotate') and exc.code == 413:
-            raise HTTPException(413, 'Meeting metadata exceeds size limit') from exc
-        raise HTTPException(404 if exc.code in (403, 404) else 503, 'Meeting unavailable') from exc
-    except (OSError, ValueError) as exc:
+        with _meeting_http_client().stream(method, url, headers=headers, content=data) as response:
+            code = response.status_code
+            if code >= 400:
+                if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and code in (413, 422):
+                    raise HTTPException(413, 'The transcript exceeds the source size limit')
+                if suffix.endswith('/annotate') and code == 413:
+                    raise HTTPException(413, 'Meeting metadata exceeds size limit')
+                raise HTTPException(404 if code in (403, 404) else 503, 'Meeting unavailable')
+            chunks = bytearray()
+            for chunk in response.iter_bytes():
+                chunks.extend(chunk)
+                if len(chunks) > 4_000_000:
+                    raise HTTPException(413, 'Meeting is too large')
+            return json.loads(chunks)
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         raise HTTPException(503, 'Could not read meeting sources; retry shortly') from exc
 
 

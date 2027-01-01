@@ -137,6 +137,8 @@ def completion_failure_code(exc: Exception) -> str:
         return 'timeout'
     if status is not None:
         return 'unavailable'
+    if isinstance(exc, LLMResponseError):
+        return 'invalid_translation'
     if isinstance(exc, (TimeoutError, httpx.TimeoutException, subprocess.TimeoutExpired)):
         return 'timeout'
     if isinstance(exc, ValueError):

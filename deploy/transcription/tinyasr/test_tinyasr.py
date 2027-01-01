@@ -230,7 +230,7 @@ def test_http_auth_and_transcribe_verbose_json(client_and_runtime):
         '/v1/audio/transcriptions',
         headers=headers,
         files={'file': ('a.wav', wav, 'audio/wav')},
-        data={'model': 'tinyasr', 'response_format': 'verbose_json'},
+        data={'model': 'tinyasr', 'response_format': 'verbose_json', 'scope': 'u-test'},
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -240,6 +240,25 @@ def test_http_auth_and_transcribe_verbose_json(client_and_runtime):
     assert body['segments'][0]['words'][0]['word'] == 'Sprint'
     assert runtime.last_file_context is not None
     assert 'Zipformer' in (runtime.last_file_context.get('caption') or '')
+
+    # Cross-tenant isolation: unscoped and another tenant's scope MUST NOT see u-test's custom words.
+    resp_unscoped = client.post(
+        '/v1/audio/transcriptions',
+        headers=headers,
+        files={'file': ('a.wav', wav, 'audio/wav')},
+        data={'model': 'tinyasr', 'response_format': 'json'},
+    )
+    assert resp_unscoped.status_code == 200
+    assert 'Zipformer' not in ((runtime.last_file_context or {}).get('caption') or '')
+
+    resp_other = client.post(
+        '/v1/audio/transcriptions',
+        headers={**headers, 'X-TINA-ASR-Scope': 'u-other'},
+        files={'file': ('a.wav', wav, 'audio/wav')},
+        data={'model': 'tinyasr', 'response_format': 'json'},
+    )
+    assert resp_other.status_code == 200
+    assert 'Zipformer' not in ((runtime.last_file_context or {}).get('caption') or '')
 
     warm = client.post('/warmup', headers=headers)
     assert warm.status_code == 200
@@ -797,6 +816,7 @@ def test_curated_custom_words_loaded_and_merged_with_turn_context():
         origin_ms=1_700_000_000_000,
         language='vi',
         context={'title': 'Sprint Planning', 'caption': 'Khách hàng Acme'},
+        scope='user-2',
     )
     ctx = rt.sessions[0].context
     assert ctx is not None
@@ -836,3 +856,38 @@ def test_quiet_6s_still_retries_hotswap_when_voiced_audio_arrives():
     assert len(rt.sessions) == 2 and rt.sessions[1].language == 'vi'
     assert turn.language == 'vi'
     assert any(ev['type'] == 'commit' and ev['language'] == 'vi' for ev in hotswap_evs)
+
+
+def test_ws_custom_words_strictly_isolated_per_scope_and_lru_bounded(client_and_runtime):
+    client, runtime = client_and_runtime
+    headers = {'Authorization': f'Bearer {TOKEN}'}
+    assert client.post('/custom-words', headers=headers, json={'scope': 'u-alpha', 'words': ['SecretAlpha']}).status_code == 200
+    assert client.post('/custom-words', headers=headers, json={'scope': 'u-beta', 'words': ['SecretBeta']}).status_code == 200
+
+    with client.websocket_connect('/v1/audio/stream', subprotocols=['tinyasr-ws-v1', f'bearer.{TOKEN}']) as ws:
+        assert ws.receive_json()['type'] == 'ready'
+        ws.send_json({'type': 'config', 'language': 'vi', 'scope': 'u-alpha'})
+        cfg = ws.receive_json()
+        assert cfg['type'] == 'configured' and cfg['scope'] == 'u-alpha'
+        ws.send_json({'type': 'start', 'stream': 's-alpha', 'origin_ms': 1_700_000_000_000})
+        ws.send_json({'type': 'start', 'stream': 's-beta', 'origin_ms': 1_700_000_000_000, 'scope': 'u-beta'})
+        ws.send_json({'type': 'start', 'stream': 's-none', 'origin_ms': 1_700_000_000_000, 'scope': None})
+        ws.send_json({'type': 'end', 'stream': 's-alpha'})
+        ws.receive_json()
+        ws.send_json({'type': 'end', 'stream': 's-beta'})
+        ws.receive_json()
+        ws.send_json({'type': 'end', 'stream': 's-none'})
+        ws.receive_json()
+
+    captions = [((s.context or {}).get('caption') or '') for s in runtime.sessions[-3:]]
+    assert 'SecretAlpha' in captions[0] and 'SecretBeta' not in captions[0]
+    assert 'SecretBeta' in captions[1] and 'SecretAlpha' not in captions[1]
+    assert 'SecretAlpha' not in captions[2] and 'SecretBeta' not in captions[2]
+
+    # LRU eviction bounds _custom_words_by_scope to MAX_CUSTOM_WORD_SCOPES.
+    eng = tinyasr_engine.TinyAsrEngine(FakeTinyAsrRuntime(), base_custom_words=[])
+    for i in range(tinyasr_engine.MAX_CUSTOM_WORD_SCOPES + 10):
+        eng.set_extra_custom_words([f'Term{i}'], scope=f'u-{i}')
+    assert len(eng._custom_words_by_scope) == tinyasr_engine.MAX_CUSTOM_WORD_SCOPES
+    assert 'u-0' not in eng._custom_words_by_scope
+    assert f'u-{tinyasr_engine.MAX_CUSTOM_WORD_SCOPES + 9}' in eng._custom_words_by_scope

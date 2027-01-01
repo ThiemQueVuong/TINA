@@ -12,6 +12,7 @@ import {
 import { WebIcon } from "../Icons";
 import { MeetingPlatformIcon } from "../MeetingPlatformIcon";
 import { DateTimePicker } from "../../ui-kit/DateTimePicker";
+import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { LucianLinkInput } from "./LucianLinkInput";
 import {
   LucianPaperPlaneButton,
@@ -434,7 +435,7 @@ export function LucianCaptureModal({
         </div>
 
         <form className="u295-form" onSubmit={mode === "live" ? submitLive : submitSchedule}>
-          <div className="u295-scroll">
+          <ScrollArea className="u295-scroll" contentClassName="u295-scroll-content">
             <div className="u295-platforms" aria-label="Supported meeting platforms">
               {SUPPORTED_PLATFORMS.map((platform) => {
                 const isActive = parsed?.platform === platform.id;
@@ -586,7 +587,7 @@ export function LucianCaptureModal({
                 </div>
               </div>
             )}
-          </div>
+          </ScrollArea>
 
           {error && (
             <div className="u295-alert-slot">

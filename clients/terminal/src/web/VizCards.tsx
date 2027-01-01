@@ -14,6 +14,7 @@ import {
   type UiVizTablePayload,
 } from "../surfaces/chatMeta";
 import { WebIcon } from "./Icons";
+import { ScrollArea } from "../ui-kit/ScrollArea";
 import { copyTextWithFallback, safeCsvFilename } from "./openui/openuiGuard";
 import styles from "./ToolResultCards.module.css";
 import ui from "./genUiCardsCompact.module.css";
@@ -808,7 +809,11 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
         </div>
       )}
 
-      <div className={`${styles.vizTableWrap} ${useStickyHead ? board.tableScrollSticky : ""}`}>
+      <ScrollArea
+        orientation={useStickyHead ? "both" : "horizontal"}
+        maxHeight={useStickyHead ? 360 : undefined}
+        className={`${styles.vizTableWrap} ${useStickyHead ? board.tableScrollSticky : ""}`}
+      >
         <table className={styles.vizTable}>
           <thead>
             <tr>
@@ -900,7 +905,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
             )}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
 
       {processedRows.length > DEFAULT_TABLE_ROWS && (
         <button
@@ -2408,7 +2413,7 @@ export function ChartCard({
               </button>
             </span>
           </div>
-          <div className={styles.vizTableWrap}>
+          <ScrollArea orientation="horizontal" className={styles.vizTableWrap}>
           <table className={styles.vizTable}>
             <thead>
               <tr>
@@ -2447,7 +2452,7 @@ export function ChartCard({
               ))}
             </tbody>
           </table>
-          </div>
+          </ScrollArea>
         </div>
       )}
         </div>
