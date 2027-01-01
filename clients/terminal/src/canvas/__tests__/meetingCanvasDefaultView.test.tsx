@@ -56,6 +56,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   delete durableState.processingStatus;
+  window.localStorage.removeItem("tina.web.transcriptLanguage");
   container = document.createElement("div");
   document.body.appendChild(container);
   fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));

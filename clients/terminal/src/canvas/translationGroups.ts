@@ -84,9 +84,14 @@ export function groupSourceSegments<T extends SourceSegment>(segments: T[]): (T 
       const joinedNow = current.map((s) => s.text.trim()).join(" ");
       const candidateText = `${joinedNow} ${trimmed}`;
       const candidateWords = candidateText.split(/\s+/).filter(Boolean).length;
-      // Match backend `translation_groups.py` symmetrically (allow slight negative overlap `gap < 0`).
+      // Match backend `translation_groups.py` symmetrically (allow slight negative overlap `gap < 0`),
+      // but never merge out-of-order segments whose timestamp jumps backward before the group start.
+      const backwards =
+        (firstStart !== undefined && nextStart !== undefined && nextStart < firstStart) ||
+        combinedSpan < 0;
       if (
         !sameSpeaker ||
+        backwards ||
         gap >= GROUP_PAUSE_MS ||
         candidateText.length > GROUP_MAX_CHARS ||
         candidateWords > GROUP_MAX_WORDS ||
