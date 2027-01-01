@@ -147,3 +147,29 @@ def test_gemini_completion_missing_key_or_model_fails_loud(monkeypatch):
         GeminiCompletion(api_key="", model="gemini-3.1-flash-lite").complete("hi")
     with pytest.raises(LLMConfigError):
         GeminiCompletion(api_key="k", model="").complete("hi")
+    with pytest.raises(LLMConfigError):
+        GeminiCompletion(base_url="https://user:pass@generativelanguage.googleapis.com/v1beta", api_key="k", model="gemini-3.1-flash-lite").complete("hi")
+
+
+def test_gemini_completion_raises_response_error_on_max_tokens_truncation():
+    from llm.errors import LLMResponseError
+
+    comp = GeminiCompletion(
+        api_key="AIza-test",
+        model="gemini-3.1-flash-lite",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "finishReason": "MAX_TOKENS",
+                            "content": {"parts": [{"text": "Truncated output"}]},
+                        }
+                    ]
+                },
+            )
+        ),
+    )
+    with pytest.raises(LLMResponseError, match="truncated"):
+        comp.complete("hello")

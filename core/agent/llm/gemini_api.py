@@ -88,6 +88,18 @@ class GeminiCompletion:
         response_schema: Optional[dict] = None,
     ) -> CompletionResult:
         target = (model or "").strip() or self._model
+        parsed_base = urlsplit(self._base)
+        if (
+            parsed_base.scheme not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+            or parsed_base.query
+            or parsed_base.fragment
+            or "#" in self._base
+            or "?" in self._base
+        ):
+            raise LLMConfigError("invalid Gemini base_url: must be an http(s) URL without credentials, query, or fragment")
         if not self._key:
             raise LLMConfigError("no Gemini API key: set GEMINI_API_KEY or TINA_LLM_API_KEY")
         if not target:
@@ -159,7 +171,10 @@ class GeminiCompletion:
             candidates = body.get("candidates")
             if not isinstance(candidates, list) or not candidates:
                 raise KeyError("missing candidates")
-            parts = candidates[0].get("content", {}).get("parts") or []
+            candidate = candidates[0]
+            if candidate.get("finishReason") == "MAX_TOKENS":
+                raise LLMResponseError("Completion truncated at max_tokens")
+            parts = candidate.get("content", {}).get("parts") or []
             if not isinstance(parts, list):
                 raise TypeError("parts not list")
             text = "".join(
@@ -167,6 +182,8 @@ class GeminiCompletion:
                 for p in parts
                 if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
             )
+        except LLMResponseError:
+            raise
         except (ValueError, AttributeError, KeyError, IndexError, TypeError) as exc:
             raise LLMResponseError("Malformed Gemini completion payload") from exc
 
