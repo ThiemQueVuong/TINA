@@ -45,6 +45,11 @@ def test_legacy_commands_are_unchanged(speech):
     assert messages == [{'action': 'speak', 'text': 'hello', 'voice': 'auto'}]
     assert client.delete(PATH, headers=HEADERS).status_code == 200
     assert messages[-1] == {'action': 'speak_stop'}
+    wake_path = '/bots/discord/123:456/voice-wake'
+    assert client.post(wake_path, headers=HEADERS).json() == {'accepted': True, 'meeting_id': 42}
+    assert messages[-1] == {'action': 'voice_wake'}
+    assert client.post(wake_path, headers={'X-User-Id': '8'}).status_code == 404
+    assert client.post(wake_path).status_code == 401
 
 
 def test_tracked_speak_deduplicates_and_rejects_changed_input(speech):

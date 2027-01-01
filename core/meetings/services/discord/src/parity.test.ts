@@ -33,9 +33,19 @@ import { createDiscordLane } from './pipeline.js';
 import { buildChatSegment, toTranscriptSegment, type ConnectorTranscriptSegment } from './egress.js';
 import { createDiscordAvatarReporter, validDiscordAvatarUrl } from './participant-avatars.js';
 import { createDiscordActs } from './acts.js';
+import { parseAct } from './contracts.js';
 import { createSttFaultReporter, isExpectedTeardownAudioClosedFault } from './stt-faults.js';
 import { sessionSpecFromWorkload } from './server.js';
 import { DiscordVoiceSession } from './session.js';
+import { createDiscordVoicePort } from './discord-voice.js';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { VoiceConnectionStatus } from '@discordjs/voice';
+import {
+  MeetingVoice,
+  buildVoiceWorkerEnv,
+  resolveKwsWakeThreshold,
+} from './meeting-voice.js';
 import type { Act } from './contracts.js';
 import type { Invocation } from './config.js';
 import type { LifecycleEvent, VoiceAudioPlayback, VoiceChatMessage, VoiceSessionHandle } from './ports.js';
@@ -709,6 +719,447 @@ async function testDeepAuditInvariants(): Promise<void> {
   console.log('  ✅ deep-audit invariants (timeline continuity, OTR flush, abortable probe, sample clock) passed');
 }
 
+// ─── 9. KWS wake-word threshold (0.35 default + KWS_WAKE_THRESHOLD env override) ──
+async function testKwsWakeThresholdParity() {
+  // 9a) resolveKwsWakeThreshold defaults, clamping, and invalid input handling
+  assert.equal(resolveKwsWakeThreshold({}), 0.35);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: '  ' }), 0.35);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: '0.40' }), 0.4);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: '0.01' }), 0.1);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: '1.50' }), 0.99);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: 'not-a-number' }), 0.35);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: 'NaN' }), 0.35);
+  assert.equal(resolveKwsWakeThreshold({ KWS_WAKE_THRESHOLD: 'Infinity' }), 0.35);
+
+  // 9b) buildVoiceWorkerEnv forwards sanitized KWS_WAKE_THRESHOLD & strips unrelated secrets
+  const cleanEnv = buildVoiceWorkerEnv({
+    PATH: '/usr/bin',
+    DISCORD_BOT_TOKEN: 'secret-should-not-leak',
+    KWS_MAX_SAMPLE_JUMP_SAMPLES: ' 512 ',
+    KWS_WAKE_THRESHOLD: '0.42',
+  });
+  assert.equal(cleanEnv.PATH, '/usr/bin');
+  assert.equal(cleanEnv.PYTHONUNBUFFERED, '1');
+  assert.equal(cleanEnv.KWS_MAX_SAMPLE_JUMP_SAMPLES, '512');
+  assert.equal(cleanEnv.KWS_WAKE_THRESHOLD, '0.42');
+  assert.equal(cleanEnv.DISCORD_BOT_TOKEN, undefined);
+
+  const clampedEnv = buildVoiceWorkerEnv({ KWS_WAKE_THRESHOLD: '0.02' });
+  assert.equal(clampedEnv.KWS_WAKE_THRESHOLD, '0.1');
+
+  const unsetEnv = buildVoiceWorkerEnv({ KWS_WAKE_THRESHOLD: '   ' });
+  assert.equal(unsetEnv.KWS_WAKE_THRESHOLD, undefined);
+
+  // 9c) MeetingVoice controller enforces 0.35 default, per-session override, and process.env override
+  const runWakeCheck = async (score: number, thresholdOverride?: number): Promise<string | undefined> => {
+    let vadEmit!: (value: Record<string, unknown>) => void;
+    let kwsEmit!: (value: Record<string, unknown>) => void;
+    const states: string[] = [];
+    const voice = new MeetingVoice(
+      {
+        async config() {
+          return { enabled: true, ready: true, revision: 1, wake_variants: [] };
+        },
+        async state(state) {
+          states.push(state);
+        },
+        async answer() {
+          return { text: 'ok' };
+        },
+      },
+      {
+        async speak() {
+          return 'completed';
+        },
+        async stop() {},
+      },
+      async () => {},
+      (cb) => {
+        vadEmit = cb;
+        return { send: () => true, sendAudio: () => true, close() {} };
+      },
+      () => {},
+      async () => true,
+      () => {},
+      (cb) => {
+        kwsEmit = cb;
+        return { send: () => true, sendAudio: () => true, close() {} };
+      },
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      undefined,
+      thresholdOverride,
+    );
+    try {
+      await voice.start();
+      vadEmit({ generation: 0, event: 'state', state: 'LISTENING' });
+      kwsEmit({ event: 'kws', generation: 0, status: 'ready', models: ['hey_tina', 'tina_oi'] });
+      const start = Date.now() + 1;
+      await new Promise((r) => setTimeout(r, 5));
+      voice.feed(2, new Float32Array(1024), start, 'discord-user-1', 2048);
+      kwsEmit({
+        event: 'kws',
+        generation: 0,
+        status: 'wake',
+        model: 'tina_oi',
+        channel: 2,
+        participant: 'discord-user-1',
+        score,
+        source_start_ms: start,
+        source_frame_end_ms: start + 32,
+        processing_ms: 1.2,
+      });
+      return states.at(-1);
+    } finally {
+      await voice.stop();
+    }
+  };
+
+  const prevThreshold = process.env.KWS_WAKE_THRESHOLD;
+  try {
+    delete process.env.KWS_WAKE_THRESHOLD;
+    // Default threshold is 0.35 (matches main c01caddc)
+    assert.equal(await runWakeCheck(0.305), 'LISTENING');
+    assert.equal(await runWakeCheck(0.349), 'LISTENING');
+    assert.equal(await runWakeCheck(0.35), 'CAPTURING');
+
+    // Explicit per-session threshold (multi-session Discord isolation)
+    assert.equal(await runWakeCheck(0.39, 0.4), 'LISTENING');
+    assert.equal(await runWakeCheck(0.4, 0.4), 'CAPTURING');
+
+    // process.env fallback when no explicit per-session override is passed
+    process.env.KWS_WAKE_THRESHOLD = '0.45';
+    assert.equal(await runWakeCheck(0.44), 'LISTENING');
+    assert.equal(await runWakeCheck(0.45), 'CAPTURING');
+
+    process.env.KWS_WAKE_THRESHOLD = 'not-a-number';
+    assert.equal(await runWakeCheck(0.349), 'LISTENING');
+    assert.equal(await runWakeCheck(0.35), 'CAPTURING');
+  } finally {
+    if (prevThreshold === undefined) delete process.env.KWS_WAKE_THRESHOLD;
+    else process.env.KWS_WAKE_THRESHOLD = prevThreshold;
+  }
+
+  console.log('  ✅ KWS wake-word threshold (0.35 default, per-session & env override) passed');
+}
+
+// ─── 10. DiscordVoicePort: async member hydration & idempotent Opus decoder teardown ──
+async function testDiscordVoicePortHydrationAndCleanup() {
+  const client = Object.assign(new EventEmitter(), {
+    user: { id: 'bot-1' },
+    guilds: { cache: new Map() },
+  });
+
+  const receiveStreams = new Map<string, PassThrough>();
+  const speaking = new EventEmitter();
+  const fakeConnection = Object.assign(new EventEmitter(), {
+    state: { status: VoiceConnectionStatus.Ready },
+    receiver: {
+      speaking,
+      subscribe(userId: string) {
+        const s = new PassThrough();
+        receiveStreams.set(userId, s);
+        return s;
+      },
+    },
+    subscribe() {
+      return { unsubscribe() {} };
+    },
+    destroy() {},
+  });
+
+  let joinedSelfMute: boolean | undefined;
+  const fakeChannel = {
+    id: '987654321098765432',
+    isVoiceBased: () => true,
+    members: new Map(),
+  };
+  const uncachedUserId = '111222333444555666';
+  const uncachedAvatarUrl = `https://cdn.discordapp.com/avatars/${uncachedUserId}/abcdef0123456789abcdef0123456789.webp?size=128`;
+  const fakeGuild = {
+    id: '123456789012345678',
+    voiceAdapterCreator: () => ({}),
+    channels: { cache: new Map([[fakeChannel.id, fakeChannel]]) },
+    voiceStates: {
+      cache: new Map([
+        [uncachedUserId, { id: uncachedUserId, channelId: fakeChannel.id, member: null }],
+      ]),
+    },
+    members: {
+      cache: new Map(),
+      async fetch(userId: string) {
+        await new Promise((r) => setTimeout(r, 10));
+        if (userId !== uncachedUserId) return null;
+        return {
+          id: uncachedUserId,
+          displayName: 'Nam (Hydrated)',
+          user: {
+            bot: false,
+            globalName: 'Nam',
+            username: 'nam',
+            displayAvatarURL: () => uncachedAvatarUrl,
+          },
+          displayAvatarURL: () => uncachedAvatarUrl,
+        };
+      },
+    },
+  };
+  client.guilds.cache.set(fakeGuild.id, fakeGuild);
+
+  let decoderDeletes = 0;
+  const port = createDiscordVoicePort({
+    client: client as never,
+    log: () => {},
+    joinImpl: ((opts: { selfMute?: boolean }) => {
+      joinedSelfMute = opts.selfMute;
+      return fakeConnection;
+    }) as never,
+    decoderFactory: () => ({
+      decode: () => Buffer.alloc(0),
+      delete() {
+        decoderDeletes++;
+      },
+    }),
+  });
+
+  const handle = await port.join({
+    guildId: fakeGuild.id,
+    channelId: fakeChannel.id,
+    allowSpeak: true,
+  });
+  assert.equal(joinedSelfMute, false, 'allowSpeak=true must join unmuted');
+
+  const joins: Array<{ id: string; name?: string; avatar?: string }> = [];
+  handle.onUserJoin((id, name, avatar) => joins.push({ id, name, avatar }));
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(handle.presentUsers().length, 1);
+  assert.equal(handle.presentUsers()[0].displayName, 'Nam (Hydrated)');
+  assert.equal(handle.presentUsers()[0].avatarUrl, uncachedAvatarUrl);
+  assert.ok(receiveStreams.has(uncachedUserId), 'hydrated member must be subscribed for Opus audio');
+  assert.ok(joins.some((j) => j.id === uncachedUserId && j.name === 'Nam (Hydrated)'));
+
+  await handle.leave();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(decoderDeletes, 1, 'OpusScript decoder must be freed exactly once on leave');
+
+  console.log('  ✅ DiscordVoicePort async member hydration & idempotent Opus decoder cleanup passed');
+}
+
+// ─── 11. Discord DTX comfort-silence tail & post-active onActive ordering ───────────
+async function testDtxSilenceTailAndActiveOrdering() {
+  // Deterministic fake scheduler
+  let nowMs = 1_700_000_000_000;
+  let seq = 0;
+  let tasks: Array<{ id: number; at: number; fn: () => void }> = [];
+  const scheduler = {
+    now: () => nowMs,
+    after: (ms: number, fn: () => void) => {
+      const id = ++seq;
+      tasks.push({ id, at: nowMs + ms, fn });
+      return () => {
+        tasks = tasks.filter((t) => t.id !== id);
+      };
+    },
+  };
+  const advance = (ms: number) => {
+    const target = nowMs + ms;
+    while (true) {
+      tasks.sort((a, b) => a.at - b.at || a.id - b.id);
+      const next = tasks[0];
+      if (!next || next.at > target) break;
+      tasks.shift();
+      nowMs = next.at;
+      next.fn();
+    }
+    nowMs = target;
+  };
+
+  let emitAudio!: (userId: string, pcm: Int16Array, tsMs: number) => void;
+  const order: string[] = [];
+  const frames: Array<{ len: number; tsMs: number; startSample: number; rms: number }> = [];
+  const fakeVoice: VoiceSessionHandle = {
+    guildId: '123456789012345678',
+    channelId: '987654321098765432',
+    onUserAudio(fn) { emitAudio = fn; },
+    onUserJoin() {},
+    onUserLeave() {},
+    presentUsers: () => [{ userId: 'u1', displayName: 'Nam' }],
+    onStateChange() {},
+    async leave() {},
+  };
+  const spec = sessionSpecFromWorkload({
+    workloadId: 'dc-42-dtx123',
+    profile: 'discord-bot',
+    env: { TINA_BOT_CONFIG: JSON.stringify(BASE_INV) },
+  });
+  const session = new DiscordVoiceSession(
+    {
+      voice: { async join() { return fakeVoice; } },
+      lane: { feedAudio() {}, async stop() {} },
+      lifecycle: {
+        async emit(ev) {
+          if (ev.status === 'active') {
+            await new Promise((r) => setTimeout(r, 10));
+            order.push('lifecycle_active_done');
+          }
+        },
+      },
+      scheduler,
+      onActive: () => order.push('onActive_called'),
+      deliverAudio: (frame) => {
+        let energy = 0;
+        for (let i = 0; i < frame.pcm.length; i++) energy += frame.pcm[i] * frame.pcm[i];
+        frames.push({
+          len: frame.pcm.length,
+          tsMs: frame.tsMs,
+          startSample: frame.startSample,
+          rms: Math.sqrt(energy / frame.pcm.length),
+        });
+      },
+    },
+    spec,
+  );
+  await session.start();
+  // 11a) onActive MUST fire AFTER lifecycle `active` callback finishes (prevents HTTP 409 on voice probe)
+  assert.deepEqual(order, ['lifecycle_active_done', 'onActive_called']);
+
+  // 11b) Speech packet followed by Discord DTX silence emits contiguous 20ms zero-PCM tail for 2000ms then stops
+  const speechPcm = new Int16Array(960 * 2).fill(8000);
+  emitAudio('u1', speechPcm, nowMs);
+  assert.equal(frames.length, 1);
+  assert.ok(frames[0].rms > 0.1);
+  advance(3_000);
+  // 1 real frame + 100 silence frames (2000ms / 20ms) = 101 frames total; advancing further emits 0 more
+  assert.equal(frames.length, 101, `expected 1 speech + 100 DTX silence frames, got ${frames.length}`);
+  for (let i = 1; i < frames.length; i++) {
+    assert.equal(frames[i].len, 320);
+    assert.equal(frames[i].rms, 0);
+    assert.equal(frames[i].startSample, frames[i - 1].startSample + frames[i - 1].len);
+    assert.ok(frames[i].tsMs > frames[i - 1].tsMs);
+  }
+  advance(5_000);
+  assert.equal(frames.length, 101, 'DTX silence tail must stop emitting after 2000ms');
+
+  // 11c) Sub-1s pause with a stale/drifted incoming timestamp must never step backwards behind
+  // emitted comfort-silence frames (prevents KWS `stamp < row['stamp']` source_resets).
+  const beforeSecondSpeech = frames.length;
+  const lastSilenceFrame = frames[frames.length - 1];
+  emitAudio('u1', speechPcm, lastSilenceFrame.tsMs - 500);
+  assert.equal(frames.length, beforeSecondSpeech + 1);
+  const resumedFrame = frames[frames.length - 1];
+  assert.ok(
+    resumedFrame.tsMs >= lastSilenceFrame.tsMs + 20,
+    `resumed frame tsMs (${resumedFrame.tsMs}) must not step behind comfort silence (${lastSilenceFrame.tsMs})`,
+  );
+  assert.equal(resumedFrame.startSample, lastSilenceFrame.startSample + lastSilenceFrame.len);
+
+  await session.stop('stopped');
+  console.log('  ✅ Discord DTX comfort-silence tail & post-active onActive ordering passed');
+}
+
+// ─── 12. Clickable Orb tap-to-wake (`voice_wake`) & tap-to-stop (`speak_stop`) ───────
+async function testManualVoiceWakeAndBargeIn() {
+  assert.deepEqual(parseAct({ action: 'voice_wake' }), { action: 'voice_wake' });
+
+  let vadEmit!: (ev: Record<string, unknown>) => void;
+  const sentToWorker: Array<Record<string, unknown>> = [];
+  const states: string[] = [];
+  const answered: string[] = [];
+  let speakStopCalls = 0;
+  let resolveAnswer!: (val: Record<string, unknown>) => void;
+
+  const voice = new MeetingVoice(
+    {
+      async config() {
+        return { enabled: true, ready: true, revision: 1, wake_variants: [], noise_suppression: false };
+      },
+      async state(state) {
+        states.push(state);
+      },
+      async answer(question) {
+        answered.push(question);
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        }) as never;
+      },
+      async cancelTurn() {},
+    },
+    {
+      async speak() {
+        return 'completed';
+      },
+      async stop() {
+        speakStopCalls++;
+      },
+    },
+    async () => {},
+    (onEvent) => {
+      vadEmit = onEvent;
+      return {
+        send(msg) {
+          sentToWorker.push(msg as Record<string, unknown>);
+          return true;
+        },
+        close() {},
+      };
+    },
+    undefined,
+    async () => true,
+    () => {},
+    'combined',
+  );
+
+  await voice.start();
+  vadEmit({ event: 'state', state: 'LISTENING', generation: 0 });
+  vadEmit({ event: 'kws', status: 'ready', models: ['hey_tina', 'tina_oi'], generation: 0 });
+  assert.equal(states.at(-1), 'LISTENING');
+
+  // 12a) Tap orb -> `voice_wake` moves LISTENING -> CAPTURING immediately without saying "TINA ơi"
+  await voice.external({ action: 'voice_wake' }, async () => {});
+  assert.equal(states.at(-1), 'CAPTURING');
+
+  // 12b) User asks a direct question (no wake phrase needed!) -> VAD speech start/end -> THINKING
+  const t0 = Date.now();
+  vadEmit({ event: 'activity', channel: 0, speech: true, stamp: t0, generation: 0 });
+  voice.hypothesis({
+    channel: 0,
+    speakerKey: 'ch-0:1',
+    participant: 'u1',
+    startMs: t0 - 150, // includes 200ms pipeline onset pre-roll slack
+    endMs: t0 + 900,
+    text: 'Hôm nay là thứ mấy?',
+    final: true,
+  });
+  vadEmit({ event: 'activity', channel: 0, speech: false, stamp: t0 + 900, endMs: t0 + 900, generation: 0 });
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.equal(answered.length, 1);
+  assert.equal(answered[0], 'Hôm nay là thứ mấy?');
+  assert.equal(states.at(-1), 'THINKING');
+
+  // 12c) Tap orb again mid-turn -> `speak_stop` immediately cancels and stops playback
+  await voice.external({ action: 'speak_stop' }, async () => {});
+  assert.ok(speakStopCalls >= 1, 'speak_stop must halt playback immediately');
+  assert.equal(states.at(-1), 'QUIET');
+
+  // 12d) Under Discord DTX silence, MeetingVoice probes VAD on reserved channel 65535 so QUIET
+  // rearms cleanly back to LISTENING instead of wedging forever with zero incoming Opus packets.
+  sentToWorker.length = 0;
+  await new Promise((r) => setTimeout(r, 250));
+  const quietProbes = sentToWorker.filter((m) => m.type === 'audio' && m.channel === 65_535);
+  assert.ok(quietProbes.length >= 1, 'QUIET state under DTX silence must emit channel-65535 quiet probes');
+  vadEmit({ event: 'state', state: 'LISTENING', generation: 1 });
+  assert.equal(states.at(-1), 'LISTENING');
+
+  resolveAnswer?.({ reply: 'ignored after cancel', evidence_available: true });
+  await voice.stop();
+  console.log('  ✅ Clickable orb tap-to-wake (voice_wake), tap-to-stop (speak_stop) & DTX QUIET rearm passed');
+}
+
 await testTtsResamplingAndOpusFraming();
 await testWavRecordingAndOtrGate();
 await testTtsPlaybackAndSpeechHandler();
@@ -717,4 +1168,8 @@ await testTinyAsrStreamingAndWordTimestamps();
 await testParticipantAvatars();
 await testActsChatAndSessionParity();
 await testDeepAuditInvariants();
+await testKwsWakeThresholdParity();
+await testDiscordVoicePortHydrationAndCleanup();
+await testDtxSilenceTailAndActiveOrdering();
+await testManualVoiceWakeAndBargeIn();
 console.log('\nall Discord parity checks passed');

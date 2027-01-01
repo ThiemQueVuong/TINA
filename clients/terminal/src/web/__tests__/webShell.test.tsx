@@ -807,8 +807,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(screen.getByLabelText("Zoom"));
     fireEvent.click(screen.getByRole("button", { name: /Done \(1\)/i }));
 
-    expect(screen.getByText("Design Review")).toBeTruthy();
-    expect(screen.queryByText("Product Weekly Sync")).toBeNull();
+    const notebook = within(document.querySelector(".tina-web-meetings-pane") as HTMLElement);
+    expect(notebook.getByText("Design Review")).toBeTruthy();
+    expect(notebook.queryByText("Product Weekly Sync")).toBeNull();
 
     // Open ••• menu on Design Review -> Rename calls POST /api/meetings/102/annotate
     fireEvent.click(screen.getByRole("button", { name: "More actions for Design Review" }));

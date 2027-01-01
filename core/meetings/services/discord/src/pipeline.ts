@@ -20,12 +20,14 @@ import {
   type VoiceHypothesis,
 } from '@tina/gmeet-pipeline';
 import { TranscriptionClient, type TranscriptionTiming, type TranscriptionWindowRequest } from '@tina/transcribe-whisper';
+import { asrScopeFromMeetingToken } from './tinyasr-stream.js';
 import type { LanePort } from './ports.js';
 import type { ConnectorTranscriptSink } from './egress.js';
 import { laneSinkAdapter } from './egress.js';
 
 /** The invocation fields the lane needs (a structural subset of invocation.v1). */
 export interface LaneInvocation {
+  token?: string;
   language?: string | null;
   transcribeEnabled?: boolean;
   transcriptionServiceUrl?: string;
@@ -93,6 +95,7 @@ function transcribeFrom(inv: LaneInvocation, windowRequest?: TranscriptionWindow
     serviceUrl: inv.transcriptionServiceUrl,
     apiToken: inv.transcriptionServiceToken,
     model: inv.transcriptionModel ?? undefined,
+    asrScope: asrScopeFromMeetingToken(inv.token),
     ...(windowRequest ? { windowRequest } : {}),
   });
   const language = inv.language ?? undefined;

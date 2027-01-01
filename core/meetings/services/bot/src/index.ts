@@ -576,6 +576,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
         offTheRecord.exit('button');
         return;
       }
+      if (act.action === 'voice_wake' && offTheRecord.isActive()) {
+        return;
+      }
       return voice ? voice.external(act, speechHandler) : speechHandler(act);
     });
     const transcriptPipeline = pipeline;

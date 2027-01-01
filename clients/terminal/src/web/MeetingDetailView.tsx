@@ -1416,6 +1416,7 @@ export function MeetingDetailView({
       }
       inFlight = true;
       rerunRequested = false;
+      let nextPollDelayMs = 3000;
       try {
         const res = await fetch(url, { cache: "no-store", signal: controller.signal });
         if (!res.ok) {
@@ -1429,8 +1430,13 @@ export function MeetingDetailView({
           const voiceBody = body as {
             replies?: MeetingVoiceReply[];
             chatgpt_plan_issue?: ChatGPTPlanIssue | null;
+            runtime?: { state?: string };
           };
           setVoiceSnapshot(voiceBody);
+          const runtimeState = voiceBody.runtime?.state;
+          if (runtimeState === "CAPTURING" || runtimeState === "THINKING" || runtimeState === "SPEAKING" || runtimeState === "QUIET") {
+            nextPollDelayMs = 1000;
+          }
           if (Array.isArray(voiceBody.replies)) {
             const sorted = [...voiceBody.replies].sort((a, b) => (a.created_at_ms || 0) - (b.created_at_ms || 0));
             setVoiceReplies(sorted);
@@ -1449,9 +1455,9 @@ export function MeetingDetailView({
             timer = setTimeout(() => {
               timer = undefined;
               void fetchVoice();
-            }, 1000);
+            }, 250);
           } else {
-            scheduleNext(3000);
+            scheduleNext(nextPollDelayMs);
           }
         }
       }

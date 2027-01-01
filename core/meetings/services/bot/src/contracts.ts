@@ -104,6 +104,7 @@ export type Act =
   | { action: 'speak'; text: string; voice?: string }
   | { action: 'speak_audio'; url?: string; audioBase64?: string }
   | { action: 'speak_stop' }
+  | { action: 'voice_wake' }
   | { action: 'speech_speak'; command_id: string; text: string; voice?: string }
   | { action: 'speech_stop'; command_id: string }
   | { action: 'chat_send'; text: string }
@@ -118,7 +119,7 @@ export type ActAction = Act['action'];
 
 export const ACT_ACTIONS: readonly ActAction[] = [
   'leave', 'reconfigure',
-  'speak', 'speak_audio', 'speak_stop',
+  'speak', 'speak_audio', 'speak_stop', 'voice_wake',
   'speech_speak', 'speech_stop',
   'chat_send', 'chat_read',
   'screen_show', 'screen_stop', 'avatar_set', 'avatar_reset',

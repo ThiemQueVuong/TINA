@@ -29,7 +29,7 @@ POST /bots (platform=discord)
 | consumes | meeting-api (spawner) | `POST /workloads` (`runtime.v1`) | `WorkloadSpec` whose `env.TINA_BOT_CONFIG` is `invocation.v1` plus per-session voice/bridge/OTR/TTS env |
 | served-over | meeting-api (reconciler) | `GET /workloads/{id}`, `DELETE /workloads/{id}` | `WorkloadStatus`; delete is confirmed (left + flushed + terminal event emitted) |
 | joins | Discord | Gateway (discord.js) + voice UDP | voice channel `<guildId>:<channelId>` (per-user Opus receive, TTS Opus playback, avatars, Text-in-Voice chat) |
-| consumes | gateway (commands) | redis pub/sub `bot_commands:meeting:{id}` | `acts.v1` — `leave`, `speak`, `speak_stop`, `speech_speak`, `speech_stop`, `chat_send`, `off_the_record` |
+| consumes | gateway (commands) | redis pub/sub `bot_commands:meeting:{id}` | `acts.v1` — `leave`, `speak`, `speak_stop`, `speech_speak`, `speech_stop`, `voice_wake`, `chat_send`, `off_the_record` |
 | publishes | collector [Py] | redis stream `transcription_segments` | `transcript.v1` durable segments (`meeting_id` numeric, `session_uid` = invocation `connectionId`, word timestamps, `chat` segments) |
 | publishes | gateway → UI | redis pub/sub `tc:meeting:{id}:mutable` | live `transcript.v1` segments (partial then completed) |
 | produces | meeting-api | HTTP POST → `inv.meetingApiCallbackUrl` | `lifecycle.v1` status events (with `stt_fault` summary on degradation), `/bots/internal/callback/speech`, `/bots/internal/callback/participant-avatars` |
@@ -158,7 +158,7 @@ and for complying with Discord's Developer Terms/Policy and any recording-consen
 - ✅ delivered — Meeting Voice Assistant ("TINA ơi" / "Hey TINA", VAD + KWS + TurnControl + Interruption + 5s follow-up + Private Whisper / Meeting Guard) + 24 kHz→48 kHz Opus TTS playback into Discord voice (`AudioPlayer`, `StreamType.Opus`) + tracked `speech.v1` receipts
 - ✅ delivered — Off-the-Record RAM firewall (Pillar 1 — voice command + 1-click UI `acts.v1 off_the_record`, zero-filled audio/recording cutoff, canonical UTC tombstone, SHA-256 verifiable receipt)
 - ✅ delivered — Discord CDN participant avatars (`cdn.discordapp.com` → speaker registry & Terminal UI) + Text-in-Voice chat capture (`source: 'chat'`) & `chat_send` (with graceful `MessageContent` intent fallback)
-- ✅ delivered — full `acts.v1` (`leave`, `speak`, `speak_stop`, `speech_speak`, `speech_stop`, `chat_send`, `off_the_record`), Summon Voice handoff, Compose profile + Helm chart surface
+- ✅ delivered — full `acts.v1` (`leave`, `speak`, `speak_stop`, `speech_speak`, `speech_stop`, `voice_wake`, `chat_send`, `off_the_record`), Summon Voice handoff, Compose profile + Helm chart surface
 - ⚠️ not yet verified against a live Discord server — the Gateway login, a real voice join, TTS Opus playback, and DAVE re-keying need a live bot token and guild
 - ⛔ deferred — screen share, OAuth channel picker, and Discord-specific docs pages
 
@@ -178,4 +178,3 @@ the per-user audio cursor/resampler, `acts.v1` ingress, and the session registry
   documented Discord API guarantee; a protocol change can break it without notice.
 - **Single replica by construction.** One token = one Gateway session. Horizontal scale means a
   second bot application and a second connector, not `--replicas 2`.
-- **Recording is not implemented**, so a Discord meeting has a transcript but no audio artifact.

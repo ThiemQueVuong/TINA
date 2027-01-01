@@ -72,6 +72,8 @@ export function LucianScrollToc({
   const clickUnlockTimerRef = useRef<number | null>(null);
   const scheduleDrawRef = useRef<(() => void) | null>(null);
   const headingsKey = headings.map((h) => `${h.level}:${h.text}`).join("\u0000");
+  const lastDocKeyRef = useRef<string | null>(docKey);
+  const prevHeadingsKeyRef = useRef(headingsKey);
 
   const placeMarkerRange = (firstIdx: number, lastIdx: number) => {
     const mk = markerRef.current;
@@ -90,6 +92,13 @@ export function LucianScrollToc({
   };
 
   useEffect(() => {
+    const prevHeadings = prevHeadingsKeyRef.current;
+    prevHeadingsKeyRef.current = headingsKey;
+    const prevDoc = lastDocKeyRef.current;
+    if (docKey !== null) lastDocKeyRef.current = docKey;
+    const switchedDoc = prevDoc !== null && docKey !== null && prevDoc !== docKey;
+    const changedHeadings = prevHeadings !== headingsKey;
+    if (!switchedDoc && !changedHeadings) return;
     clickLockUntilRef.current = 0;
     if (clickUnlockTimerRef.current !== null) {
       window.clearTimeout(clickUnlockTimerRef.current);
@@ -109,7 +118,7 @@ export function LucianScrollToc({
     const draw = () => {
       raf = 0;
       if (!sc.isConnected || !mk.isConnected) return;
-      if (Date.now() < clickLockUntilRef.current) return;
+      if (clickUnlockTimerRef.current !== null || Date.now() < clickLockUntilRef.current) return;
 
       const content = contentRef.current;
       if (!content) {

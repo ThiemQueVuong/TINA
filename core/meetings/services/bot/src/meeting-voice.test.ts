@@ -2478,3 +2478,59 @@ test('sharedMixedChannel preserves speaker identity across short post-wake silen
     await voice.stop();
   }
 });
+
+test('manualWake (voice_wake act) captures direct question without wake word and speak_stop cancels immediately', async () => {
+  let vadCallback!: (event: Record<string, unknown>) => void;
+  let kwsCallback!: (event: Record<string, unknown>) => void;
+  const states: string[] = [];
+  const questions: string[] = [];
+  let stopCalls = 0;
+  let resolveAnswer!: (val: { text: string; evidence_available?: boolean }) => void;
+
+  const api: VoiceApi = {
+    config: async () => ({ enabled: true, ready: true, revision: 1, wake_variants: [] }),
+    answer: async (question) => {
+      questions.push(question);
+      return new Promise((resolve) => { resolveAnswer = resolve; });
+    },
+    state: async (state) => { states.push(state); },
+    cancelTurn: async () => {},
+  };
+  const voice = new MeetingVoice(
+    api,
+    { async speak() { return 'completed'; }, async stop() { stopCalls++; } },
+    async () => {},
+    (onEvent) => { vadCallback = onEvent; return { send: () => true, close() {} }; },
+    () => {},
+    async () => true,
+    () => {},
+    (onEvent) => { kwsCallback = onEvent; return { send: () => true, close() {} }; },
+  );
+  try {
+    await voice.start();
+    vadCallback({ generation: 0, event: 'state', state: 'LISTENING' });
+    kwsCallback({ generation: 0, event: 'kws', status: 'ready', models: ['hey_tina', 'tina_oi'] });
+    assert.equal(states.at(-1), 'LISTENING');
+
+    await voice.external({ action: 'voice_wake' }, async () => {});
+    assert.equal(states.at(-1), 'CAPTURING');
+
+    const t0 = Date.now();
+    vadCallback({ generation: 0, event: 'activity', channel: 0, speech: true, stamp: t0 });
+    voice.hypothesis({
+      channel: 0, participant: 'p-1', speakerKey: 'ch-0:1',
+      startMs: t0 - 100, endMs: t0 + 800, text: 'Tiến độ sprint này thế nào?', final: true,
+    });
+    vadCallback({ generation: 0, event: 'activity', channel: 0, speech: false, endMs: t0 + 800, stamp: t0 + 800 });
+    await tick(200);
+    assert.deepEqual(questions, ['Tiến độ sprint này thế nào?']);
+    assert.equal(states.at(-1), 'THINKING');
+
+    await voice.external({ action: 'speak_stop' }, async () => {});
+    assert.ok(stopCalls >= 1);
+    assert.equal(states.at(-1), 'QUIET');
+    resolveAnswer?.({ text: 'ignored' });
+  } finally {
+    await voice.stop();
+  }
+});

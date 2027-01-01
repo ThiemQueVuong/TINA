@@ -250,10 +250,10 @@ _EXTENSION_ROUTES = {
         r"|agent/(?:meeting-translations/[1-9]\d*(?:/stream)?|workspace/(?:meeting-knowledge/[1-9]\d*|decisions(?:/[^/]+/history)?)))"
     ),
     "POST": re.compile(
-        r"/(?:bots|meetings/[1-9]\d*/(?:off-the-record|summon-voice|dismiss-voice)|agent/(?:meeting-translations/[1-9]\d*|workspace/(?:meeting-knowledge/[1-9]\d*"
+        r"/(?:bots(?:/(?:google_meet|teams|zoom|discord)/[^/]+/voice-wake)?|meetings/[1-9]\d*/(?:off-the-record|summon-voice|dismiss-voice)|agent/(?:meeting-translations/[1-9]\d*|workspace/(?:meeting-knowledge/[1-9]\d*"
         r"/(?:ask|facts/review|answers/[a-f0-9]{32}/apply|detect-drift)|decisions(?:/[^/]+/resolve-drift)?)))"
     ),
-    "DELETE": re.compile(r"/bots/(?:google_meet|teams|zoom)/[^/]+(?:/speak)?"),
+    "DELETE": re.compile(r"/bots/(?:google_meet|teams|zoom|discord)/[^/]+(?:/speak)?"),
 }
 
 
@@ -671,6 +671,13 @@ def create_app(
         if err is not None or segs is None:
             return err
         return await _forward("DELETE", _meeting(f"/bots/{segs[0]}/{segs[1]}/speak"), request)
+
+    @app.post("/bots/{platform}/{native_meeting_id}/voice-wake")
+    async def voice_wake(platform: str, native_meeting_id: str, request: Request):
+        segs, err = _encode_segments(platform, native_meeting_id)
+        if err is not None or segs is None:
+            return err
+        return await _forward("POST", _meeting(f"/bots/{segs[0]}/{segs[1]}/voice-wake"), request)
 
     @app.get("/bots/{platform}/{native_meeting_id}/speak/{command_id}")
     async def speech_state(platform: str, native_meeting_id: str, command_id: str, request: Request):

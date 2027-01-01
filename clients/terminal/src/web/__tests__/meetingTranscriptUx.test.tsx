@@ -200,7 +200,7 @@ describe("Meeting transcript UI/UX regression suite (Meeting 93)", () => {
       />,
     );
 
-    const scrollEl = container.querySelector('[class*="transcriptScroll"]') as HTMLDivElement;
+    const scrollEl = container.querySelector('.ui-sac__viewport[class*="transcriptScroll"]') as HTMLDivElement;
     expect(scrollEl).not.toBeNull();
     Object.defineProperty(scrollEl, "scrollTo", { value: scrollToSpy, configurable: true });
     vi.spyOn(scrollEl, "getBoundingClientRect").mockReturnValue({

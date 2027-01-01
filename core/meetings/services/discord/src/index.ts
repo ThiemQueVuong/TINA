@@ -31,7 +31,7 @@ import { SessionManager, type SessionFactory } from './session-manager.js';
 import { DiscordVoiceSession } from './session.js';
 import { createWorkloadServer } from './server.js';
 import { createSttFaultReporter, isExpectedTeardownAudioClosedFault } from './stt-faults.js';
-import { TinyAsrStreamClient, probeStreamingCapabilities } from './tinyasr-stream.js';
+import { TinyAsrStreamClient, asrScopeFromMeetingToken, probeStreamingCapabilities } from './tinyasr-stream.js';
 import { LiveKitStt } from './livekit-stt.js';
 import { NoiseSuppressor, createNativeNoiseWorker, livekitNoiseFactory } from './noise-suppression.js';
 import { DiscordAudioRecorder, createDiscordRecordingSink } from './recording.js';
@@ -44,6 +44,7 @@ import {
   nativeCombinedVoiceWorkerForEnv,
   nativeTurnWorkerForEnv,
   resolveEchoWindowMsForEnv,
+  resolveKwsWakeThreshold,
   voiceApi,
   voiceAsrReady,
   type OffTheRecordSyncPayload,
@@ -266,6 +267,7 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
           sessionEnv.TINA_VOICE_TURN_SHADOW === '1' && sessionEnv.TINA_VOICE_TURN_CONTROL === '1',
           false,
           resolveEchoWindowMsForEnv(sessionEnv),
+          resolveKwsWakeThreshold(sessionEnv),
         )
       : undefined;
     if (!voice) remoteNoise?.setEnabled(true);
@@ -287,12 +289,14 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
         signal: probeAbort.signal,
       });
       if (stopRequested || shuttingDown) return;
+      const asrScope = asrScopeFromMeetingToken(invocation.token);
       rawLiveAsrStream = streamingCap.streaming && streamingCap.wsUrl && streamingCap.mode
         ? new TinyAsrStreamClient({
             url: streamingCap.wsUrl,
             token: streamingCap.token || '',
             mode: streamingCap.mode,
             language: invocation.language ?? 'auto',
+            scope: asrScope,
           })
         : undefined;
       const liveAsrStream = rawLiveAsrStream ? offTheRecord.wrapLiveAsrStream(rawLiveAsrStream) : undefined;
@@ -385,8 +389,8 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
         }
         return;
       }
-      if (['speak', 'speak_stop', 'speech_speak', 'speech_stop'].includes(act.action)) {
-        if (offTheRecord.isActive() && (act.action === 'speak' || act.action === 'speech_speak')) {
+      if (['speak', 'speak_stop', 'speech_speak', 'speech_stop', 'voice_wake'].includes(act.action)) {
+        if (offTheRecord.isActive() && (act.action === 'speak' || act.action === 'speech_speak' || act.action === 'voice_wake')) {
           if (act.action === 'speech_speak') {
             await speechReporter(act.command_id, 'stopped').catch(() => {});
           }
@@ -412,7 +416,7 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
         voice: voicePort,
         lane: proxyLane,
         lifecycle,
-        allowSpeak: Boolean(invocation.voiceAgentEnabled),
+        allowSpeak: Boolean(invocation.voiceAgentEnabled || sessionEnv.TTS_SERVICE_URL?.trim()),
         deliverAudio: (frame) => {
           if (offTheRecord.shouldDropAudio(frame.pcm)) return;
           recorder?.feed(frame.pcm, frame.tsMs);

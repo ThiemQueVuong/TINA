@@ -500,6 +500,12 @@ summary:focus-visible,
   outline: none;
 }
 
+/* LucianTagInput (Word List / Glossary): the rounded .u029-field owns the focus-within ring —
+ * never stack a sharp inner input focus outline inside it. */
+.u029-field .u029-in:focus-visible {
+  outline: none;
+}
+
 @keyframes vx-op-pulse {
   0%, 100% { opacity: 0.4; }
   50% { opacity: 1; }

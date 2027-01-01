@@ -249,10 +249,10 @@ _MEETING_HTTP_CLIENT_LOCK = threading.Lock()
 def _meeting_http_client():
     global _MEETING_HTTP_CLIENT
     client = _MEETING_HTTP_CLIENT
-    if client is not None:
+    if client is not None and not client.is_closed:
         return client
     with _MEETING_HTTP_CLIENT_LOCK:
-        if _MEETING_HTTP_CLIENT is None:
+        if _MEETING_HTTP_CLIENT is None or _MEETING_HTTP_CLIENT.is_closed:
             import httpx
             _MEETING_HTTP_CLIENT = httpx.Client(
                 timeout=15.0,

@@ -105,7 +105,7 @@ export function LucianTagInput({
     <div className="ux u029" data-testid="lucian-tag-input">
       <div
         ref={fieldRef}
-        className={`u029-field ${shaking ? "shake" : ""} ${fieldDisabled ? "is-disabled" : ""}`}
+        className={`u029-field ${tags.length === 0 ? "is-empty" : ""} ${shaking ? "shake" : ""} ${fieldDisabled ? "is-disabled" : ""}`}
         onClick={(e) => {
           if (e.target === fieldRef.current && !isInputDisabled) {
             inputRef.current?.focus();

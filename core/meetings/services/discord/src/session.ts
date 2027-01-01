@@ -39,6 +39,13 @@ export const DEFAULT_EVERYONE_LEFT_MS = 120_000;
 export const DEFAULT_DISCONNECT_GRACE_MS = 30_000;
 export const DEFAULT_LANE_STOP_TIMEOUT_MS = 20_000;
 export const DEFAULT_LIFECYCLE_TIMEOUT_MS = 20_000;
+/** Trailing 16 kHz comfort silence emitted after Discord DTX stops delivering Opus packets so
+ *  Silero VAD (~500 ms), KWS sliding windows, and gmeet-pipeline's 1.5 s turn-close finalize
+ *  turns promptly instead of stalling until the next utterance or the 15 s idle timeout. */
+export const DEFAULT_DTX_SILENCE_TAIL_MS = 2_000;
+const DTX_INITIAL_GAP_MS = 30;
+const DTX_FRAME_MS = 20;
+const DTX_FRAME_SAMPLES_16K = 320;
 /** The gmeet lane's `AudioTimelinePool` budget is 16 sources. A fixed channel pool keeps every
  *  speaker inside it: a channel is a SLOT, not an identity (the name + participant id rotate the
  *  lane's turn), so reusing one is safe. */
@@ -104,6 +111,8 @@ export interface SessionDeps {
   disconnectGraceMs?: number;
   laneStopTimeoutMs?: number;
   lifecycleTimeoutMs?: number;
+  /** Trailing comfort-silence duration (ms) synthesized after Discord DTX pauses. Default 2000; 0 disables. */
+  dtxSilenceTailMs?: number;
   log?: (message: string) => void;
 }
 
@@ -113,6 +122,10 @@ interface SpeakerState {
   channel: number;
   resampler: Pcm48kStereoTo16kMono;
   lastTsMs: number;
+  emittedSamples: number;
+  nextSilenceTsMs: number;
+  silenceRemainingMs: number;
+  cancelSilence?: () => void;
 }
 
 function errorText(e: unknown): string {
@@ -165,6 +178,7 @@ export class DiscordVoiceSession {
   private readonly laneStopTimeoutMs: number;
   private readonly lifecycleTimeoutMs: number;
   private readonly disconnectGraceMs: number;
+  private readonly dtxSilenceTailMs: number;
 
   constructor(private readonly deps: SessionDeps, private readonly spec: SessionSpec) {
     this.workloadId = spec.workloadId;
@@ -177,6 +191,7 @@ export class DiscordVoiceSession {
     this.laneStopTimeoutMs = deps.laneStopTimeoutMs ?? DEFAULT_LANE_STOP_TIMEOUT_MS;
     this.lifecycleTimeoutMs = deps.lifecycleTimeoutMs ?? DEFAULT_LIFECYCLE_TIMEOUT_MS;
     this.disconnectGraceMs = deps.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+    this.dtxSilenceTailMs = Math.max(0, deps.dtxSilenceTailMs ?? DEFAULT_DTX_SILENCE_TAIL_MS);
   }
 
   get phase(): SessionPhase {
@@ -281,14 +296,18 @@ export class DiscordVoiceSession {
       this.deps.onVoiceHandle?.(handle);
       this.phaseValue = 'active';
       this.everActive = true;
-      try {
-        this.deps.onActive?.();
-      } catch (e) {
-        this.log(`onActive failed: ${errorText(e)}`);
-      }
       this.activeEmit = this.safeEmit(this.event('active'));
       this.armTimers();
       await this.activeEmit;
+      // Start voice/recording callbacks AFTER meeting-api acknowledges `active` so initial
+      // /bots/voice/.../config & /state probes never race against `joining` with HTTP 409.
+      if (this.currentPhase() === 'active') {
+        try {
+          this.deps.onActive?.();
+        } catch (e) {
+          this.log(`onActive failed: ${errorText(e)}`);
+        }
+      }
     } catch (e) {
       // Defensive: nothing above should throw, but a port that does must still terminate
       // truthfully rather than leave a workload running with no session behind it.
@@ -367,9 +386,43 @@ export class DiscordVoiceSession {
     if (!this.roster.has(userId)) this.onUserJoin(userId, undefined);
 
     const speaker = this.speakerFor(userId);
-    speaker.lastTsMs = tsMs;
+    speaker.cancelSilence?.();
+    speaker.cancelSilence = undefined;
+    // Never let a real packet stamp step behind comfort-silence frames emitted during a DTX gap
+    // (a backwards timestamp triggers `stamp < row['stamp']` source_resets in KWS).
+    const effectiveTsMs = speaker.emittedSamples > 0
+      ? Math.max(tsMs, speaker.nextSilenceTsMs)
+      : tsMs;
+    speaker.lastTsMs = effectiveTsMs;
     const mono = speaker.resampler.push(pcm);
-    if (mono.length) this.feed(speaker, mono, tsMs, speaker.resampler.outputSamples - mono.length);
+    if (mono.length) {
+      const startSample = speaker.emittedSamples;
+      speaker.emittedSamples += mono.length;
+      speaker.nextSilenceTsMs = effectiveTsMs + (mono.length / 16_000) * 1000;
+      speaker.silenceRemainingMs = this.dtxSilenceTailMs;
+      this.feed(speaker, mono, effectiveTsMs, startSample);
+      if (this.dtxSilenceTailMs > 0) {
+        this.scheduleSilenceTail(speaker, DTX_INITIAL_GAP_MS);
+      }
+    }
+  }
+
+  private scheduleSilenceTail(speaker: SpeakerState, delayMs: number): void {
+    speaker.cancelSilence?.();
+    speaker.cancelSilence = this.scheduler.after(delayMs, () => {
+      speaker.cancelSilence = undefined;
+      if (this.phaseValue !== 'active' || this.speakers.get(speaker.userId) !== speaker) return;
+      if (speaker.silenceRemainingMs <= 0) return;
+      const startSample = speaker.emittedSamples;
+      const tsMs = speaker.nextSilenceTsMs;
+      speaker.emittedSamples += DTX_FRAME_SAMPLES_16K;
+      speaker.nextSilenceTsMs += DTX_FRAME_MS;
+      speaker.silenceRemainingMs -= DTX_FRAME_MS;
+      this.feed(speaker, new Float32Array(DTX_FRAME_SAMPLES_16K), tsMs, startSample);
+      if (speaker.silenceRemainingMs > 0 && this.phaseValue === 'active' && this.speakers.get(speaker.userId) === speaker) {
+        this.scheduleSilenceTail(speaker, DTX_FRAME_MS);
+      }
+    });
   }
 
   private speakerFor(userId: string): SpeakerState {
@@ -386,6 +439,9 @@ export class DiscordVoiceSession {
       channel,
       resampler: new Pcm48kStereoTo16kMono(),
       lastTsMs: this.scheduler.now(),
+      emittedSamples: 0,
+      nextSilenceTsMs: this.scheduler.now(),
+      silenceRemainingMs: 0,
     };
     this.speakers.set(userId, speaker);
     return speaker;
@@ -401,6 +457,8 @@ export class DiscordVoiceSession {
       if (!oldest || speaker.lastTsMs < oldest.lastTsMs) oldest = speaker;
     }
     if (!oldest) return 0; // unreachable: the pool is non-empty and every slot is owned
+    oldest.cancelSilence?.();
+    oldest.cancelSilence = undefined;
     this.speakers.delete(oldest.userId);
     this.log(`channel ${oldest.channel} evicted ${oldest.userId} (pool of ${this.maxChannels})`);
     return oldest.channel;
@@ -409,11 +467,15 @@ export class DiscordVoiceSession {
   private releaseSpeaker(userId: string): void {
     const speaker = this.speakers.get(userId);
     if (!speaker) return;
+    speaker.cancelSilence?.();
+    speaker.cancelSilence = undefined;
     // Flush the resampler's few-sample tail before handing the slot back, so the end of the
     // last word is not truncated by the slot change.
     const tail = speaker.resampler.flush();
     if (tail.length && this.phaseValue === 'active') {
-      this.feed(speaker, tail, speaker.lastTsMs + 20, speaker.resampler.outputSamples - tail.length);
+      const startSample = speaker.emittedSamples;
+      speaker.emittedSamples += tail.length;
+      this.feed(speaker, tail, speaker.lastTsMs + 20, startSample);
     }
     this.speakers.delete(userId);
     if (!this.freeChannels.includes(speaker.channel)) this.freeChannels.push(speaker.channel);
@@ -511,6 +573,10 @@ export class DiscordVoiceSession {
   private cancelAllTimers(): void {
     for (const cancel of this.timers.values()) cancel();
     this.timers.clear();
+    for (const speaker of this.speakers.values()) {
+      speaker.cancelSilence?.();
+      speaker.cancelSilence = undefined;
+    }
   }
 
   // ── terminal ─────────────────────────────────────────────────────────────────────
@@ -578,7 +644,10 @@ export class DiscordVoiceSession {
     } catch (e) {
       this.log(`onTerminal failed: ${errorText(e)}`);
     }
-    this.log(`session ${this.workloadId} ${outcome.status} (${outcome.completionReason})`);
+    this.log(
+      `session ${this.workloadId} ${outcome.status} (${outcome.completionReason})` +
+      (outcome.reason ? `: ${outcome.reason}` : ''),
+    );
   }
 
   private async leaveQuietly(): Promise<void> {

@@ -18,3 +18,8 @@ def test_speech_receipts_keep_owner_scope_and_stop_query():
                                       FakeDownstream(), FakeRedis()))
     assert restricted.get(path + '/' + identifier, headers=headers).status_code == 403
     assert api.post('/bots/internal/callback/speech', headers=headers, json={}).status_code == 404
+    wake_path = '/bots/discord/123:456/voice-wake'
+    assert api.post(wake_path, headers=headers).status_code == 200
+    assert downstream.last['headers']['x-user-id'] == '7'
+    assert downstream.last['url'].endswith('/bots/discord/123%3A456/voice-wake')
+    assert restricted.post(wake_path, headers=headers).status_code == 403
