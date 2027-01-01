@@ -13,6 +13,7 @@
  */
 import type { LiveAsrEvent, LiveAsrStream } from '@tina/gmeet-pipeline';
 import { encodePcm16 } from '@tina/transcribe-whisper';
+import { createHash } from 'node:crypto';
 import type { Invocation } from './config.js';
 
 export type TinyAsrConnectionMode = 'bridge' | 'direct';
@@ -142,11 +143,28 @@ export async function probeStreamingCapabilities(
   }
 }
 
+export function asrScopeFromMeetingToken(token?: string): string | undefined {
+  if (!token) return undefined;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { user_id?: unknown };
+    const uid = payload?.user_id;
+    if (typeof uid !== 'number' && typeof uid !== 'string') return undefined;
+    const subject = String(uid).trim();
+    if (!subject) return undefined;
+    return `u-${createHash('sha256').update(subject, 'utf8').digest('hex').slice(0, 16)}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface TinyAsrStreamClientOptions {
   url: string;
   token: string;
   mode: TinyAsrConnectionMode;
   language?: string;
+  scope?: string;
   log?: (event: string) => void;
   webSocketFactory?: (url: string, protocols: string[]) => WebSocket;
   closeTurnTimeoutMs?: number;
@@ -169,12 +187,14 @@ export class TinyAsrStreamClient implements LiveAsrStream {
   private readonly wsFactory: (url: string, protocols: string[]) => WebSocket;
   private readonly closeTurnTimeoutMs: number;
   private readonly language: string;
+  private readonly scope?: string;
 
   constructor(private readonly opts: TinyAsrStreamClientOptions) {
     this.log = opts.log ?? ((event) => console.log(JSON.stringify({ type: 'tinyasr_stream', platform: 'discord', event, at_ms: Date.now() })));
     this.wsFactory = opts.webSocketFactory ?? ((url, protocols) => new WebSocket(url, protocols));
     this.closeTurnTimeoutMs = opts.closeTurnTimeoutMs ?? CLOSE_TURN_TIMEOUT_MS;
     this.language = (opts.language || 'auto').trim() || 'auto';
+    this.scope = opts.scope?.trim() || undefined;
   }
 
   private report(event: string): void {
@@ -296,8 +316,11 @@ export class TinyAsrStreamClient implements LiveAsrStream {
             clearTimeout(this.timer);
             this.timer = undefined;
             this.ready = true;
-            if (this.language && this.language !== 'auto') {
-              socket.send(JSON.stringify({ type: 'config', language: this.language }));
+            if ((this.language && this.language !== 'auto') || this.scope) {
+              const cfg: Record<string, unknown> = { type: 'config' };
+              if (this.language && this.language !== 'auto') cfg.language = this.language;
+              if (this.scope) cfg.scope = this.scope;
+              socket.send(JSON.stringify(cfg));
             }
             for (const item of this.queued) socket.send(item);
             this.queued = [];
@@ -359,16 +382,14 @@ export class TinyAsrStreamClient implements LiveAsrStream {
 
   startTurn(turn: string, originMs: number, language?: string): void {
     if (this.closed || !turn) return;
-    if (
-      this.enqueueOrSend(
-        JSON.stringify({
-          type: 'start',
-          stream: turn,
-          origin_ms: Math.round(originMs),
-          language: language || this.language,
-        }),
-      )
-    ) {
+    const payload: Record<string, unknown> = {
+      type: 'start',
+      stream: turn,
+      origin_ms: Math.round(originMs),
+      language: language || this.language,
+    };
+    if (this.scope) payload.scope = this.scope;
+    if (this.enqueueOrSend(JSON.stringify(payload))) {
       this.activeStreamsOnSocket.add(turn);
     }
   }

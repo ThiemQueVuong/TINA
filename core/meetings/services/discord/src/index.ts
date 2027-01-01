@@ -31,7 +31,7 @@ import { SessionManager, type SessionFactory } from './session-manager.js';
 import { DiscordVoiceSession } from './session.js';
 import { createWorkloadServer } from './server.js';
 import { createSttFaultReporter, isExpectedTeardownAudioClosedFault } from './stt-faults.js';
-import { TinyAsrStreamClient, probeStreamingCapabilities } from './tinyasr-stream.js';
+import { TinyAsrStreamClient, asrScopeFromMeetingToken, probeStreamingCapabilities } from './tinyasr-stream.js';
 import { LiveKitStt } from './livekit-stt.js';
 import { NoiseSuppressor, createNativeNoiseWorker, livekitNoiseFactory } from './noise-suppression.js';
 import { DiscordAudioRecorder, createDiscordRecordingSink } from './recording.js';
@@ -289,12 +289,14 @@ export async function startConnector(env: NodeJS.ProcessEnv = process.env): Prom
         signal: probeAbort.signal,
       });
       if (stopRequested || shuttingDown) return;
+      const asrScope = asrScopeFromMeetingToken(invocation.token);
       rawLiveAsrStream = streamingCap.streaming && streamingCap.wsUrl && streamingCap.mode
         ? new TinyAsrStreamClient({
             url: streamingCap.wsUrl,
             token: streamingCap.token || '',
             mode: streamingCap.mode,
             language: invocation.language ?? 'auto',
+            scope: asrScope,
           })
         : undefined;
       const liveAsrStream = rawLiveAsrStream ? offTheRecord.wrapLiveAsrStream(rawLiveAsrStream) : undefined;
