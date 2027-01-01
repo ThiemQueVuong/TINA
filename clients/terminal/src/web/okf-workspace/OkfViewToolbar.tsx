@@ -36,6 +36,10 @@ export interface OkfViewToolbarProps {
   extraActionsSlot?: ReactNode;
   onOpenMobileSidebar?: () => void;
   onSelectView: (view: OkfSavedView) => void;
+  onSaveCustomView?: (label: string) => void;
+  onUpdateCustomView?: (viewId: string) => void;
+  onDeleteCustomView?: (viewId: string) => void;
+  isActiveCustomViewDirty?: boolean;
   onChangeLayout: (layout: OkfViewLayout) => void;
   onChangeQuery: (query: string) => void;
   onChangeFilters: (next: OkfFilterState) => void;
@@ -76,6 +80,10 @@ export function OkfViewToolbar({
   extraActionsSlot,
   onOpenMobileSidebar,
   onSelectView,
+  onSaveCustomView,
+  onUpdateCustomView,
+  onDeleteCustomView,
+  isActiveCustomViewDirty = false,
   onChangeLayout,
   onChangeQuery,
   onChangeFilters,
@@ -87,9 +95,11 @@ export function OkfViewToolbar({
   panelOpen = false,
   onTogglePanel,
 }: OkfViewToolbarProps) {
-  const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | "save-view" | null>(null);
+  const [newViewName, setNewViewName] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const saveTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -102,7 +112,9 @@ export function OkfViewToolbar({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        const wasSaveView = openMenu === "save-view";
         setOpenMenu(null);
+        if (wasSaveView) saveTriggerRef.current?.focus();
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -117,6 +129,19 @@ export function OkfViewToolbar({
   const visibleSet = new Set(visibleColumns);
   const activeSortLabel = SORT_OPTIONS.find((opt) => opt.value === sort.field)?.label ?? "Updated";
   const isCustomSort = sort.field !== "updated" || sort.dir !== "desc";
+
+  const openSaveViewPopover = () => {
+    setNewViewName("");
+    setOpenMenu((m) => (m === "save-view" ? null : "save-view"));
+  };
+
+  const handleConfirmSaveView = () => {
+    const trimmed = newViewName.trim();
+    if (!trimmed || !onSaveCustomView) return;
+    onSaveCustomView(trimmed);
+    setNewViewName("");
+    setOpenMenu(null);
+  };
 
   const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
     const count = savedViews.length;
@@ -179,11 +204,23 @@ export function OkfViewToolbar({
   }
   const dropdownFilterCount = activeFilterChips.length;
 
+  const capturedSummaryParts: string[] = [];
+  if (query.trim()) capturedSummaryParts.push(`Search "${query.trim()}"`);
+  for (const chip of activeFilterChips) capturedSummaryParts.push(chip.label);
+  if (isCustomSort) capturedSummaryParts.push(`Sort: ${activeSortLabel} (${sort.dir})`);
+  if (layout === "board") capturedSummaryParts.push("Board");
+  else if (visibleColumns.length !== activeObject.defaultColumns.length) {
+    capturedSummaryParts.push(`${visibleColumns.length} columns`);
+  }
+  const capturedSummary =
+    capturedSummaryParts.length > 0 ? capturedSummaryParts.join(" · ") : "Current view settings";
+
   const isFilteredCount = activeFilterCount > 0 || matchedCount !== totalInObject;
   const countLabel = isFilteredCount
     ? `Showing ${matchedCount} of ${totalInObject}`
     : `${totalInObject} ${totalInObject === 1 ? activeObject.singular.toLowerCase() : "records"}`;
-  const showActiveBar = activeFilterChips.length > 0 || activeFilterCount > 0 || isFilteredCount;
+  const showActiveBar =
+    activeFilterChips.length > 0 || activeFilterCount > 0 || isFilteredCount || isActiveCustomViewDirty;
 
   return (
     <div ref={rootRef} className={styles.toolbar}>
@@ -240,41 +277,138 @@ export function OkfViewToolbar({
       </div>
 
       <div className={styles.toolbarSub}>
-        {savedViews.length > 1 ? (
-          <div
-            className={styles.viewTabsBar}
-            role="tablist"
-            aria-label="Saved views"
-            data-testid="okf-view-switcher"
-          >
-            {savedViews.map((view, idx) => {
-              const selected = view.id === activeView?.id;
-              const tabCount = viewCounts ? viewCounts[view.id] : undefined;
-              return (
+        {savedViews.length > 1 || onSaveCustomView ? (
+          <div className={styles.viewTabsGroup}>
+            <div
+              className={styles.viewTabsBar}
+              role="tablist"
+              aria-label="Saved views"
+              data-testid="okf-view-switcher"
+            >
+              {savedViews.map((view, idx) => {
+                const selected = view.id === activeView?.id;
+                const tabCount = viewCounts ? viewCounts[view.id] : undefined;
+                const isFirstCustom = view.isCustom && (idx === 0 || !savedViews[idx - 1]?.isCustom);
+                return (
+                  <div
+                    key={view.id}
+                    className={`${styles.viewTabWrap} ${view.isCustom ? styles.viewTabCustomWrap : ""} ${selected ? styles.viewTabWrapActive : ""}`}
+                  >
+                    {isFirstCustom && <span className={styles.viewTabDivider} aria-hidden="true" />}
+                    <button
+                      ref={(el) => {
+                        tabRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onSelectView(view);
+                      }}
+                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                      data-testid={`okf-saved-view-${view.id}`}
+                    >
+                      <span>{view.label}</span>
+                      {selected && view.isCustom && isActiveCustomViewDirty && (
+                        <span
+                          className={styles.viewTabDirtyDot}
+                          title="Unsaved view changes"
+                          aria-label="Unsaved changes"
+                        />
+                      )}
+                      {typeof tabCount === "number" && (
+                        <span className={styles.viewTabCount}>{tabCount}</span>
+                      )}
+                    </button>
+                    {view.isCustom && onDeleteCustomView && (
+                      <button
+                        type="button"
+                        className={styles.viewTabDeleteBtn}
+                        aria-label={`Delete saved view ${view.label}`}
+                        title={`Delete ${view.label}`}
+                        onClick={() => onDeleteCustomView(view.id)}
+                        data-testid={`okf-delete-view-${view.id}`}
+                      >
+                        <WebIcon name="close" size={11} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {onSaveCustomView && (
+              <div className={styles.menuAnchor}>
                 <button
-                  key={view.id}
-                  ref={(el) => {
-                    tabRefs.current[idx] = el;
-                  }}
+                  ref={saveTriggerRef}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectView(view);
-                  }}
-                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                  data-testid={`okf-saved-view-${view.id}`}
+                  className={`${styles.viewTabAddBtn} ${openMenu === "save-view" ? styles.viewTabAddBtnActive : ""}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={openMenu === "save-view"}
+                  aria-label="Save current view"
+                  title="Save current view"
+                  onClick={openSaveViewPopover}
+                  data-testid="okf-save-view-trigger"
                 >
-                  <span>{view.label}</span>
-                  {typeof tabCount === "number" && (
-                    <span className={styles.viewTabCount}>{tabCount}</span>
-                  )}
+                  <WebIcon name="plus" size={13} />
                 </button>
-              );
-            })}
+                {openMenu === "save-view" && (
+                  <div
+                    className={`${styles.popover} ${styles.saveViewPopover}`}
+                    role="dialog"
+                    aria-label="Save custom view"
+                    data-testid="okf-save-view-popover"
+                  >
+                    <div className={styles.popoverHeader}>
+                      <span>Save view</span>
+                    </div>
+                    <div className={styles.saveViewSummary}>{capturedSummary}</div>
+                    <form
+                      className={styles.saveViewForm}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleConfirmSaveView();
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className={styles.saveViewInput}
+                        value={newViewName}
+                        onChange={(e) => setNewViewName(e.target.value)}
+                        placeholder="e.g., Unverified research"
+                        aria-label="Saved view name"
+                        maxLength={40}
+                        autoFocus
+                        data-testid="okf-save-view-name"
+                      />
+                      <div className={styles.saveViewActions}>
+                        <button
+                          type="button"
+                          className={styles.ghostBtn}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            saveTriggerRef.current?.focus();
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className={styles.primaryBtn}
+                          disabled={!newViewName.trim()}
+                          data-testid="okf-save-view-submit"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div />
@@ -594,6 +728,26 @@ export function OkfViewToolbar({
                 Clear
               </button>
             )}
+
+            {activeView?.isCustom && isActiveCustomViewDirty && onUpdateCustomView ? (
+              <button
+                type="button"
+                className={styles.toolbarSaveLink}
+                onClick={() => onUpdateCustomView(activeView.id)}
+                data-testid="okf-update-view-btn"
+              >
+                Update "{activeView.label}"
+              </button>
+            ) : onSaveCustomView ? (
+              <button
+                type="button"
+                className={styles.toolbarSaveLink}
+                onClick={openSaveViewPopover}
+                data-testid="okf-save-view-bar-btn"
+              >
+                Save view
+              </button>
+            ) : null}
           </div>
 
           <div

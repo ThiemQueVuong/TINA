@@ -455,8 +455,17 @@
   outline-offset: 1px;
 }
 
-.viewTabsBar {
+.viewTabsGroup {
   flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.viewTabsBar {
+  flex: 0 1 auto;
   min-width: 0;
   height: 38px;
   display: flex;
@@ -469,6 +478,152 @@
 
 .viewTabsBar::-webkit-scrollbar {
   display: none;
+}
+
+.viewTabWrap {
+  flex: 0 0 auto;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.viewTabDivider {
+  width: 1px;
+  height: 14px;
+  margin-right: 10px;
+  background: var(--tw-line-soft);
+  flex: 0 0 auto;
+}
+
+.viewTabDirtyDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--tw-mint);
+  flex: 0 0 auto;
+}
+
+.viewTabDeleteBtn {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tw-text-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.viewTabCustomWrap:hover .viewTabDeleteBtn,
+.viewTabCustomWrap:focus-within .viewTabDeleteBtn,
+.viewTabWrapActive .viewTabDeleteBtn {
+  opacity: 1;
+}
+
+.viewTabDeleteBtn:hover {
+  background: color-mix(in oklch, var(--tw-text) 8%, transparent);
+  color: var(--tw-text);
+}
+
+.viewTabDeleteBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
+}
+
+.viewTabAddBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.viewTabAddBtn:hover,
+.viewTabAddBtnActive {
+  background: color-mix(in oklch, var(--tw-text) 7%, transparent);
+  color: var(--tw-text);
+}
+
+.viewTabAddBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
+}
+
+.saveViewPopover {
+  width: 272px;
+  padding: 10px 11px;
+  gap: 8px;
+}
+
+.saveViewSummary {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--tw-text-3);
+  padding: 0 2px;
+}
+
+.saveViewForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.saveViewInput {
+  width: 100%;
+  height: 31px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-bg);
+  color: var(--tw-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.saveViewInput:focus {
+  border-color: var(--tw-line-strong);
+}
+
+.saveViewActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.toolbarSaveLink {
+  border: 0;
+  background: transparent;
+  color: var(--tw-mint);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.toolbarSaveLink:hover {
+  background: color-mix(in oklch, var(--tw-mint) 10%, transparent);
+}
+
+.toolbarSaveLink:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
 }
 
 .viewTab {
@@ -4338,9 +4493,18 @@
 
 :global(html[data-theme="light"]) .sidebarSearch,
 :global(html[data-theme="light"]) .textInput,
+:global(html[data-theme="light"]) .saveViewInput,
 :global(html[data-theme="light"]) .filterFieldSelect {
   background: #ffffff;
   border-color: #d5deda;
+}
+
+:global(html[data-theme="light"]) .toolbarSaveLink {
+  color: #146353;
+}
+
+:global(html[data-theme="light"]) .toolbarSaveLink:hover {
+  background: rgba(20, 99, 83, 0.08);
 }
 
 :global(html[data-theme="light"]) .inlineSearch {
@@ -4781,6 +4945,9 @@
   .navRow,
   .navRowMoreToggle .navRowIcon,
   .viewTab,
+  .viewTabDeleteBtn,
+  .viewTabAddBtn,
+  .toolbarSaveLink,
   .segmentedBtn,
   .primaryBtn,
   .ghostBtn,

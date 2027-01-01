@@ -8,6 +8,8 @@ import {
   categorizePath,
   ensureEntityFrontmatterForPath,
   formatYamlScalar,
+  friendlyEntityLaneLabel,
+  friendlyEntityType,
   friendlyPageTitle,
   needsNoteTitleHydration,
   parseDocumentClean,
@@ -2084,6 +2086,18 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Alice Nguyen \(Person\)/i }));
     const inspector = screen.getByRole("complementary", { name: "Selected item details" });
     expect(within(inspector).getByRole("heading", { name: "Alice Nguyen" })).toBeTruthy();
+
+    // #3 Graph Inspector parity: 3D pearl orb for People, Company label sync, deduplicated mutual relations & Tag pills
+    expect(inspector.querySelector('[data-avatar-style="orb"][data-person-tone]')).toBeTruthy();
+    expect(friendlyEntityType("organization")).toBe("Company");
+    expect(friendlyEntityType("company")).toBe("Company");
+    expect(friendlyEntityLaneLabel("organization")).toBe("Companies");
+    const connSection = within(inspector).getByTestId("graph-inspector-connections");
+    const tinaRows = within(connSection).getAllByRole("button", { name: /TINA/i });
+    expect(tinaRows.length).toBe(1);
+    expect(tinaRows[0].getAttribute("data-direction")).toBe("mutual");
+    const tagsSection = within(inspector).getByTestId("graph-inspector-tags");
+    expect(within(tagsSection).getByRole("button", { name: "#design" })).toBeTruthy();
 
     // Category filter lives in the bottom floating legend and surfaces a removable active chip in the compact toolbar
     const legend = screen.getByLabelText("Node categories legend");

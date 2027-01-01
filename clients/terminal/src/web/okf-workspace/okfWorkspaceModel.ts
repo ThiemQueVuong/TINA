@@ -100,7 +100,10 @@ export interface OkfSavedView {
   label: string;
   layout?: OkfViewLayout;
   filters: OkfFilterState;
+  query?: string;
   sort: OkfSortSpec;
+  visibleColumns?: readonly OkfColumnId[];
+  isCustom?: boolean;
 }
 
 export interface OkfRecord {
@@ -570,9 +573,10 @@ export function countRecordsBySavedView(
   const counts: Record<string, number> = {};
   for (const view of views) {
     const tagFilter = view.filters.tag.trim().toLowerCase();
+    const viewQuery = (view.query ?? "").trim().toLowerCase();
     let n = 0;
     for (const rec of scoped) {
-      if (matchesRecordFilters(rec, "", view.filters, tagFilter)) n += 1;
+      if (matchesRecordFilters(rec, viewQuery, view.filters, tagFilter)) n += 1;
     }
     counts[view.id] = n;
   }
@@ -913,6 +917,173 @@ const MORE_OBJECTS_STORAGE_KEY = "tina.okfWorkspace.sidebarMoreObjects.v1";
 const TABLE_DENSITY_STORAGE_KEY = "tina.okfWorkspace.density.v1";
 const TABLE_PAGE_SIZE_STORAGE_KEY = "tina.okfWorkspace.pageSize.v1";
 const BOARD_GROUP_BY_STORAGE_KEY = "tina.okfWorkspace.boardGroupBy.v1";
+const CUSTOM_VIEWS_STORAGE_KEY = "tina.okfWorkspace.customViews.v1";
+
+const VALID_TRUST_FILTERS = new Set<OkfFilterState["trust"]>([
+  "all",
+  "human-reviewed",
+  "machine-confirmed",
+  "unverified",
+]);
+const VALID_LIFECYCLE_FILTERS = new Set<OkfFilterState["lifecycle"]>([
+  "all",
+  "stable",
+  "draft",
+  "contested",
+  "deprecated",
+]);
+const VALID_REVIEW_FILTERS = new Set<OkfFilterState["review"]>([
+  "all",
+  "needs_review",
+  "stale",
+  "contested",
+]);
+const VALID_SORT_FIELDS = new Set<OkfSortField>([
+  "name",
+  "updated",
+  "stale_after",
+  "trust",
+  "lifecycle",
+  "sources",
+]);
+
+function customViewsBucketKey(workspaceKey: string, objectId: OkfObjectId): string {
+  return `${workspaceKey || "default"}::${objectId}`;
+}
+
+function sanitizeSavedView(raw: unknown): OkfSavedView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === "string" && obj.id.startsWith("custom:") ? obj.id : "";
+  const label = typeof obj.label === "string" ? obj.label.trim().slice(0, 40) : "";
+  if (!id || !label) return null;
+
+  const rawFilters = (obj.filters && typeof obj.filters === "object"
+    ? obj.filters
+    : {}) as Record<string, unknown>;
+  const filters: OkfFilterState = {
+    trust: VALID_TRUST_FILTERS.has(rawFilters.trust as OkfFilterState["trust"])
+      ? (rawFilters.trust as OkfFilterState["trust"])
+      : "all",
+    lifecycle: VALID_LIFECYCLE_FILTERS.has(rawFilters.lifecycle as OkfFilterState["lifecycle"])
+      ? (rawFilters.lifecycle as OkfFilterState["lifecycle"])
+      : "all",
+    review: VALID_REVIEW_FILTERS.has(rawFilters.review as OkfFilterState["review"])
+      ? (rawFilters.review as OkfFilterState["review"])
+      : "all",
+    tag: typeof rawFilters.tag === "string" ? rawFilters.tag : "",
+  };
+
+  const rawSort = (obj.sort && typeof obj.sort === "object"
+    ? obj.sort
+    : {}) as Record<string, unknown>;
+  const sort: OkfSortSpec = {
+    field: VALID_SORT_FIELDS.has(rawSort.field as OkfSortField)
+      ? (rawSort.field as OkfSortField)
+      : "updated",
+    dir: rawSort.dir === "asc" ? "asc" : "desc",
+  };
+
+  const layout: OkfViewLayout | undefined =
+    obj.layout === "table" || obj.layout === "board" ? obj.layout : undefined;
+  const query = typeof obj.query === "string" ? obj.query.trim() : "";
+  const visibleColumns = Array.isArray(obj.visibleColumns)
+    ? (obj.visibleColumns.filter(
+        (c): c is OkfColumnId => typeof c === "string" && c in OKF_COLUMNS,
+      ) as OkfColumnId[])
+    : undefined;
+
+  return {
+    id,
+    label,
+    ...(layout ? { layout } : {}),
+    filters,
+    ...(query ? { query } : {}),
+    sort,
+    ...(visibleColumns && visibleColumns.length > 0 ? { visibleColumns } : {}),
+    isCustom: true,
+  };
+}
+
+export function readOkfCustomViews(workspaceKey: string, objectId: OkfObjectId): OkfSavedView[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_VIEWS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const bucket = parsed && typeof parsed === "object" ? parsed[customViewsBucketKey(workspaceKey, objectId)] : null;
+    if (!Array.isArray(bucket)) return [];
+    return bucket.map(sanitizeSavedView).filter((v): v is OkfSavedView => Boolean(v));
+  } catch {
+    return [];
+  }
+}
+
+export function writeOkfCustomViews(
+  workspaceKey: string,
+  objectId: OkfObjectId,
+  views: readonly OkfSavedView[],
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_VIEWS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const next: Record<string, unknown> = parsed && typeof parsed === "object" ? { ...parsed } : {};
+    const key = customViewsBucketKey(workspaceKey, objectId);
+    if (views.length === 0) {
+      delete next[key];
+    } else {
+      next[key] = views;
+    }
+    window.localStorage.setItem(CUSTOM_VIEWS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota or private-mode failures cleanly
+  }
+}
+
+export function makeCustomSavedViewId(label: string, existingIds: ReadonlySet<string>): string {
+  const baseSlug =
+    label
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 28) || "view";
+  let candidate = `custom:${baseSlug}`;
+  let idx = 2;
+  while (existingIds.has(candidate)) {
+    candidate = `custom:${baseSlug}-${idx}`;
+    idx += 1;
+  }
+  return candidate;
+}
+
+export function doesCustomViewMatchState(
+  view: OkfSavedView,
+  state: {
+    filters: OkfFilterState;
+    query: string;
+    sort: OkfSortSpec;
+    layout: OkfViewLayout;
+    visibleColumns: readonly OkfColumnId[];
+  },
+): boolean {
+  if (view.filters.trust !== state.filters.trust) return false;
+  if (view.filters.lifecycle !== state.filters.lifecycle) return false;
+  if (view.filters.review !== state.filters.review) return false;
+  if (view.filters.tag.trim() !== state.filters.tag.trim()) return false;
+  if ((view.query ?? "").trim() !== state.query.trim()) return false;
+  if (view.sort.field !== state.sort.field || view.sort.dir !== state.sort.dir) return false;
+  if (view.layout && view.layout !== state.layout) return false;
+  if (view.visibleColumns && view.visibleColumns.length > 0) {
+    if (view.visibleColumns.length !== state.visibleColumns.length) return false;
+    for (let i = 0; i < view.visibleColumns.length; i += 1) {
+      if (view.visibleColumns[i] !== state.visibleColumns[i]) return false;
+    }
+  }
+  return true;
+}
 
 export type OkfTableDensity = "normal" | "compact";
 export type OkfTablePageSize = 25 | 50 | "all";

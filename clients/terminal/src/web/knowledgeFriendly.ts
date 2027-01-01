@@ -77,7 +77,7 @@ export const LIBRARY_CATEGORIES: readonly CategoryMeta[] = [
     label: "Topics & Orgs",
     singular: "Topic",
     icon: "hash",
-    description: "Organizations, concepts, and topics",
+    description: "Companies, concepts, and topics",
   },
   {
     id: "files",
@@ -387,8 +387,8 @@ export function friendlyEntityType(type: string): string {
     project: "Project",
     task: "Task",
     topic: "Topic",
-    company: "Organization",
-    organization: "Organization",
+    company: "Company",
+    organization: "Company",
     page: "Page",
     tag: "Tag",
   };
@@ -404,8 +404,8 @@ export function friendlyEntityLaneLabel(type: string): string {
     project: "Projects",
     task: "Tasks",
     topic: "Topics",
-    company: "Organizations",
-    organization: "Organizations",
+    company: "Companies",
+    organization: "Companies",
     page: "Pages",
     tag: "Tags",
   };

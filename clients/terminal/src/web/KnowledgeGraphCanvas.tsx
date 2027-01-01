@@ -15,11 +15,12 @@ import {
   type PointerEvent,
   type WheelEvent,
 } from "react";
-import { WebIcon } from "./Icons";
+import { WebIcon, type WebIconName } from "./Icons";
 import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { LucianCheckbox } from "./lucian/LucianFormControls";
 import { friendlyEntityLaneLabel, friendlyEntityType } from "./knowledgeFriendly";
+import { getPersonAvatarTone, getRecordMonogram } from "./okf-workspace/okfWorkspaceModel";
 import {
   buildConstellationGraph,
   computeFitCamera,
@@ -51,6 +52,88 @@ export interface GraphSpaceOption {
 
 type GraphViewMode = "graph" | "columns";
 type GraphScopeMode = "connected" | "all" | "unlinked";
+type GraphConnectionDirection = "mutual" | "outgoing" | "incoming";
+
+interface GraphInspectorConnection {
+  node: ConstellationNode;
+  direction: GraphConnectionDirection;
+}
+
+function nodeLeadIconName(type: ConstellationNodeType): WebIconName {
+  switch (type) {
+    case "meeting":
+      return "video";
+    case "task":
+      return "checkSquare";
+    case "project":
+      return "layers";
+    case "organization":
+      return "building";
+    case "person":
+      return "user";
+    case "topic":
+    case "tag":
+      return "hash";
+    default:
+      return "fileText";
+  }
+}
+
+function directionMeta(direction: GraphConnectionDirection): { glyph: string; label: string } {
+  if (direction === "mutual") return { glyph: "↔", label: "Linked both ways" };
+  if (direction === "outgoing") return { glyph: "→", label: "Links to" };
+  return { glyph: "←", label: "Mentioned in" };
+}
+
+function renderNodeLeadAvatar(node: ConstellationNode, size: "hero" | "row" | "mini") {
+  if (node.type === "person") {
+    const sizeClass =
+      size === "hero"
+        ? styles.inspectorOrbHero
+        : size === "row"
+          ? styles.inspectorOrbRow
+          : styles.inspectorOrbMini;
+    return (
+      <span
+        className={`${styles.inspectorOrb} ${sizeClass}`}
+        aria-hidden="true"
+        data-lead-shape="circle"
+        data-avatar-style="orb"
+        data-person-tone={getPersonAvatarTone(node.title)}
+      >
+        <span className={styles.inspectorOrbSr}>{getRecordMonogram(node.title)}</span>
+      </span>
+    );
+  }
+  if (node.type === "organization") {
+    const companyClass =
+      size === "hero"
+        ? styles.inspectorAvatarCompanyHero
+        : size === "row"
+          ? styles.inspectorAvatarCompanyRow
+          : styles.inspectorAvatarCompanyMini;
+    return (
+      <span className={companyClass} aria-hidden="true" data-lead-shape="square">
+        {getRecordMonogram(node.title)}
+      </span>
+    );
+  }
+  if (size === "hero") {
+    return (
+      <span className={styles.inspectorAvatarTile} aria-hidden="true" data-lead-shape="tile">
+        <WebIcon name={nodeLeadIconName(node.type)} size={17} />
+      </span>
+    );
+  }
+  if (size === "row") {
+    return (
+      <span className={styles.inspectorRowIcon} aria-hidden="true">
+        <WebIcon name={nodeLeadIconName(node.type)} size={13} />
+      </span>
+    );
+  }
+  return null;
+}
 
 const BATCH_SIZE = 10;
 const MAX_FILES_PER_SPACE = 160;
@@ -459,6 +542,40 @@ export function KnowledgeGraphCanvas({
         .filter((n): n is ConstellationNode => Boolean(n)),
     [graph, selectedId, byId],
   );
+
+  const { inspectorConnections, inspectorTags } = useMemo(() => {
+    if (!selected) {
+      return {
+        inspectorConnections: [] as GraphInspectorConnection[],
+        inspectorTags: [] as ConstellationNode[],
+      };
+    }
+    const outgoingIds = new Set(linksTo.map((n) => n.id));
+    const incomingIds = new Set(linkedFrom.map((n) => n.id));
+    const allIds = new Set<string>([...outgoingIds, ...incomingIds]);
+    allIds.delete(selected.id);
+
+    const connections: GraphInspectorConnection[] = [];
+    const tags: ConstellationNode[] = [];
+    for (const id of allIds) {
+      const node = byId.get(id);
+      if (!node) continue;
+      if (!selected.isTag && node.isTag) {
+        tags.push(node);
+        continue;
+      }
+      const out = outgoingIds.has(id);
+      const inc = incomingIds.has(id);
+      const direction: GraphConnectionDirection = out && inc ? "mutual" : out ? "outgoing" : "incoming";
+      connections.push({ node, direction });
+    }
+    const dirRank: Record<GraphConnectionDirection, number> = { mutual: 0, outgoing: 1, incoming: 2 };
+    connections.sort(
+      (a, b) => dirRank[a.direction] - dirRank[b.direction] || a.node.title.localeCompare(b.node.title),
+    );
+    tags.sort((a, b) => a.title.localeCompare(b.title));
+    return { inspectorConnections: connections, inspectorTags: tags };
+  }, [selected, linksTo, linkedFrom, byId]);
 
   // ── Fit to View helper ───────────────────────────────────────────────
   const fitConstellation = useCallback(() => {
@@ -1607,10 +1724,14 @@ export function KnowledgeGraphCanvas({
               >
                 {selected && (
                   <>
-                    <span
-                      className={styles.legendDot}
-                      style={{ background: activePalette[selected.type] ?? activePalette.page }}
-                    />
+                    {selected.type === "person" || selected.type === "organization" ? (
+                      renderNodeLeadAvatar(selected, "mini")
+                    ) : (
+                      <span
+                        className={styles.legendDot}
+                        style={{ background: activePalette[selected.type] ?? activePalette.page }}
+                      />
+                    )}
                     <span className={styles.graphInspectorRevealTitle}>{selected.title}</span>
                     <span className={styles.graphInspectorRevealSep} aria-hidden="true">·</span>
                   </>
@@ -1735,16 +1856,10 @@ export function KnowledgeGraphCanvas({
             {selected ? (
               <>
                 <div className={styles.graphInspectorHead}>
+                  {renderNodeLeadAvatar(selected, "hero")}
                   <div className={styles.graphInspectorHeadMain}>
+                    <h3 className={styles.inspectorTitle}>{selected.title}</h3>
                     <div className={styles.inspectorMetaLine}>
-                      <span
-                        className={`${styles.legendDot} ${selected.isTag ? styles.legendDotTag : ""}`}
-                        style={
-                          selected.isTag
-                            ? { borderColor: activePalette[selected.type] ?? activePalette.page }
-                            : { background: activePalette[selected.type] ?? activePalette.page }
-                        }
-                      />
                       <span className={styles.inspectorTypeText}>{friendlyEntityType(selected.type)}</span>
                       {selectedOkfBadge && (
                         <>
@@ -1769,7 +1884,6 @@ export function KnowledgeGraphCanvas({
                         </>
                       )}
                     </div>
-                    <h3 className={styles.inspectorTitle}>{selected.title}</h3>
                     {devView && selected.path && <div className={styles.inspectorPath}>{selected.path}</div>}
                   </div>
                   <button
@@ -1783,11 +1897,11 @@ export function KnowledgeGraphCanvas({
                   </button>
                 </div>
 
-                <div className={styles.inlineForm}>
+                <div className={styles.inspectorActionGrid}>
                   {!selected.isTag && selected.path ? (
                     <button
                       type="button"
-                      className={`${styles.btn} ${styles.btnPrimary}`}
+                      className={`${styles.btn} ${styles.btnPrimary} ${styles.inspectorActionBtn}`}
                       onClick={() => onOpenDocument(selected.path, selected.wsId)}
                     >
                       <WebIcon name="fileText" size={14} />
@@ -1796,7 +1910,7 @@ export function KnowledgeGraphCanvas({
                   ) : (
                     <button
                       type="button"
-                      className={`${styles.btn} ${styles.btnPrimary}`}
+                      className={`${styles.btn} ${styles.btnPrimary} ${styles.inspectorActionBtn}`}
                       onClick={() => setFocusSelected((v) => !v)}
                     >
                       <WebIcon name="filter" size={14} />
@@ -1805,7 +1919,7 @@ export function KnowledgeGraphCanvas({
                   )}
                   <button
                     type="button"
-                    className={styles.btn}
+                    className={`${styles.btn} ${styles.inspectorActionBtn}`}
                     onClick={() =>
                       onAskTina(
                         selected.isTag
@@ -1814,64 +1928,81 @@ export function KnowledgeGraphCanvas({
                       )
                     }
                   >
-                    <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
+                    <TinaPetAvatar size={15} state="idle" animated={false} interactive={false} />
                     <span>Ask Tina</span>
                   </button>
                 </div>
 
-                <div className={styles.inspectorGroup}>
+                <div className={styles.inspectorGroup} data-testid="graph-inspector-connections">
                   <div className={styles.inspectorGroupTitle}>
-                    <span>References</span>
-                    <span className={styles.inspectorGroupCount}>{linksTo.length}</span>
+                    <span>{selected.isTag ? "Tagged pages" : "Connections"}</span>
+                    <span className={styles.inspectorGroupCount}>{inspectorConnections.length}</span>
                   </div>
-                  {linksTo.length === 0 ? (
-                    <span className={styles.cardSub}>No outgoing references yet.</span>
+                  {inspectorConnections.length === 0 ? (
+                    <span className={styles.cardSub}>
+                      {selected.isTag ? "No pages use this tag yet." : "No linked pages yet."}
+                    </span>
                   ) : (
-                    linksTo.map((target) => (
-                      <button
-                        key={target.id}
-                        type="button"
-                        className={styles.inspectorLinkRow}
-                        onClick={() => {
-                          setActiveType("all");
-                          if (target.degree === 0) setScopeMode("all");
-                          setSelectedId(target.id);
-                        }}
-                      >
-                        <WebIcon name="link" size={12} />
-                        <span className={styles.treeLabel}>{target.title}</span>
-                        <span className={styles.inspectorLinkType}>{friendlyEntityType(target.type)}</span>
-                      </button>
-                    ))
+                    <div className={styles.inspectorLinkList}>
+                      {inspectorConnections.map(({ node, direction }) => {
+                        const dir = directionMeta(direction);
+                        return (
+                          <button
+                            key={node.id}
+                            type="button"
+                            className={styles.inspectorLinkRow}
+                            data-direction={direction}
+                            onClick={() => {
+                              setActiveType("all");
+                              if (node.degree === 0) setScopeMode("all");
+                              setSelectedId(node.id);
+                            }}
+                          >
+                            {renderNodeLeadAvatar(node, "row")}
+                            <span className={styles.treeLabel}>{node.title}</span>
+                            <span className={styles.inspectorLinkMeta}>
+                              <span className={styles.inspectorLinkType}>{friendlyEntityType(node.type)}</span>
+                              {!selected.isTag && (
+                                <span
+                                  className={styles.inspectorDirGlyph}
+                                  title={dir.label}
+                                  aria-label={dir.label}
+                                >
+                                  {dir.glyph}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
 
-                <div className={styles.inspectorGroup}>
-                  <div className={styles.inspectorGroupTitle}>
-                    <span>Mentioned in</span>
-                    <span className={styles.inspectorGroupCount}>{linkedFrom.length}</span>
+                {!selected.isTag && inspectorTags.length > 0 && (
+                  <div className={styles.inspectorGroup} data-testid="graph-inspector-tags">
+                    <div className={styles.inspectorGroupTitle}>
+                      <span>Tags</span>
+                      <span className={styles.inspectorGroupCount}>{inspectorTags.length}</span>
+                    </div>
+                    <div className={styles.inspectorTagList}>
+                      {inspectorTags.map((tagNode) => (
+                        <button
+                          key={tagNode.id}
+                          type="button"
+                          className={styles.inspectorTagPill}
+                          onClick={() => {
+                            setActiveType("all");
+                            if (tagNode.degree === 0) setScopeMode("all");
+                            setSelectedId(tagNode.id);
+                          }}
+                        >
+                          {tagNode.title}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  {linkedFrom.length === 0 ? (
-                    <span className={styles.cardSub}>Not referenced by other pages yet.</span>
-                  ) : (
-                    linkedFrom.map((source) => (
-                      <button
-                        key={source.id}
-                        type="button"
-                        className={styles.inspectorLinkRow}
-                        onClick={() => {
-                          setActiveType("all");
-                          if (source.degree === 0) setScopeMode("all");
-                          setSelectedId(source.id);
-                        }}
-                      >
-                        <WebIcon name="link" size={12} />
-                        <span className={styles.treeLabel}>{source.title}</span>
-                        <span className={styles.inspectorLinkType}>{friendlyEntityType(source.type)}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
+                )}
               </>
             ) : (
               <div className={styles.graphInspectorHead}>

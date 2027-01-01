@@ -15,9 +15,13 @@ import {
   clampColumnWidth,
   collectTagsForObject,
   countRecordsBySavedView,
+  doesCustomViewMatchState,
   filterAndSortRecords,
   getSavedViewsForObject,
+  makeCustomSavedViewId,
+  readOkfCustomViews,
   readOkfWorkspacePrefs,
+  writeOkfCustomViews,
   writeOkfWorkspacePrefs,
   type OkfColumnId,
   type OkfFilterState,
@@ -182,6 +186,9 @@ export function OkfObjectWorkspace({
   const [columnWidths, setColumnWidths] = useState<Partial<Record<OkfColumnId, number>>>(() =>
     sanitizeColumnWidths(initialPrefs.columnWidths),
   );
+  const [customViews, setCustomViews] = useState<OkfSavedView[]>(() =>
+    readOkfCustomViews(workspaceKey, initialObjectId),
+  );
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -228,11 +235,17 @@ export function OkfObjectWorkspace({
     [catalog.objects, activeObjectId],
   );
 
-  const savedViews = useMemo(() => getSavedViewsForObject(activeObject), [activeObject]);
+  const builtinViews = useMemo(() => getSavedViewsForObject(activeObject), [activeObject]);
+  const savedViews = useMemo(() => [...builtinViews, ...customViews], [builtinViews, customViews]);
   const viewCounts = useMemo(
     () => countRecordsBySavedView(records, activeObject.id, savedViews),
     [records, activeObject.id, savedViews],
   );
+
+  // Sync custom views whenever workspaceKey or activeObject changes
+  useEffect(() => {
+    setCustomViews(readOkfCustomViews(workspaceKey, activeObject.id));
+  }, [workspaceKey, activeObject.id]);
 
   // Hydrate Saved View filters when mount-time persisted viewId matches a known Saved View
   const hydratedInitialViewRef = useRef(false);
@@ -242,15 +255,19 @@ export function OkfObjectWorkspace({
     const matched = savedViews.find((v) => v.id === activeViewId);
     if (matched) {
       setFilters(matched.filters);
+      if (matched.query) setQuery(matched.query);
       if (!initialPrefs.layout && matched.layout) setLayout(matched.layout);
       if (!initialPrefs.sort) setSort(matched.sort);
+      if (matched.isCustom && matched.visibleColumns && matched.visibleColumns.length > 0 && !initialPrefs.visibleColumns) {
+        setCustomColumns([...matched.visibleColumns]);
+      }
     } else if (savedViews[0]) {
       setActiveViewId(savedViews[0].id);
       setFilters(savedViews[0].filters);
       if (!initialPrefs.layout && savedViews[0].layout) setLayout(savedViews[0].layout);
       if (!initialPrefs.sort) setSort(savedViews[0].sort);
     }
-  }, [activeViewId, initialPrefs.layout, initialPrefs.sort, savedViews]);
+  }, [activeViewId, initialPrefs.layout, initialPrefs.sort, initialPrefs.visibleColumns, savedViews]);
 
   // Restore saved preferences when switching Objects
   const applyObjectSelection = useCallback(
@@ -259,27 +276,31 @@ export function OkfObjectWorkspace({
       const resolvedId = nextObj.id;
       setActiveObjectId(resolvedId);
       setSelectedPaths(new Set());
-      setQuery("");
       setMobileSidebarOpen(false);
       onReturnToObjects?.();
       onObjectChange?.(resolvedId);
 
-      const views = getSavedViewsForObject(nextObj);
+      const loadedCustom = readOkfCustomViews(workspaceKey, resolvedId);
+      setCustomViews(loadedCustom);
+      const views = [...getSavedViewsForObject(nextObj), ...loadedCustom];
       const prefs = readOkfWorkspacePrefs(resolvedId);
       const preferredView = views.find((v) => v.id === prefs.viewId) ?? views[0];
 
       setActiveViewId(preferredView.id);
+      setQuery(preferredView.query ?? "");
       setLayout(prefs.layout ?? preferredView.layout ?? "table");
       setFilters(preferredView.filters);
       setSort(prefs.sort ?? preferredView.sort);
-      setCustomColumns(
-        Array.isArray(prefs.visibleColumns) && prefs.visibleColumns.length > 0
-          ? prefs.visibleColumns
-          : null,
-      );
+      const restoredCols =
+        preferredView.isCustom && preferredView.visibleColumns && preferredView.visibleColumns.length > 0
+          ? [...preferredView.visibleColumns]
+          : Array.isArray(prefs.visibleColumns) && prefs.visibleColumns.length > 0
+            ? prefs.visibleColumns
+            : null;
+      setCustomColumns(restoredCols);
       setColumnWidths(sanitizeColumnWidths(prefs.columnWidths));
     },
-    [catalog.objects, onObjectChange, onReturnToObjects],
+    [catalog.objects, onObjectChange, onReturnToObjects, workspaceKey],
   );
 
   // Reset activeObjectId cleanly if a custom Object no longer exists in the newly selected workspace
@@ -421,14 +442,93 @@ export function OkfObjectWorkspace({
     return filteredCols;
   }, [activeObject.availableColumns, activeObject.defaultColumns, customColumns]);
 
+  const activeSavedView = useMemo(
+    () => savedViews.find((v) => v.id === activeViewId) ?? savedViews[0],
+    [savedViews, activeViewId],
+  );
+
+  const isActiveCustomViewDirty = useMemo(() => {
+    if (!activeSavedView?.isCustom) return false;
+    return !doesCustomViewMatchState(activeSavedView, {
+      filters,
+      query,
+      sort,
+      layout,
+      visibleColumns,
+    });
+  }, [activeSavedView, filters, query, sort, layout, visibleColumns]);
+
   const handleSelectView = (view: OkfSavedView) => {
     const nextLayout = view.layout ?? layout;
+    const leavingCustomForBuiltin = Boolean(activeSavedView?.isCustom && !view.isCustom);
+    const nextCols =
+      view.isCustom && view.visibleColumns && view.visibleColumns.length > 0
+        ? [...view.visibleColumns]
+        : leavingCustomForBuiltin
+          ? null
+          : customColumns;
     setActiveViewId(view.id);
     if (view.layout) setLayout(view.layout);
     setFilters(view.filters);
+    setQuery(view.query ?? "");
     setSort(view.sort);
+    if (view.isCustom && view.visibleColumns && view.visibleColumns.length > 0) {
+      setCustomColumns([...view.visibleColumns]);
+    } else if (leavingCustomForBuiltin) {
+      setCustomColumns(null);
+    }
     setSelectedPaths(new Set());
-    persistPrefs({ viewId: view.id, layout: nextLayout, sort: view.sort });
+    persistPrefs({ viewId: view.id, layout: nextLayout, sort: view.sort, visibleColumns: nextCols });
+  };
+
+  const handleSaveCustomView = (rawLabel: string) => {
+    const label = rawLabel.trim().slice(0, 40);
+    if (!label) return;
+    const existingIds = new Set(savedViews.map((v) => v.id));
+    const trimmedQuery = query.trim();
+    const created: OkfSavedView = {
+      id: makeCustomSavedViewId(label, existingIds),
+      label,
+      layout,
+      filters: { ...filters },
+      ...(trimmedQuery ? { query: trimmedQuery } : {}),
+      sort: { ...sort },
+      visibleColumns: [...visibleColumns],
+      isCustom: true,
+    };
+    const nextCustom = [...customViews, created];
+    setCustomViews(nextCustom);
+    writeOkfCustomViews(workspaceKey, activeObject.id, nextCustom);
+    setActiveViewId(created.id);
+    persistPrefs({ viewId: created.id, layout, sort, visibleColumns: [...visibleColumns] });
+  };
+
+  const handleUpdateCustomView = (viewId: string) => {
+    const trimmedQuery = query.trim();
+    const nextCustom = customViews.map((v) =>
+      v.id === viewId
+        ? {
+            ...v,
+            layout,
+            filters: { ...filters },
+            query: trimmedQuery || undefined,
+            sort: { ...sort },
+            visibleColumns: [...visibleColumns],
+          }
+        : v,
+    );
+    setCustomViews(nextCustom);
+    writeOkfCustomViews(workspaceKey, activeObject.id, nextCustom);
+    persistPrefs({ viewId, layout, sort, visibleColumns: [...visibleColumns] });
+  };
+
+  const handleDeleteCustomView = (viewId: string) => {
+    const nextCustom = customViews.filter((v) => v.id !== viewId);
+    setCustomViews(nextCustom);
+    writeOkfCustomViews(workspaceKey, activeObject.id, nextCustom);
+    if (activeViewId === viewId && builtinViews[0]) {
+      handleSelectView(builtinViews[0]);
+    }
   };
 
   const handleChangeLayout = (nextLayout: OkfViewLayout) => {
@@ -490,8 +590,9 @@ export function OkfObjectWorkspace({
   };
 
   const syncActiveViewForFilters = useCallback(
-    (nextFilters: OkfFilterState) => {
-      const matched = savedViews.find(
+    (nextFilters: OkfFilterState, forceBuiltin = false) => {
+      if (!forceBuiltin && activeSavedView?.isCustom) return;
+      const matched = builtinViews.find(
         (v) =>
           v.filters.trust === nextFilters.trust &&
           v.filters.lifecycle === nextFilters.lifecycle &&
@@ -503,7 +604,7 @@ export function OkfObjectWorkspace({
         persistPrefs({ viewId: matched.id });
       }
     },
-    [savedViews, activeViewId, persistPrefs],
+    [activeSavedView?.isCustom, builtinViews, activeViewId, persistPrefs],
   );
 
   const handleChangeFilters = (nextFilters: OkfFilterState) => {
@@ -514,7 +615,7 @@ export function OkfObjectWorkspace({
   const handleResetFilters = () => {
     setQuery("");
     setFilters(EMPTY_OKF_FILTERS);
-    syncActiveViewForFilters(EMPTY_OKF_FILTERS);
+    syncActiveViewForFilters(EMPTY_OKF_FILTERS, true);
   };
 
   const handleToggleSelect = (path: string) => {
@@ -686,6 +787,10 @@ export function OkfObjectWorkspace({
               extraActionsSlot={toolbarExtraActionsSlot}
               onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
               onSelectView={handleSelectView}
+              onSaveCustomView={handleSaveCustomView}
+              onUpdateCustomView={handleUpdateCustomView}
+              onDeleteCustomView={handleDeleteCustomView}
+              isActiveCustomViewDirty={isActiveCustomViewDirty}
               onChangeLayout={handleChangeLayout}
               onChangeQuery={setQuery}
               onChangeFilters={handleChangeFilters}

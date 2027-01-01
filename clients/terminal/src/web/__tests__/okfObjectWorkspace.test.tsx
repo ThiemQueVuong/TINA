@@ -2531,4 +2531,65 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
 
     window.localStorage.removeItem("tina.okfWorkspace.boardGroupBy.v1");
   });
+
+  it("saves, restores, updates, and deletes Custom Saved Views with reconciled counts and localStorage persistence", () => {
+    window.localStorage.removeItem("tina.okfWorkspace.customViews.v1");
+    window.localStorage.removeItem("tina.okfWorkspace.prefs.v1");
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-custom-views"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    // Apply Filter (Unverified) + Search ("Jane") + Sort (Name asc)
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    fireEvent.change(screen.getByTestId("okf-filter-trust"), { target: { value: "unverified" } });
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+
+    const searchInput = screen.getByTestId("okf-table-search") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "Beta" } });
+
+    fireEvent.click(screen.getByTestId("okf-sort-btn"));
+    fireEvent.click(screen.getByTestId("okf-sort-opt-name"));
+
+    // Save custom view via active filter bar CTA
+    fireEvent.click(screen.getByTestId("okf-save-view-bar-btn"));
+    const nameInput = screen.getByTestId("okf-save-view-name");
+    fireEvent.change(nameInput, { target: { value: "Unverified Beta" } });
+    fireEvent.click(screen.getByTestId("okf-save-view-submit"));
+
+    const customTab = screen.getByTestId("okf-saved-view-custom:unverified-beta");
+    expect(customTab.getAttribute("aria-selected")).toBe("true");
+    expect(customTab.textContent).toContain("Unverified Beta");
+    expect(customTab.textContent).toContain("1");
+    expect(window.localStorage.getItem("tina.okfWorkspace.customViews.v1")).toContain("Unverified Beta");
+
+    // Switch back to All -> clears search & filters; switch back to custom tab -> restores search + filter + sort
+    fireEvent.click(screen.getByTestId("okf-saved-view-all-table"));
+    expect((screen.getByTestId("okf-table-search") as HTMLInputElement).value).toBe("");
+    fireEvent.click(screen.getByTestId("okf-saved-view-custom:unverified-beta"));
+    expect((screen.getByTestId("okf-table-search") as HTMLInputElement).value).toBe("Beta");
+    expect(screen.getByTestId("okf-sort-btn").textContent).toContain("Sort: Name");
+
+    // Editing search while on custom view marks it dirty and surfaces Update CTA
+    fireEvent.change(screen.getByTestId("okf-table-search"), { target: { value: "" } });
+    const updateBtn = screen.getByTestId("okf-update-view-btn");
+    expect(updateBtn.textContent).toContain('Update "Unverified Beta"');
+    fireEvent.click(updateBtn);
+    expect(screen.queryByTestId("okf-update-view-btn")).toBeNull();
+
+    // Deleting the active custom view removes its tab and falls back cleanly to built-in All
+    fireEvent.click(screen.getByTestId("okf-delete-view-custom:unverified-beta"));
+    expect(screen.queryByTestId("okf-saved-view-custom:unverified-beta")).toBeNull();
+    expect(screen.getByTestId("okf-saved-view-all-table").getAttribute("aria-selected")).toBe("true");
+
+    window.localStorage.removeItem("tina.okfWorkspace.customViews.v1");
+    window.localStorage.removeItem("tina.okfWorkspace.prefs.v1");
+  });
 });
