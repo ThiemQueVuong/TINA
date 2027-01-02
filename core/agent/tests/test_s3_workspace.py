@@ -1386,4 +1386,411 @@ def test_bedrock_workspace_anchors_vietnamese_reply_after_english_web_tool_resul
     assert not any("tiếng Việt" in block.get("text", "") for block in explicit_en_turn if isinstance(block, dict))
 
 
+def test_snapshot_retention_on_push_and_compact(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    s3 = FakeS3()
+    root = tmp_path / "cache"
+    store = S3WorkspaceStore(s3=s3, bucket="ws-bucket", root=root, snapshot_retention=3)
+
+    # 1. push_if_changed prunes old snapshots down to snapshot_retention=3
+    sys_dir = root / "_system" / "2"
+    sys_dir.mkdir(parents=True)
+    for rev in range(1, 7):
+        (sys_dir / "state.txt").write_text(f"v{rev}", encoding="utf-8")
+        assert store.push_if_changed(sys_dir, actor="tester") is True
+
+    remaining = sorted(k for k in s3.objects if k.startswith("users/2/system/snapshots/"))
+    assert len(remaining) == 3
+    head = json.loads(s3.objects["users/2/system/head.json"][0])
+    assert head["rev"] == 6
+    assert head["bundle_key"] in remaining
+    assert [Path(k).name.split("-")[0] for k in remaining] == ["000004", "000005", "000006"]
+
+    # 2. In-flight snapshot (rev > active_rev) is never deleted even when count exceeds keep
+    t0 = datetime(2026, 12, 31, 0, 0, tzinfo=timezone.utc)
+    s3.put_object(Bucket="ws-bucket", Key="users/2/system/snapshots/000007-inflight.tar.gz", Body=b"x")
+    s3.put_object(Bucket="ws-bucket", Key="users/2/system/snapshots/000003-old.tar.gz", Body=b"x")
+    pruned_inflight = store.prune_snapshots("users/2/system", keep=2)
+    assert pruned_inflight >= 1
+    assert "users/2/system/snapshots/000007-inflight.tar.gz" in s3.objects
+    assert head["bundle_key"] in s3.objects
+    assert "users/2/system/snapshots/000003-old.tar.gz" not in s3.objects
+
+    # 3. compact_bloated_system_snapshots prunes accumulated snapshots even when compaction is skipped
+    s3_c = FakeS3()
+    store_c = S3WorkspaceStore(s3=s3_c, bucket="ws-bucket", root=tmp_path / "cache_c", snapshot_retention=2)
+    for i in range(1, 6):
+        s3_c.put_object(Bucket="ws-bucket", Key=f"users/7/system/snapshots/{i:06d}-snap.tar.gz", Body=b"small")
+    s3_c.put_object(
+        Bucket="ws-bucket",
+        Key="users/7/system/head.json",
+        Body=json.dumps({
+            "schema": "tina.ws.head.v1",
+            "workspace_key": "users/7/system",
+            "kind": "tar",
+            "rev": 5,
+            "head_sha": "snap",
+            "bundle_key": "users/7/system/snapshots/000005-snap.tar.gz",
+            "bundle_bytes": 5,
+        }).encode(),
+    )
+    summary = store_c.compact_bloated_system_snapshots(threshold_bytes=5_000_000)
+    assert summary["skipped"] == 1 and summary["pruned"] == 3
+    kept_c = sorted(k for k in s3_c.objects if k.startswith("users/7/system/snapshots/"))
+    assert kept_c == [
+        "users/7/system/snapshots/000004-snap.tar.gz",
+        "users/7/system/snapshots/000005-snap.tar.gz",
+    ]
+
+    # 4. Pinned head.json bundle_key is preserved even when older than top keep
+    s3_p = FakeS3()
+    store_p = S3WorkspaceStore(s3=s3_p, bucket="ws-bucket", root=tmp_path / "cache_p", snapshot_retention=2)
+    for i in range(1, 5):
+        s3_p.put_object(Bucket="ws-bucket", Key=f"users/9/system/snapshots/{i:06d}-old.tar.gz", Body=b"z")
+    s3_p.put_object(
+        Bucket="ws-bucket",
+        Key="users/9/system/head.json",
+        Body=json.dumps({
+            "schema": "tina.ws.head.v1",
+            "workspace_key": "users/9/system",
+            "kind": "tar",
+            "rev": 1,
+            "bundle_key": "users/9/system/snapshots/000001-old.tar.gz",
+        }).encode(),
+    )
+    # rev 2,3,4 are strictly > active_rev=1 so all stay protected; missing head aborts safely
+    assert store_p.prune_snapshots("users/9/system") == 0
+    assert "users/9/system/snapshots/000001-old.tar.gz" in s3_p.objects
+    assert store_p.prune_snapshots("users/99/system") == 0
+
+    # 5. Versioned S3 deletes explicit VersionIds, and falls back to keyless delete on AccessDenied
+    class VersionedFakeS3(FakeS3):
+        def __init__(self, deny_version_delete: bool = False) -> None:
+            super().__init__()
+            self.deny_version_delete = deny_version_delete
+            self.deleted_batches: list[list[dict]] = []
+            self.version_rows: list[dict] = []
+
+        def list_objects_v2(self, *, Bucket, Prefix="", Delimiter="", **kwargs):
+            res = super().list_objects_v2(Bucket=Bucket, Prefix=Prefix, Delimiter=Delimiter, **kwargs)
+            for item in res["Contents"]:
+                idx = int(Path(item["Key"]).name.split("-")[0])
+                item["LastModified"] = t0 + timedelta(minutes=idx)
+            return res
+
+        def list_object_versions(self, *, Bucket, Prefix="", **kwargs):
+            if self.deny_version_delete:
+                raise _FakeS3Error("AccessDenied")
+            return {
+                "Versions": [r for r in self.version_rows if r["Key"].startswith(Prefix)],
+                "DeleteMarkers": [],
+                "IsTruncated": False,
+            }
+
+        def delete_objects(self, *, Bucket, Delete):
+            objs = list(Delete["Objects"])
+            self.deleted_batches.append(objs)
+            if self.deny_version_delete and any("VersionId" in o for o in objs):
+                raise _FakeS3Error("AccessDenied")
+            for o in objs:
+                self.objects.pop(o["Key"], None)
+            return {"Deleted": objs, "Errors": []}
+
+    v_s3 = VersionedFakeS3()
+    for i in range(1, 5):
+        key = f"users/3/system/snapshots/{i:06d}-v.tar.gz"
+        v_s3.put_object(Bucket="ws-bucket", Key=key, Body=b"v")
+        v_s3.version_rows.append({"Key": key, "VersionId": f"vid-{i}"})
+    v_s3.put_object(
+        Bucket="ws-bucket",
+        Key="users/3/system/head.json",
+        Body=json.dumps({"rev": 4, "bundle_key": "users/3/system/snapshots/000004-v.tar.gz"}).encode(),
+    )
+    v_store = S3WorkspaceStore(s3=v_s3, bucket="ws-bucket", root=tmp_path / "cache_v", snapshot_retention=2)
+    assert v_store.prune_snapshots("users/3/system") == 2
+    assert v_s3.deleted_batches == [[
+        {"Key": "users/3/system/snapshots/000001-v.tar.gz", "VersionId": "vid-1"},
+        {"Key": "users/3/system/snapshots/000002-v.tar.gz", "VersionId": "vid-2"},
+    ]]
+
+    # AWS staging IAM (list_object_versions allowed or denied, DeleteObjectVersion denied) falls back to keyless delete_objects
+    d_s3 = VersionedFakeS3(deny_version_delete=True)
+    for i in range(1, 5):
+        d_s3.put_object(Bucket="ws-bucket", Key=f"users/4/system/snapshots/{i:06d}-s.tar.gz", Body=b"s")
+    d_s3.put_object(
+        Bucket="ws-bucket",
+        Key="users/4/system/head.json",
+        Body=json.dumps({"rev": 4, "bundle_key": "users/4/system/snapshots/000004-s.tar.gz"}).encode(),
+    )
+    d_store = S3WorkspaceStore(s3=d_s3, bucket="ws-bucket", root=tmp_path / "cache_d", snapshot_retention=2)
+    assert d_store.prune_snapshots("users/4/system") == 2
+    assert d_s3.deleted_batches == [[
+        {"Key": "users/4/system/snapshots/000002-s.tar.gz"},
+        {"Key": "users/4/system/snapshots/000001-s.tar.gz"},
+    ]]
+
+    # Also verify explicit AccessDenied on delete_objects(VersionId=...) triggers keyless fallback
+    class DenyDeleteVersionOnlyS3(VersionedFakeS3):
+        def list_object_versions(self, *, Bucket, Prefix="", **kwargs):
+            return {
+                "Versions": [r for r in self.version_rows if r["Key"].startswith(Prefix)],
+                "DeleteMarkers": [],
+                "IsTruncated": False,
+            }
+
+    dv_s3 = DenyDeleteVersionOnlyS3(deny_version_delete=True)
+    for i in range(1, 5):
+        key = f"users/5/system/snapshots/{i:06d}-d.tar.gz"
+        dv_s3.put_object(Bucket="ws-bucket", Key=key, Body=b"d")
+        dv_s3.version_rows.append({"Key": key, "VersionId": f"dv-{i}"})
+    dv_s3.put_object(
+        Bucket="ws-bucket",
+        Key="users/5/system/head.json",
+        Body=json.dumps({"rev": 4, "bundle_key": "users/5/system/snapshots/000004-d.tar.gz"}).encode(),
+    )
+    dv_store = S3WorkspaceStore(s3=dv_s3, bucket="ws-bucket", root=tmp_path / "cache_dv", snapshot_retention=2)
+    assert dv_store.prune_snapshots("users/5/system") == 2
+    assert dv_s3.deleted_batches == [
+        [
+            {"Key": "users/5/system/snapshots/000001-d.tar.gz", "VersionId": "dv-1"},
+            {"Key": "users/5/system/snapshots/000002-d.tar.gz", "VersionId": "dv-2"},
+        ],
+        [
+            {"Key": "users/5/system/snapshots/000001-d.tar.gz"},
+            {"Key": "users/5/system/snapshots/000002-d.tar.gz"},
+        ],
+    ]
+
+    # snapshot_retention=0 disables pruning cleanly; traversal prefix aborts safely
+    off_store = S3WorkspaceStore(s3=v_s3, bucket="ws-bucket", root=tmp_path / "cache_off", snapshot_retention=0)
+    assert off_store.prune_snapshots("users/3/system") == 0
+    assert v_store.prune_snapshots("users/3/system/../home") == 0
+
+
+def test_snapshot_retention_edge_cases(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    t0 = datetime(2026, 12, 31, 0, 0, tzinfo=timezone.utc)
+
+    # 1. compact_bloated_system_snapshots prunes on changed=True (compaction actually runs)
+    s3_comp = FakeS3()
+    store_comp = S3WorkspaceStore(s3=s3_comp, bucket="ws-bucket", root=tmp_path / "comp", snapshot_retention=2)
+    src = tmp_path / "src_comp"
+    (src / ".claude/sessions").mkdir(parents=True)
+    (src / ".claude/sessions/keep.session").write_text("ok")
+    (src / ".codex/.tmp/plugins").mkdir(parents=True)
+    (src / ".codex/.tmp/plugins/big.bin").write_bytes(os.urandom(5_200_000))
+    tar_path = tmp_path / "bloated_comp.tar.gz"
+    with tarfile.open(tar_path, "w:gz", compresslevel=1) as tf:
+        tf.add(src / ".claude/sessions/keep.session", arcname=".claude/sessions/keep.session")
+        tf.add(src / ".codex/.tmp/plugins/big.bin", arcname=".codex/.tmp/plugins/big.bin")
+    bloated = tar_path.read_bytes()
+    for i in range(1, 5):
+        s3_comp.put_object(Bucket="ws-bucket", Key=f"users/2/system/snapshots/{i:06d}-old.tar.gz", Body=bloated)
+    s3_comp.put_object(
+        Bucket="ws-bucket",
+        Key="users/2/system/head.json",
+        Body=json.dumps({
+            "schema": "tina.ws.head.v1",
+            "workspace_key": "users/2/system",
+            "kind": "tar",
+            "rev": 4,
+            "head_sha": "old",
+            "bundle_key": "users/2/system/snapshots/000004-old.tar.gz",
+            "bundle_sha256": hashlib.sha256(bloated).hexdigest(),
+            "bundle_bytes": len(bloated),
+        }).encode(),
+    )
+    res_comp = store_comp.compact_bloated_system_snapshots(threshold_bytes=5_000_000)
+    assert res_comp["compacted"] == 1 and res_comp["pruned"] == 3
+    kept_comp = sorted(k for k in s3_comp.objects if k.startswith("users/2/system/snapshots/"))
+    new_head = json.loads(s3_comp.objects["users/2/system/head.json"][0])
+    assert len(kept_comp) == 2 and new_head["bundle_key"] in kept_comp
+
+    # 2. Pagination (IsTruncated=True), DeleteMarkers, and uncovered del_keys fallback
+    class PagedVersionedS3(FakeS3):
+        def __init__(self) -> None:
+            super().__init__()
+            self.version_calls = 0
+            self.deleted: list[dict] = []
+            self.versions: list[dict] = []
+            self.markers: list[dict] = []
+
+        def list_objects_v2(self, *, Bucket, Prefix="", Delimiter="", ContinuationToken=None, **kwargs):
+            rows = sorted(k for k in self.objects if k.startswith(Prefix))
+            start = int(ContinuationToken or 0)
+            page = rows[start : start + 2]
+            contents = [
+                {
+                    "Key": k,
+                    "Size": len(self.objects[k][0]),
+                    "ETag": self.objects[k][1],
+                    "LastModified": t0 + timedelta(minutes=int(Path(k).name.split("-")[0])),
+                }
+                for k in page
+            ]
+            more = start + 2 < len(rows)
+            return {
+                "Contents": contents,
+                "IsTruncated": more,
+                **({"NextContinuationToken": str(start + 2)} if more else {}),
+            }
+
+        def list_object_versions(self, *, Bucket, Prefix="", KeyMarker=None, VersionIdMarker=None, **kwargs):
+            self.version_calls += 1
+            vrows = [r for r in self.versions if r["Key"].startswith(Prefix)]
+            start = int(KeyMarker or 0)
+            page = vrows[start : start + 1]
+            more = start + 1 < len(vrows)
+            return {
+                "Versions": page,
+                "DeleteMarkers": [m for m in self.markers if m["Key"].startswith(Prefix)] if start == 0 else [],
+                "IsTruncated": more,
+                **({"NextKeyMarker": str(start + 1), "NextVersionIdMarker": "vm"} if more else {}),
+            }
+
+        def delete_objects(self, *, Bucket, Delete):
+            objs = list(Delete["Objects"])
+            self.deleted.extend(objs)
+            for o in objs:
+                self.objects.pop(o["Key"], None)
+            return {"Deleted": objs, "Errors": []}
+
+    ps3 = PagedVersionedS3()
+    for i in range(1, 6):
+        key = f"users/8/system/snapshots/{i:06d}-p.tar.gz"
+        ps3.put_object(Bucket="ws-bucket", Key=key, Body=b"p")
+    # Omit version row for 000002 to verify uncovered del_keys still fall back to keyless delete
+    ps3.versions = [
+        {"Key": "users/8/system/snapshots/000001-p.tar.gz", "VersionId": "v1"},
+        {"Key": "users/8/system/snapshots/000003-p.tar.gz", "VersionId": "v3"},
+    ]
+    ps3.markers = [{"Key": "users/8/system/snapshots/000001-p.tar.gz", "VersionId": "dm1"}]
+    ps3.put_object(
+        Bucket="ws-bucket",
+        Key="users/8/system/head.json",
+        Body=json.dumps({"rev": 5, "bundle_key": "users/8/system/snapshots/000005-p.tar.gz"}).encode(),
+    )
+    pstore = S3WorkspaceStore(s3=ps3, bucket="ws-bucket", root=tmp_path / "paged", snapshot_retention=2)
+    assert pstore.prune_snapshots("users/8/system") == 4
+    assert ps3.version_calls == 2
+    assert {"Key": "users/8/system/snapshots/000001-p.tar.gz", "VersionId": "v1"} in ps3.deleted
+    assert {"Key": "users/8/system/snapshots/000001-p.tar.gz", "VersionId": "dm1"} in ps3.deleted
+    assert {"Key": "users/8/system/snapshots/000003-p.tar.gz", "VersionId": "v3"} in ps3.deleted
+    assert {"Key": "users/8/system/snapshots/000002-p.tar.gz"} in ps3.deleted
+
+    # 3. Chunked >500 fallback: chunk 1 succeeds, chunk 2 AccessDenied -> only chunk 2 retried keyless, cached False
+    class ChunkedDenyS3(FakeS3):
+        def __init__(self) -> None:
+            super().__init__()
+            self.version_calls = 0
+            self.batches: list[list[dict]] = []
+            self.versions: list[dict] = []
+
+        def list_objects_v2(self, *, Bucket, Prefix="", Delimiter="", **kwargs):
+            res = super().list_objects_v2(Bucket=Bucket, Prefix=Prefix, Delimiter=Delimiter, **kwargs)
+            for item in res["Contents"]:
+                item["LastModified"] = t0 + timedelta(seconds=int(Path(item["Key"]).name.split("-")[0]))
+            return res
+
+        def list_object_versions(self, *, Bucket, Prefix="", **kwargs):
+            self.version_calls += 1
+            return {
+                "Versions": [r for r in self.versions if r["Key"].startswith(Prefix)],
+                "DeleteMarkers": [],
+                "IsTruncated": False,
+            }
+
+        def delete_objects(self, *, Bucket, Delete):
+            objs = list(Delete["Objects"])
+            self.batches.append(objs)
+            if len(self.batches) == 2 and any("VersionId" in o for o in objs):
+                raise _FakeS3Error("AccessDenied")
+            for o in objs:
+                self.objects.pop(o["Key"], None)
+            return {"Deleted": objs, "Errors": []}
+
+    cs3 = ChunkedDenyS3()
+    for i in range(1, 505):
+        key = f"users/6/system/snapshots/{i:06d}-c.tar.gz"
+        cs3.put_object(Bucket="ws-bucket", Key=key, Body=b"c")
+        cs3.versions.append({"Key": key, "VersionId": f"cv-{i}"})
+    cs3.put_object(
+        Bucket="ws-bucket",
+        Key="users/6/system/head.json",
+        Body=json.dumps({"rev": 504, "bundle_key": "users/6/system/snapshots/000504-c.tar.gz"}).encode(),
+    )
+    cstore = S3WorkspaceStore(s3=cs3, bucket="ws-bucket", root=tmp_path / "chunked", snapshot_retention=2)
+    assert cstore.prune_snapshots("users/6/system") == 502
+    assert len(cs3.batches) == 3
+    assert len(cs3.batches[0]) == 500 and all("VersionId" in o for o in cs3.batches[0])
+    assert len(cs3.batches[1]) == 2 and all("VersionId" in o for o in cs3.batches[1])
+    assert len(cs3.batches[2]) == 2 and all("VersionId" not in o for o in cs3.batches[2])
+    assert {o["Key"] for o in cs3.batches[2]} == {o["Key"] for o in cs3.batches[1]}
+    # Cached False prevents further list_object_versions RPCs
+    cs3.put_object(Bucket="ws-bucket", Key="users/6/system/snapshots/000502-extra.tar.gz", Body=b"e")
+    assert cstore.prune_snapshots("users/6/system") == 1
+    assert cs3.version_calls == 1
+
+    # 4. Mixed Errors (AccessDenied + InternalError) falls back only for AccessDenied key
+    class MixedErrorS3(FakeS3):
+        def __init__(self) -> None:
+            super().__init__()
+            self.batches: list[list[dict]] = []
+            self.versions: list[dict] = []
+
+        def list_objects_v2(self, *, Bucket, Prefix="", Delimiter="", **kwargs):
+            res = super().list_objects_v2(Bucket=Bucket, Prefix=Prefix, Delimiter=Delimiter, **kwargs)
+            for item in res["Contents"]:
+                item["LastModified"] = t0 + timedelta(minutes=int(Path(item["Key"]).name.split("-")[0]))
+            return res
+
+        def list_object_versions(self, *, Bucket, Prefix="", **kwargs):
+            return {"Versions": self.versions, "DeleteMarkers": [], "IsTruncated": False}
+
+        def delete_objects(self, *, Bucket, Delete):
+            objs = list(Delete["Objects"])
+            self.batches.append(objs)
+            if any("VersionId" in o for o in objs):
+                return {
+                    "Deleted": [objs[0]],
+                    "Errors": [
+                        {"Key": "users/10/system/snapshots/000002-m.tar.gz", "Code": "AccessDenied"},
+                        {"Key": "users/10/system/snapshots/000003-m.tar.gz", "Code": "InternalError"},
+                    ],
+                }
+            return {"Deleted": objs, "Errors": []}
+
+    ms3 = MixedErrorS3()
+    for i in range(1, 6):
+        key = f"users/10/system/snapshots/{i:06d}-m.tar.gz"
+        ms3.put_object(Bucket="ws-bucket", Key=key, Body=b"m")
+        ms3.versions.append({"Key": key, "VersionId": f"mv-{i}"})
+    ms3.put_object(
+        Bucket="ws-bucket",
+        Key="users/10/system/head.json",
+        Body=json.dumps({"rev": 5, "bundle_key": "users/10/system/snapshots/000005-m.tar.gz"}).encode(),
+    )
+    mstore = S3WorkspaceStore(s3=ms3, bucket="ws-bucket", root=tmp_path / "mixed", snapshot_retention=2)
+    assert mstore.prune_snapshots("users/10/system") == 2
+    assert ms3.batches[1] == [{"Key": "users/10/system/snapshots/000002-m.tar.gz"}]
+    assert mstore._version_delete_supported is False
+
+    # 5. Best-effort error containment: unexpected list error never fails push_if_changed
+    class FailingListS3(FakeS3):
+        def list_objects_v2(self, *, Bucket, Prefix="", Delimiter="", **kwargs):
+            if Prefix.endswith("/snapshots/"):
+                raise RuntimeError("transient S3 outage")
+            return super().list_objects_v2(Bucket=Bucket, Prefix=Prefix, Delimiter=Delimiter, **kwargs)
+
+    fs3 = FailingListS3()
+    froot = tmp_path / "fail_push"
+    fstore = S3WorkspaceStore(s3=fs3, bucket="ws-bucket", root=froot, snapshot_retention=2)
+    fdir = froot / "_system" / "2"
+    fdir.mkdir(parents=True)
+    (fdir / "state.txt").write_text("durable", encoding="utf-8")
+    assert fstore.push_if_changed(fdir, actor="tester") is True
+    assert "users/2/system/head.json" in fs3.objects
+
 

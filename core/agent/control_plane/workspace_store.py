@@ -14,6 +14,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import threading
 import time
@@ -38,6 +39,11 @@ log = logging.getLogger("agent_api.workspace_store")
 
 _HEAD_CHECK_TTL_SEC = 1.5
 _MAX_STATE_CAS = 5
+_DEFAULT_SNAPSHOT_RETENTION = 10
+_SNAPSHOT_REV_RE = re.compile(r"/(\d+)-[^/]+$")
+_VERSION_UNSUPPORTED_CODES = frozenset({
+    "AccessDenied", "AllAccessDisabled", "NotImplemented", "MethodNotAllowed",
+})
 
 
 class S3WorkspaceStore:
@@ -52,12 +58,14 @@ class S3WorkspaceStore:
         kms_key_id: Optional[str] = None,
         secrets_kms_key_id: Optional[str] = None,
         redis_url: Optional[str] = None,
+        snapshot_retention: int = _DEFAULT_SNAPSHOT_RETENTION,
     ) -> None:
         self.s3 = s3
         self.bucket = bucket
         self.root = Path(root)
         self.kms_key_id = kms_key_id
         self.secrets_kms_key_id = secrets_kms_key_id or kms_key_id
+        self.snapshot_retention = max(0, int(snapshot_retention))
         self._redis_url = redis_url
         self._redis_client: Any = None
         self._lock = threading.Lock()
@@ -67,6 +75,7 @@ class S3WorkspaceStore:
         self._state_snapshots: dict[str, dict[str, Any]] = {}
         self._draft_etags: dict[tuple[str, str], tuple[Optional[str], float]] = {}
         self._translation_etags: dict[str, tuple[Optional[str], float]] = {}
+        self._version_delete_supported: Optional[bool] = None
         self._legacy_invites_scanned = False
         self.root.mkdir(parents=True, exist_ok=True)
 
@@ -549,7 +558,271 @@ class S3WorkspaceStore:
         if changed and new_state.has_routines and prefix.startswith("users/"):
             subj = prefix.split("/", 2)[1]
             self.mark_routine_subject(subj)
+        if changed:
+            self.prune_snapshots(prefix, active_rev=new_state.rev)
         return changed
+
+    # ── snapshot retention housekeeping ───────────────────────────────────────
+
+    @staticmethod
+    def _snapshot_rev(key: str) -> Optional[int]:
+        match = _SNAPSHOT_REV_RE.search(key)
+        return int(match.group(1)) if match else None
+
+    @classmethod
+    def _snapshot_sort_key(cls, obj: dict[str, Any]) -> tuple[float, int, str]:
+        lm = obj.get("LastModified")
+        ts = 0.0
+        if lm is not None:
+            try:
+                ts = float(lm.timestamp())
+            except Exception:  # noqa: BLE001
+                ts = 0.0
+        key = str(obj.get("Key") or "")
+        rev = cls._snapshot_rev(key)
+        return (ts, rev if rev is not None else -1, key)
+
+    @staticmethod
+    def _is_version_access_or_unsupported(exc: BaseException) -> bool:
+        code, status = _s3_error_code(exc)
+        return code in _VERSION_UNSUPPORTED_CODES or status in (403, 405, 501)
+
+    def _list_snapshot_objects(self, snap_prefix: str) -> list[dict[str, Any]]:
+        objs: list[dict[str, Any]] = []
+        token: Optional[str] = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": snap_prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            resp = self.s3.list_objects_v2(**kwargs)
+            objs.extend(resp.get("Contents") or [])
+            if not resp.get("IsTruncated"):
+                break
+            token = resp.get("NextContinuationToken")
+            if not token:
+                break
+        return objs
+
+    def _list_snapshot_versions(
+        self, snap_prefix: str,
+    ) -> Optional[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+        with self._lock:
+            if self._version_delete_supported is False:
+                return None
+        list_versions = getattr(self.s3, "list_object_versions", None)
+        if not callable(list_versions):
+            with self._lock:
+                self._version_delete_supported = False
+            return None
+        versions: list[dict[str, Any]] = []
+        markers: list[dict[str, Any]] = []
+        key_marker: Optional[str] = None
+        ver_marker: Optional[str] = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": snap_prefix}
+            if key_marker:
+                kwargs["KeyMarker"] = key_marker
+            if ver_marker:
+                kwargs["VersionIdMarker"] = ver_marker
+            try:
+                resp = list_versions(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_version_access_or_unsupported(exc):
+                    with self._lock:
+                        self._version_delete_supported = False
+                    log.debug("S3 list_object_versions unavailable for %s: %s", snap_prefix, type(exc).__name__)
+                    return None
+                raise
+            versions.extend(resp.get("Versions") or [])
+            markers.extend(resp.get("DeleteMarkers") or [])
+            if not resp.get("IsTruncated"):
+                break
+            key_marker = resp.get("NextKeyMarker")
+            ver_marker = resp.get("NextVersionIdMarker")
+            if not key_marker:
+                break
+        return versions, markers
+
+    def _delete_keyless_targets(self, keys: list[str]) -> int:
+        unique_keys = list(dict.fromkeys(k for k in keys if k))
+        if not unique_keys:
+            return 0
+        delete_batch = getattr(self.s3, "delete_objects", None)
+        deleted = 0
+        for i in range(0, len(unique_keys), 500):
+            chunk = [{"Key": k} for k in unique_keys[i : i + 500]]
+            if callable(delete_batch):
+                resp = delete_batch(Bucket=self.bucket, Delete={"Objects": chunk, "Quiet": True})
+                errs = resp.get("Errors") or []
+                deleted += len(chunk) - len(errs)
+                if errs:
+                    log.warning(
+                        "S3 snapshot retention partial delete errors (%d/%d), sample=%s",
+                        len(errs), len(chunk), errs[:2],
+                    )
+            else:
+                for entry in chunk:
+                    self.s3.delete_object(Bucket=self.bucket, **entry)
+                    deleted += 1
+        return deleted
+
+    def _delete_snapshot_targets(
+        self,
+        versioned_targets: list[dict[str, str]],
+        *,
+        keyless_keys: list[str],
+    ) -> int:
+        if not versioned_targets and not keyless_keys:
+            return 0
+        delete_batch = getattr(self.s3, "delete_objects", None)
+        deleted = 0
+        pending_keyless: list[str] = list(keyless_keys)
+        for i in range(0, len(versioned_targets), 500):
+            chunk = versioned_targets[i : i + 500]
+            try:
+                if callable(delete_batch):
+                    resp = delete_batch(Bucket=self.bucket, Delete={"Objects": chunk, "Quiet": True})
+                    errs = resp.get("Errors") or []
+                    deleted += len(chunk) - len(errs)
+                    if errs:
+                        denied_keys: list[str] = []
+                        other_errs: list[dict[str, Any]] = []
+                        for err in errs:
+                            if err.get("Code") in _VERSION_UNSUPPORTED_CODES and err.get("Key"):
+                                denied_keys.append(str(err["Key"]))
+                            else:
+                                other_errs.append(err)
+                        if denied_keys:
+                            with self._lock:
+                                self._version_delete_supported = False
+                            pending_keyless.extend(denied_keys)
+                            pending_keyless.extend(t["Key"] for t in versioned_targets[i + 500 :])
+                            if other_errs:
+                                log.warning(
+                                    "S3 snapshot retention partial delete errors (%d/%d), sample=%s",
+                                    len(other_errs), len(chunk), other_errs[:2],
+                                )
+                            break
+                        if other_errs:
+                            log.warning(
+                                "S3 snapshot retention partial delete errors (%d/%d), sample=%s",
+                                len(other_errs), len(chunk), other_errs[:2],
+                            )
+                else:
+                    for j, entry in enumerate(chunk):
+                        try:
+                            self.s3.delete_object(Bucket=self.bucket, **entry)
+                            deleted += 1
+                        except Exception as exc:  # noqa: BLE001
+                            if self._is_version_access_or_unsupported(exc):
+                                with self._lock:
+                                    self._version_delete_supported = False
+                                pending_keyless.extend(t["Key"] for t in versioned_targets[i + j :])
+                                return deleted + self._delete_keyless_targets(pending_keyless)
+                            raise
+            except Exception as exc:  # noqa: BLE001
+                if self._is_version_access_or_unsupported(exc):
+                    with self._lock:
+                        self._version_delete_supported = False
+                    log.debug("S3 versioned delete unavailable; falling back to delete_object by key")
+                    pending_keyless.extend(t["Key"] for t in versioned_targets[i:])
+                    break
+                raise
+        return deleted + self._delete_keyless_targets(pending_keyless)
+
+    def prune_snapshots(
+        self,
+        prefix: str,
+        *,
+        keep: Optional[int] = None,
+        active_key: Optional[str] = None,
+        active_rev: Optional[int] = None,
+    ) -> int:
+        """Delete old snapshot bundles under ``<prefix>/snapshots/``, keeping the newest ``keep``.
+
+        Best-effort housekeeping called by ``agent-api`` only (workers/sidecars are IAM-denied
+        ``s3:DeleteObject*``). Always pins ``head.json``'s ``bundle_key`` and any snapshot with
+        ``rev > active_rev`` so concurrent in-flight uploads are never removed. Covers every
+        workspace prefix pushed through ``push_if_changed`` (git bundles use ``--all``, so
+        keeping the newest ``keep`` snapshots preserves full git commit history).
+        """
+        keep_n = self.snapshot_retention if keep is None else max(0, int(keep))
+        clean_prefix = prefix.strip("/")
+        if keep_n <= 0 or not clean_prefix or ".." in clean_prefix.split("/"):
+            return 0
+        snap_prefix = f"{clean_prefix}/snapshots/"
+        try:
+            pinned_key = active_key
+            pinned_rev = active_rev
+            if not pinned_key or not pinned_key.startswith(snap_prefix):
+                try:
+                    head_resp = self.s3.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/head.json")
+                    head_doc = json.loads(head_resp["Body"].read().decode("utf-8"))
+                except Exception as exc:  # noqa: BLE001
+                    if _is_not_found(exc):
+                        return 0
+                    log.warning("S3 snapshot retention skipped for %s (head unreadable): %s", clean_prefix, type(exc).__name__)
+                    return 0
+                pinned_key = str(head_doc.get("bundle_key") or "")
+                if not pinned_key.startswith(snap_prefix):
+                    return 0
+                head_rev = int(head_doc.get("rev") or 0) or None
+                if head_rev is not None:
+                    pinned_rev = head_rev if pinned_rev is None else max(pinned_rev, head_rev)
+            if pinned_rev is None:
+                pinned_rev = self._snapshot_rev(pinned_key)
+
+            objs = self._list_snapshot_objects(snap_prefix)
+            if len(objs) <= keep_n:
+                return 0
+            objs_sorted = sorted(objs, key=self._snapshot_sort_key, reverse=True)
+            keep_keys = {str(o["Key"]) for o in objs_sorted[:keep_n] if o.get("Key")}
+            keep_keys.add(pinned_key)
+
+            def _is_protected(key: str) -> bool:
+                if key in keep_keys:
+                    return True
+                if pinned_rev is not None:
+                    rev = self._snapshot_rev(key)
+                    if rev is not None and rev > pinned_rev:
+                        return True
+                return False
+
+            del_keys = [
+                str(o["Key"]) for o in objs_sorted
+                if o.get("Key") and not _is_protected(str(o["Key"]))
+            ]
+            if not del_keys:
+                return 0
+
+            listed_keys = {str(o["Key"]) for o in objs_sorted if o.get("Key")}
+            kept_count = sum(1 for k in listed_keys if _is_protected(k)) + (0 if pinned_key in listed_keys else 1)
+
+            ver_info = self._list_snapshot_versions(snap_prefix)
+            versioned_targets: list[dict[str, str]] = []
+            keyless_keys: list[str] = []
+            if ver_info is not None:
+                versions, markers = ver_info
+                versioned_targets = [
+                    {"Key": str(entry["Key"]), "VersionId": str(entry["VersionId"])}
+                    for entry in (*versions, *markers)
+                    if entry.get("Key") and entry.get("VersionId") and not _is_protected(str(entry["Key"]))
+                ]
+                covered_keys = {t["Key"] for t in versioned_targets}
+                keyless_keys = [k for k in del_keys if k not in covered_keys]
+            else:
+                keyless_keys = del_keys
+
+            deleted = self._delete_snapshot_targets(versioned_targets, keyless_keys=keyless_keys)
+            if deleted > 0:
+                log.info(
+                    "S3 snapshot retention %s: deleted %d old snapshot entry(ies) (kept %d)",
+                    clean_prefix, deleted, kept_count,
+                )
+            return deleted
+        except Exception as exc:  # noqa: BLE001
+            log.warning("S3 snapshot retention skipped for %s: %s", clean_prefix, type(exc).__name__)
+            return 0
 
     def sync_subject_workspaces(self, subject: str, *, memberships: Optional[list[dict]] = None,
                                 include_system: bool = False, force: bool = False) -> None:
@@ -799,11 +1072,16 @@ class S3WorkspaceStore:
         log.info("EFS->S3 migration summary: %s", counts)
         return counts
 
-    def compact_bloated_system_snapshots(self, threshold_bytes: int = 5_000_000) -> dict[str, int]:
+    def compact_bloated_system_snapshots(
+        self,
+        threshold_bytes: int = 5_000_000,
+        *,
+        keep: Optional[int] = None,
+    ) -> dict[str, int]:
         """Atomically strip excluded CLI caches from any oversized users/*/system tarball on S3."""
         import tempfile
 
-        summary = {"checked": 0, "compacted": 0, "skipped": 0, "bytes_saved": 0}
+        summary = {"checked": 0, "compacted": 0, "skipped": 0, "bytes_saved": 0, "pruned": 0}
         for uid in self.list_user_subjects():
             prefix = f"users/{uid}/system"
             head_key = f"{prefix}/head.json"
@@ -817,10 +1095,15 @@ class S3WorkspaceStore:
             etag = resp.get("ETag")
             head = json.loads(resp["Body"].read().decode("utf-8"))
             old_bytes = int(head.get("bundle_bytes") or 0)
+            bundle_key = head.get("bundle_key")
+            head_rev = int(head.get("rev") or 0) or None
             if head.get("kind") != "tar" or old_bytes <= threshold_bytes:
                 summary["skipped"] += 1
+                if head.get("kind") == "tar" and bundle_key:
+                    summary["pruned"] += self.prune_snapshots(
+                        prefix, keep=keep, active_key=bundle_key, active_rev=head_rev,
+                    )
                 continue
-            bundle_key = head.get("bundle_key")
             if not bundle_key:
                 summary["skipped"] += 1
                 continue
@@ -856,6 +1139,13 @@ class S3WorkspaceStore:
                         log.info(
                             "S3 system compaction %s: %d -> %d bytes (rev %d)",
                             prefix, old_bytes, new_bytes, new_state.rev,
+                        )
+                        summary["pruned"] += self.prune_snapshots(
+                            prefix, keep=keep, active_key=new_head.get("bundle_key"), active_rev=new_state.rev,
+                        )
+                    else:
+                        summary["pruned"] += self.prune_snapshots(
+                            prefix, keep=keep, active_key=bundle_key, active_rev=head_rev,
                         )
                 except Exception as exc:
                     if _is_precondition_failed(exc):
@@ -1105,19 +1395,16 @@ class S3WorkspaceStore:
                     remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
                     remote_entries = remote_doc.get("entries") if isinstance(remote_doc, dict) else None
                     if isinstance(remote_entries, dict):
-                        cleaned_remote: dict[str, dict[str, Any]] = {}
-                        for k, v in remote_entries.items():
-                            norm = _norm_entry(v)
-                            if norm is not None:
-                                cleaned_remote[str(k)] = norm
-                        merged = _merge_maps(cleaned_remote, local_entries)
+                        combined = {
+                            str(k): v
+                            for k, v in remote_entries.items()
+                            if isinstance(v, dict) and v.get("source_hash") and v.get("translated")
+                        }
+                        combined.update(merged)
+                        merged = combined
                     with self._lock:
                         self._translation_etags[s3_key] = (remote_etag, time.monotonic())
                 except Exception as merge_exc:
-                    if _is_not_found(merge_exc):
-                        with self._lock:
-                            self._translation_etags[s3_key] = (None, time.monotonic())
-                    else:
-                        log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
-                        return
+                    log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                    return
                 time.sleep(0.03 * (attempt + 1))
