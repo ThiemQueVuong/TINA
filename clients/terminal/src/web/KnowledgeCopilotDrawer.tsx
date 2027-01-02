@@ -4,7 +4,7 @@
  *  cards that collapse into compact follow-up chips during conversation, supports copyable replies,
  *  seeded prompts from uploaded files or Connections Map, and auto-refreshes on workspace commits. */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { WebIcon, type WebIconName } from "./Icons";
+import { KnowledgeIcon, type KnowledgeIconName } from "./okf-workspace/KnowledgeIcon";
 import { OkfResizeHandle, useResizablePanel } from "./okf-workspace/OkfResizeHandle";
 import { OkfAiEditCard, type EditCardStatus } from "./okf-workspace/OkfAiEditCard";
 import {
@@ -126,7 +126,7 @@ interface CopilotMsg {
 
 interface QuickPromptItem {
   id: string;
-  icon: WebIconName;
+  icon: KnowledgeIconName;
   title: string;
   shortLabel: string;
   subtitle: string;
@@ -1269,7 +1269,7 @@ export function KnowledgeCopilotDrawer({
         ? [
             {
               id: "propose-edit",
-              icon: "edit" as WebIconName,
+              icon: "edit" as KnowledgeIconName,
               title: "Propose edit",
               shortLabel: "Propose edit",
               subtitle: selectionContext?.text
@@ -1563,7 +1563,7 @@ export function KnowledgeCopilotDrawer({
               ) : null}
             </div>
             <div className={styles.copilotSub} title={devView && docPath ? docPath : targetLabel}>
-              <WebIcon name={docPath ? "fileText" : "layers"} size={11} />
+              <KnowledgeIcon name={docPath ? "fileText" : "layers"} size={11} />
               <span>{docPath ? `Reading ${targetLabel}` : `Space · ${workspaceName}`}</span>
             </div>
           </div>
@@ -1584,7 +1584,7 @@ export function KnowledgeCopilotDrawer({
                 )
               }
             >
-              <WebIcon name="externalLink" size={14} />
+              <KnowledgeIcon name="externalLink" size={14} />
             </button>
           )}
           <button
@@ -1595,7 +1595,7 @@ export function KnowledgeCopilotDrawer({
             disabled={messages.length === 0 && !busy}
             onClick={() => resetCopilotChat(false)}
           >
-            <WebIcon name="refresh" size={14} />
+            <KnowledgeIcon name="refresh" size={14} />
           </button>
           <button
             type="button"
@@ -1604,14 +1604,14 @@ export function KnowledgeCopilotDrawer({
             aria-label="Close Ask Tina"
             onClick={onClose}
           >
-            <WebIcon name="close" size={15} />
+            <KnowledgeIcon name="close" size={15} />
           </button>
         </div>
       </header>
 
       <div className={okfStyles.aiContextChips} data-testid="copilot-context-chips" aria-label="Assistant context">
         <span className={okfStyles.aiContextChip} title={devView && docPath ? docPath : targetLabel}>
-          <WebIcon name={docPath ? "fileText" : "layers"} size={11} />
+          <KnowledgeIcon name={docPath ? "fileText" : "layers"} size={11} />
           <span>{docPath ? `This page · ${targetLabel}` : workspaceName}</span>
         </span>
         {selectionContext && (!docPath || selectionContext.docPath === docPath) && (
@@ -1670,14 +1670,14 @@ export function KnowledgeCopilotDrawer({
                   }
                 >
                   <span className={styles.copilotStarterIcon} aria-hidden="true">
-                    <WebIcon name={item.icon} size={15} />
+                    <KnowledgeIcon name={item.icon} size={15} />
                   </span>
                   <span className={styles.copilotStarterCopy}>
                     <span className={styles.copilotStarterTitle}>{item.title}</span>
                     <span className={styles.copilotStarterSub}>{item.subtitle}</span>
                   </span>
                   <span className={styles.copilotStarterArrow} aria-hidden="true">
-                    <WebIcon name="chevronRight" size={14} />
+                    <KnowledgeIcon name="chevronRight" size={14} />
                   </span>
                 </button>
               ))}
@@ -1969,11 +1969,11 @@ export function KnowledgeCopilotDrawer({
 
                     {m.error && (
                       <div className={styles.copilotErr} role="alert">
-                        <WebIcon name="alertTriangle" size={13} />
+                        <KnowledgeIcon name="alertTriangle" size={13} weight="duotone" />
                         <span>{m.error}</span>
                         {!busy && (
                           <button type="button" className={styles.copilotRetryInline} onClick={retryPreviousPrompt}>
-                            <WebIcon name="refresh" size={11} />
+                            <KnowledgeIcon name="refresh" size={11} />
                             <span>Retry</span>
                           </button>
                         )}
@@ -1992,7 +1992,7 @@ export function KnowledgeCopilotDrawer({
                                 title={copiedId === m.id ? "Copied" : "Copy response"}
                                 onClick={() => void handleCopy(m.id, m.text)}
                               >
-                                <WebIcon name={copiedId === m.id ? "check" : "copy"} size={12} />
+                                <KnowledgeIcon name={copiedId === m.id ? "check" : "copy"} size={12} />
                                 <span>{copiedId === m.id ? "Copied" : "Copy"}</span>
                               </button>
                               {!isReadOnly && (
@@ -2004,7 +2004,7 @@ export function KnowledgeCopilotDrawer({
                                   disabled={Boolean(savingIds[m.id])}
                                   onClick={() => void saveCopilotReply(m.text, m.id)}
                                 >
-                                  <WebIcon name={savedId === m.id ? "check" : "fileText"} size={12} />
+                                  <KnowledgeIcon name={savedId === m.id ? "check" : "fileText"} size={12} />
                                   <span>
                                     {savingIds[m.id] ? "Saving…" : savedId === m.id ? "Saved" : "Save"}
                                   </span>
@@ -2018,7 +2018,7 @@ export function KnowledgeCopilotDrawer({
                                 disabled={busy}
                                 onClick={retryPreviousPrompt}
                               >
-                                <WebIcon name="refresh" size={12} />
+                                <KnowledgeIcon name="refresh" size={12} />
                                 <span>Retry</span>
                               </button>
                             </>
@@ -2097,7 +2097,7 @@ export function KnowledgeCopilotDrawer({
                   )
                 }
               >
-                <WebIcon name={item.icon} size={12} />
+                <KnowledgeIcon name={item.icon} size={12} />
                 <span>{item.shortLabel}</span>
               </button>
             ))}
@@ -2250,7 +2250,7 @@ export function KnowledgeCopilotDrawer({
                     abortRef.current?.abort();
                   }}
                 >
-                  <WebIcon name="stop" size={12} />
+                  <KnowledgeIcon name="stop" size={12} weight="fill" />
                   <span>Stop</span>
                 </button>
               ) : (
@@ -2261,7 +2261,7 @@ export function KnowledgeCopilotDrawer({
                   title="Send message (Enter)"
                   disabled={!input.trim() && !pickers.activeSlash}
                 >
-                  <WebIcon name="sendUp" size={14} strokeWidth={2.2} />
+                  <KnowledgeIcon name="sendUp" size={14} weight="bold" />
                 </button>
               )}
             </div>

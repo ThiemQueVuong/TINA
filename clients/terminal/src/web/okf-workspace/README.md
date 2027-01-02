@@ -4,6 +4,8 @@ Twenty-style OKF v0.3 Object Workspace components for TINA's Knowledge & Memory 
 
 ## Responsibilities
 - `okfWorkspaceModel.ts`: Pure data model mapping OKF v0.3 frontmatter & `/kg/entities/<type>/` paths into dynamic Objects (built-in + custom folders), Object-specific table columns, Saved Views, deterministic filtering/sorting with reconciled totals, and Kanban lifecycle grouping.
+- `KnowledgeIcon.tsx`: Unified Phosphor (`@phosphor-icons/react/ssr`) icon primitive for all Knowledge & Memory surfaces with native `regular` → `duotone` active/hero weight shifts.
+- `OkfBrandMarks.tsx` & `okfBrandMarks.module.css`: Domain-backed `<CompanyLogo>` (via same-origin `/api/company-logo`, with Dark-mode contrast backing and instant square monogram fallback) plus inline air-gapped-safe `<SourceBrandMark>` SVGs for Google Meet, Zoom, Microsoft Teams, Slack, GitHub, Discord, Jitsi, Notion, Linear, and Calendar.
 - `OkfObjectSidebar.tsx`: Left Objects navigation rail (`Workspace`, dynamic `/kg` `Objects`, `Memory Inbox`, `Activity & Settings`).
 - `OkfViewToolbar.tsx`: Top View switcher, Filter/Sort/Columns controls, Table/Board layout toggle, and reconciled record counter.
 - `OkfObjectTable.tsx`: Sticky-column dense spreadsheet table with multi-row selection, bulk OKF actions, and keyboard navigation.

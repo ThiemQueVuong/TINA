@@ -9,7 +9,7 @@
  *   - Optional `onRequestRewrite` injection for deterministic testing */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { AlertCircle, Check, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { KnowledgeIcon } from "./KnowledgeIcon";
 import { streamChatTurn } from "../../surfaces/chatStream";
 import {
   AI_INLINE_QUICK_ACTIONS,
@@ -427,7 +427,7 @@ export function OkfAiInlineEdit({
 
       <div className={styles.aiInlineHeader}>
         <span className={styles.aiInlineBadge}>
-          <Sparkles size={12} aria-hidden="true" />
+          <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" />
           <span>Edit with Tina</span>
         </span>
         <span className={styles.aiInlineExcerpt} title={selectedText}>
@@ -443,7 +443,7 @@ export function OkfAiInlineEdit({
             onClose();
           }}
         >
-          <X size={13} aria-hidden="true" />
+          <KnowledgeIcon name="close" size={13} />
         </button>
       </div>
 
@@ -556,7 +556,7 @@ export function OkfAiInlineEdit({
               onClick={() => abortRef.current?.abort()}
               data-testid={`${testId}-stop`}
             >
-              <Square size={10} fill="currentColor" aria-hidden="true" />
+              <KnowledgeIcon name="stop" size={10} weight="fill" />
               <span>Stop</span>
             </button>
           </div>
@@ -614,7 +614,7 @@ export function OkfAiInlineEdit({
                           onClick={() => decideHunk(seg.id, "accepted", currentHunkIndex)}
                           data-testid={`${testId}-hunk-accept-${currentHunkIndex}`}
                         >
-                          <Check size={10} strokeWidth={2.4} aria-hidden="true" />
+                          <KnowledgeIcon name="check" size={10} weight="bold" />
                         </button>
                         <button
                           type="button"
@@ -624,7 +624,7 @@ export function OkfAiInlineEdit({
                           onClick={() => decideHunk(seg.id, "rejected", currentHunkIndex)}
                           data-testid={`${testId}-hunk-reject-${currentHunkIndex}`}
                         >
-                          <X size={10} strokeWidth={2.4} aria-hidden="true" />
+                          <KnowledgeIcon name="close" size={10} weight="bold" />
                         </button>
                       </span>
                     )}
@@ -651,7 +651,7 @@ export function OkfAiInlineEdit({
                   }
                   data-testid={`${testId}-retry`}
                 >
-                  <RotateCcw size={11} aria-hidden="true" />
+                  <KnowledgeIcon name="rotateCcw" size={11} />
                   <span>Retry</span>
                 </button>
               )}
@@ -671,7 +671,7 @@ export function OkfAiInlineEdit({
                 onClick={() => void commitReview(decisions, true)}
                 data-testid={`${testId}-accept-all`}
               >
-                <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                <KnowledgeIcon name="check" size={12} weight="bold" />
                 <span>{applying ? "Applying…" : `Accept all (${modKey}↵)`}</span>
               </button>
             </div>
@@ -682,7 +682,7 @@ export function OkfAiInlineEdit({
       {phase === "applied" && (
         <div className={styles.aiInlineFooter}>
           <span className={styles.aiEditStatusApplied} role="status">
-            <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+            <KnowledgeIcon name="check" size={13} weight="bold" />
             <span>Applied to document</span>
           </span>
           <div className={styles.aiEditCardActions}>
@@ -696,7 +696,7 @@ export function OkfAiInlineEdit({
                 }}
                 data-testid={`${testId}-undo`}
               >
-                <RotateCcw size={11} aria-hidden="true" />
+                <KnowledgeIcon name="rotateCcw" size={11} />
                 <span>Undo</span>
               </button>
             )}
@@ -715,7 +715,7 @@ export function OkfAiInlineEdit({
       {phase === "error" && (
         <div className={styles.aiInlineErrorWrap} role="alert">
           <div className={styles.aiInlineErrorMsg}>
-            <AlertCircle size={14} aria-hidden="true" />
+            <KnowledgeIcon name="alertCircle" size={14} weight="duotone" />
             <span>{errorMsg || "Could not rewrite this passage."}</span>
           </div>
           <div className={styles.aiEditCardActions}>
@@ -734,7 +734,7 @@ export function OkfAiInlineEdit({
                   void runRewrite(lastRequestRef.current!.instruction, lastRequestRef.current!.actionId)
                 }
               >
-                <RotateCcw size={11} aria-hidden="true" />
+                <KnowledgeIcon name="rotateCcw" size={11} />
                 <span>Try again</span>
               </button>
             )}

@@ -30,6 +30,10 @@ export interface ConstellationNode {
   wsName: string;
   title: string;
   type: ConstellationNodeType;
+  domain?: string;
+  logo?: string;
+  platform?: string;
+  meetingUrl?: string;
   isTag?: boolean;
   degree: number;
 }
@@ -190,6 +194,10 @@ export function buildConstellationGraph(
         wsName: file.wsName,
         title,
         type,
+        domain: clean.fieldMap.domain || clean.fieldMap.website || undefined,
+        logo: clean.fieldMap.logo || undefined,
+        platform: clean.fieldMap.platform || undefined,
+        meetingUrl: clean.fieldMap.meeting_url || clean.fieldMap.url || undefined,
         degree: 0,
       },
       fmId,

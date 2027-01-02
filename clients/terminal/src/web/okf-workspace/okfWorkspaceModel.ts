@@ -2,7 +2,7 @@
  *  Maps `/kg/entities/<type>/*.md`, `kg/concepts/*.md`, and workspace Markdown notes into
  *  dynamic Objects (built-in + custom entity folders), Object-tailored columns, Saved Views,
  *  deterministic filtering/sorting with reconciled totals, and Kanban lifecycle grouping. */
-import type { WebIconName } from "../Icons";
+import type { KnowledgeIconName } from "./KnowledgeIcon";
 import { friendlyPageTitle, humanizeSlug } from "../knowledgeFriendly";
 import type { WorkspaceOkfStatus, WorkspaceOkfStatusItem } from "../../surfaces/workspaceApi";
 
@@ -88,7 +88,7 @@ export interface OkfObjectDef {
   id: OkfObjectId;
   label: string;
   singular: string;
-  icon: WebIconName;
+  icon: KnowledgeIconName;
   folderPrefix: string | null;
   section: "workspace" | "objects" | "memory";
   isCustom?: boolean;
@@ -139,7 +139,7 @@ export interface OkfBoardColumn {
 export interface OkfBoardLane {
   id: string;
   label: string;
-  icon?: WebIconName;
+  icon?: KnowledgeIconName;
   tone?: "draft" | "unverified" | "human-reviewed" | "contested" | "deprecated" | "high" | "medium" | "low" | "neutral";
   rows: OkfRecord[];
 }
@@ -188,7 +188,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     id: "all",
     label: "All Knowledge",
     singular: "Page",
-    icon: "bookOpen",
+    icon: "books",
     folderPrefix: null,
     section: "workspace",
     defaultColumns: ["name", "entity_type", "trust", "lifecycle", "stale_after", "sources", "updated"],
@@ -198,7 +198,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     id: "needs_review",
     label: "Needs Review",
     singular: "Page",
-    icon: "alertTriangle",
+    icon: "needsReview",
     folderPrefix: null,
     section: "workspace",
     defaultColumns: ["name", "entity_type", "trust", "lifecycle", "stale_after", "sources", "updated"],
@@ -238,7 +238,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     id: "decision",
     label: "Decisions",
     singular: "Decision",
-    icon: "shield",
+    icon: "decision",
     folderPrefix: "kg/entities/decision",
     section: "objects",
     defaultColumns: ["name", "decision_status", "trust", "lifecycle", "owner", "stale_after", "superseded_by", "updated"],
@@ -258,7 +258,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     id: "project",
     label: "Projects",
     singular: "Project",
-    icon: "layers",
+    icon: "project",
     folderPrefix: "kg/entities/project",
     section: "objects",
     defaultColumns: ["name", "phase", "owner", "trust", "lifecycle", "stale_after", "updated"],
@@ -268,7 +268,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     id: "concept",
     label: "Concepts",
     singular: "Concept",
-    icon: "hash",
+    icon: "concept",
     folderPrefix: "kg/concepts",
     section: "objects",
     defaultColumns: ["name", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
@@ -429,7 +429,7 @@ export function buildOkfObjectCatalog(records: readonly OkfRecord[]): {
       id: slug,
       label: pluralizeCustomType(slug),
       singular: humanizeSlug(slug),
-      icon: "folder",
+      icon: slug === "research" ? "bookOpen" : "folder",
       folderPrefix: `kg/entities/${slug}`,
       section: "objects",
       isCustom: true,
@@ -1208,7 +1208,7 @@ export interface OkfDrawerRelation {
   path: string;
   title: string;
   entityType: string;
-  icon: WebIconName;
+  icon: KnowledgeIconName;
   kind: "link" | "supersedes" | "source";
   badge: string;
 }
@@ -1270,7 +1270,7 @@ export function getDrawerEditableFields(entityType: string): readonly OkfDrawerF
 export function getObjectDisplayMeta(entityType: string): {
   label: string;
   singular: string;
-  icon: WebIconName;
+  icon: KnowledgeIconName;
 } {
   const norm = (entityType || "").trim().toLowerCase();
   const builtin = BUILTIN_OBJECTS.find((o) => o.id === norm);
@@ -1280,7 +1280,7 @@ export function getObjectDisplayMeta(entityType: string): {
   return {
     label: pluralizeCustomType(norm || "item"),
     singular: humanizeSlug(norm || "item"),
-    icon: "folder",
+    icon: norm === "research" ? "bookOpen" : "folder",
   };
 }
 

@@ -1,6 +1,6 @@
 /** knowledgeFriendly — Human-first presentation, categorization, Vietnamese-safe slugging,
  *  and lossless YAML frontmatter helpers for the Notion-style Knowledge Hub. */
-import type { WebIconName } from "./Icons";
+import type { KnowledgeIconName } from "./okf-workspace/KnowledgeIcon";
 import { formatWorkspaceDisplay } from "./workspaceIcons";
 import {
   formatYamlScalar,
@@ -32,7 +32,7 @@ export interface CategoryMeta {
   id: LibraryCategory;
   label: string;
   singular: string;
-  icon: WebIconName;
+  icon: KnowledgeIconName;
   description: string;
 }
 
@@ -55,7 +55,7 @@ export const LIBRARY_CATEGORIES: readonly CategoryMeta[] = [
     id: "projects",
     label: "Projects",
     singular: "Project",
-    icon: "layers",
+    icon: "project",
     description: "Initiatives, plans, and deliverables",
   },
   {
@@ -76,7 +76,7 @@ export const LIBRARY_CATEGORIES: readonly CategoryMeta[] = [
     id: "topics",
     label: "Topics & Orgs",
     singular: "Topic",
-    icon: "hash",
+    icon: "concept",
     description: "Companies, concepts, and topics",
   },
   {

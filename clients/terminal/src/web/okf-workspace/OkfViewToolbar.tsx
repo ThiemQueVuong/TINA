@@ -3,7 +3,7 @@
  *  borderless 1-click Saved View tabs + quiet Search/Filter/Sort/Columns/Layout controls on Row 2,
  *  and a conditional active-filter strip that stays invisible when unfiltered). */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import {
   OKF_COLUMNS,
@@ -308,11 +308,11 @@ export function OkfViewToolbar({
               aria-label="Open objects navigation"
               data-testid="okf-mobile-sidebar-toggle"
             >
-              <WebIcon name="sidebar" size={14} />
+              <KnowledgeIcon name="sidebar" size={14} />
             </button>
           )}
           <span className={styles.objectGlyph} aria-hidden="true">
-            <WebIcon name={activeObject.icon} size={15} />
+            <KnowledgeIcon name={activeObject.icon} size={15} weight="duotone" />
           </span>
           <h2 className={styles.objectTitle}>{activeObject.label}</h2>
         </div>
@@ -329,7 +329,7 @@ export function OkfViewToolbar({
               onClick={() => onCreateNew(activeObject)}
               data-testid="okf-new-record-btn"
             >
-              <WebIcon name="plus" size={14} />
+              <KnowledgeIcon name="plus" size={14} />
               <span>New {activeObject.singular}</span>
             </button>
           )}
@@ -344,7 +344,7 @@ export function OkfViewToolbar({
               onClick={onTogglePanel}
               data-testid="okf-panel-toggle"
             >
-              <WebIcon name="panelRight" size={15} />
+              <KnowledgeIcon name="panelRight" size={15} active={panelOpen} />
             </button>
           )}
         </div>
@@ -426,7 +426,7 @@ export function OkfViewToolbar({
                           onClick={() => onDeleteCustomView(view.id)}
                           data-testid={`okf-delete-view-${view.id}`}
                         >
-                          <WebIcon name="close" size={11} />
+                          <KnowledgeIcon name="close" size={11} />
                         </button>
                       )}
                     </div>
@@ -448,7 +448,7 @@ export function OkfViewToolbar({
                   onClick={openSaveViewPopover}
                   data-testid="okf-save-view-trigger"
                 >
-                  <WebIcon name="plus" size={13} />
+                  <KnowledgeIcon name="plus" size={13} />
                 </button>
                 {openMenu === "save-view" && (
                   <div
@@ -512,7 +512,7 @@ export function OkfViewToolbar({
         <div className={styles.toolbarControls}>
           <div className={styles.inlineSearchWrap}>
             <span className={styles.inlineSearchIcon}>
-              <WebIcon name="search" size={13} />
+              <KnowledgeIcon name="search" size={13} />
             </span>
             <input
               ref={searchInputRef}
@@ -542,7 +542,7 @@ export function OkfViewToolbar({
                 onClick={() => onChangeQuery("")}
                 aria-label="Clear search"
               >
-                <WebIcon name="close" size={12} />
+                <KnowledgeIcon name="close" size={12} />
               </button>
             ) : (
               <kbd className={styles.searchKbd} aria-hidden="true">/</kbd>
@@ -558,7 +558,7 @@ export function OkfViewToolbar({
               onClick={() => setOpenMenu((m) => (m === "filter" ? null : "filter"))}
               data-testid="okf-filter-btn"
             >
-              <WebIcon name="filter" size={13} />
+              <KnowledgeIcon name="filter" size={13} active={dropdownFilterCount > 0 || openMenu === "filter"} />
               <span>{dropdownFilterCount > 0 ? `Filter · ${dropdownFilterCount}` : "Filter"}</span>
               {dropdownFilterCount > 0 && <span className={styles.toolbarToolDot} aria-hidden="true" />}
             </button>
@@ -663,7 +663,7 @@ export function OkfViewToolbar({
               onClick={() => setOpenMenu((m) => (m === "sort" ? null : "sort"))}
               data-testid="okf-sort-btn"
             >
-              <WebIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={13} />
+              <KnowledgeIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={13} />
               <span>{isCustomSort ? `Sort: ${activeSortLabel}` : "Sort"}</span>
               {isCustomSort && <span className={styles.toolbarToolDot} aria-hidden="true" />}
             </button>
@@ -679,7 +679,7 @@ export function OkfViewToolbar({
                     onClick={() => onChangeSort({ ...sort, dir: "asc" })}
                     data-testid="okf-sort-asc"
                   >
-                    <WebIcon name="chevronUp" size={12} />
+                    <KnowledgeIcon name="chevronUp" size={12} />
                     <span>Asc</span>
                   </button>
                   <button
@@ -689,7 +689,7 @@ export function OkfViewToolbar({
                     onClick={() => onChangeSort({ ...sort, dir: "desc" })}
                     data-testid="okf-sort-desc"
                   >
-                    <WebIcon name="chevronDown" size={12} />
+                    <KnowledgeIcon name="chevronDown" size={12} />
                     <span>Desc</span>
                   </button>
                 </div>
@@ -712,7 +712,7 @@ export function OkfViewToolbar({
                       data-testid={`okf-sort-opt-${opt.value}`}
                     >
                       <span>{opt.label}</span>
-                      {selected && <WebIcon name="check" size={13} />}
+                      {selected && <KnowledgeIcon name="check" size={13} weight="bold" />}
                     </button>
                   );
                 })}
@@ -731,7 +731,7 @@ export function OkfViewToolbar({
                 onClick={() => setOpenMenu((m) => (m === "columns" ? null : "columns"))}
                 data-testid="okf-columns-btn"
               >
-                <WebIcon name="sliders" size={13} />
+                <KnowledgeIcon name="sliders" size={13} active={openMenu === "columns"} />
                 <span>Columns</span>
               </button>
               {openMenu === "columns" && (
@@ -778,7 +778,7 @@ export function OkfViewToolbar({
               data-testid="okf-enrich-toggle"
             >
               <span className={styles.toolbarEnrichIcon} aria-hidden="true">
-                <WebIcon name="sparkleSmall" size={13} />
+                <KnowledgeIcon name="sparkleSmall" size={13} active={enrichOpen} />
               </span>
               <span>Enrich</span>
               {enrichRunning && <span className={styles.enrichLiveDot} aria-hidden="true" />}
@@ -797,7 +797,7 @@ export function OkfViewToolbar({
               onClick={() => onChangeLayout("table")}
               data-testid="okf-layout-table"
             >
-              <WebIcon name="list" size={14} />
+              <KnowledgeIcon name="table" size={14} active={layout === "table"} />
               <span className={styles.reconciledTotalQuiet}>Table</span>
             </button>
             <button
@@ -809,7 +809,7 @@ export function OkfViewToolbar({
               onClick={() => onChangeLayout("board")}
               data-testid="okf-layout-board"
             >
-              <WebIcon name="layers" size={14} />
+              <KnowledgeIcon name="kanban" size={14} active={layout === "board"} />
               <span className={styles.reconciledTotalQuiet}>Board</span>
             </button>
           </div>
@@ -828,7 +828,7 @@ export function OkfViewToolbar({
                   onClick={chip.onRemove}
                   aria-label={`Remove ${chip.label} filter`}
                 >
-                  <WebIcon name="close" size={11} />
+                  <KnowledgeIcon name="close" size={11} />
                 </button>
               </span>
             ))}

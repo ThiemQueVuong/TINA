@@ -2,7 +2,7 @@
 /** Official @uiarc/confirm-morph (https://uiarc.dev/r/confirm-morph.json)
  *  Spring-morphing inline destructive confirmation pill with Cancel, Confirm (press/hold/countdown),
  *  Pending spinner, Done + optional Undo, Error + Retry, and Escape/outside-click cancel.
- *  Adapted minimally for TINA: lucide-react icons, testId hooks, and trusted-event double-tap arming. */
+ *  Adapted minimally for TINA: @phosphor-icons/react/ssr icons, testId hooks, and trusted-event double-tap arming. */
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
@@ -22,7 +22,7 @@ import {
   useTransform,
 } from "motion/react";
 import type { AnimationPlaybackControls, MotionValue } from "motion/react";
-import { AlertCircle, Check, Loader2 } from "lucide-react";
+import { CheckIcon, CircleNotchIcon, WarningCircleIcon } from "@phosphor-icons/react/ssr";
 import { Button } from "./button";
 import { morphFade, motionTokensV2 as motionTokens } from "./motion-tokens";
 import "./arcTokens.css";
@@ -549,7 +549,7 @@ export function ConfirmMorph({
       case "pending":
         return (
           <span className={`${styles.part} ${styles.status}`}>
-            <Loader2 size={14} className={styles.spinner} aria-hidden="true" />
+            <CircleNotchIcon size={14} className={styles.spinner} aria-hidden="true" data-icon-family="phosphor" />
             <span className={styles.statusText}>{working === "undo" ? undoingLabel : pendingLabel}</span>
           </span>
         );
@@ -557,7 +557,7 @@ export function ConfirmMorph({
         return (
           <>
             <span className={`${styles.part} ${styles.status}`}>
-              <Check size={15} className={styles.check} aria-hidden="true" />
+              <CheckIcon size={15} weight="bold" className={styles.check} aria-hidden="true" data-icon-family="phosphor" />
               <span className={styles.statusText}>{doneLabel}</span>
             </span>
             {onUndo && (
@@ -580,7 +580,7 @@ export function ConfirmMorph({
         return (
           <>
             <span className={`${styles.part} ${styles.status}`}>
-              <AlertCircle size={15} className={styles.alert} aria-hidden="true" />
+              <WarningCircleIcon size={15} weight="duotone" className={styles.alert} aria-hidden="true" data-icon-family="phosphor" />
               <span className={styles.statusText}>{errorLabel}</span>
             </span>
             <span className={styles.part}>

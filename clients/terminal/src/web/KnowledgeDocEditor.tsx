@@ -5,7 +5,7 @@
  *    "Link page" picker + `[[` wikilink autocomplete, and a single clean Save (`⌘S`) action.
  *  - Developer view: Unlocks Raw Markdown + YAML editing and custom Git commit message controls. */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
-import { WebIcon } from "./Icons";
+import { KnowledgeIcon } from "./okf-workspace/KnowledgeIcon";
 import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
 import { LucianSelectionFormatting } from "./lucian/LucianSelectionFormatting";
 import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSlidingTabs";
@@ -427,7 +427,7 @@ export function KnowledgeDocEditor({
         <div className={styles.cleanEditorHeader}>
           <div className={styles.cleanEditorMetaRow}>
             <span className={styles.categoryPill}>
-              <WebIcon name={catMeta.icon} size={12} />
+              <KnowledgeIcon name={catMeta.icon} size={12} />
               <span>{catMeta.singular}</span>
             </span>
             {showStatusControl && (() => {
@@ -616,13 +616,13 @@ export function KnowledgeDocEditor({
                 });
               }}
             >
-              <WebIcon name="link" size={12} />
+              <KnowledgeIcon name="link" size={12} />
               <span>Link page</span>
             </button>
             {linkPickerOpen && !isPreviewMode && (
               <div className={styles.linkPickerPopover} role="dialog" aria-label="Link another page">
                 <div className={styles.searchBox} style={{ height: 30 }}>
-                  <WebIcon name="search" size={12} />
+                  <KnowledgeIcon name="search" size={12} />
                   <input
                     type="search"
                     autoFocus
@@ -705,7 +705,7 @@ export function KnowledgeDocEditor({
               setFindOpen((v) => !v);
             }}
           >
-            <WebIcon name="search" size={12} />
+            <KnowledgeIcon name="search" size={12} />
             <span>Find</span>
           </button>
           {!isRawMode && (
@@ -725,7 +725,7 @@ export function KnowledgeDocEditor({
                 else openAiInlineEdit();
               }}
             >
-              <WebIcon name="sparkleSmall" size={12} />
+              <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" />
               <span>Edit with AI</span>
             </button>
           )}
@@ -969,7 +969,7 @@ export function KnowledgeDocEditor({
             disabled={busy}
             onClick={onSave}
           >
-            <WebIcon name="check" size={13} />
+            <KnowledgeIcon name="check" size={13} weight="bold" />
             <span>{busy ? "Saving…" : "Save changes"}</span>
           </button>
         </div>

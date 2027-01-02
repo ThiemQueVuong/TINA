@@ -14,7 +14,7 @@ import {
   useReducedMotion,
 } from "motion/react";
 import type { AnimationPlaybackControls } from "motion/react";
-import { AlertCircle, Check, Loader2, X } from "lucide-react";
+import { KnowledgeIcon } from "./KnowledgeIcon";
 import { motionTokensV2 as motionTokens } from "../../ui-kit/arc/motion-tokens";
 import "../../ui-kit/arc/arcTokens.css";
 import styles from "./okfObjectWorkspace.module.css";
@@ -299,13 +299,13 @@ export function OkfUndoToast({
           >
             <span className={styles.undoToastVisual} aria-hidden="true">
               {phase === "restoring" ? (
-                <Loader2 size={16} className={styles.undoToastSpinner} />
+                <KnowledgeIcon name="loader" size={16} className={styles.undoToastSpinner} />
               ) : phase === "restored" ? (
                 <span className={styles.undoToastCheckBadge}>
-                  <Check size={13} strokeWidth={2.4} />
+                  <KnowledgeIcon name="check" size={13} weight="bold" />
                 </span>
               ) : phase === "error" ? (
-                <AlertCircle size={16} className={styles.undoToastErrorIcon} />
+                <KnowledgeIcon name="alertCircle" size={16} weight="duotone" className={styles.undoToastErrorIcon} />
               ) : (
                 <span className={styles.undoToastRingWrap}>
                   <svg className={styles.undoToastRing} viewBox="0 0 24 24" fill="none">
@@ -353,7 +353,7 @@ export function OkfUndoToast({
                   }}
                   data-testid="okf-undo-toast-dismiss"
                 >
-                  <X size={13} aria-hidden="true" />
+                  <KnowledgeIcon name="close" size={13} />
                 </button>
               </div>
             )}

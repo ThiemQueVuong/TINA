@@ -3,7 +3,8 @@
  *  monochrome entity lead avatar, quick action strip, flat click-to-edit properties & tags,
  *  segmented section tabs, Relations, Sources, and time-grouped History feed. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
+import { CompanyLogo, SourceBrandMark, detectSourceBrand, resolveCompanyDomain } from "./OkfBrandMarks";
 import { KnowledgeDocEditor } from "../KnowledgeDocEditor";
 import {
   formatOkfDateInput,
@@ -590,12 +591,12 @@ export function OkfRecordDrawer({
               aria-label={`Open ${currentValue}`}
               title={`Open ${currentValue}`}
             >
-              <WebIcon name="externalLink" size={12} />
+              <KnowledgeIcon name="externalLink" size={12} />
             </a>
           )}
           {mailtoHref && (
             <a href={mailtoHref} className={styles.propExtLink} aria-label={`Email ${currentValue}`}>
-              <WebIcon name="externalLink" size={12} />
+              <KnowledgeIcon name="externalLink" size={12} />
             </a>
           )}
         </>
@@ -605,7 +606,7 @@ export function OkfRecordDrawer({
     const triggerBtn = (
       <button
         type="button"
-        className={styles.propTriggerBtn}
+        className={`${styles.propTriggerBtn} ${field.key === "summary" ? styles.propTriggerBtnMultiline : ""}`}
         disabled={propertyBusy}
         onClick={() => {
           setEditingFieldKey(field.key);
@@ -637,12 +638,12 @@ export function OkfRecordDrawer({
             aria-label={`Open ${currentValue}`}
             title={`Open ${currentValue}`}
           >
-            <WebIcon name="externalLink" size={12} />
+            <KnowledgeIcon name="externalLink" size={12} />
           </a>
         )}
         {mailtoHref && (
           <a href={mailtoHref} className={styles.propExtLink} aria-label={`Email ${currentValue}`}>
-            <WebIcon name="externalLink" size={12} />
+            <KnowledgeIcon name="externalLink" size={12} />
           </a>
         )}
       </>
@@ -671,7 +672,7 @@ export function OkfRecordDrawer({
                 title="Previous record (Alt+↑)"
                 data-testid="okf-drawer-prev"
               >
-                <WebIcon name="chevronUp" size={13} />
+                <KnowledgeIcon name="chevronUp" size={13} />
               </button>
               <button
                 type="button"
@@ -682,7 +683,7 @@ export function OkfRecordDrawer({
                 title="Next record (Alt+↓)"
                 data-testid="okf-drawer-next"
               >
-                <WebIcon name="chevronDown" size={13} />
+                <KnowledgeIcon name="chevronDown" size={13} />
               </button>
               {recordIndex >= 0 && (
                 <span className={styles.drawerStepCounter} data-testid="okf-drawer-position">
@@ -691,7 +692,7 @@ export function OkfRecordDrawer({
               )}
             </div>
           )}
-          <WebIcon name={objectMeta.icon} size={13} />
+          <KnowledgeIcon name={objectMeta.icon} size={13} weight="duotone" />
           <span className={styles.drawerCrumbObject}>{objectMeta.label}</span>
         </div>
 
@@ -704,7 +705,7 @@ export function OkfRecordDrawer({
             aria-label="Full page"
             data-testid="okf-drawer-expand"
           >
-            <WebIcon name="maximize" size={13} />
+            <KnowledgeIcon name="maximize" size={13} />
             <span>Full page</span>
           </button>
           <button
@@ -715,7 +716,7 @@ export function OkfRecordDrawer({
             title="Close panel (Esc)"
             data-testid="okf-drawer-close"
           >
-            <WebIcon name="close" size={14} />
+            <KnowledgeIcon name="close" size={14} />
           </button>
         </div>
       </header>
@@ -740,28 +741,44 @@ export function OkfRecordDrawer({
           ) : (
             <>
               <div className={styles.drawerHero}>
-                <span
-                  className={[
-                    styles.drawerAvatar,
-                    entityType === "person"
-                      ? styles.drawerAvatarPerson
-                      : entityType === "company"
-                        ? styles.drawerAvatarCompany
+                {entityType === "company" ? (
+                  <CompanyLogo
+                    name={title}
+                    domain={resolveCompanyDomain(parsed.fieldMap)}
+                    logo={parsed.fieldMap.logo}
+                    size="lg"
+                    className={`${styles.drawerAvatar} ${styles.drawerAvatarCompany}`}
+                  />
+                ) : (
+                  <span
+                    className={[
+                      styles.drawerAvatar,
+                      entityType === "person"
+                        ? styles.drawerAvatarPerson
                         : styles.drawerAvatarTile,
-                  ].join(" ")}
-                  aria-hidden="true"
-                  data-lead-shape={entityType === "person" ? "circle" : entityType === "company" ? "square" : "tile"}
-                  data-avatar-style={entityType === "person" ? "orb" : undefined}
-                  data-person-tone={entityType === "person" ? getPersonAvatarTone(title) : undefined}
-                >
-                  {entityType === "person" ? (
-                    <span className={styles.personOrbSr}>{getRecordMonogram(title)}</span>
-                  ) : entityType === "company" ? (
-                    getRecordMonogram(title)
-                  ) : (
-                    <WebIcon name={objectMeta.icon} size={18} />
-                  )}
-                </span>
+                    ].join(" ")}
+                    aria-hidden="true"
+                    data-lead-shape={entityType === "person" ? "circle" : "tile"}
+                    data-avatar-style={entityType === "person" ? "orb" : undefined}
+                    data-person-tone={entityType === "person" ? getPersonAvatarTone(title) : undefined}
+                  >
+                    {entityType === "person" ? (
+                      <span className={styles.personOrbSr}>{getRecordMonogram(title)}</span>
+                    ) : entityType === "meeting" ? (
+                      <SourceBrandMark
+                        hint={{
+                          url: parsed.fieldMap.meeting_url || parsed.fieldMap.url || parsed.fieldMap.source_url,
+                          platform: parsed.fieldMap.platform,
+                          title,
+                        }}
+                        size={18}
+                        fallbackIcon={objectMeta.icon}
+                      />
+                    ) : (
+                      <KnowledgeIcon name={objectMeta.icon} size={18} weight="duotone" />
+                    )}
+                  </span>
+                )}
                 <div className={styles.drawerHeroText}>
                   {writable && !editing && onRenameTitle ? (
                     <InlineEdit
@@ -794,7 +811,7 @@ export function OkfRecordDrawer({
                       onClick={onVerify}
                       data-testid="okf-drawer-verify"
                     >
-                      <WebIcon name="check" size={13} />
+                      <KnowledgeIcon name="check" size={13} weight="bold" />
                       <span>
                         {verifyBusy
                           ? "Verifying…"
@@ -811,7 +828,7 @@ export function OkfRecordDrawer({
                       onClick={onStartEdit}
                       data-testid="okf-drawer-edit"
                     >
-                      <WebIcon name="edit" size={13} />
+                      <KnowledgeIcon name="edit" size={13} />
                       <span>Edit</span>
                     </button>
                   )}
@@ -1012,7 +1029,9 @@ export function OkfRecordDrawer({
 
                     {editableFields.map((field) => (
                       <div key={field.key} style={{ display: "contents" }}>
-                        <dt className={styles.propLabel}>{field.label}</dt>
+                        <dt className={`${styles.propLabel} ${field.key === "summary" ? styles.propLabelTop : ""}`}>
+                          {field.label}
+                        </dt>
                         <dd className={styles.propValue}>{renderEditableFieldValue(field)}</dd>
                       </div>
                     ))}
@@ -1034,7 +1053,7 @@ export function OkfRecordDrawer({
                                     aria-label={`Remove tag ${tag}`}
                                     data-testid={`okf-tag-remove-${tag}`}
                                   >
-                                    <WebIcon name="close" size={10} />
+                                    <KnowledgeIcon name="close" size={10} />
                                   </button>
                                 )}
                               </span>
@@ -1072,7 +1091,7 @@ export function OkfRecordDrawer({
                                   onClick={() => setAddingTag(true)}
                                   data-testid="okf-tag-add"
                                 >
-                                  <WebIcon name="plus" size={10} />
+                                  <KnowledgeIcon name="plus" size={10} />
                                   <span>Add tag</span>
                                 </button>
                               ))}
@@ -1199,7 +1218,7 @@ export function OkfRecordDrawer({
                                   >
                                     <span className={styles.relationMain}>
                                       <span className={styles.relationIcon}>
-                                        <WebIcon name={rel.icon} size={14} />
+                                        <KnowledgeIcon name={rel.icon} size={14} />
                                       </span>
                                       <span className={styles.relationTitle}>{rel.title}</span>
                                     </span>
@@ -1230,7 +1249,7 @@ export function OkfRecordDrawer({
                                   >
                                     <span className={styles.relationMain}>
                                       <span className={styles.relationIcon}>
-                                        <WebIcon name={bl.icon} size={14} />
+                                        <KnowledgeIcon name={bl.icon} size={14} />
                                       </span>
                                       <span className={styles.relationTitle}>{bl.title}</span>
                                     </span>
@@ -1249,39 +1268,64 @@ export function OkfRecordDrawer({
                     <div data-testid="okf-drawer-sources">
                       {okf && okf.sources.length > 0 ? (
                         <ul className={styles.sourceList}>
-                          {okf.sources.map((src, idx) => (
-                            <li key={`${src.resource}-${idx}`} className={styles.sourceItem}>
-                              {src.externalHref ? (
-                                <a
-                                  href={src.externalHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className={styles.sourceTitleLink}
-                                >
-                                  <span>{src.label}</span>
-                                  <WebIcon name="externalLink" size={12} />
-                                </a>
-                              ) : src.bundlePath ? (
-                                <button
-                                  type="button"
-                                  className={styles.sourceTitleLink}
-                                  onClick={() => onNavigateDoc({ path: src.bundlePath! })}
-                                >
-                                  <span>{src.label}</span>
-                                </button>
-                              ) : (
-                                <span style={{ fontWeight: 550 }}>{src.label}</span>
-                              )}
-                              <span className={styles.sourceMeta}>
-                                {src.resource}
-                                {src.author ? ` · ${src.author}` : ""}
-                                {src.lastModified ? ` · ${src.lastModified}` : ""}
-                              </span>
-                              {src.description && (
-                                <span className={styles.sourceMeta}>{src.description}</span>
-                              )}
-                            </li>
-                          ))}
+                          {okf.sources.map((src, idx) => {
+                            const sourceBrand = detectSourceBrand({
+                              url: src.externalHref,
+                              resource: src.resource,
+                              label: src.label,
+                              title: src.title,
+                              description: src.description,
+                            });
+                            return (
+                              <li key={`${src.resource}-${idx}`} className={styles.sourceItem}>
+                                {src.externalHref ? (
+                                  <a
+                                    href={src.externalHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={styles.sourceTitleLink}
+                                  >
+                                    <SourceBrandMark brand={sourceBrand} size={13} />
+                                    <span>{src.label}</span>
+                                    <KnowledgeIcon name="externalLink" size={12} />
+                                  </a>
+                                ) : src.bundlePath ? (
+                                  <button
+                                    type="button"
+                                    className={styles.sourceTitleLink}
+                                    onClick={() => onNavigateDoc({ path: src.bundlePath! })}
+                                  >
+                                    <SourceBrandMark brand={sourceBrand} size={13} fallbackIcon="fileText" />
+                                    <span>{src.label}</span>
+                                  </button>
+                                ) : (
+                                  <span
+                                    style={{
+                                      fontWeight: 550,
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: 6,
+                                    }}
+                                  >
+                                    <SourceBrandMark
+                                      brand={sourceBrand}
+                                      size={13}
+                                      fallbackIcon={src.meetingId ? "video" : null}
+                                    />
+                                    <span>{src.label}</span>
+                                  </span>
+                                )}
+                                <span className={styles.sourceMeta}>
+                                  {src.resource}
+                                  {src.author ? ` · ${src.author}` : ""}
+                                  {src.lastModified ? ` · ${src.lastModified}` : ""}
+                                </span>
+                                {src.description && (
+                                  <span className={styles.sourceMeta}>{src.description}</span>
+                                )}
+                              </li>
+                            );
+                          })}
                         </ul>
                       ) : (
                         <p className={styles.emptyCopy}>No OKF sources recorded on this page yet.</p>
@@ -1301,7 +1345,7 @@ export function OkfRecordDrawer({
                               {group.items.map((ev) => (
                                 <li key={ev.id} className={styles.historyRow}>
                                   <span className={styles.historyIcon} aria-hidden="true">
-                                    <WebIcon name={ev.kind === "verified" ? "check" : "fileText"} size={13} />
+                                    <KnowledgeIcon name={ev.kind === "verified" ? "check" : "fileText"} size={13} />
                                   </span>
                                   <div className={styles.historyBody}>
                                     <span className={styles.historyLabel}>{ev.label}</span>

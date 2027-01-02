@@ -3634,4 +3634,65 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     fireEvent.click(screen.getByTestId("okf-enrich-save-btn"));
     expect(screen.getByTestId("okf-enrich-col-header").textContent).toContain("Key takeaway");
   });
+
+  it("renders unified Phosphor icons with regular → duotone active states and fixed semantic metaphors", () => {
+    const { container } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-phosphor-icons"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onOpenGraph={vi.fn()}
+        onOpenSync={vi.fn()}
+        onToggleDevView={vi.fn()}
+      />,
+    );
+
+    // Zero Lucide SVGs left inside the Knowledge workspace
+    expect(container.querySelectorAll("svg.lucide").length).toBe(0);
+
+    // Active sidebar item uses duotone; inactive items use regular
+    const allSvg = screen.getByTestId("okf-nav-object-all").querySelector("svg")!;
+    const reviewSvg = screen.getByTestId("okf-nav-object-needs_review").querySelector("svg")!;
+    const graphSvg = screen.getByTestId("okf-nav-graph").querySelector("svg")!;
+    const devSvg = screen.getByTestId("okf-nav-dev-toggle").querySelector("svg")!;
+
+    expect(allSvg.getAttribute("data-icon-family")).toBe("phosphor");
+    expect(allSvg.getAttribute("viewBox")).toBe("0 0 256 256");
+    expect(allSvg.getAttribute("data-icon-name")).toBe("books");
+    expect(allSvg.getAttribute("data-icon-weight")).toBe("duotone");
+
+    expect(reviewSvg.getAttribute("data-icon-name")).toBe("needsReview");
+    expect(reviewSvg.getAttribute("data-icon-weight")).toBe("regular");
+    expect(graphSvg.getAttribute("data-icon-name")).toBe("graph");
+    expect(graphSvg.getAttribute("data-icon-weight")).toBe("regular");
+    expect(devSvg.getAttribute("data-icon-name")).toBe("fileTree");
+    expect(devSvg.getAttribute("data-icon-weight")).toBe("regular");
+
+    // Expand "More objects" if any built-in objects are folded at 0 count, then verify fixed metaphors
+    const moreBtn = screen.queryByTestId("okf-sidebar-more-objects");
+    if (moreBtn) fireEvent.click(moreBtn);
+    expect(screen.getByTestId("okf-nav-object-decision").querySelector("svg")?.getAttribute("data-icon-name")).toBe("decision");
+    expect(screen.getByTestId("okf-nav-object-project").querySelector("svg")?.getAttribute("data-icon-name")).toBe("project");
+    expect(screen.getByTestId("okf-nav-object-concept").querySelector("svg")?.getAttribute("data-icon-name")).toBe("concept");
+
+    // Switching active sidebar object shifts duotone weight cleanly
+    fireEvent.click(screen.getByTestId("okf-nav-object-needs_review"));
+    expect(screen.getByTestId("okf-nav-object-all").querySelector("svg")?.getAttribute("data-icon-weight")).toBe("regular");
+    expect(screen.getByTestId("okf-nav-object-needs_review").querySelector("svg")?.getAttribute("data-icon-weight")).toBe("duotone");
+
+    // Toolbar Table / Board switches use table/kanban Phosphor icons with active duotone shift
+    const tableBtn = screen.getByTestId("okf-layout-table");
+    const boardBtn = screen.getByTestId("okf-layout-board");
+    expect(tableBtn.querySelector("svg")?.getAttribute("data-icon-name")).toBe("table");
+    expect(tableBtn.querySelector("svg")?.getAttribute("data-icon-weight")).toBe("duotone");
+    expect(boardBtn.querySelector("svg")?.getAttribute("data-icon-name")).toBe("kanban");
+    expect(boardBtn.querySelector("svg")?.getAttribute("data-icon-weight")).toBe("regular");
+
+    fireEvent.click(boardBtn);
+    expect(screen.getByTestId("okf-layout-table").querySelector("svg")?.getAttribute("data-icon-weight")).toBe("regular");
+    expect(screen.getByTestId("okf-layout-board").querySelector("svg")?.getAttribute("data-icon-weight")).toBe("duotone");
+  });
 });

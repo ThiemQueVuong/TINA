@@ -21,8 +21,17 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { WebIcon, type WebIconName } from "./Icons";
-import { resolveWorkspaceIcon } from "./workspaceIcons";
+import {
+  KnowledgeIcon,
+  resolveKnowledgeSpaceIconName,
+  type KnowledgeIconName,
+} from "./okf-workspace/KnowledgeIcon";
+import {
+  CompanyLogo,
+  SourceBrandMark,
+  detectSourceBrand,
+  resolveCompanyDomain,
+} from "./okf-workspace/OkfBrandMarks";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 import { usePublishTinaUiState } from "./TinaCopilotProvider";
@@ -494,17 +503,17 @@ const NEW_PAGE_CARDS: ReadonlyArray<{
   title: string;
   desc: string;
   placeholder: string;
-  icon: WebIconName;
+  icon: KnowledgeIconName;
 }> = [
   { kind: "company", title: "Company", desc: "Account, partner, or vendor", placeholder: "Company name (e.g., Acme Corp)", icon: "building" },
   { kind: "person", title: "Person", desc: "Contact, teammate, or decision maker", placeholder: "Full name (e.g., Jane Liu)", icon: "user" },
   { kind: "research", title: "Research", desc: "Deep dive, benchmark, or synthesis note", placeholder: "Research topic (e.g., Strands Agent Comparison)", icon: "bookOpen" },
   { kind: "meeting", title: "Meeting", desc: "Meeting summary, attendees, and action items", placeholder: "Meeting title (e.g., Q1 Roadmap Sync)", icon: "video" },
   { kind: "task", title: "Task", desc: "Action item with priority, owner, and due date", placeholder: "Task title (e.g., Send pilot proposal)", icon: "checkSquare" },
-  { kind: "project", title: "Project", desc: "Initiative with goals, phase, and milestones", placeholder: "Project name (e.g., Mobile Checkout v2)", icon: "layers" },
-  { kind: "decision", title: "Decision", desc: "Recorded decision with owner and rationale", placeholder: "Decision title (e.g., Adopt Postgres for analytics)", icon: "shield" },
-  { kind: "concept", title: "Concept", desc: "Playbook, convention, or technical spec", placeholder: "Concept name (e.g., Release Checklist)", icon: "hash" },
-  { kind: "notes", title: "Quick Note", desc: "Scratchpad, ideas, or working draft", placeholder: "Note title (e.g., Onboarding Ideas)", icon: "edit" },
+  { kind: "project", title: "Project", desc: "Initiative with goals, phase, and milestones", placeholder: "Project name (e.g., Mobile Checkout v2)", icon: "project" },
+  { kind: "decision", title: "Decision", desc: "Recorded decision with owner and rationale", placeholder: "Decision title (e.g., Adopt Postgres for analytics)", icon: "decision" },
+  { kind: "concept", title: "Concept", desc: "Playbook, convention, or technical spec", placeholder: "Concept name (e.g., Release Checklist)", icon: "concept" },
+  { kind: "notes", title: "Quick Note", desc: "Scratchpad, ideas, or working draft", placeholder: "Note title (e.g., Onboarding Ideas)", icon: "notePencil" },
   { kind: "wiki", title: "Wiki Page", desc: "General guide or team documentation", placeholder: "Page title (e.g., Q4 Product Plan)", icon: "fileText" },
 ];
 
@@ -3700,7 +3709,7 @@ export function KnowledgeView({
           id: `cat:${meta.id}`,
           label: meta.label,
           badge: items.length,
-          icon: <WebIcon name={meta.icon} size={13} />,
+          icon: <KnowledgeIcon name={meta.icon} size={13} />,
           children: items.map((path) => {
             const label = libraryPageTitle(path);
             const isDup = (labelCounts.get(label) ?? 0) > 1;
@@ -3716,7 +3725,7 @@ export function KnowledgeView({
               label,
               title: dateKey ? `${label} · ${dateKey}` : label,
               badge: dupHint ? <span className={styles.treeDupBadge}>{dupHint}</span> : undefined,
-              icon: <WebIcon name={meta.icon} size={13} />,
+              icon: <KnowledgeIcon name={meta.icon} size={13} />,
             };
           }),
         };
@@ -3784,11 +3793,12 @@ export function KnowledgeView({
       setMobileRailOpen(false);
     };
 
-    const renderSpaceIcon = (ws: WorkspaceEntry) => {
-      if (ws.kind === "global") return <WebIcon name="bookOpen" size={14} />;
-      if (ws.kind === "personal" || ws.kind === "extra") return <WebIcon name="layers" size={14} />;
-      const WsIcon = resolveWorkspaceIcon(ws.name);
-      return <WsIcon size={14} strokeWidth={1.7} aria-hidden="true" />;
+    const renderSpaceIcon = (ws: WorkspaceEntry, isCurrent: boolean) => {
+      if (ws.kind === "global") return <KnowledgeIcon name="books" size={14} active={isCurrent} />;
+      if (ws.kind === "personal" || ws.kind === "extra") {
+        return <KnowledgeIcon name="layers" size={14} active={isCurrent} />;
+      }
+      return <KnowledgeIcon name={resolveKnowledgeSpaceIconName(ws.name)} size={14} active={isCurrent} />;
     };
 
     const sections: SpaceSwitcherSection[] = [
@@ -3801,7 +3811,7 @@ export function KnowledgeView({
           label: ws.name,
           title: ws.mounted ? ws.name : `${ws.name} (Paused)`,
           active: ws.id === activeWs?.id,
-          iconNode: renderSpaceIcon(ws),
+          iconNode: renderSpaceIcon(ws, ws.id === activeWs?.id),
           tag: ws.mounted ? undefined : "Paused",
           onSelect: () => selectSpace(ws.id),
         })),
@@ -3818,7 +3828,7 @@ export function KnowledgeView({
           label: ws.name,
           title: ws.mounted ? `${ws.name} · ${ws.roleLabel}` : `${ws.name} · ${ws.roleLabel} (Paused)`,
           active: ws.id === activeWs?.id,
-          iconNode: renderSpaceIcon(ws),
+          iconNode: renderSpaceIcon(ws, ws.id === activeWs?.id),
           tag: ws.mounted ? ws.roleLabel : "Paused",
           tagTone: ws.mounted ? "shared" : "default",
           onSelect: () => selectSpace(ws.id),
@@ -3837,7 +3847,7 @@ export function KnowledgeView({
             label: globalSpace.name,
             title: `${globalSpace.name} · View only`,
             active: globalSpace.id === activeWs?.id,
-            iconNode: renderSpaceIcon(globalSpace),
+            iconNode: renderSpaceIcon(globalSpace, globalSpace.id === activeWs?.id),
             tag: "View only",
             tagTone: "global",
             onSelect: () => selectSpace(globalSpace.id),
@@ -3851,7 +3861,7 @@ export function KnowledgeView({
       mutableManageItems.push({
         id: "action:settings",
         label: "Space settings",
-        icon: "sliders",
+        iconNode: <KnowledgeIcon name="sliders" size={14} />,
         tone: "muted",
         onSelect: () => {
           if (!confirmDiscardDraft()) return;
@@ -3865,7 +3875,7 @@ export function KnowledgeView({
       mutableManageItems.push({
         id: "action:archived",
         label: "Archived spaces",
-        icon: "rotateCcw",
+        iconNode: <KnowledgeIcon name="rotateCcw" size={14} />,
         tag: String(archivedSpaces.length),
         tone: "muted",
         onSelect: () => {
@@ -3883,7 +3893,7 @@ export function KnowledgeView({
       mutableManageItems.push({
         id: "action:delete",
         label: "Delete this space",
-        icon: "trash",
+        iconNode: <KnowledgeIcon name="trash" size={14} />,
         tone: "danger",
         onSelect: () => {
           if (!confirmDiscardDraft()) return;
@@ -3903,7 +3913,7 @@ export function KnowledgeView({
       mutableManageItems.push({
         id: "action:leave",
         label: "Leave this space",
-        icon: "logout",
+        iconNode: <KnowledgeIcon name="logout" size={14} />,
         tone: "danger",
         onSelect: () => {
           if (!confirmDiscardDraft()) return;
@@ -3932,7 +3942,7 @@ export function KnowledgeView({
         {
           id: "action:create",
           label: "Create new space",
-          icon: "plus",
+          iconNode: <KnowledgeIcon name="plus" size={14} />,
           tone: "accent",
           onSelect: () => {
             setWsMenuOpen(false);
@@ -4021,6 +4031,19 @@ export function KnowledgeView({
     return rows;
   }, [humanMeta, openPageEntityType, parsedDoc]);
 
+  const companyVisualByPath = useMemo(() => {
+    const map = new Map<string, { domain: string | null; logo?: string }>();
+    for (const item of okfStatus?.items ?? []) {
+      const clean = (item.path || "").replace(/^\/+/, "");
+      if (!clean) continue;
+      const props = item.properties ?? {};
+      const domain = resolveCompanyDomain(props);
+      const logo = props.logo;
+      if (domain || logo) map.set(clean, { domain, logo });
+    }
+    return map;
+  }, [okfStatus]);
+
   const cleanBacklinks = useMemo(() => {
     if (!selectedPath) return [];
     const selfClean = selectedPath.replace(/^\/+/, "");
@@ -4030,7 +4053,7 @@ export function KnowledgeView({
       title: string;
       entityType: string;
       singular: string;
-      icon: WebIconName;
+      icon: KnowledgeIconName;
     }> = [];
     for (const bl of backlinks) {
       const clean = (bl.path || "").replace(/^\/+/, "");
@@ -4236,7 +4259,7 @@ export function KnowledgeView({
                     <div className={styles.cardHead}>
                       <div>
                         <h3 className={styles.cardTitle}>
-                          <WebIcon name="sliders" size={15} />
+                          <KnowledgeIcon name="sliders" size={15} />
                           <span>Space Settings</span>
                         </h3>
                         <p className={styles.cardSub}>
@@ -4330,7 +4353,7 @@ export function KnowledgeView({
                     <div className={styles.cardHead}>
                       <div>
                         <h3 className={styles.cardTitle}>
-                          <WebIcon name="users" size={15} />
+                          <KnowledgeIcon name="users" size={15} />
                           <span>Share with Team</span>
                         </h3>
                         <p className={styles.cardSub}>
@@ -4357,7 +4380,7 @@ export function KnowledgeView({
                             setCreateWsOpen(true);
                           }}
                         >
-                          <WebIcon name="plus" size={13} />
+                          <KnowledgeIcon name="plus" size={13} />
                           <span>Create team space</span>
                         </button>
                       </div>
@@ -4390,7 +4413,7 @@ export function KnowledgeView({
                               }, "Share invite link created (valid 7 days).")
                             }
                           >
-                            <WebIcon name="share" size={13} />
+                            <KnowledgeIcon name="share" size={13} />
                             <span>Create share link</span>
                           </button>
                         </div>
@@ -4428,7 +4451,7 @@ export function KnowledgeView({
               ) : (
                 <section className={styles.card}>
                   <h3 className={styles.cardTitle}>
-                    <WebIcon name="bookOpen" size={15} />
+                    <KnowledgeIcon name="bookOpen" size={15} />
                     <span>Templates &amp; Guides (View only)</span>
                   </h3>
                   <p className={styles.cardSub}>
@@ -4443,7 +4466,7 @@ export function KnowledgeView({
                 <div className={styles.cardHead}>
                   <div>
                     <h3 className={styles.cardTitle}>
-                      <WebIcon name="clock" size={15} />
+                      <KnowledgeIcon name="clock" size={15} />
                       <span>Recent Activity</span>
                     </h3>
                     <div className={styles.cardSub}>
@@ -4473,7 +4496,7 @@ export function KnowledgeView({
                     disabled={gitLoading}
                     onClick={() => void loadGitAndSync(activeWs)}
                   >
-                    <WebIcon name="refresh" size={13} />
+                    <KnowledgeIcon name="refresh" size={13} />
                     <span>{gitLoading ? "Refreshing…" : "Refresh"}</span>
                   </button>
                 </div>
@@ -4491,7 +4514,7 @@ export function KnowledgeView({
                       className={styles.btn}
                       onClick={() => void loadGitAndSync(activeWs)}
                     >
-                      <WebIcon name="refresh" size={13} />
+                      <KnowledgeIcon name="refresh" size={13} />
                       <span>Retry</span>
                     </button>
                   </div>
@@ -4509,7 +4532,7 @@ export function KnowledgeView({
                           disabled={gitLoading}
                           onClick={() => void loadGitAndSync(activeWs)}
                         >
-                          <WebIcon name="refresh" size={13} />
+                          <KnowledgeIcon name="refresh" size={13} />
                           <span>Retry</span>
                         </button>
                       </div>
@@ -4603,7 +4626,7 @@ export function KnowledgeView({
                 <div className={styles.cardHead}>
                   <div>
                     <h3 className={styles.cardTitle}>
-                      <WebIcon name="shield" size={15} />
+                      <KnowledgeIcon name="shield" size={15} />
                       <span>Knowledge Health</span>
                     </h3>
                     <div className={styles.cardSub}>
@@ -4623,7 +4646,7 @@ export function KnowledgeView({
                         className={styles.btn}
                         onClick={() => openPage("kg/log.md")}
                       >
-                        <WebIcon name="fileText" size={13} />
+                        <KnowledgeIcon name="fileText" size={13} />
                         <span>Knowledge Log</span>
                       </button>
                     )}
@@ -4633,7 +4656,7 @@ export function KnowledgeView({
                       disabled={okfValidationLoading}
                       onClick={() => void loadOkfValidation(activeWs)}
                     >
-                      <WebIcon name="refresh" size={13} />
+                      <KnowledgeIcon name="refresh" size={13} />
                       <span>{okfValidationLoading ? "Checking…" : "Re-check"}</span>
                     </button>
                   </div>
@@ -4828,7 +4851,7 @@ export function KnowledgeView({
                                       <span className={styles.healthGroupCount}>
                                         {group.items.length} {group.items.length === 1 ? "page" : "pages"}
                                       </span>
-                                      <WebIcon
+                                      <KnowledgeIcon
                                         name={isOpen ? "chevronUp" : "chevronDown"}
                                         size={13}
                                       />
@@ -4868,16 +4891,16 @@ export function KnowledgeView({
                                                   </span>
                                                 </span>
                                               ) : issue.path && issueEntityType === "company" ? (
-                                                <span
+                                                <CompanyLogo
+                                                  name={issueLabel}
+                                                  domain={companyVisualByPath.get(issue.path.replace(/^\/+/, ""))?.domain}
+                                                  logo={companyVisualByPath.get(issue.path.replace(/^\/+/, ""))?.logo}
+                                                  size="sm"
                                                   className={styles.inspectorAvatarCompanyRow}
-                                                  aria-hidden="true"
-                                                  data-lead-shape="square"
-                                                >
-                                                  {getRecordMonogram(issueLabel)}
-                                                </span>
+                                                />
                                               ) : (
                                                 <span className={styles.inspectorRowIcon} aria-hidden="true">
-                                                  <WebIcon
+                                                  <KnowledgeIcon
                                                     name={issue.path ? issueMeta.icon : "sliders"}
                                                     size={13}
                                                   />
@@ -5005,7 +5028,7 @@ export function KnowledgeView({
                             aria-busy={exportingCurrentBundle}
                             onClick={() => void handleExportOkfBundle()}
                           >
-                            <WebIcon name="download" size={13} />
+                            <KnowledgeIcon name="download" size={13} />
                             <span>{exportingCurrentBundle ? "Exporting…" : "Export OKF (.zip)"}</span>
                           </button>
                         </div>
@@ -5043,7 +5066,7 @@ export function KnowledgeView({
                               aria-busy={importingCurrentBundle}
                               onClick={() => okfImportInputRef.current?.click()}
                             >
-                              <WebIcon name="upload" size={13} />
+                              <KnowledgeIcon name="upload" size={13} />
                               <span>{importingCurrentBundle ? "Importing…" : "Import OKF (.zip)"}</span>
                             </button>
                           </div>
@@ -5068,11 +5091,11 @@ export function KnowledgeView({
                         onClick={() => setAdvancedSyncOpen((v) => !v)}
                       >
                         <span className={styles.cardTitle}>
-                          <WebIcon name="github" size={15} />
+                          <KnowledgeIcon name="github" size={15} />
                           <span>GitHub Sync</span>
                           <span className={styles.syncCardTag}>Advanced</span>
                         </span>
-                        <WebIcon name={advancedSyncOpen ? "chevronUp" : "chevronDown"} size={15} />
+                        <KnowledgeIcon name={advancedSyncOpen ? "chevronUp" : "chevronDown"} size={15} />
                       </button>
                     </h3>
                     <p id="github-sync-desc" className={styles.cardSub}>
@@ -5115,7 +5138,7 @@ export function KnowledgeView({
                               })
                             }
                           >
-                            <WebIcon name="download" size={13} />
+                            <KnowledgeIcon name="download" size={13} />
                             <span>Pull from GitHub</span>
                           </button>
                           <button
@@ -5130,7 +5153,7 @@ export function KnowledgeView({
                               })
                             }
                           >
-                            <WebIcon name="upload" size={13} />
+                            <KnowledgeIcon name="upload" size={13} />
                             <span>Push to GitHub</span>
                           </button>
                           {remoteStatus.url && (
@@ -5140,7 +5163,7 @@ export function KnowledgeView({
                               rel="noreferrer"
                               className={styles.btn}
                             >
-                              <WebIcon name="externalLink" size={13} />
+                              <KnowledgeIcon name="externalLink" size={13} />
                               <span>Open repository</span>
                             </a>
                           )}
@@ -5185,7 +5208,7 @@ export function KnowledgeView({
                             className={`${styles.btn} ${styles.btnPrimary}`}
                             disabled={busy || !publishRepoName.trim()}
                           >
-                            <WebIcon name="github" size={13} />
+                            <KnowledgeIcon name="github" size={13} />
                             <span>Publish to GitHub</span>
                           </button>
                         </form>
@@ -5205,7 +5228,7 @@ export function KnowledgeView({
                   <div className={styles.cardHead}>
                     <div>
                       <h3 className={styles.cardTitle}>
-                        <WebIcon name="rotateCcw" size={15} />
+                        <KnowledgeIcon name="rotateCcw" size={15} />
                         <span>Archived Spaces</span>
                       </h3>
                       <p className={styles.cardSub}>
@@ -5230,7 +5253,7 @@ export function KnowledgeView({
                             disabled={busy}
                             onClick={() => handleRestoreArchivedSpace(entry)}
                           >
-                            <WebIcon name="rotateCcw" size={13} />
+                            <KnowledgeIcon name="rotateCcw" size={13} />
                             <span>Restore</span>
                           </button>
                           <button
@@ -5247,7 +5270,7 @@ export function KnowledgeView({
                               })
                             }
                           >
-                            <WebIcon name="trash" size={13} />
+                            <KnowledgeIcon name="trash" size={13} />
                             <span>Delete</span>
                           </button>
                         </div>
@@ -5266,7 +5289,7 @@ export function KnowledgeView({
                   <div className={styles.cardHead}>
                     <div>
                       <h3 className={styles.cardTitle}>
-                        <WebIcon
+                        <KnowledgeIcon
                           name={activeWs.kind === "personal" ? "shield" : "alertTriangle"}
                           size={15}
                         />
@@ -5284,7 +5307,7 @@ export function KnowledgeView({
 
                   {activeWs.kind === "personal" && (
                     <div className={styles.protectedNotice}>
-                      <WebIcon name="info" size={15} />
+                      <KnowledgeIcon name="info" size={15} />
                       <div>
                         <div className={styles.dangerRowTitle}>Default personal space cannot be deleted</div>
                         <p className={styles.cardSub}>
@@ -5311,7 +5334,7 @@ export function KnowledgeView({
                           disabled={busy}
                           onClick={() => handleArchiveSpace(activeWs)}
                         >
-                          <WebIcon name="pause" size={13} />
+                          <KnowledgeIcon name="pause" size={13} />
                           <span>Archive space</span>
                         </button>
                       </div>
@@ -5338,7 +5361,7 @@ export function KnowledgeView({
                             })
                           }
                         >
-                          <WebIcon name="trash" size={13} />
+                          <KnowledgeIcon name="trash" size={13} />
                           <span>Delete space</span>
                         </button>
                       </div>
@@ -5370,7 +5393,7 @@ export function KnowledgeView({
                                 })
                               }
                             >
-                              <WebIcon name="user" size={13} />
+                              <KnowledgeIcon name="user" size={13} />
                               <span>Stop sharing</span>
                             </button>
                           </div>
@@ -5401,7 +5424,7 @@ export function KnowledgeView({
                                 })
                               }
                             >
-                              <WebIcon name="logout" size={13} />
+                              <KnowledgeIcon name="logout" size={13} />
                               <span>Leave space</span>
                             </button>
                           </div>
@@ -5428,7 +5451,7 @@ export function KnowledgeView({
                                 })
                               }
                             >
-                              <WebIcon name="trash" size={13} />
+                              <KnowledgeIcon name="trash" size={13} />
                               <span>Delete space</span>
                             </button>
                           </div>
@@ -5455,13 +5478,13 @@ export function KnowledgeView({
                                 })
                               }
                             >
-                              <WebIcon name="logout" size={13} />
+                              <KnowledgeIcon name="logout" size={13} />
                               <span>Leave space</span>
                             </button>
                           </div>
 
                           <div className={styles.protectedNotice}>
-                            <WebIcon name="info" size={15} />
+                            <KnowledgeIcon name="info" size={15} />
                             <p className={styles.cardSub}>
                               Only a space owner can stop sharing or permanently delete a team space.
                             </p>
@@ -5503,7 +5526,7 @@ export function KnowledgeView({
             }
             onClick={() => void handleVerifyDoc()}
           >
-            <WebIcon name="check" size={13} />
+            <KnowledgeIcon name="check" size={13} />
             <span>
               {verifyingCurrentDoc
                 ? "Verifying…"
@@ -5526,7 +5549,7 @@ export function KnowledgeView({
             setEditing(true);
           }}
         >
-          <WebIcon name="edit" size={13} />
+          <KnowledgeIcon name="edit" size={13} />
           <span>Edit</span>
         </button>
       )}
@@ -5542,13 +5565,13 @@ export function KnowledgeView({
             data-u437-tip={pageMenuOpen ? undefined : "Page options"}
             onClick={() => setPageMenuOpen((v) => !v)}
           >
-            <WebIcon name="moreHorizontal" size={16} />
+            <KnowledgeIcon name="moreHorizontal" size={16} />
           </button>
           {pageMenuOpen && (
             <div className={styles.pageMenu} role="menu" aria-label="Page options">
               {doc?.writable && !isFilePreview && (
                 <button type="button" role="menuitem" className={styles.pageMenuItem} onClick={openMoveDialog}>
-                  <WebIcon name="folder" size={13} />
+                  <KnowledgeIcon name="folder" size={13} />
                   <span>Rename or move</span>
                 </button>
               )}
@@ -5565,7 +5588,7 @@ export function KnowledgeView({
                     disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
                     onClick={openSupersedeDialog}
                   >
-                    <WebIcon name="alertTriangle" size={13} />
+                    <KnowledgeIcon name="alertTriangle" size={13} />
                     <span>
                       {parsedDoc.okf.lifecycleStatus === "deprecated"
                         ? "Update replacement page"
@@ -5585,7 +5608,7 @@ export function KnowledgeView({
                   }
                 }}
               >
-                <WebIcon name="copy" size={13} />
+                <KnowledgeIcon name="copy" size={13} />
                 <span>Copy link</span>
               </button>
               <button
@@ -5598,7 +5621,7 @@ export function KnowledgeView({
                   setActiveTab("sync");
                 }}
               >
-                <WebIcon name="clock" size={13} />
+                <KnowledgeIcon name="clock" size={13} />
                 <span>View version history</span>
               </button>
               {doc?.writable && (
@@ -5610,7 +5633,7 @@ export function KnowledgeView({
                     className={`${styles.pageMenuItem} ${styles.pageMenuDanger}`}
                     onClick={() => void handleDeleteDoc()}
                   >
-                    <WebIcon name="trash" size={13} />
+                    <KnowledgeIcon name="trash" size={13} />
                     <span>Delete page</span>
                   </button>
                 </>
@@ -5717,19 +5740,35 @@ export function KnowledgeView({
                       <span className={styles.inspectorOrbSr}>{getRecordMonogram(parsedDoc.displayTitle)}</span>
                     </span>
                   ) : openPageEntityType === "company" ? (
-                    <span
+                    <CompanyLogo
+                      name={parsedDoc.displayTitle}
+                      domain={resolveCompanyDomain(parsedDoc.fieldMap)}
+                      logo={parsedDoc.fieldMap.logo}
+                      size="lg"
                       className={styles.pageHeroCompany}
-                      aria-hidden="true"
-                      data-lead-shape="square"
-                    >
-                      {getRecordMonogram(parsedDoc.displayTitle)}
-                    </span>
+                    />
                   ) : (
                     <span className={styles.pageHeroTile} aria-hidden="true" data-lead-shape="tile">
-                      <WebIcon
-                        name={openPageObjectMeta?.icon ?? openPageCategory?.icon ?? "fileText"}
-                        size={18}
-                      />
+                      {openPageEntityType === "meeting" ? (
+                        <SourceBrandMark
+                          hint={{
+                            url:
+                              parsedDoc.fieldMap.meeting_url ||
+                              parsedDoc.fieldMap.url ||
+                              parsedDoc.fieldMap.source_url,
+                            platform: parsedDoc.fieldMap.platform,
+                            title: parsedDoc.displayTitle,
+                          }}
+                          size={18}
+                          fallbackIcon={openPageObjectMeta?.icon ?? openPageCategory?.icon ?? "video"}
+                        />
+                      ) : (
+                        <KnowledgeIcon
+                          name={openPageObjectMeta?.icon ?? openPageCategory?.icon ?? "fileText"}
+                          size={18}
+                          weight="duotone"
+                        />
+                      )}
                     </span>
                   )}
 
@@ -5853,7 +5892,7 @@ export function KnowledgeView({
                               });
                             }}
                           >
-                            <WebIcon name="link" size={11} />
+                            <KnowledgeIcon name="link" size={11} />
                             <span>
                               {parsedDoc.okf.sources.length}{" "}
                               {parsedDoc.okf.sources.length === 1 ? "source" : "sources"}
@@ -5882,7 +5921,7 @@ export function KnowledgeView({
                                 className={styles.pagePropLink}
                               >
                                 <span>{prop.value}</span>
-                                <WebIcon name="externalLink" size={11} />
+                                <KnowledgeIcon name="externalLink" size={11} />
                               </a>
                             ) : isEntityRefProp ? (
                               <OkfHoverCard name={prop.value} placement="bottom" openDelay={240}>
@@ -6169,6 +6208,13 @@ export function KnowledgeView({
                     <div className={styles.okfSourceList}>
                       {okfSources.map((src, idx) => {
                         const bundleExists = Boolean(src.bundlePath && files.includes(src.bundlePath));
+                        const sourceBrand = detectSourceBrand({
+                          url: src.externalHref,
+                          resource: src.resource,
+                          label: src.label,
+                          title: src.title,
+                          description: src.description,
+                        });
                         const metaBits = [
                           src.author,
                           src.lastModified
@@ -6193,8 +6239,9 @@ export function KnowledgeView({
                                   className={styles.okfSourceLink}
                                   title={src.externalHref}
                                 >
+                                  <SourceBrandMark brand={sourceBrand} size={13} />
                                   <span>{src.label}</span>
-                                  <WebIcon name="externalLink" size={11} />
+                                  <KnowledgeIcon name="externalLink" size={11} />
                                 </a>
                               ) : src.bundlePath && bundleExists ? (
                                 <button
@@ -6203,7 +6250,7 @@ export function KnowledgeView({
                                   title={src.bundlePath}
                                   onClick={() => handleDocNavigate({ path: src.bundlePath! })}
                                 >
-                                  <WebIcon name="link" size={11} />
+                                  <SourceBrandMark brand={sourceBrand} size={12} fallbackIcon="link" />
                                   <span>{src.title || libraryPageTitle(src.bundlePath)}</span>
                                 </button>
                               ) : src.meetingId ? (
@@ -6214,7 +6261,7 @@ export function KnowledgeView({
                                     title={`Open Meeting #${src.meetingId}`}
                                     onClick={() => onOpenMeeting(src.meetingId!)}
                                   >
-                                    <WebIcon name="link" size={11} />
+                                    <SourceBrandMark brand={sourceBrand} size={12} fallbackIcon="video" />
                                     <span>{src.label}</span>
                                   </button>
                                 ) : (
@@ -6223,13 +6270,17 @@ export function KnowledgeView({
                                     className={styles.okfSourceLink}
                                     title={`Open Meeting #${src.meetingId}`}
                                   >
-                                    <WebIcon name="link" size={11} />
+                                    <SourceBrandMark brand={sourceBrand} size={12} fallbackIcon="video" />
                                     <span>{src.label}</span>
                                   </a>
                                 )
                               ) : (
-                                <span className={styles.okfSourcePlain}>
-                                  {src.label}
+                                <span
+                                  className={styles.okfSourcePlain}
+                                  style={sourceBrand ? { display: "inline-flex", alignItems: "center", gap: 6 } : undefined}
+                                >
+                                  <SourceBrandMark brand={sourceBrand} size={13} />
+                                  <span>{src.label}</span>
                                 </span>
                               )}
                             </div>
@@ -6308,16 +6359,16 @@ export function KnowledgeView({
                                 <span className={styles.inspectorOrbSr}>{getRecordMonogram(bl.title)}</span>
                               </span>
                             ) : bl.entityType === "company" ? (
-                              <span
+                              <CompanyLogo
+                                name={bl.title}
+                                domain={companyVisualByPath.get(bl.path.replace(/^\/+/, ""))?.domain}
+                                logo={companyVisualByPath.get(bl.path.replace(/^\/+/, ""))?.logo}
+                                size="sm"
                                 className={styles.inspectorAvatarCompanyRow}
-                                aria-hidden="true"
-                                data-lead-shape="square"
-                              >
-                                {getRecordMonogram(bl.title)}
-                              </span>
+                              />
                             ) : (
                               <span className={styles.inspectorRowIcon} aria-hidden="true">
-                                <WebIcon name={bl.icon} size={13} />
+                                <KnowledgeIcon name={bl.icon} size={13} />
                               </span>
                             )}
                             <span className={styles.treeLabel}>{bl.title}</span>
@@ -6453,14 +6504,11 @@ export function KnowledgeView({
               activeId={activeWs.id || "personal"}
               triggerIcon={
                 activeWs.kind === "global" ? (
-                  <WebIcon name="bookOpen" size={14} />
+                  <KnowledgeIcon name="books" size={14} weight="duotone" />
                 ) : activeWs.kind === "shared" ? (
-                  (() => {
-                    const ActiveWsIcon = resolveWorkspaceIcon(activeWs.name);
-                    return <ActiveWsIcon size={14} strokeWidth={1.7} aria-hidden="true" />;
-                  })()
+                  <KnowledgeIcon name={resolveKnowledgeSpaceIconName(activeWs.name)} size={14} weight="duotone" />
                 ) : (
-                  <WebIcon name="layers" size={14} />
+                  <KnowledgeIcon name="layers" size={14} weight="duotone" />
                 )
               }
               sections={spaceSwitcherSections}
@@ -6472,7 +6520,7 @@ export function KnowledgeView({
                 {error && (
                   <div role="alert" data-tone="danger" className={`${styles.alert} ${styles.alertDanger}`}>
                     <span className={styles.alertLeadIcon} aria-hidden="true">
-                      <WebIcon name="alertTriangle" size={14} />
+                      <KnowledgeIcon name="alertTriangle" size={14} />
                     </span>
                     <span className={styles.alertText}>{error}</span>
                     <button
@@ -6481,7 +6529,7 @@ export function KnowledgeView({
                       onClick={() => setError(null)}
                       aria-label="Dismiss error"
                     >
-                      <WebIcon name="close" size={13} />
+                      <KnowledgeIcon name="close" size={13} />
                     </button>
                   </div>
                 )}
@@ -6498,7 +6546,7 @@ export function KnowledgeView({
                     }`}
                   >
                     <span className={styles.alertLeadIcon} aria-hidden="true">
-                      <WebIcon
+                      <KnowledgeIcon
                         name={notice.tone === "warn" ? "alertTriangle" : notice.tone === "info" ? "info" : "check"}
                         size={14}
                       />
@@ -6510,7 +6558,7 @@ export function KnowledgeView({
                       onClick={() => setNotice(null)}
                       aria-label="Dismiss notice"
                     >
-                      <WebIcon name="close" size={13} />
+                      <KnowledgeIcon name="close" size={13} />
                     </button>
                   </div>
                 )}
@@ -6887,7 +6935,7 @@ export function KnowledgeView({
                       onClick={onOpenMobileSidebar}
                       aria-label="Open objects navigation"
                     >
-                      <WebIcon name="sidebar" size={14} />
+                      <KnowledgeIcon name="sidebar" size={14} />
                     </button>
 
                     <button
@@ -6898,7 +6946,7 @@ export function KnowledgeView({
                       onClick={() => void exitFullPageReader()}
                       data-testid="knowledge-back-to-objects"
                     >
-                      <WebIcon name="arrowLeft" size={13} />
+                      <KnowledgeIcon name="arrowLeft" size={13} />
                       <span>Back</span>
                     </button>
 
@@ -6919,7 +6967,7 @@ export function KnowledgeView({
                           disabled={!canGoBack}
                           onClick={() => goHistory(-1)}
                         >
-                          <WebIcon name="arrowLeft" size={13} />
+                          <KnowledgeIcon name="arrowLeft" size={13} />
                         </button>
                         <button
                           type="button"
@@ -6930,7 +6978,7 @@ export function KnowledgeView({
                           disabled={!canGoForward}
                           onClick={() => goHistory(1)}
                         >
-                          <WebIcon name="chevronRight" size={13} />
+                          <KnowledgeIcon name="chevronRight" size={13} />
                         </button>
                       </LucianGlidingTooltipGroup>
                     )}
@@ -6971,10 +7019,10 @@ export function KnowledgeView({
                       onClick={onOpenMobileSidebar}
                       aria-label="Open objects navigation"
                     >
-                      <WebIcon name="sidebar" size={14} />
+                      <KnowledgeIcon name="sidebar" size={14} />
                     </button>
                     <span className={okfWsStyles.objectGlyph}>
-                      <WebIcon name="graph" size={14} />
+                      <KnowledgeIcon name="graph" size={14} weight="duotone" />
                     </span>
                     <h2 className={okfWsStyles.objectTitle}>Graph</h2>
                   </div>
@@ -6998,7 +7046,7 @@ export function KnowledgeView({
                           setNewDocOpen(true);
                         }}
                       >
-                        <WebIcon name="plus" size={14} />
+                        <KnowledgeIcon name="plus" size={14} />
                         <span>New Page</span>
                       </button>
                     )}
@@ -7019,10 +7067,10 @@ export function KnowledgeView({
                       onClick={onOpenMobileSidebar}
                       aria-label="Open objects navigation"
                     >
-                      <WebIcon name="sidebar" size={14} />
+                      <KnowledgeIcon name="sidebar" size={14} />
                     </button>
                     <span className={okfWsStyles.objectGlyph}>
-                      <WebIcon name="settings" size={14} />
+                      <KnowledgeIcon name="settings" size={14} weight="duotone" />
                     </span>
                     <h2 className={okfWsStyles.objectTitle}>Activity &amp; Settings</h2>
                     <span className={okfWsStyles.headDivider} aria-hidden="true" />
@@ -7158,14 +7206,11 @@ export function KnowledgeView({
             activeId={activeWs?.id || "personal"}
             triggerIcon={
               activeWs?.kind === "global" ? (
-                <WebIcon name="bookOpen" size={14} />
+                <KnowledgeIcon name="books" size={14} weight="duotone" />
               ) : activeWs?.kind === "shared" ? (
-                (() => {
-                  const ActiveWsIcon = resolveWorkspaceIcon(activeWs.name);
-                  return <ActiveWsIcon size={14} strokeWidth={1.7} aria-hidden="true" />;
-                })()
+                <KnowledgeIcon name={resolveKnowledgeSpaceIconName(activeWs.name)} size={14} weight="duotone" />
               ) : (
-                <WebIcon name="layers" size={14} />
+                <KnowledgeIcon name="layers" size={14} weight="duotone" />
               )
             }
             sections={spaceSwitcherSections}
@@ -7180,7 +7225,7 @@ export function KnowledgeView({
             }}
           >
             <div className={styles.searchBox}>
-              <WebIcon name="search" size={13} />
+              <KnowledgeIcon name="search" size={13} />
               <input
                 type="search"
                 aria-label="Search knowledge"
@@ -7194,7 +7239,7 @@ export function KnowledgeView({
                   aria-label="Clear search"
                   onClick={() => setSearchQuery("")}
                 >
-                  <WebIcon name="close" size={12} />
+                  <KnowledgeIcon name="close" size={12} />
                 </button>
               )}
             </div>
@@ -7231,7 +7276,7 @@ export function KnowledgeView({
                 aria-label="Upload file"
                 onClick={() => fileInputRef.current?.click()}
               >
-                <WebIcon name="upload" size={13} />
+                <KnowledgeIcon name="upload" size={13} />
               </button>
             </div>
           )}
@@ -7257,7 +7302,7 @@ export function KnowledgeView({
                         className={styles.treeRow}
                         onClick={() => openPage(path)}
                       >
-                        <WebIcon name={cat.icon} size={13} />
+                        <KnowledgeIcon name={cat.icon} size={13} />
                         <span className={styles.treeLabel}>{libraryPageTitle(path)}</span>
                         <span className={styles.treeCount}>{cat.singular}</span>
                       </button>
@@ -7306,7 +7351,7 @@ export function KnowledgeView({
                     setMobileRailOpen(false);
                   }}
                 >
-                  <WebIcon name="home" size={14} />
+                  <KnowledgeIcon name="home" size={14} active={activeTab === "documents" && !selectedPath} />
                   <span className={styles.treeLabel}>Overview</span>
                 </button>
                 <button
@@ -7318,7 +7363,7 @@ export function KnowledgeView({
                     setMobileRailOpen(false);
                   }}
                 >
-                  <WebIcon name="graph" size={14} />
+                  <KnowledgeIcon name="graph" size={14} active={activeTab === "graph"} />
                   <span className={styles.treeLabel}>Graph</span>
                   {mappablePageCount > 0 && <span className={styles.treeCount}>{mappablePageCount}</span>}
                 </button>
@@ -7455,7 +7500,7 @@ export function KnowledgeView({
               setMobileRailOpen(false);
             }}
           >
-            <WebIcon name="sliders" size={14} />
+            <KnowledgeIcon name="settings" size={14} active={activeTab === "sync"} />
             <span className={styles.treeLabel}>Activity &amp; Settings</span>
           </button>
 
@@ -7466,7 +7511,7 @@ export function KnowledgeView({
             title="Show raw file paths, Markdown/YAML, and Git details"
             label={
               <span className={styles.devSwitchLabel}>
-                <WebIcon name="terminal" size={12} />
+                <KnowledgeIcon name="fileTree" size={12} active={devView} />
                 <span>Developer view</span>
               </span>
             }
@@ -7484,7 +7529,7 @@ export function KnowledgeView({
               aria-label="Toggle library sidebar"
               onClick={() => setMobileRailOpen((v) => !v)}
             >
-              <WebIcon name="sidebar" size={15} />
+              <KnowledgeIcon name="sidebar" size={15} />
             </button>
 
             <LucianGlidingTooltipGroup
@@ -7501,7 +7546,7 @@ export function KnowledgeView({
                 disabled={!canGoBack}
                 onClick={() => goHistory(-1)}
               >
-                <WebIcon name="arrowLeft" size={13} />
+                <KnowledgeIcon name="arrowLeft" size={13} />
               </button>
               <button
                 type="button"
@@ -7512,7 +7557,7 @@ export function KnowledgeView({
                 disabled={!canGoForward}
                 onClick={() => goHistory(1)}
               >
-                <WebIcon name="chevronRight" size={13} />
+                <KnowledgeIcon name="chevronRight" size={13} />
               </button>
             </LucianGlidingTooltipGroup>
 
@@ -7531,7 +7576,7 @@ export function KnowledgeView({
               onClick={() => switchLayoutMode("objects")}
               data-testid="knowledge-back-to-objects"
             >
-              <WebIcon name="layers" size={14} />
+              <KnowledgeIcon name="layers" size={14} />
               <span>Objects</span>
             </button>
 
@@ -7555,7 +7600,7 @@ export function KnowledgeView({
             {error && (
               <div role="alert" data-tone="danger" className={`${styles.alert} ${styles.alertDanger}`}>
                 <span className={styles.alertLeadIcon} aria-hidden="true">
-                  <WebIcon name="alertTriangle" size={14} />
+                  <KnowledgeIcon name="alertTriangle" size={14} />
                 </span>
                 <span className={styles.alertText}>{error}</span>
                 <button
@@ -7564,7 +7609,7 @@ export function KnowledgeView({
                   onClick={() => setError(null)}
                   aria-label="Dismiss error"
                 >
-                  <WebIcon name="close" size={13} />
+                  <KnowledgeIcon name="close" size={13} />
                 </button>
               </div>
             )}
@@ -7581,7 +7626,7 @@ export function KnowledgeView({
                 }`}
               >
                 <span className={styles.alertLeadIcon} aria-hidden="true">
-                  <WebIcon
+                  <KnowledgeIcon
                     name={notice.tone === "warn" ? "alertTriangle" : notice.tone === "info" ? "info" : "check"}
                     size={14}
                   />
@@ -7593,7 +7638,7 @@ export function KnowledgeView({
                   onClick={() => setNotice(null)}
                   aria-label="Dismiss notice"
                 >
-                  <WebIcon name="close" size={13} />
+                  <KnowledgeIcon name="close" size={13} />
                 </button>
               </div>
             )}
@@ -7621,7 +7666,7 @@ export function KnowledgeView({
                     {!activeWs.readOnly && (
                       <div className={styles.libraryActions}>
                         <button type="button" className={styles.btn} onClick={() => fileInputRef.current?.click()}>
-                          <WebIcon name="upload" size={14} /> Upload file
+                          <KnowledgeIcon name="upload" size={14} /> Upload file
                         </button>
                         <LucianMorphingNewMenu
                           label="New page"
@@ -7667,7 +7712,7 @@ export function KnowledgeView({
                       <div className={styles.featuredCopy}>
                         <h2 id="knowledge-featured-title">{featuredTitle}</h2>
                         <p>
-                          <WebIcon name="video" size={15} />
+                          <KnowledgeIcon name="video" size={15} />
                           {meetingTitles.get(featuredSource?.meeting ?? "") || "Meeting note"}
                         </p>
                         <button type="button" className={styles.knowledgeLink} onClick={() => openPage(featuredPath)}>
@@ -7726,7 +7771,7 @@ export function KnowledgeView({
                                 <tr key={`${wsId}:${path}`}>
                                   <td>
                                     <button type="button" className={styles.libraryDocument} onClick={() => openPage(path, wsId)}>
-                                      <WebIcon name={category.icon} size={15} />
+                                      <KnowledgeIcon name={category.icon} size={15} />
                                       <span>{local ? libraryPageTitle(path) : `${friendlyPageTitle(path)} in ${wsName}`}</span>
                                     </button>
                                     {devView && <span className={styles.devPathLine}>{path}</span>}
@@ -7778,7 +7823,7 @@ export function KnowledgeView({
                     {activeWs.kind !== "global" && (
                       <>
                         <button type="button" className={styles.btn} onClick={() => setActiveTab("sync")}>
-                          <WebIcon name="sliders" size={13} /> Space settings
+                          <KnowledgeIcon name="sliders" size={13} /> Space settings
                         </button>
                         <button type="button" className={styles.btn} disabled={busy}
                           onClick={() => handleToggleMount(activeWs)}
@@ -7895,7 +7940,11 @@ export function KnowledgeView({
                 <div className={styles.modalHeaderRow}>
                   <div className={styles.modalHeaderLead}>
                     <span className={styles.modalHeaderIcon} aria-hidden="true">
-                      <WebIcon name={newDocCustomEntityType ? "folder" : activeCard.icon} size={15} />
+                      <KnowledgeIcon
+                        name={newDocCustomEntityType ? "folder" : activeCard.icon}
+                        size={15}
+                        weight="duotone"
+                      />
                     </span>
                     <div className={styles.modalHeaderText}>
                       <h3 className={styles.modalTitle}>
@@ -7914,7 +7963,7 @@ export function KnowledgeView({
                     aria-label="Close dialog"
                     onClick={() => setNewDocOpen(false)}
                   >
-                    <WebIcon name="close" size={14} />
+                    <KnowledgeIcon name="close" size={14} />
                   </button>
                 </div>
 
@@ -7940,7 +7989,7 @@ export function KnowledgeView({
                             setNewDocError(null);
                           }}
                         >
-                          <WebIcon name={card.icon} size={13} />
+                          <KnowledgeIcon name={card.icon} size={13} active={isActive} />
                           <span className={styles.templateCardTitle}>{card.title}</span>
                         </button>
                       );
@@ -8347,7 +8396,7 @@ export function KnowledgeView({
                 className={`${styles.templateCard} ${!newWsShared ? styles.templateCardActive : ""}`}
                 onClick={() => setNewWsShared(false)}
               >
-                <WebIcon name="user" size={16} />
+                <KnowledgeIcon name="user" size={16} />
                 <span className={styles.templateCardTitle}>Private Space</span>
                 <span className={styles.templateCardDesc}>Only visible to you</span>
               </button>
@@ -8356,7 +8405,7 @@ export function KnowledgeView({
                 className={`${styles.templateCard} ${newWsShared ? styles.templateCardActive : ""}`}
                 onClick={() => setNewWsShared(true)}
               >
-                <WebIcon name="users" size={16} />
+                <KnowledgeIcon name="users" size={16} />
                 <span className={styles.templateCardTitle}>Team Space</span>
                 <span className={styles.templateCardDesc}>Invite teammates to edit</span>
               </button>
@@ -8483,19 +8532,19 @@ export function KnowledgeView({
                   className={`${styles.btn} ${styles.btnDangerSolid}`}
                   disabled={busy || !isDeleteConfirmMatch}
                 >
-                  <WebIcon name="trash" size={13} />
+                  <KnowledgeIcon name="trash" size={13} />
                   <span>{busy ? "Deleting…" : "Permanently delete"}</span>
                 </button>
               )}
               {lifecycleModal.action === "unshare" && (
                 <button type="submit" className={`${styles.btn} ${styles.btnDanger}`} disabled={busy}>
-                  <WebIcon name="user" size={13} />
+                  <KnowledgeIcon name="user" size={13} />
                   <span>{busy ? "Converting…" : "Stop sharing"}</span>
                 </button>
               )}
               {lifecycleModal.action === "leave" && (
                 <button type="submit" className={`${styles.btn} ${styles.btnDanger}`} disabled={busy}>
-                  <WebIcon name="logout" size={13} />
+                  <KnowledgeIcon name="logout" size={13} />
                   <span>{busy ? "Leaving…" : "Leave space"}</span>
                 </button>
               )}

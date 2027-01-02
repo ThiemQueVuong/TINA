@@ -4,7 +4,7 @@
  *  Renders semantic <del>/<ins> tokens, optional hunk-level toggle, Apply / Discard / Undo states
  *  with zero layout shift inside a fixed-height footer slot. */
 import { useMemo, useState } from "react";
-import { Check, RotateCcw, Sparkles, X } from "lucide-react";
+import { KnowledgeIcon } from "./KnowledgeIcon";
 import {
   resolveDiffWithDecisions,
   type HunkDecision,
@@ -73,7 +73,7 @@ export function OkfAiEditCard({
     >
       <div className={styles.aiEditCardHead}>
         <span className={styles.aiEditCardTitle}>
-          <Sparkles size={12} aria-hidden="true" className={styles.aiEditCardIcon} />
+          <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" className={styles.aiEditCardIcon} />
           <span>{proposal.label}</span>
         </span>
         <span className={styles.aiEditCardCount}>
@@ -149,7 +149,7 @@ export function OkfAiEditCard({
                 onClick={onDiscard}
                 data-testid={`okf-ai-edit-discard-${proposal.id}`}
               >
-                <X size={12} aria-hidden="true" />
+                <KnowledgeIcon name="close" size={12} />
                 <span>Discard</span>
               </button>
               <button
@@ -159,7 +159,7 @@ export function OkfAiEditCard({
                 onClick={handleApplyClick}
                 data-testid={`okf-ai-edit-apply-${proposal.id}`}
               >
-                <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                <KnowledgeIcon name="check" size={12} weight="bold" />
                 <span>{status === "undone" ? "Re-apply" : "Apply to page"}</span>
               </button>
             </div>
@@ -172,7 +172,7 @@ export function OkfAiEditCard({
         ) : status === "applied" ? (
           <>
             <span className={styles.aiEditStatusApplied} role="status">
-              <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+              <KnowledgeIcon name="check" size={13} weight="bold" />
               <span>Applied to page</span>
             </span>
             {onUndo && (
@@ -182,7 +182,7 @@ export function OkfAiEditCard({
                 onClick={() => void onUndo()}
                 data-testid={`okf-ai-edit-undo-${proposal.id}`}
               >
-                <RotateCcw size={11} aria-hidden="true" />
+                <KnowledgeIcon name="rotateCcw" size={11} />
                 <span>Undo</span>
               </button>
             )}

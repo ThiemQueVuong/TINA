@@ -3,7 +3,8 @@
  *  drag-and-drop transitions (`Draft`, `Human-reviewed`, `Deprecated`), object badges,
  *  tags, Draft quick-add, and reconciled bottom summary bar. */
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
+import { CompanyLogo, SourceBrandMark, detectSourceBrand, resolveCompanyDomain } from "./OkfBrandMarks";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
@@ -225,7 +226,7 @@ export function OkfObjectBoard({
   if (rows.length === 0) {
     return (
       <div className={styles.emptyState} data-testid="okf-board-empty">
-        <WebIcon name={activeObject.icon} size={22} />
+        <KnowledgeIcon name={activeObject.icon} size={22} weight="duotone" />
         <h3 className={styles.emptyTitle}>
           {activeFilterCount > 0
             ? "No matching records"
@@ -251,7 +252,7 @@ export function OkfObjectBoard({
             disabled={!writable}
             onClick={() => onCreateNew(activeObject)}
           >
-            <WebIcon name="plus" size={14} />
+            <KnowledgeIcon name="plus" size={14} />
             <span>New {activeObject.singular}</span>
           </button>
         ) : null}
@@ -336,7 +337,7 @@ export function OkfObjectBoard({
                   <header className={styles.boardColHead}>
                     <span className={styles.boardColTitle}>
                       {col.icon ? (
-                        <WebIcon name={col.icon} size={13} className={styles.boardColIcon} />
+                        <KnowledgeIcon name={col.icon} size={13} className={styles.boardColIcon} />
                       ) : (
                         <span className={`${styles.dot} ${laneDotClass(col.tone)}`} aria-hidden="true" />
                       )}
@@ -402,13 +403,25 @@ export function OkfObjectBoard({
                             >
                               {objMeta && (
                                 <div className={styles.boardCardTypeRow}>
-                                  <WebIcon name={objMeta.icon} size={11} />
+                                  {rec.entityType === "meeting" ? (
+                                    <SourceBrandMark
+                                      hint={{
+                                        url: rec.properties.meeting_url || rec.properties.url || rec.properties.source_url,
+                                        platform: rec.properties.platform,
+                                        title: rec.title,
+                                      }}
+                                      size={11}
+                                      fallbackIcon={objMeta.icon}
+                                    />
+                                  ) : (
+                                    <KnowledgeIcon name={objMeta.icon} size={11} />
+                                  )}
                                   <span>{objMeta.singular}</span>
                                 </div>
                               )}
 
                               <div
-                                className={`${styles.boardCardTitle} ${rec.entityType === "person" ? styles.boardCardTitlePerson : ""} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
+                                className={`${styles.boardCardTitle} ${rec.entityType === "person" || rec.entityType === "company" ? styles.boardCardTitlePerson : ""} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
                               >
                                 {rec.entityType === "person" && (
                                   <span
@@ -420,6 +433,14 @@ export function OkfObjectBoard({
                                   >
                                     <span className={styles.personOrbSr}>{getRecordMonogram(rec.title)}</span>
                                   </span>
+                                )}
+                                {rec.entityType === "company" && (
+                                  <CompanyLogo
+                                    name={rec.title}
+                                    domain={resolveCompanyDomain(rec.properties)}
+                                    logo={rec.properties.logo}
+                                    size="xs"
+                                  />
                                 )}
                                 <span className={styles.boardCardTitleText} title={rec.title}>
                                   {rec.title}
@@ -511,7 +532,7 @@ export function OkfObjectBoard({
                                   onClick={() => onQuickVerify?.(rec.path)}
                                   data-testid={`okf-board-verify-${rec.path}`}
                                 >
-                                  <WebIcon name="check" size={12} />
+                                  <KnowledgeIcon name="check" size={12} weight="bold" />
                                   <span>{isVerifying ? "Verifying…" : "Verify"}</span>
                                 </button>
                               </div>
@@ -527,7 +548,7 @@ export function OkfObjectBoard({
                                   onClick={() => onQuickVerify?.(rec.path)}
                                   data-testid={`okf-board-verify-${rec.path}`}
                                 >
-                                  <WebIcon name="check" size={12} />
+                                  <KnowledgeIcon name="check" size={12} weight="bold" />
                                   <span>{isVerifying ? "Verifying…" : "Verify"}</span>
                                 </button>
                               </div>
@@ -557,7 +578,7 @@ export function OkfObjectBoard({
                       onClick={() => onCreateNew(activeObject)}
                       data-testid="okf-board-quick-add"
                     >
-                      <WebIcon name="plus" size={12} />
+                      <KnowledgeIcon name="plus" size={12} />
                       <span>New {activeObject.singular}</span>
                     </button>
                   )}

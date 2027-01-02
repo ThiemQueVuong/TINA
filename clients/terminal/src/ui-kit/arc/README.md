@@ -4,8 +4,8 @@ This directory contains official Free components imported from the [Arc UI](http
 
 - `motion-tokens.ts` — `@uiarc/arc-motion-tokens` (`https://uiarc.dev/r/arc-motion-tokens.json`)
 - `button.tsx` + `button.module.css` — `@uiarc/button` (`https://uiarc.dev/r/button.json`)
-- `resizable-panels.tsx` + `resizable-panels.module.css` — `@uiarc/resizable-panels` (`https://uiarc.dev/r/resizable-panels.json`, icons mapped to `lucide-react`)
+- `resizable-panels.tsx` + `resizable-panels.module.css` — `@uiarc/resizable-panels` (`https://uiarc.dev/r/resizable-panels.json`, icons mapped to `@phosphor-icons/react/ssr`)
 - `hover-card.tsx` + `hover-card.module.css` — `@uiarc/hover-card` (`https://uiarc.dev/r/hover-card.json`, powered by `@radix-ui/react-popover` + `motion/react`)
-- `inline-edit.tsx` + `inline-edit.module.css` — `@uiarc/inline-edit` (`https://uiarc.dev/r/inline-edit.json`, React 19.1-safe + `lucide-react`)
-- `confirm-morph.tsx` + `confirm-morph.module.css` — `@uiarc/confirm-morph` (`https://uiarc.dev/r/confirm-morph.json`, `lucide-react` + controlled/test hooks)
+- `inline-edit.tsx` + `inline-edit.module.css` — `@uiarc/inline-edit` (`https://uiarc.dev/r/inline-edit.json`, React 19.1-safe + `@phosphor-icons/react/ssr`)
+- `confirm-morph.tsx` + `confirm-morph.module.css` — `@uiarc/confirm-morph` (`https://uiarc.dev/r/confirm-morph.json`, `@phosphor-icons/react/ssr` + controlled/test hooks)
 - `arcTokens.css` — Lightweight CSS custom property bridge from Arc tokens (`--surface-raised`, `--border`, `--foreground`, `--danger`, `--success`, etc.) to TINA's semantic `--tw-*` theme ladder.

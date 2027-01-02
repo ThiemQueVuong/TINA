@@ -1,7 +1,7 @@
 "use client";
 /** OkfObjectSidebar — Twenty-style left Objects navigation rail for OKF v0.3 Knowledge & Memory. */
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
@@ -98,7 +98,7 @@ export function OkfObjectSidebar({
         data-testid={`okf-nav-object-${obj.id}`}
       >
         <span className={styles.navRowIcon}>
-          <WebIcon name={obj.icon} size={15} />
+          <KnowledgeIcon name={obj.icon} size={15} active={isActive} />
         </span>
         <span className={styles.navRowLabel}>{obj.label}</span>
         <span className={`${styles.navRowCount} ${attention ? styles.navRowCountAttention : ""}`}>
@@ -124,14 +124,14 @@ export function OkfObjectSidebar({
               onClick={onCloseMobile}
               aria-label="Close objects navigation"
             >
-              <WebIcon name="close" size={14} />
+              <KnowledgeIcon name="close" size={14} />
             </button>
           </div>
         )}
         {headerSlot}
         <div className={styles.sidebarSearchWrap}>
           <span className={styles.sidebarSearchIcon}>
-            <WebIcon name="search" size={13} />
+            <KnowledgeIcon name="search" size={13} />
           </span>
           <input
             type="text"
@@ -148,7 +148,7 @@ export function OkfObjectSidebar({
               onClick={() => setFilterText("")}
               aria-label="Clear object filter"
             >
-              <WebIcon name="close" size={12} />
+              <KnowledgeIcon name="close" size={12} />
             </button>
           )}
         </div>
@@ -175,7 +175,7 @@ export function OkfObjectSidebar({
                 data-testid="okf-nav-graph"
               >
                 <span className={styles.navRowIcon}>
-                  <WebIcon name="graph" size={15} />
+                  <KnowledgeIcon name="graph" size={15} active={activeMode === "graph"} />
                 </span>
                 <span className={styles.navRowLabel}>Graph</span>
               </button>
@@ -197,7 +197,7 @@ export function OkfObjectSidebar({
                     data-testid="okf-sidebar-more-objects"
                   >
                     <span className={`${styles.navRowIcon} ${moreExpanded ? styles.navRowChevronOpen : ""}`}>
-                      <WebIcon name="chevronRight" size={14} />
+                      <KnowledgeIcon name="chevronRight" size={14} />
                     </span>
                     <span className={styles.navRowLabel}>More objects</span>
                     <span className={styles.navRowCount}>{collapsedEntityObjects.length}</span>
@@ -230,7 +230,7 @@ export function OkfObjectSidebar({
             data-testid="okf-nav-sync"
           >
             <span className={styles.navRowIcon}>
-              <WebIcon name="settings" size={15} />
+              <KnowledgeIcon name="settings" size={15} active={activeMode === "sync"} />
             </span>
             <span className={styles.navRowLabel}>Activity &amp; Settings</span>
             {healthIssueCount > 0 && (
@@ -248,7 +248,7 @@ export function OkfObjectSidebar({
             data-testid="okf-nav-dev-toggle"
           >
             <span className={styles.navRowIcon}>
-              <WebIcon name="terminal" size={15} />
+              <KnowledgeIcon name="fileTree" size={15} active={devView} />
             </span>
             <span className={styles.navRowLabel}>Classic file tree</span>
           </button>

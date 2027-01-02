@@ -2,7 +2,8 @@
 /** OkfEnrichCell & OkfEnrichColumnEditor — Cell state crossfades (shimmer, drawn check, source link,
  *  failure retry) and inline header prompt editor for the OKF AI Enrich Column. */
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AlertCircle, ArrowUpRight, Check, Clock, Play, RotateCcw, Sparkles, X } from "lucide-react";
+import { KnowledgeIcon } from "./KnowledgeIcon";
+import { SourceBrandMark, detectSourceBrand } from "./OkfBrandMarks";
 import {
   sanitizeFrontmatterKey,
   type OkfEnrichCellState,
@@ -39,7 +40,7 @@ export function OkfEnrichCell({
     >
       {status === "queued" ? (
         <span className={styles.enrichStateQueued}>
-          <Clock size={12} aria-hidden="true" />
+          <KnowledgeIcon name="clock" size={12} />
           <span>Queued</span>
         </span>
       ) : status === "running" ? (
@@ -52,7 +53,7 @@ export function OkfEnrichCell({
       ) : status === "done" && cell?.value ? (
         <div className={styles.enrichStateDone}>
           <span className={styles.enrichCheckIcon} aria-hidden="true">
-            <Check size={12} strokeWidth={2.4} />
+            <KnowledgeIcon name="check" size={12} weight="bold" />
           </span>
           <span className={styles.enrichValueText} title={cell.value}>
             {cell.value}
@@ -66,12 +67,17 @@ export function OkfEnrichCell({
               title={`Source: ${cell.source.label} (opens in new tab)`}
               aria-label={`Source ${cell.source.label} (opens in new tab)`}
             >
+              <SourceBrandMark
+                brand={detectSourceBrand({ url: cell.source.href, label: cell.source.label })}
+                size={11}
+              />
               <span>{cell.source.label}</span>
-              <ArrowUpRight size={10} aria-hidden="true" />
+              <KnowledgeIcon name="arrowUpRight" size={10} />
             </a>
           ) : cell.source?.label ? (
             <span className={styles.enrichSourceBadge} title={cell.source.label}>
-              {cell.source.label}
+              <SourceBrandMark brand={detectSourceBrand({ label: cell.source.label })} size={11} />
+              <span>{cell.source.label}</span>
             </span>
           ) : null}
           {writable && (
@@ -84,13 +90,13 @@ export function OkfEnrichCell({
               data-testid={`okf-enrich-run-${rowPath}`}
               onClick={onRunRow}
             >
-              <RotateCcw size={11} aria-hidden="true" />
+              <KnowledgeIcon name="rotateCcw" size={11} />
             </button>
           )}
         </div>
       ) : status === "failed" ? (
         <div className={styles.enrichStateFailed}>
-          <AlertCircle size={12} aria-hidden="true" className={styles.enrichFailIcon} />
+          <KnowledgeIcon name="alertCircle" size={12} className={styles.enrichFailIcon} />
           <span className={styles.enrichFailText} title={cell?.error || "Enrichment failed"}>
             {cell?.error || "Failed"}
           </span>
@@ -103,7 +109,7 @@ export function OkfEnrichCell({
               data-testid={`okf-enrich-retry-${rowPath}`}
               onClick={onRunRow}
             >
-              <RotateCcw size={10} aria-hidden="true" />
+              <KnowledgeIcon name="rotateCcw" size={10} />
               <span>Retry</span>
             </button>
           )}
@@ -123,7 +129,7 @@ export function OkfEnrichCell({
               data-testid={`okf-enrich-run-${rowPath}`}
               onClick={onRunRow}
             >
-              <RotateCcw size={11} aria-hidden="true" />
+              <KnowledgeIcon name="rotateCcw" size={11} />
             </button>
           )}
         </div>
@@ -140,7 +146,7 @@ export function OkfEnrichCell({
               data-testid={`okf-enrich-run-${rowPath}`}
               onClick={onRunRow}
             >
-              <Play size={10} fill="currentColor" aria-hidden="true" />
+              <KnowledgeIcon name="play" size={10} weight="fill" />
             </button>
           )}
         </div>
@@ -206,7 +212,7 @@ export function OkfEnrichColumnEditor({
     >
       <div className={styles.enrichEditorHead}>
         <span className={styles.enrichEditorTitle}>
-          <Sparkles size={12} aria-hidden="true" />
+          <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" />
           <span>Edit AI column</span>
         </span>
         <button
@@ -215,7 +221,7 @@ export function OkfEnrichColumnEditor({
           aria-label="Close column editor"
           onClick={onCancel}
         >
-          <X size={13} aria-hidden="true" />
+          <KnowledgeIcon name="close" size={13} />
         </button>
       </div>
 
@@ -291,7 +297,7 @@ export function OkfEnrichColumnEditor({
             onClick={commitSave}
             data-testid="okf-enrich-save-btn"
           >
-            <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+            <KnowledgeIcon name="check" size={12} weight="bold" />
             <span>Save &amp; run</span>
           </button>
         </div>

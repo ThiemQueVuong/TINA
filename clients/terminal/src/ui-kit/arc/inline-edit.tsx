@@ -1,7 +1,7 @@
 "use client";
 /** Official @uiarc/inline-edit (https://uiarc.dev/r/inline-edit.json)
  *  Adapted minimally for TINA: React 19.1-safe ref callback (no React 19.2 useEffectEvent),
- *  lucide-react icons, and optional testId forwarding. */
+ *  @phosphor-icons/react/ssr icons, and optional testId forwarding. */
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   ChangeEvent,
@@ -12,7 +12,7 @@ import type {
 } from "react";
 import { AnimatePresence, animate, motion, useIsPresent, useMotionValue, useReducedMotion } from "motion/react";
 import type { TargetAndTransition, Variants } from "motion/react";
-import { AlertCircle, Check, Pencil, X } from "lucide-react";
+import { CheckIcon, PencilSimpleIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react/ssr";
 import { Button } from "./button";
 import { motionTokensV2 as motionTokens } from "./motion-tokens";
 import "./arcTokens.css";
@@ -424,7 +424,7 @@ export function InlineEdit({
         tone: "error" as const,
         node: (
           <>
-            <AlertCircle size={13} className={styles.messageIcon} aria-hidden="true" />
+            <WarningCircleIcon size={13} weight="duotone" className={styles.messageIcon} aria-hidden="true" data-icon-family="phosphor" />
             <span>{error}</span>
           </>
         ),
@@ -435,7 +435,7 @@ export function InlineEdit({
           tone: "failed" as const,
           node: (
             <>
-              <AlertCircle size={13} className={styles.messageIcon} aria-hidden="true" />
+              <WarningCircleIcon size={13} weight="duotone" className={styles.messageIcon} aria-hidden="true" data-icon-family="phosphor" />
               <span>
                 {`Couldn’t save ${noun}.`}{" "}
                 <Button size="sm" variant="ghost" className={styles.retry} onClick={retry}>
@@ -544,7 +544,7 @@ export function InlineEdit({
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={() => submit("button")}
                       >
-                        <Check size={14} strokeWidth={2.2} aria-hidden="true" />
+                        <CheckIcon size={14} weight="bold" aria-hidden="true" data-icon-family="phosphor" />
                       </Button>
                       <Button
                         size="sm"
@@ -554,7 +554,7 @@ export function InlineEdit({
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={cancel}
                       >
-                        <X size={14} strokeWidth={2} aria-hidden="true" />
+                        <XIcon size={14} weight="bold" aria-hidden="true" data-icon-family="phosphor" />
                       </Button>
                     </span>
                   ) : slot === "saving" ? (
@@ -564,7 +564,7 @@ export function InlineEdit({
                       <DrawnCheck reduced={reduced} />
                     </span>
                   ) : slot === "failed" ? (
-                    <AlertCircle size={15} className={styles.failedIcon} aria-hidden="true" />
+                    <WarningCircleIcon size={15} weight="duotone" className={styles.failedIcon} aria-hidden="true" data-icon-family="phosphor" />
                   ) : (
                     <Button
                       variant="ghost"
@@ -574,7 +574,7 @@ export function InlineEdit({
                       tabIndex={-1}
                       onClick={() => startEdit(shown.length)}
                     >
-                      <Pencil size={13} strokeWidth={1.8} aria-hidden="true" />
+                      <PencilSimpleIcon size={13} aria-hidden="true" data-icon-family="phosphor" />
                     </Button>
                   )}
                 </motion.span>

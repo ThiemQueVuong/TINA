@@ -1,6 +1,6 @@
 "use client";
 /** Official @uiarc/resizable-panels (https://uiarc.dev/r/resizable-panels.json)
- *  Adapted minimally for TINA: chevron icons mapped to lucide-react, CSS tokens bridged via arcTokens.css,
+ *  Adapted minimally for TINA: chevron icons mapped to @phosphor-icons/react/ssr, CSS tokens bridged via arcTokens.css,
  *  and optional quiet-gutter / testIdPrefix props for rounded-card Knowledge layouts. */
 import { Children, Fragment, isValidElement, useEffect, useRef, useState } from "react";
 import type {
@@ -12,7 +12,7 @@ import type {
 } from "react";
 import { AnimatePresence, animate, motion, motionValue, useReducedMotion, useTransform } from "motion/react";
 import type { AnimationPlaybackControls, MotionValue, TargetAndTransition, Transition } from "motion/react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react/ssr";
 import { motionTokensV2 as motionTokens } from "./motion-tokens";
 import "./arcTokens.css";
 import styles from "./resizable-panels.module.css";
@@ -642,7 +642,7 @@ function Handle({
             exit={reduced ? { opacity: 0, transition: { duration: motionTokens.duration.instant } } : tabOut}
             transition={reduced ? { duration: motionTokens.duration.instant } : tabEnter}
           >
-            {mode === "before" ? <ChevronRight size={13} strokeWidth={2} /> : <ChevronLeft size={13} strokeWidth={2} />}
+            {mode === "before" ? <CaretRightIcon size={13} weight="bold" aria-hidden="true" data-icon-family="phosphor" /> : <CaretLeftIcon size={13} weight="bold" aria-hidden="true" data-icon-family="phosphor" />}
           </motion.span>
         )}
       </AnimatePresence>

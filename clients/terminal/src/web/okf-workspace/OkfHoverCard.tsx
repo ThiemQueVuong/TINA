@@ -13,7 +13,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
+import { CompanyLogo, SourceBrandMark, resolveCompanyDomain } from "./OkfBrandMarks";
 import { readWorkspaceFile } from "../../surfaces/workspaceApi";
 import { DocLinkPreviewContext, entitySlug, type DocLinkPreviewRenderer } from "../../ui-kit/docLinks";
 import { HoverCard, resetArcHoverCardState } from "../../ui-kit/arc/hover-card";
@@ -441,12 +442,31 @@ export function OkfHoverCard({
             <span className={styles.personOrbSr}>{getRecordMonogram(resolvedRecord.title)}</span>
           </span>
         ) : resolvedRecord.entityType === "company" ? (
-          <span className={styles.hoverCardMonogram} aria-hidden="true" data-lead-shape="square">
-            {getRecordMonogram(resolvedRecord.title)}
-          </span>
+          <CompanyLogo
+            name={resolvedRecord.title}
+            domain={resolveCompanyDomain(resolvedRecord.properties)}
+            logo={resolvedRecord.properties.logo}
+            size="md"
+            className={styles.hoverCardMonogram}
+          />
         ) : (
           <span className={styles.hoverCardIconTile} aria-hidden="true">
-            <WebIcon name={meta.icon} size={15} />
+            {resolvedRecord.entityType === "meeting" ? (
+              <SourceBrandMark
+                hint={{
+                  url:
+                    resolvedRecord.properties.meeting_url ||
+                    resolvedRecord.properties.url ||
+                    resolvedRecord.properties.source_url,
+                  platform: resolvedRecord.properties.platform,
+                  title: resolvedRecord.title,
+                }}
+                size={15}
+                fallbackIcon={meta.icon}
+              />
+            ) : (
+              <KnowledgeIcon name={meta.icon} size={15} weight="duotone" />
+            )}
           </span>
         )}
 
@@ -511,7 +531,7 @@ export function OkfHoverCard({
             data-testid="okf-hover-card-open"
           >
             <span>Open</span>
-            <WebIcon name="chevronRight" size={12} />
+            <KnowledgeIcon name="chevronRight" size={12} />
           </button>
         )}
       </footer>

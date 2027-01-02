@@ -15,7 +15,8 @@ import {
   type PointerEvent,
   type WheelEvent,
 } from "react";
-import { WebIcon, type WebIconName } from "./Icons";
+import { KnowledgeIcon, type KnowledgeIconName } from "./okf-workspace/KnowledgeIcon";
+import { CompanyLogo, SourceBrandMark } from "./okf-workspace/OkfBrandMarks";
 import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { LucianCheckbox } from "./lucian/LucianFormControls";
@@ -59,19 +60,20 @@ interface GraphInspectorConnection {
   direction: GraphConnectionDirection;
 }
 
-function nodeLeadIconName(type: ConstellationNodeType): WebIconName {
+function nodeLeadIconName(type: ConstellationNodeType): KnowledgeIconName {
   switch (type) {
     case "meeting":
       return "video";
     case "task":
       return "checkSquare";
     case "project":
-      return "layers";
+      return "project";
     case "organization":
       return "building";
     case "person":
       return "user";
     case "topic":
+      return "concept";
     case "tag":
       return "hash";
     default:
@@ -113,22 +115,42 @@ function renderNodeLeadAvatar(node: ConstellationNode, size: "hero" | "row" | "m
           ? styles.inspectorAvatarCompanyRow
           : styles.inspectorAvatarCompanyMini;
     return (
-      <span className={companyClass} aria-hidden="true" data-lead-shape="square">
-        {getRecordMonogram(node.title)}
-      </span>
+      <CompanyLogo
+        name={node.title}
+        domain={node.domain}
+        logo={node.logo}
+        size={size === "hero" ? "lg" : size === "row" ? "sm" : "xs"}
+        className={companyClass}
+      />
     );
   }
   if (size === "hero") {
     return (
       <span className={styles.inspectorAvatarTile} aria-hidden="true" data-lead-shape="tile">
-        <WebIcon name={nodeLeadIconName(node.type)} size={17} />
+        {node.type === "meeting" ? (
+          <SourceBrandMark
+            hint={{ url: node.meetingUrl, platform: node.platform, title: node.title }}
+            size={17}
+            fallbackIcon={nodeLeadIconName(node.type)}
+          />
+        ) : (
+          <KnowledgeIcon name={nodeLeadIconName(node.type)} size={17} weight="duotone" />
+        )}
       </span>
     );
   }
   if (size === "row") {
     return (
       <span className={styles.inspectorRowIcon} aria-hidden="true">
-        <WebIcon name={nodeLeadIconName(node.type)} size={13} />
+        {node.type === "meeting" ? (
+          <SourceBrandMark
+            hint={{ url: node.meetingUrl, platform: node.platform, title: node.title }}
+            size={13}
+            fallbackIcon={nodeLeadIconName(node.type)}
+          />
+        ) : (
+          <KnowledgeIcon name={nodeLeadIconName(node.type)} size={13} />
+        )}
       </span>
     );
   }
@@ -1284,7 +1306,7 @@ export function KnowledgeGraphCanvas({
       <div className={styles.graphToolbar}>
         <div className={styles.graphToolbarLeft}>
           <div className={styles.graphSearchBox}>
-            <WebIcon name="search" size={13} />
+            <KnowledgeIcon name="search" size={13} />
             <input
               type="search"
               aria-label="Filter graph"
@@ -1299,7 +1321,7 @@ export function KnowledgeGraphCanvas({
                 aria-label="Clear filter"
                 onClick={() => setQuery("")}
               >
-                <WebIcon name="close" size={11} />
+                <KnowledgeIcon name="close" size={11} />
               </button>
             )}
           </div>
@@ -1359,7 +1381,7 @@ export function KnowledgeGraphCanvas({
               }}
               title="Focus on the selected item and its direct connections"
             >
-              <WebIcon name="filter" size={11} />
+              <KnowledgeIcon name="filter" size={11} active={focusSelected} />
               <span>Focus</span>
             </button>
           </div>
@@ -1377,7 +1399,7 @@ export function KnowledgeGraphCanvas({
                 style={{ background: activePalette[activeType as ConstellationNodeType] ?? activePalette.page }}
               />
               <span>{friendlyEntityLaneLabel(activeType)}</span>
-              <WebIcon name="close" size={11} />
+              <KnowledgeIcon name="close" size={11} />
             </button>
           )}
         </div>
@@ -1391,7 +1413,7 @@ export function KnowledgeGraphCanvas({
               className={`${styles.graphSegBtn} ${viewMode === "graph" ? styles.graphSegBtnActive : ""}`}
               onClick={() => setViewMode("graph")}
             >
-              <WebIcon name="graph" size={12} />
+              <KnowledgeIcon name="graph" size={12} active={viewMode === "graph"} />
               <span>Graph</span>
             </button>
             <button
@@ -1400,7 +1422,7 @@ export function KnowledgeGraphCanvas({
               className={`${styles.graphSegBtn} ${viewMode === "columns" ? styles.graphSegBtnActive : ""}`}
               onClick={() => setViewMode("columns")}
             >
-              <WebIcon name="layers" size={12} />
+              <KnowledgeIcon name="kanban" size={12} active={viewMode === "columns"} />
               <span>Columns</span>
             </button>
           </div>
@@ -1414,7 +1436,7 @@ export function KnowledgeGraphCanvas({
               aria-expanded={displayOpen}
               onClick={() => setDisplayOpen((v) => !v)}
             >
-              <WebIcon name="sliders" size={12} />
+              <KnowledgeIcon name="sliders" size={12} active={displayOpen} />
               <span>Display</span>
             </button>
 
@@ -1499,7 +1521,7 @@ export function KnowledgeGraphCanvas({
             onClick={() => setRefreshKey((k) => k + 1)}
             disabled={loading}
           >
-            <WebIcon name="refresh" size={13} />
+            <KnowledgeIcon name="refresh" size={13} />
           </button>
 
           <button
@@ -1512,7 +1534,7 @@ export function KnowledgeGraphCanvas({
             disabled={loading || !graph.nodes.length}
             onClick={() => handleToggleInspector(!inspectorOpen)}
           >
-            <WebIcon name="panelRight" size={12} />
+            <KnowledgeIcon name="panelRight" size={12} active={inspectorOpen} />
             <span>Details</span>
           </button>
         </div>
@@ -1520,7 +1542,7 @@ export function KnowledgeGraphCanvas({
 
       {loading ? (
         <div className={styles.emptyState} role="status">
-          <WebIcon name="graph" size={24} />
+          <KnowledgeIcon name="graph" size={24} weight="duotone" />
           <h3>Loading connections…</h3>
           <p>
             Scanning pages, people, projects, and links in {allSpaces ? "all your spaces" : workspaceName}.
@@ -1528,7 +1550,7 @@ export function KnowledgeGraphCanvas({
         </div>
       ) : error ? (
         <div className={styles.emptyState} role="alert">
-          <WebIcon name="alertTriangle" size={24} />
+          <KnowledgeIcon name="alertTriangle" size={24} weight="duotone" />
           <h3>Could not load graph</h3>
           <p>{error}</p>
           <button type="button" className={styles.btn} onClick={() => setRefreshKey((k) => k + 1)}>
@@ -1537,7 +1559,7 @@ export function KnowledgeGraphCanvas({
         </div>
       ) : !graph.nodes.length ? (
         <div className={styles.emptyState}>
-          <WebIcon name="graph" size={26} />
+          <KnowledgeIcon name="graph" size={26} weight="duotone" />
           <h3>No pages to map yet in {workspaceName}</h3>
           <p>
             {devView
@@ -1546,7 +1568,7 @@ export function KnowledgeGraphCanvas({
           </p>
           {!isReadOnly && onCreateEntity && (
             <button type="button" className={`${styles.btn} ${styles.btnPrimary}`} onClick={onCreateEntity}>
-              <WebIcon name="plus" size={14} />
+              <KnowledgeIcon name="plus" size={14} />
               <span>Create a project page</span>
             </button>
           )}
@@ -1736,7 +1758,7 @@ export function KnowledgeGraphCanvas({
                     <span className={styles.graphInspectorRevealSep} aria-hidden="true">·</span>
                   </>
                 )}
-                <WebIcon name="panelRight" size={12} />
+                <KnowledgeIcon name="panelRight" size={12} />
                 <span>Details</span>
               </button>
             )}
@@ -1834,7 +1856,7 @@ export function KnowledgeGraphCanvas({
                   aria-describedby={`${markerBase}-hint`}
                   title={interactionHint}
                 >
-                  <WebIcon name="info" size={12} />
+                  <KnowledgeIcon name="info" size={12} />
                   <span id={`${markerBase}-hint`} className={styles.graphHintTooltip} role="tooltip">
                     {interactionHint}
                   </span>
@@ -1893,7 +1915,7 @@ export function KnowledgeGraphCanvas({
                     title="Hide details panel"
                     onClick={() => handleToggleInspector(false)}
                   >
-                    <WebIcon name="close" size={13} />
+                    <KnowledgeIcon name="close" size={13} />
                   </button>
                 </div>
 
@@ -1904,7 +1926,7 @@ export function KnowledgeGraphCanvas({
                       className={`${styles.btn} ${styles.btnPrimary} ${styles.inspectorActionBtn}`}
                       onClick={() => onOpenDocument(selected.path, selected.wsId)}
                     >
-                      <WebIcon name="fileText" size={14} />
+                      <KnowledgeIcon name="fileText" size={14} />
                       <span>Open page</span>
                     </button>
                   ) : (
@@ -1913,7 +1935,7 @@ export function KnowledgeGraphCanvas({
                       className={`${styles.btn} ${styles.btnPrimary} ${styles.inspectorActionBtn}`}
                       onClick={() => setFocusSelected((v) => !v)}
                     >
-                      <WebIcon name="filter" size={14} />
+                      <KnowledgeIcon name="filter" size={14} active={focusSelected} />
                       <span>{focusSelected ? "Show all nodes" : "Focus this tag"}</span>
                     </button>
                   )}
@@ -2014,7 +2036,7 @@ export function KnowledgeGraphCanvas({
                   title="Hide details panel"
                   onClick={() => handleToggleInspector(false)}
                 >
-                  <WebIcon name="close" size={13} />
+                  <KnowledgeIcon name="close" size={13} />
                 </button>
               </div>
             )}

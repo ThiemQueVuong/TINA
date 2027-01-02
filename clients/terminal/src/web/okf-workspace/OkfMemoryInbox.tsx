@@ -2,7 +2,9 @@
 /** OkfMemoryInbox — Twenty-style Strands Memory Inbox for reviewing hidden long-term facts,
  *  selecting bullets, 1-click promoting to OKF v0.3 draft pages, or removing stale memories. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
+import { SOURCE_BRAND_LABELS, SourceBrandMark, detectSourceBrand } from "./OkfBrandMarks";
+import brandStyles from "./okfBrandMarks.module.css";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { ConfirmMorph } from "../../ui-kit/arc/confirm-morph";
@@ -198,11 +200,11 @@ export function OkfMemoryInbox({
                 onClick={onOpenMobileSidebar}
                 aria-label="Open objects navigation"
               >
-                <WebIcon name="sidebar" size={14} />
+                <KnowledgeIcon name="sidebar" size={14} />
               </button>
             )}
             <span className={styles.objectGlyph}>
-              <WebIcon name="memory" size={14} />
+              <KnowledgeIcon name="memory" size={14} weight="duotone" />
             </span>
             <h2 className={styles.objectTitle}>Memory Inbox</h2>
             <span className={styles.headDivider} aria-hidden="true" />
@@ -217,7 +219,7 @@ export function OkfMemoryInbox({
               onClick={() => void onRefresh()}
               data-testid="okf-memory-refresh"
             >
-              <WebIcon name="refresh" size={13} />
+              <KnowledgeIcon name="refresh" size={13} />
               <span>{loading ? "Refreshing…" : "Refresh"}</span>
             </button>
           </div>
@@ -226,7 +228,7 @@ export function OkfMemoryInbox({
         <div className={styles.toolbarSub}>
           <div className={styles.memorySearchWrap}>
             <span className={styles.inlineSearchIcon}>
-              <WebIcon name="search" size={13} />
+              <KnowledgeIcon name="search" size={13} />
             </span>
             <input
               type="text"
@@ -244,7 +246,7 @@ export function OkfMemoryInbox({
                 onClick={() => setQuery("")}
                 aria-label="Clear memory search"
               >
-                <WebIcon name="close" size={12} />
+                <KnowledgeIcon name="close" size={12} />
               </button>
             )}
           </div>
@@ -293,7 +295,7 @@ export function OkfMemoryInbox({
         </div>
       ) : filteredTopics.length === 0 ? (
         <div className={styles.emptyState} data-testid="okf-memory-empty">
-          <WebIcon name="memory" size={22} />
+          <KnowledgeIcon name="memory" size={22} weight="duotone" />
           <h3 className={styles.emptyTitle}>
             {query.trim() ? "No matching facts" : "Memory Inbox is clear"}
           </h3>
@@ -322,6 +324,10 @@ export function OkfMemoryInbox({
             >
                 {filteredTopics.map((topic) => {
                   const selected = activeTopic?.topic === topic.topic;
+                  const topicBrand = detectSourceBrand({
+                    resource: topic.source_uri,
+                    title: topic.title,
+                  });
                   return (
                     <button
                       key={topic.topic}
@@ -332,7 +338,10 @@ export function OkfMemoryInbox({
                       data-testid={`okf-memory-topic-${topic.topic}`}
                     >
                       <div className={styles.memoryTopicHead}>
-                        <span className={styles.memoryTopicTitle}>{topic.title}</span>
+                        <span className={styles.memoryTopicTitle} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          {topicBrand && <SourceBrandMark brand={topicBrand} size={13} />}
+                          <span>{topic.title}</span>
+                        </span>
                         <span className={styles.navRowCount}>{topic.bullet_count}</span>
                       </div>
                       <div className={styles.memoryTopicSub}>
@@ -357,6 +366,18 @@ export function OkfMemoryInbox({
                 <div className={styles.memoryDetailHeading}>
                   <h3 className={styles.drawerTitle}>{activeTopic.title}</h3>
                   <div className={styles.memoryDetailMeta} title={activeTopic.source_uri}>
+                    {(() => {
+                      const activeTopicBrand = detectSourceBrand({
+                        resource: activeTopic.source_uri,
+                        title: activeTopic.title,
+                      });
+                      return activeTopicBrand ? (
+                        <span className={brandStyles.sourceBrandChip} data-testid="okf-memory-source-brand">
+                          <SourceBrandMark brand={activeTopicBrand} size={12} />
+                          <span>{SOURCE_BRAND_LABELS[activeTopicBrand]}</span>
+                        </span>
+                      ) : null;
+                    })()}
                     <span>
                       {checkedBullets.size} of {activeTopic.bullet_count} selected
                     </span>
@@ -372,7 +393,7 @@ export function OkfMemoryInbox({
                 <div className={styles.memoryDetailActions}>
                   <ConfirmMorph
                     label="Delete topic"
-                    icon={<WebIcon name="trash" size={12} />}
+                    icon={<KnowledgeIcon name="trash" size={12} />}
                     prompt="Delete this topic?"
                     confirmLabel="Confirm delete"
                     cancelLabel="Cancel"
@@ -398,6 +419,7 @@ export function OkfMemoryInbox({
               <ul className={styles.bulletList} aria-label="Memory facts">
                 {activeTopic.bullets.map((bullet, idx) => {
                   const checked = checkedBullets.has(bullet);
+                  const bulletBrand = detectSourceBrand({ description: bullet });
                   return (
                     <li key={`${activeTopic.topic}-${idx}`} className={styles.bulletRow}>
                       <label className={styles.bulletLabel}>
@@ -408,7 +430,17 @@ export function OkfMemoryInbox({
                           onChange={() => toggleBullet(bullet)}
                           aria-label={`Select fact ${idx + 1}`}
                         />
-                        <span>{bullet}</span>
+                        <span>
+                          {bulletBrand && (
+                            <span
+                              style={{ display: "inline-flex", verticalAlign: "-2px", marginRight: 6 }}
+                              title={SOURCE_BRAND_LABELS[bulletBrand]}
+                            >
+                              <SourceBrandMark brand={bulletBrand} size={13} />
+                            </span>
+                          )}
+                          {bullet}
+                        </span>
                       </label>
                     </li>
                   );
@@ -456,7 +488,7 @@ export function OkfMemoryInbox({
                         ))}
                       </select>
                       <span className={styles.memorySelectChevron} aria-hidden="true">
-                        <WebIcon name="chevronDown" size={13} />
+                        <KnowledgeIcon name="chevronDown" size={13} />
                       </span>
                     </div>
                   </label>
@@ -475,7 +507,7 @@ export function OkfMemoryInbox({
                         ))}
                       </select>
                       <span className={styles.memorySelectChevron} aria-hidden="true">
-                        <WebIcon name="chevronDown" size={13} />
+                        <KnowledgeIcon name="chevronDown" size={13} />
                       </span>
                     </div>
                   </label>
@@ -510,7 +542,7 @@ export function OkfMemoryInbox({
                     onClick={() => void handlePromote()}
                     data-testid="okf-memory-promote-submit"
                   >
-                    <WebIcon name="check" size={13} />
+                    <KnowledgeIcon name="check" size={13} weight="bold" />
                     <span>
                       {busy
                         ? "Saving…"

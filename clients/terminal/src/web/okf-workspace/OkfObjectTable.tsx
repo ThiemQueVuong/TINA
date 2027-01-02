@@ -20,12 +20,12 @@ import {
   type PaginationState,
   type SortingState,
 } from "@tanstack/react-table";
-import { WebIcon } from "../Icons";
+import { KnowledgeIcon } from "./KnowledgeIcon";
+import { CompanyLogo, SourceBrandMark, detectSourceBrand, resolveCompanyDomain } from "./OkfBrandMarks";
 import { safeExternalHttpUrl } from "../knowledgeFriendly";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { ConfirmMorph } from "../../ui-kit/arc/confirm-morph";
-import { Pencil, Play, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { OkfHoverCard } from "./OkfHoverCard";
 import { OkfEnrichCell, OkfEnrichColumnEditor } from "./OkfEnrichCell";
 import {
@@ -301,19 +301,34 @@ function renderNameLead(rec: OkfRecord) {
   }
   if (rec.entityType === "company") {
     return (
-      <span
+      <CompanyLogo
+        name={rec.title}
+        domain={resolveCompanyDomain(rec.properties)}
+        logo={rec.properties.logo}
+        size="sm"
         className={`${styles.nameLeadMonogram} ${styles.nameLeadCompany}`}
-        aria-hidden="true"
-        data-lead-shape="square"
-      >
-        {getRecordMonogram(rec.title)}
-      </span>
+      />
     );
+  }
+  if (rec.entityType === "meeting") {
+    const meetingBrand = detectSourceBrand({
+      url: rec.properties.meeting_url || rec.properties.url || rec.properties.source_url,
+      platform: rec.properties.platform,
+      title: rec.title,
+      description: rec.properties.summary,
+    });
+    if (meetingBrand) {
+      return (
+        <span className={styles.nameLeadIcon} aria-hidden="true">
+          <SourceBrandMark brand={meetingBrand} size={15} />
+        </span>
+      );
+    }
   }
   const meta = getObjectDisplayMeta(rec.entityType);
   return (
     <span className={styles.nameLeadIcon} aria-hidden="true">
-      <WebIcon name={meta.icon} size={15} />
+      <KnowledgeIcon name={meta.icon} size={15} />
     </span>
   );
 }
@@ -636,7 +651,7 @@ export function OkfObjectTable({
                       aria-label={`Verify ${rec.title}`}
                       data-testid={`okf-row-verify-${rec.path}`}
                     >
-                      <WebIcon name="check" size={11} />
+                      <KnowledgeIcon name="check" size={11} weight="bold" />
                       <span>{isVerifying ? "Verifying…" : "Verify"}</span>
                     </button>
                   )}
@@ -736,7 +751,7 @@ export function OkfObjectTable({
                 data-testid={`okf-domain-link-${rec.path}`}
               >
                 <span className={styles.cellLinkText}>{rawDomain}</span>
-                <WebIcon name="externalLink" size={11} className={styles.cellLinkIcon} />
+                <KnowledgeIcon name="externalLink" size={11} className={styles.cellLinkIcon} />
               </a>
             ) : (
               rawDomain
@@ -1064,7 +1079,7 @@ export function OkfObjectTable({
   if (!isLoading && rows.length === 0) {
     return (
       <div className={styles.emptyState} data-testid="okf-table-empty">
-        <WebIcon name={activeObject.icon} size={22} />
+        <KnowledgeIcon name={activeObject.icon} size={22} weight="duotone" />
         <h3 className={styles.emptyTitle}>
           {activeFilterCount > 0
             ? "No matching records"
@@ -1090,7 +1105,7 @@ export function OkfObjectTable({
             disabled={!writable}
             onClick={() => onCreateNew(activeObject)}
           >
-            <WebIcon name="plus" size={14} />
+            <KnowledgeIcon name="plus" size={14} />
             <span>New {activeObject.singular}</span>
           </button>
         ) : null}
@@ -1173,7 +1188,7 @@ export function OkfObjectTable({
                 onClick={() => void enrich.runRows(enrichFailedRows)}
                 data-testid="okf-enrich-retry-failed"
               >
-                <RotateCcw size={11} aria-hidden="true" />
+                <KnowledgeIcon name="rotateCcw" size={11} />
                 <span>Retry {enrichFailedRows.length}</span>
               </button>
             )}
@@ -1191,7 +1206,7 @@ export function OkfObjectTable({
                   onClick={enrich.stopAll}
                   data-testid="okf-enrich-stop-btn"
                 >
-                  <Square size={9} fill="currentColor" aria-hidden="true" />
+                  <KnowledgeIcon name="stop" size={9} weight="fill" />
                   <span>Stop</span>
                 </button>
               </div>
@@ -1210,7 +1225,7 @@ export function OkfObjectTable({
                 }
                 data-testid="okf-enrich-run-col-btn"
               >
-                <Play size={10} fill="currentColor" aria-hidden="true" />
+                <KnowledgeIcon name="play" size={10} weight="fill" />
                 <span>
                   {selectedPaths.size > 0
                     ? `Enrich ${enrichTargetRows.length} selected`
@@ -1229,7 +1244,7 @@ export function OkfObjectTable({
                   onCloseEnrich();
                 }}
               >
-                <X size={13} aria-hidden="true" />
+                <KnowledgeIcon name="close" size={13} />
               </button>
             )}
           </div>
@@ -1319,7 +1334,7 @@ export function OkfObjectTable({
                           >
                             <span>{flexRender(header.column.columnDef.header, header.getContext())}</span>
                             {isSorted && (
-                              <WebIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={12} />
+                              <KnowledgeIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={12} />
                             )}
                           </button>
                         ) : (
@@ -1362,7 +1377,7 @@ export function OkfObjectTable({
                           <div className={styles.enrichHeadInner}>
                             <div className={styles.enrichHeadCopy}>
                               <span className={styles.enrichHeadTitleRow}>
-                                <Sparkles size={12} aria-hidden="true" className={styles.enrichHeadSparkle} />
+                                <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" className={styles.enrichHeadSparkle} />
                                 <span className={styles.enrichHeadName}>{enrich.column.name}</span>
                               </span>
                               <span className={styles.enrichHeadPrompt} title={enrich.column.prompt}>
@@ -1383,7 +1398,7 @@ export function OkfObjectTable({
                                   setEnrichEditorOpen((v) => !v);
                                 }}
                               >
-                                <Pencil size={12} aria-hidden="true" />
+                                <KnowledgeIcon name="edit" size={12} />
                               </button>
                             )}
                           </div>
@@ -1563,7 +1578,7 @@ export function OkfObjectTable({
                       onClick={() => onCreateNew(activeObject)}
                       data-testid="okf-table-quick-add"
                     >
-                      <WebIcon name="plus" size={13} />
+                      <KnowledgeIcon name="plus" size={13} />
                       <span>New {activeObject.singular}</span>
                     </button>
                   </td>
@@ -1590,7 +1605,7 @@ export function OkfObjectTable({
                     <span>{selectedInView.length} selected</span>
                   </>
                 ) : (
-                  <WebIcon name="check" size={13} className={styles.bulkStatusIcon} />
+                  <KnowledgeIcon name="check" size={13} weight="bold" className={styles.bulkStatusIcon} />
                 )}
                 {bulkStatusMessage && <span className={styles.bulkStatusNote}>{bulkStatusMessage}</span>}
               </div>
@@ -1609,7 +1624,7 @@ export function OkfObjectTable({
                       onClick={() => onBulkVerify(verifiableSelected)}
                       data-testid="okf-bulk-verify"
                     >
-                      <WebIcon name="check" size={13} />
+                      <KnowledgeIcon name="check" size={13} weight="bold" />
                       <span>{bulkBusy ? "Updating…" : `Verify (${verifiableSelected.length})`}</span>
                     </button>
                   )}
@@ -1732,7 +1747,7 @@ export function OkfObjectTable({
                     aria-label="Previous page"
                     data-testid="okf-page-prev"
                   >
-                    <WebIcon name="chevronRight" size={12} className={styles.pagePrevIcon} />
+                    <KnowledgeIcon name="chevronRight" size={12} className={styles.pagePrevIcon} />
                   </button>
                   {pageNumbers.map((pageIdx) => {
                     const current = pageIdx === pagination.pageIndex;
@@ -1757,7 +1772,7 @@ export function OkfObjectTable({
                     aria-label="Next page"
                     data-testid="okf-page-next"
                   >
-                    <WebIcon name="chevronRight" size={12} />
+                    <KnowledgeIcon name="chevronRight" size={12} />
                   </button>
                   <span className={styles.footerMiniSep} aria-hidden="true" />
                 </>
@@ -1870,7 +1885,7 @@ export function OkfObjectTable({
                   }}
                   data-testid="okf-cell-trust-verify"
                 >
-                  <WebIcon name="check" size={13} />
+                  <KnowledgeIcon name="check" size={13} weight="bold" />
                   <span>{needsAction ? "Verify now" : "Re-verify"}</span>
                 </button>
               )}
@@ -1931,7 +1946,7 @@ export function OkfObjectTable({
                       data-testid={`okf-cell-opt-${opt}`}
                     >
                       <span>{opt}</span>
-                      {selected && <WebIcon name="check" size={13} />}
+                      {selected && <KnowledgeIcon name="check" size={13} weight="bold" />}
                     </button>
                   );
                 })}
