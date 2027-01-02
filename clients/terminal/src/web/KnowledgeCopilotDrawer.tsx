@@ -3,8 +3,17 @@
  *  Streams live SSE answers grounded on the open page or space, presents tactile empty-state starter
  *  cards that collapse into compact follow-up chips during conversation, supports copyable replies,
  *  seeded prompts from uploaded files or Connections Map, and auto-refreshes on workspace commits. */
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
+import { OkfResizeHandle, useResizablePanel } from "./okf-workspace/OkfResizeHandle";
+import { OkfAiEditCard, type EditCardStatus } from "./okf-workspace/OkfAiEditCard";
+import {
+  buildSidePanelEditPrompt,
+  extractAiEditProposals,
+  extractLeadParagraph,
+  type OkfProposedEdit,
+} from "./okf-workspace/okfAiDiff";
+import okfStyles from "./okf-workspace/okfObjectWorkspace.module.css";
 import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
@@ -122,6 +131,7 @@ interface QuickPromptItem {
   shortLabel: string;
   subtitle: string;
   prompt: string;
+  displayPrompt?: string;
 }
 
 function makeSessionId(slug?: string): string {
@@ -224,6 +234,11 @@ export function KnowledgeCopilotDrawer({
   slug,
   docPath,
   docTitle,
+  docContent,
+  selectionContext,
+  onClearSelectionContext,
+  onApplyProposedEdit,
+  onUndoProposedEdit,
   isReadOnly,
   devView = false,
   initialPrompt,
@@ -237,6 +252,15 @@ export function KnowledgeCopilotDrawer({
   slug?: string;
   docPath: string | null;
   docTitle?: string | null;
+  docContent?: string | null;
+  selectionContext?: { text: string; docPath: string } | null;
+  onClearSelectionContext?: () => void;
+  onApplyProposedEdit?: (opts: {
+    before: string;
+    after: string;
+    label: string;
+  }) => Promise<{ previousContent: string } | null>;
+  onUndoProposedEdit?: (previousContent: string) => Promise<void>;
   isReadOnly: boolean;
   devView?: boolean;
   initialPrompt?: string | null;
@@ -257,6 +281,15 @@ export function KnowledgeCopilotDrawer({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<ChatPhase | null>(null);
+  const [editStatuses, setEditStatuses] = useState<Record<string, EditCardStatus>>({});
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({});
+  const [appliedSnapshots, setAppliedSnapshots] = useState<Record<string, { label: string; previousContent: string }>>({});
+  const [lastAppliedEdit, setLastAppliedEdit] = useState<{
+    key: string;
+    label: string;
+    previousContent: string;
+  } | null>(null);
+  const [undoingEditKey, setUndoingEditKey] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -1067,13 +1100,22 @@ export function KnowledgeCopilotDrawer({
   );
 
   const sendPrompt = useCallback(
-    async (rawText: string, opts?: { mentions?: MentionTarget[]; literal?: boolean }): Promise<boolean> => {
+    async (
+      rawText: string,
+      opts?: { mentions?: MentionTarget[]; literal?: boolean; displayOverride?: string },
+    ): Promise<boolean> => {
       const prompt = rawText.trim();
       if (!prompt || abortRef.current) return false;
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
       const compiled = opts?.literal
-        ? { kind: "send" as const, displayPrompt: prompt, wirePrompt: prompt, research: false, cite: false }
+        ? {
+            kind: "send" as const,
+            displayPrompt: opts.displayOverride || prompt,
+            wirePrompt: prompt,
+            research: false,
+            cite: false,
+          }
         : compileSlashPrompt(prompt, { tz, docPath });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
@@ -1125,12 +1167,22 @@ export function KnowledgeCopilotDrawer({
         { id: agentId, role: "agent", text: "", ops: [] },
       ]);
 
+      const activeSelectionText =
+        selectionContext && (!docPath || selectionContext.docPath === docPath)
+          ? selectionContext.text.trim()
+          : "";
       const contextHeader = docPath
         ? `[Context: Space "${workspaceName}"${slug ? ` (slug: ${slug})` : ""}, open page "${docPath}"${isReadOnly ? " (view-only)" : ""}]`
         : `[Context: Space "${workspaceName}"${slug ? ` (slug: ${slug})` : ""}]`;
-      const groundedPrompt = [contextHeader, compiled.wirePrompt, mentionCtx.contextBlock]
+      const selectionBlock = activeSelectionText
+        ? `[Selected passage from "${docPath ?? workspaceName}":\n${activeSelectionText}\n]`
+        : "";
+      const groundedPrompt = [contextHeader, selectionBlock, compiled.wirePrompt, mentionCtx.contextBlock]
         .filter(Boolean)
         .join("\n\n");
+      if (activeSelectionText) {
+        onClearSelectionContext?.();
+      }
 
       const focusPayload: FocusPayload | null = docPath
         ? { kind: "file", ref: `@file:${docPath}` }
@@ -1157,7 +1209,7 @@ export function KnowledgeCopilotDrawer({
       });
       return true;
     },
-    [docPath, workspaceName, slug, isReadOnly, session, scope, includeSchedule, resetCopilotChat, runCopilotStream, saveCopilotReply],
+    [docPath, workspaceName, slug, isReadOnly, session, scope, includeSchedule, selectionContext, onClearSelectionContext, resetCopilotChat, runCopilotStream, saveCopilotReply],
   );
 
   // Auto-send seeded prompts (e.g., "Ask Tina to summarize this file", quote selections, or Connections Map).
@@ -1213,8 +1265,94 @@ export function KnowledgeCopilotDrawer({
           ? `Suggest related pages in ${workspaceName} to link with "${targetLabel}" and ways to make this page clearer.`
           : `Suggest which pages in ${workspaceName} are related and should be connected.`,
       },
+      ...(docPath && !isReadOnly && onApplyProposedEdit
+        ? [
+            {
+              id: "propose-edit",
+              icon: "edit" as WebIconName,
+              title: "Propose edit",
+              shortLabel: "Propose edit",
+              subtitle: selectionContext?.text
+                ? "Word-diff rewrite for your selection"
+                : "Tighten & clarify with 1-click diff apply",
+              displayPrompt: selectionContext?.text
+                ? `Propose a tighter rewrite for the selected passage in "${targetLabel}"`
+                : `Propose a tighter, clearer edit for "${targetLabel}"`,
+              prompt: buildSidePanelEditPrompt({
+                docTitle: targetLabel,
+                instruction: selectionContext?.text
+                  ? "Rewrite this selected passage to be tighter and clearer"
+                  : "Tighten and clarify the opening section so it scans cleanly",
+                selectionText: selectionContext?.text,
+                targetSnippet: extractLeadParagraph(docContent ?? null),
+              }),
+            },
+          ]
+        : []),
     ],
-    [docPath, isReadOnly, targetLabel, workspaceName],
+    [docPath, docContent, isReadOnly, onApplyProposedEdit, selectionContext?.text, targetLabel, workspaceName],
+  );
+
+  const handleApplyProposal = useCallback(
+    async (msgId: string, proposal: OkfProposedEdit, mergedAfter: string) => {
+      if (!onApplyProposedEdit) return;
+      const key = `${msgId}:${proposal.id}`;
+      setEditStatuses((prev) => ({ ...prev, [key]: "applying" }));
+      setEditErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      try {
+        const res = await onApplyProposedEdit({
+          before: proposal.before,
+          after: mergedAfter,
+          label: proposal.label,
+        });
+        if (!res) {
+          throw new Error("Could not locate that passage in the current page — it may have changed.");
+        }
+        setEditStatuses((prev) => ({ ...prev, [key]: "applied" }));
+        setAppliedSnapshots((prev) => ({
+          ...prev,
+          [key]: { label: proposal.label, previousContent: res.previousContent },
+        }));
+        setLastAppliedEdit({
+          key,
+          label: proposal.label,
+          previousContent: res.previousContent,
+        });
+      } catch (err) {
+        setEditStatuses((prev) => ({ ...prev, [key]: "pending" }));
+        setEditErrors((prev) => ({
+          ...prev,
+          [key]: err instanceof Error ? err.message : "Could not apply edit.",
+        }));
+      }
+    },
+    [onApplyProposedEdit],
+  );
+
+  const handleUndoAppliedProposal = useCallback(
+    async (key: string) => {
+      const snap = appliedSnapshots[key] ?? (lastAppliedEdit?.key === key ? lastAppliedEdit : null);
+      if (!snap || !onUndoProposedEdit || undoingEditKey) return;
+      setUndoingEditKey(key);
+      try {
+        await onUndoProposedEdit(snap.previousContent);
+        setEditStatuses((prev) => ({ ...prev, [key]: "undone" }));
+        setLastAppliedEdit((cur) => (cur?.key === key ? null : cur));
+      } catch (err) {
+        setEditErrors((prev) => ({
+          ...prev,
+          [key]: err instanceof Error ? err.message : "Could not undo edit.",
+        }));
+      } finally {
+        setUndoingEditKey(null);
+      }
+    },
+    [appliedSnapshots, lastAppliedEdit, onUndoProposedEdit, undoingEditKey],
   );
 
   const respondToApproval = useCallback(
@@ -1379,12 +1517,34 @@ export function KnowledgeCopilotDrawer({
     return { copilotArtifacts: map, copilotArtifactList: list };
   }, [busy, lastMessageId, messages]);
 
+  const copilotPanel = useResizablePanel("copilot");
+
   if (!open) return null;
 
   const activeCopilotArtifact = activeArtifactMsgId ? copilotArtifacts.get(activeArtifactMsgId) ?? null : null;
 
   return (
-    <aside className={styles.copilotDrawer} aria-label="Ask Tina assistant">
+    <aside
+      className={styles.copilotDrawer}
+      aria-label="Ask Tina assistant"
+      style={{ "--okf-copilot-width": `${copilotPanel.width}px` } as CSSProperties}
+      data-resizing={copilotPanel.isResizing ? "true" : undefined}
+    >
+      <OkfResizeHandle
+        label="Resize Ask Tina panel"
+        edge="left"
+        width={copilotPanel.width}
+        minWidth={copilotPanel.minWidth}
+        maxWidth={copilotPanel.maxWidth}
+        defaultWidth={copilotPanel.defaultWidth}
+        isResizing={copilotPanel.isResizing}
+        onResizeStart={copilotPanel.onResizeStart}
+        onResize={copilotPanel.onResize}
+        onResizeEnd={copilotPanel.onResizeEnd}
+        onReset={copilotPanel.onReset}
+        className={styles.copilotResizeHandle}
+        testId="okf-resize-copilot"
+      />
       <ChatAmbientGlow
         variant="drawer"
         mode={messages.length === 0 ? "idle" : "quiet"}
@@ -1449,6 +1609,35 @@ export function KnowledgeCopilotDrawer({
         </div>
       </header>
 
+      <div className={okfStyles.aiContextChips} data-testid="copilot-context-chips" aria-label="Assistant context">
+        <span className={okfStyles.aiContextChip} title={devView && docPath ? docPath : targetLabel}>
+          <WebIcon name={docPath ? "fileText" : "layers"} size={11} />
+          <span>{docPath ? `This page · ${targetLabel}` : workspaceName}</span>
+        </span>
+        {selectionContext && (!docPath || selectionContext.docPath === docPath) && (
+          <span
+            className={`${okfStyles.aiContextChip} ${okfStyles.aiContextChipSelection}`}
+            title={selectionContext.text}
+            data-testid="copilot-selection-chip"
+          >
+            <span className={okfStyles.aiContextChipText}>
+              “{selectionContext.text.replace(/\s+/g, " ").trim().slice(0, 38)}
+              {selectionContext.text.trim().length > 38 ? "…" : ""}”
+            </span>
+            {onClearSelectionContext && (
+              <button
+                type="button"
+                className={okfStyles.aiContextChipRemove}
+                aria-label="Remove selected passage from context"
+                onClick={onClearSelectionContext}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+
       <ScrollArea
         orientation="vertical"
         className={styles.copilotFeed}
@@ -1473,7 +1662,12 @@ export function KnowledgeCopilotDrawer({
                   type="button"
                   className={styles.copilotStarterCard}
                   disabled={busy}
-                  onClick={() => void sendPrompt(item.prompt)}
+                  onClick={() =>
+                    void sendPrompt(
+                      item.prompt,
+                      item.displayPrompt ? { literal: true, displayOverride: item.displayPrompt } : undefined,
+                    )
+                  }
                 >
                   <span className={styles.copilotStarterIcon} aria-hidden="true">
                     <WebIcon name={item.icon} size={15} />
@@ -1609,26 +1803,66 @@ export function KnowledgeCopilotDrawer({
                       );
                     })()}
 
-                    {m.text ? (
-                      <div className={`${styles.docProse} ${styles.copilotProse}`}>
-                        <ChatMarkdown
-                          sources={m.sources}
-                          hideWebSourcesBlock={Boolean(m.sources && m.sources.length > 0) || isStreamingThis}
-                          isStreaming={isStreamingThis}
-                          interactive={!busy}
-                          allowFollowUp={idx === messages.length - 1}
-                          canSave={!busy && !isReadOnly && slug !== "_global"}
-                          canMutate={!busy && !isReadOnly && slug !== "_global"}
-                          tainted={isSessionExternalTainted(messages, idx)}
-                          saveSlug={slug && slug !== "_global" ? slug : undefined}
-                          onCanvasSaved={onWorkspaceMutated}
-                          onWorkspaceMutated={onWorkspaceMutated}
-                          onFollowUp={handleOpenUiFollowUp}
-                        >
-                          {m.text}
-                        </ChatMarkdown>
-                      </div>
-                    ) : isStreamingThis &&
+                    {m.text ? (() => {
+                      const extracted =
+                        !isStreamingThis && docPath
+                          ? extractAiEditProposals(m.text, docContent ?? null, docPath, selectionContext?.text)
+                          : { cleanReply: m.text, proposals: [] };
+                      return (
+                        <>
+                          {extracted.cleanReply && (
+                            <div className={`${styles.docProse} ${styles.copilotProse}`}>
+                              <ChatMarkdown
+                                sources={m.sources}
+                                hideWebSourcesBlock={Boolean(m.sources && m.sources.length > 0) || isStreamingThis}
+                                isStreaming={isStreamingThis}
+                                interactive={!busy}
+                                allowFollowUp={idx === messages.length - 1}
+                                canSave={!busy && !isReadOnly && slug !== "_global"}
+                                canMutate={!busy && !isReadOnly && slug !== "_global"}
+                                tainted={isSessionExternalTainted(messages, idx)}
+                                saveSlug={slug && slug !== "_global" ? slug : undefined}
+                                onCanvasSaved={onWorkspaceMutated}
+                                onWorkspaceMutated={onWorkspaceMutated}
+                                onFollowUp={handleOpenUiFollowUp}
+                              >
+                                {extracted.cleanReply}
+                              </ChatMarkdown>
+                            </div>
+                          )}
+                          {extracted.proposals.length > 0 && (
+                            <div className={okfStyles.aiEditCardStack}>
+                              {extracted.proposals.map((proposal) => {
+                                const cardKey = `${m.id}:${proposal.id}`;
+                                const cardStatus = editStatuses[cardKey] ?? "pending";
+                                return (
+                                  <OkfAiEditCard
+                                    key={cardKey}
+                                    proposal={proposal}
+                                    status={cardStatus}
+                                    readOnly={isReadOnly || !onApplyProposedEdit}
+                                    disabled={busy || undoingEditKey === cardKey}
+                                    error={editErrors[cardKey] ?? null}
+                                    onApply={(mergedAfter) => handleApplyProposal(m.id, proposal, mergedAfter)}
+                                    onDiscard={() =>
+                                      setEditStatuses((prev) => ({ ...prev, [cardKey]: "discarded" }))
+                                    }
+                                    onUndo={
+                                      onUndoProposedEdit && appliedSnapshots[cardKey]
+                                        ? () => handleUndoAppliedProposal(cardKey)
+                                        : undefined
+                                    }
+                                    onRestore={() =>
+                                      setEditStatuses((prev) => ({ ...prev, [cardKey]: "pending" }))
+                                    }
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })() : isStreamingThis &&
                       !m.error &&
                       !m.thinking?.trim() &&
                       !(m.ops && m.ops.length > 0) &&
@@ -1823,6 +2057,31 @@ export function KnowledgeCopilotDrawer({
       </ScrollArea>
 
       <div className={styles.copilotDock}>
+        {lastAppliedEdit && onUndoProposedEdit && (
+          <div className={okfStyles.aiPanelUndoPill} role="status" data-testid="copilot-undo-pill">
+            <span className={okfStyles.aiPanelUndoText}>
+              Applied “{lastAppliedEdit.label}”
+            </span>
+            <button
+              type="button"
+              className={okfStyles.aiPanelUndoBtn}
+              disabled={undoingEditKey === lastAppliedEdit.key}
+              onClick={() => void handleUndoAppliedProposal(lastAppliedEdit.key)}
+              data-testid="copilot-undo-pill-btn"
+            >
+              {undoingEditKey === lastAppliedEdit.key ? "Undoing…" : "Undo"}
+            </button>
+            <button
+              type="button"
+              className={okfStyles.aiPanelUndoDismiss}
+              aria-label="Dismiss undo notice"
+              onClick={() => setLastAppliedEdit(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         {messages.length > 0 && !hasContextualFollowUps && !hasActiveHitlQuestion(messages) && (
           <div className={styles.copilotQuickStrip} role="group" aria-label="Quick follow-up prompts">
             {quickPrompts.map((item) => (
@@ -1831,7 +2090,12 @@ export function KnowledgeCopilotDrawer({
                 type="button"
                 className={styles.copilotQuickPill}
                 disabled={busy}
-                onClick={() => void sendPrompt(item.prompt)}
+                onClick={() =>
+                  void sendPrompt(
+                    item.prompt,
+                    item.displayPrompt ? { literal: true, displayOverride: item.displayPrompt } : undefined,
+                  )
+                }
               >
                 <WebIcon name={item.icon} size={12} />
                 <span>{item.shortLabel}</span>

@@ -1,0 +1,90 @@
+/* Arc UI (uiarc.dev) token bridge -> TINA semantic --tw-* Dark & Light palette.
+ * Scoped to .tina-web and :root so portaled overlays and embedded layouts inherit
+ * authentic Arc spacing, radii, typography, and motion while riding TINA's theme. */
+:root,
+.tina-web {
+  --background: var(--tw-bg, #141413);
+  --surface: var(--tw-chrome, #1a1a18);
+  --surface-raised: var(--tw-card, #262624);
+  --surface-muted: color-mix(in oklch, var(--tw-text, #f0eee6) 6%, var(--tw-chrome, #1a1a18));
+  --foreground: var(--tw-text, #f0eee6);
+  --text-secondary: var(--tw-text-2, #d4d0c5);
+  --text-muted: var(--tw-text-3, #9e9a8f);
+  --border: var(--tw-line-strong, #42423d);
+  --border-subtle: var(--tw-line-soft, #282825);
+  --border-strong: var(--tw-line-strong, #52524c);
+  --accent: var(--tw-teal, #1f9d7d);
+  --accent-strong: var(--tw-teal-hover, #1b856b);
+  --accent-foreground: var(--tw-on-teal, #ffffff);
+  --danger: var(--tw-danger, #e07074);
+  --danger-strong: #c94c51;
+  --danger-foreground: #ffffff;
+  --success: var(--tw-mint, #7ad3b3);
+  --focus-ring: color-mix(in oklch, var(--tw-mint, #8cd8bd) 26%, transparent);
+
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-pill: 999px;
+
+  --control-height-sm: 28px;
+  --control-height-md: 32px;
+  --control-height-lg: 38px;
+
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 14px;
+  --space-5: 18px;
+  --space-6: 20px;
+
+  --font-body: var(--tw-font-body, system-ui, -apple-system, sans-serif);
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 13.5px;
+  --text-field: 16px;
+  --text-xl: 18px;
+  --v2-text-heading: 18px;
+  --leading-body: 1.45;
+  --tracking-body: -0.005em;
+
+  --shadow-resting: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-floating:
+    0 20px 48px -12px rgba(0, 0, 0, 0.66),
+    0 6px 16px -4px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --duration-instant: 80ms;
+  --duration-fast: 140ms;
+  --duration-standard: 180ms;
+  --duration-considered: 280ms;
+  --duration-spring: 220ms;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-theme="light"],
+html[data-theme="light"] .tina-web {
+  --background: var(--tw-bg, #f7f9f8);
+  --surface: var(--tw-chrome, #ffffff);
+  --surface-raised: #ffffff;
+  --surface-muted: #eef3f1;
+  --foreground: var(--tw-text, #111815);
+  --text-secondary: var(--tw-text-2, #3c4a44);
+  --text-muted: var(--tw-text-3, #66756e);
+  --border: #d3ddd8;
+  --border-subtle: #e6ece9;
+  --border-strong: #b8c6bf;
+  --accent: #146353;
+  --accent-strong: #0f4e41;
+  --accent-foreground: #ffffff;
+  --danger: #c43c44;
+  --danger-strong: #a62b32;
+  --danger-foreground: #ffffff;
+  --success: #146353;
+  --focus-ring: color-mix(in oklch, #146353 20%, transparent);
+
+  --shadow-resting: 0 2px 8px rgba(17, 24, 21, 0.08);
+  --shadow-floating:
+    0 18px 40px -12px rgba(17, 24, 21, 0.16),
+    0 4px 12px -2px rgba(17, 24, 21, 0.08);
+}

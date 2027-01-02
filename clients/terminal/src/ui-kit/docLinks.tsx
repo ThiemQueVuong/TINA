@@ -31,6 +31,16 @@ export const DocNavContext = createContext<DocNavigate | null>(null);
  *  links) and its workspace slug (undefined = the user's own workspace). Provided by
  *  the doc pane; empty in chat. */
 export const DocMetaContext = createContext<{ path?: string; slug?: string }>({});
+/** Optional hover preview wrapper supplied by Knowledge Hub (`OkfDocLinkPreviewBridge`) so
+ *  every resolved [[Wikilink]], InternalLink, and EntityPathChip shows a rich Hover Card
+ *  without coupling `ui-kit/` to `web/okf-workspace/`. */
+export type DocLinkPreviewRenderer = (opts: {
+  path?: string;
+  wikilink?: string;
+  slug?: string;
+  children: ReactNode;
+}) => ReactNode;
+export const DocLinkPreviewContext = createContext<DocLinkPreviewRenderer | null>(null);
 
 export function useOpenEntity(): DocNavigate {
   const nav = useContext(DocNavContext);
@@ -278,6 +288,7 @@ export function Wikilink({ title }: { title: string }) {
     return () => { on = false; };
   }, [title, meta.path, meta.slug]);
   const openEntity = useOpenEntity();
+  const previewRenderer = useContext(DocLinkPreviewContext);
   const missing = target === null;
   const c = (target?.type && ENTITY_CHIP[target.type]) || DEFAULT_ENTITY_CHIP;
   const labelStyle = {
@@ -299,8 +310,8 @@ export function Wikilink({ title }: { title: string }) {
       </span>
     );
   }
-  return (
-    <span title={label}
+  const chip = (
+    <span title={previewRenderer ? undefined : label}
       onClick={() => { if (target) openEntity({ path: target.path, slug: target.slug }); else openEntity({ wikilink: title }); }}
       onMouseEnter={() => { if (canHoverPointer()) setHover(true); }} onMouseLeave={() => setHover(false)}
       style={{ display: "inline-flex", alignItems: "center", gap: 5, verticalAlign: "baseline",
@@ -313,6 +324,9 @@ export function Wikilink({ title }: { title: string }) {
       <span style={labelStyle}>{label}</span>
     </span>
   );
+  return previewRenderer
+    ? <>{previewRenderer({ path: target?.path, wikilink: title, slug: target?.slug, children: chip })}</>
+    : chip;
 }
 
 function canHoverPointer(): boolean {
@@ -394,6 +408,7 @@ export function DocLinkArrow() {
 export function InternalLink({ href, children }: { href: string; children?: ReactNode }) {
   const meta = useContext(DocMetaContext);
   const openEntity = useOpenEntity();
+  const previewRenderer = useContext(DocLinkPreviewContext);
   if (/^\/meetings\/\d+(?:\?answer=[0-9a-f]{32})?$/.test(href)) {
     return (
       <a href={href} className={styles.chip} data-kind="meeting" title={href}>
@@ -407,13 +422,13 @@ export function InternalLink({ href, children }: { href: string; children?: Reac
   const path = href.startsWith("/") ? href : normalizeDocPath(href.replace(/^\.\//, ""), meta.path);
   const labelText = typeof children === "string" ? children : undefined;
   const kind = classifyDocLinkKind(path, labelText);
-  return (
+  const chip = (
     <span
       role="link"
       tabIndex={0}
       className={styles.chip}
       data-kind={kind}
-      title={formatDocChipTooltip(path)}
+      title={previewRenderer ? undefined : formatDocChipTooltip(path)}
       onClick={() => openEntity({ path })}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -427,19 +442,22 @@ export function InternalLink({ href, children }: { href: string; children?: Reac
       <DocLinkArrow />
     </span>
   );
+  return previewRenderer ? <>{previewRenderer({ path, slug: meta.slug, children: chip })}</> : chip;
 }
 
 /** Clickable inline workspace-path code chip (`kg/entities/...md`, `notes/...md`) matching InternalLink styling. */
 export function EntityPathChip({ code }: { code: string }) {
+  const meta = useContext(DocMetaContext);
   const openEntity = useOpenEntity();
+  const previewRenderer = useContext(DocLinkPreviewContext);
   const kind = classifyDocLinkKind(code);
-  return (
+  const chip = (
     <span
       role="link"
       tabIndex={0}
       className={`${styles.chip} ${styles.chipMono}`}
       data-kind={kind}
-      title={formatDocChipTooltip(code)}
+      title={previewRenderer ? undefined : formatDocChipTooltip(code)}
       onClick={() => openEntity({ path: code })}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -453,6 +471,7 @@ export function EntityPathChip({ code }: { code: string }) {
       <DocLinkArrow />
     </span>
   );
+  return previewRenderer ? <>{previewRenderer({ path: code, slug: meta.slug, children: chip })}</> : chip;
 }
 
 /** Link-card (Mintlify <Card>) — lives here so BOTH renderers share one implementation:

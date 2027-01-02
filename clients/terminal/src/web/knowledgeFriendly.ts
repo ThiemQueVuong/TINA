@@ -997,6 +997,47 @@ export function patchFrontmatterField(raw: string, key: string, value: string): 
   return patchYamlFrontmatterField(raw, key, value);
 }
 
+/** Rename a page's human-facing title cleanly in place (updates YAML `title:` when present or OKF,
+ *  and keeps a leading `# H1` heading in sync without disturbing frontmatter or body structure). */
+export function renameDocumentTitle(raw: string, path: string, nextTitle: string): string {
+  const cleanTitle = nextTitle.replace(/\s+/g, " ").trim();
+  if (!cleanTitle) return raw;
+
+  const env = splitFrontmatter(raw);
+  const replaceLeadingH1 = (body: string, eol: string, insertIfMissing: boolean): string => {
+    const match = body.match(/^([ \t]*(?:\r?\n)*)(#[ \t]+)([^\r\n]*)(\r?\n|$)/);
+    if (match) {
+      const leadWs = match[1] ?? "";
+      const hashPrefix = match[2] ?? "# ";
+      const trailingNl = match[4] ?? "";
+      return `${leadWs}${hashPrefix}${cleanTitle}${trailingNl}${body.slice(match[0].length)}`;
+    }
+    if (!insertIfMissing) return body;
+    const trimmedBody = body.replace(/^\r?\n+/, "");
+    return trimmedBody ? `# ${cleanTitle}${eol}${eol}${trimmedBody}` : `# ${cleanTitle}${eol}`;
+  };
+
+  if (env.hasFrontmatter) {
+    const patchedFm = patchYamlFrontmatterField(raw, "title", cleanTitle);
+    const updatedEnv = splitFrontmatter(patchedFm);
+    const headerPart = patchedFm.slice(0, patchedFm.length - updatedEnv.body.length);
+    const nextBody = replaceLeadingH1(updatedEnv.body, updatedEnv.eol, false);
+    return `${headerPart}${nextBody}`;
+  }
+
+  const cleanPath = path.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (/^kg\/.+\.md$/i.test(cleanPath) && isOkfConceptPath(cleanPath)) {
+    const withFm = upsertFrontmatterField(raw, path, "title", cleanTitle);
+    const updatedEnv = splitFrontmatter(withFm);
+    const headerPart = withFm.slice(0, withFm.length - updatedEnv.body.length);
+    const nextBody = replaceLeadingH1(updatedEnv.body, updatedEnv.eol, false);
+    return `${headerPart}${nextBody}`;
+  }
+
+  const cleanRaw = raw.replace(/^\uFEFF/, "");
+  return `${env.bom}${replaceLeadingH1(cleanRaw, env.eol, true)}`;
+}
+
 /** Patch a scalar YAML field, creating minimal frontmatter first if the Markdown document has none. */
 export function upsertFrontmatterField(raw: string, path: string, key: string, value: string): string {
   const env = splitFrontmatter(raw);

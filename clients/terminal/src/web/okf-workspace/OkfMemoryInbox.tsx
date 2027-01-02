@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { WebIcon } from "../Icons";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
+import { ConfirmMorph } from "../../ui-kit/arc/confirm-morph";
 import {
   deleteWorkspaceMemory,
   promoteWorkspaceMemory,
@@ -369,38 +370,28 @@ export function OkfMemoryInbox({
                 </div>
 
                 <div className={styles.memoryDetailActions}>
-                  {confirmDeleteTopic ? (
-                    <>
-                      <button
-                        type="button"
-                        className={styles.dangerBtn}
-                        disabled={busy}
-                        onClick={() => void handleDeleteWholeTopic()}
-                        data-testid="okf-memory-confirm-delete"
-                      >
-                        Confirm delete
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.ghostBtn}
-                        disabled={busy}
-                        onClick={() => setConfirmDeleteTopic(false)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className={styles.memoryQuietDangerBtn}
-                      disabled={busy}
-                      onClick={() => setConfirmDeleteTopic(true)}
-                      data-testid="okf-memory-delete-topic"
-                    >
-                      <WebIcon name="trash" size={12} />
-                      <span>Delete topic</span>
-                    </button>
-                  )}
+                  <ConfirmMorph
+                    label="Delete topic"
+                    icon={<WebIcon name="trash" size={12} />}
+                    prompt="Delete this topic?"
+                    confirmLabel="Confirm delete"
+                    cancelLabel="Cancel"
+                    pendingLabel="Deleting…"
+                    doneLabel="Deleted"
+                    tone="danger"
+                    state={confirmDeleteTopic ? "confirming" : "idle"}
+                    onStateChange={(next) => {
+                      setConfirmDeleteTopic(next === "confirming");
+                    }}
+                    onConfirm={() => void handleDeleteWholeTopic()}
+                    onCancel={() => setConfirmDeleteTopic(false)}
+                    disabled={busy}
+                    confirmTimeout={8000}
+                    resultTimeout={0}
+                    triggerTestId="okf-memory-delete-topic"
+                    confirmTestId="okf-memory-confirm-delete"
+                    className={styles.memoryConfirmMorph}
+                  />
                 </div>
               </div>
 

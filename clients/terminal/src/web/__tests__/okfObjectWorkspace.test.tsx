@@ -19,8 +19,30 @@ import {
 import { OkfObjectWorkspace } from "../okf-workspace/OkfObjectWorkspace";
 import { OkfRecordDrawer, type OkfPropertyPatch } from "../okf-workspace/OkfRecordDrawer";
 import { OkfMemoryInbox } from "../okf-workspace/OkfMemoryInbox";
+import {
+  clearOkfHoverExcerptCache,
+  extractOkfMarkdownExcerpt,
+} from "../okf-workspace/OkfHoverCard";
+import { OKF_PANEL_BOUNDS } from "../okf-workspace/OkfResizeHandle";
 import { KnowledgeView } from "../KnowledgeView";
-import { buildNewPageTemplate, parseDocumentClean, upsertFrontmatterList } from "../knowledgeFriendly";
+import { buildNewPageTemplate, parseDocumentClean, renameDocumentTitle, upsertFrontmatterList } from "../knowledgeFriendly";
+import { OkfUndoToast, formatOkfUndoLabel, type OkfUndoBatch } from "../okf-workspace/OkfUndoToast";
+import { OkfAiEditCard } from "../okf-workspace/OkfAiEditCard";
+import { OkfAiInlineEdit } from "../okf-workspace/OkfAiInlineEdit";
+import {
+  applyDocumentSliceEdit,
+  buildWordDiffHunks,
+  computeWordDiff,
+  extractAiEditProposals,
+  resolveDiffWithDecisions,
+  selectSentenceAroundCaret,
+} from "../okf-workspace/okfAiDiff";
+import { KnowledgeDocEditor } from "../KnowledgeDocEditor";
+import {
+  getEnrichPresetsForObject,
+  parseEnrichResponse,
+  type OkfEnrichRowFn,
+} from "../okf-workspace/okfEnrichColumn";
 import { promoteWorkspaceMemory, deleteWorkspaceMemory } from "../../surfaces/workspaceApi";
 
 const SAMPLE_OKF_STATUS: WorkspaceOkfStatus = {
@@ -3024,5 +3046,592 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(portability.textContent).toContain("Import archive");
 
     window.localStorage.clear();
+  });
+
+  it("supports official uiarc ResizablePanels for Objects Sidebar (collapsible + restore) and Docked Record Panel with keyboard, reset, persistence, and editing hide", async () => {
+    window.localStorage.clear();
+    const { rerender, unmount } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-resize"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        drawerEditing={false}
+        onOpenRecord={vi.fn()}
+        drawerSlot={<div data-testid="mock-drawer">Drawer</div>}
+      />,
+    );
+
+    const workspace = screen.getByTestId("okf-object-workspace");
+    const sidebarHandle = screen.getByTestId("okf-resize-sidebar");
+    const drawerHandle = screen.getByTestId("okf-resize-drawer");
+
+    // Official uiarc ResizablePanels divider exposes role=separator + percent share aria-valuenow (default 16%)
+    expect(sidebarHandle.getAttribute("role")).toBe("separator");
+    expect(sidebarHandle.getAttribute("aria-valuenow")).toBe("16");
+    expect(drawerHandle.getAttribute("aria-valuenow")).toBe(String(OKF_PANEL_BOUNDS.drawer.defaultWidth));
+
+    // Pressing Enter collapses the collapsible Objects sidebar and announces restore prompt; double-click resets it open
+    fireEvent.keyDown(sidebarHandle, { key: "Enter" });
+    await waitFor(() => {
+      expect(sidebarHandle.getAttribute("data-collapsed")).toBe("before");
+      expect(sidebarHandle.getAttribute("aria-valuetext")).toContain("Objects sidebar hidden");
+    });
+    fireEvent.doubleClick(sidebarHandle);
+    await waitFor(() => {
+      expect(sidebarHandle.getAttribute("data-collapsed")).toBeNull();
+      expect(Number(sidebarHandle.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+    });
+
+    // Drawer handle sits on the left edge of the right pane: ArrowLeft widens, ArrowRight narrows
+    fireEvent.keyDown(drawerHandle, { key: "ArrowLeft", shiftKey: true });
+    const widenedDrawer = OKF_PANEL_BOUNDS.drawer.defaultWidth + 48;
+    expect(drawerHandle.getAttribute("aria-valuenow")).toBe(String(widenedDrawer));
+    expect(workspace.style.getPropertyValue("--okf-drawer-width")).toBe(`${widenedDrawer}px`);
+
+    // Entering editing mode hides the docked drawer resize handle cleanly
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-resize"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        drawerEditing={true}
+        onOpenRecord={vi.fn()}
+        drawerSlot={<div data-testid="mock-drawer">Drawer</div>}
+      />,
+    );
+    expect(screen.queryByTestId("okf-resize-drawer")).toBeNull();
+
+    // Persisted drawer width restores cleanly across remount and resets on 0
+    unmount();
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-resize"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        drawerEditing={false}
+        onOpenRecord={vi.fn()}
+        drawerSlot={<div data-testid="mock-drawer">Drawer</div>}
+      />,
+    );
+    expect(screen.getByTestId("okf-resize-drawer").getAttribute("aria-valuenow")).toBe(String(widenedDrawer));
+    fireEvent.keyDown(screen.getByTestId("okf-resize-drawer"), { key: "0" });
+    expect(screen.getByTestId("okf-resize-drawer").getAttribute("aria-valuenow")).toBe(
+      String(OKF_PANEL_BOUNDS.drawer.defaultWidth),
+    );
+
+    window.localStorage.clear();
+  });
+
+  it("extracts clean plain-text excerpts for Entity Hover Cards", () => {
+    const sample = [
+      "---",
+      "id: company/acme",
+      "type: company",
+      "title: Acme Corp",
+      "---",
+      "",
+      "# Acme Corp",
+      "",
+      "## Overview",
+      "",
+      "Enterprise **logistics** partner led by [[Jane Liu]] with [portal](https://acme.io) access.",
+      "",
+      "```ts",
+      "const ignored = true;",
+      "```",
+      "",
+      "- Evaluates [[Pricing Strategy|Q4 pricing]] for 2027 rollout.",
+    ].join("\n");
+
+    const excerpt = extractOkfMarkdownExcerpt(sample);
+    expect(excerpt).toBe("Enterprise logistics partner led by Jane Liu with portal access. Evaluates Q4 pricing for 2027 rollout.");
+    expect(extractOkfMarkdownExcerpt("---\ntitle: Empty\n---\n\n# Empty\n\n## Overview\n")).toBeNull();
+  });
+
+  it("renders Entity Hover Card on table rows and entity cells with lazy cached excerpt, Escape dismiss, active suppression, and Open action", async () => {
+    clearOkfHoverExcerptCache();
+    window.localStorage.clear();
+
+    const docFetches: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/file")) {
+          docFetches.push(url);
+          return new Response(
+            JSON.stringify({
+              content:
+                "---\ntype: company\ntitle: Acme Corp\n---\n\n# Acme Corp\n\nStrategic enterprise logistics customer piloting TINA meeting memory.",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+
+    const onOpenRecord = vi.fn();
+    const { rerender } = render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-hover-card"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+      />,
+    );
+
+    const acmeRow = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    const trigger = acmeRow.querySelector('[data-hover-card-trigger="kg/entities/company/acme.md"]') as HTMLElement;
+    expect(trigger).toBeTruthy();
+
+    // Hovering waits for hover intent delay, then displays instant metadata + lazy fetched excerpt
+    fireEvent.mouseEnter(trigger);
+    const card = await screen.findByTestId("okf-hover-card", {}, { timeout: 1500 });
+    expect(card.getAttribute("data-preview-path")).toBe("kg/entities/company/acme.md");
+    expect(card.textContent).toContain("Acme Corp");
+    expect(card.textContent).toContain("Verified");
+    expect(card.textContent).toContain("acme.io");
+    const excerptEl = await within(card).findByTestId("okf-hover-card-excerpt");
+    expect(excerptEl.textContent).toContain("Strategic enterprise logistics customer piloting TINA meeting memory.");
+    expect(docFetches).toHaveLength(1);
+
+    // Pressing Escape dismisses the hover card cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("okf-hover-card")).toBeNull();
+    });
+
+    // Leaving and re-hovering clears uiarc's Escape dismiss guard and uses cached excerpt (no second fetch)
+    fireEvent.mouseLeave(trigger);
+    fireEvent.mouseEnter(trigger);
+    const card2 = await screen.findByTestId("okf-hover-card", {}, { timeout: 1500 });
+    expect(within(card2).getByTestId("okf-hover-card-excerpt").textContent).toContain("Strategic enterprise logistics");
+    expect(docFetches).toHaveLength(1);
+
+    fireEvent.click(within(card2).getByTestId("okf-hover-card-open"));
+    expect(onOpenRecord).toHaveBeenCalledWith("kg/entities/company/acme.md");
+    await waitFor(() => {
+      expect(screen.queryByTestId("okf-hover-card")).toBeNull();
+    });
+
+    // When Acme Corp is already open as activeRecordPath, hovering its table Name cell is suppressed
+    rerender(
+      <OkfObjectWorkspace
+        workspaceKey="ws-hover-card"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath="kg/entities/company/acme.md"
+        onOpenRecord={onOpenRecord}
+      />,
+    );
+    const activeAcmeRow = screen.getByTestId("okf-row-kg/entities/company/acme.md");
+    expect(activeAcmeRow.querySelector('[data-hover-card-trigger="kg/entities/company/acme.md"]')).toBeNull();
+
+    clearOkfHoverExcerptCache();
+    window.localStorage.clear();
+  });
+
+  it("renames titles cleanly in place via renameDocumentTitle (frontmatter + H1 + plain notes)", () => {
+    const okfDoc = "---\nid: company/acme\ntype: company\ntitle: Acme Corp\nstatus: stable\n---\n\n# Acme Corp\n\nBody text.\n";
+    const renamed = renameDocumentTitle(okfDoc, "kg/entities/company/acme.md", "Acme Logistics");
+    expect(renamed).toContain("title: Acme Logistics");
+    expect(renamed).toContain("# Acme Logistics");
+    expect(renamed).toContain("Body text.");
+    expect(renamed).not.toContain("# Acme Corp");
+
+    const plainNote = "# Draft Idea\n\nSome notes.\n";
+    expect(renameDocumentTitle(plainNote, "notes/idea.md", "Launch Plan")).toBe("# Launch Plan\n\nSome notes.\n");
+
+    const headlessNote = "Just body lines.\n";
+    expect(renameDocumentTitle(headlessNote, "notes/raw.md", "Named Note")).toBe("# Named Note\n\nJust body lines.\n");
+  });
+
+  it("supports official @uiarc/inline-edit for in-place title rename inside OkfRecordDrawer (Enter saves, Escape cancels without closing drawer, empty validates)", async () => {
+    const onRenameTitle = vi.fn(async () => {});
+    const onClose = vi.fn();
+    const docRaw = "---\nid: company/acme\ntype: company\ntitle: Acme Corp\nstatus: stable\n---\n\n# Acme Corp\n\nEnterprise partner.";
+
+    render(
+      <OkfRecordDrawer
+        path="kg/entities/company/acme.md"
+        content={docRaw}
+        loading={false}
+        writable={true}
+        editing={false}
+        draft={docRaw}
+        saveBusy={false}
+        verifyBusy={false}
+        devView={false}
+        commitOnSave={true}
+        commitMsg=""
+        files={SAMPLE_FILES}
+        resolveTitle={(p) => p}
+        onDraftChange={vi.fn()}
+        onCommitOnSaveChange={vi.fn()}
+        onCommitMsgChange={vi.fn()}
+        onStartEdit={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onVerify={vi.fn()}
+        onRenameTitle={onRenameTitle}
+        onOpenSupersede={vi.fn()}
+        onExpandFullPage={vi.fn()}
+        onClose={onClose}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+
+    // Heading preserves semantic role=heading with accessible title text
+    expect(screen.getByRole("heading", { name: "Acme Corp" })).toBeTruthy();
+
+    // Click inline-edit trigger -> edit -> Escape cancels without closing the drawer
+    fireEvent.click(screen.getByTestId("okf-drawer-title-edit-trigger"));
+    const input = screen.getByTestId("okf-drawer-title-edit-input") as HTMLInputElement;
+    expect(input.value).toBe("Acme Corp");
+    fireEvent.change(input, { target: { value: "Temporary Name" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("okf-drawer-title-edit-input")).toBeNull();
+    expect(onRenameTitle).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Empty title surfaces inline validation message instead of submitting
+    fireEvent.click(screen.getByTestId("okf-drawer-title-edit-trigger"));
+    const input2 = screen.getByTestId("okf-drawer-title-edit-input") as HTMLInputElement;
+    fireEvent.change(input2, { target: { value: "   " } });
+    fireEvent.keyDown(input2, { key: "Enter" });
+    expect(screen.getByText("Title cannot be empty")).toBeTruthy();
+    expect(onRenameTitle).not.toHaveBeenCalled();
+
+    // Valid rename -> Enter calls onRenameTitle and updates displayed heading optimistically
+    fireEvent.change(input2, { target: { value: "Acme Global" } });
+    fireEvent.keyDown(input2, { key: "Enter" });
+    await waitFor(() => {
+      expect(onRenameTitle).toHaveBeenCalledWith("Acme Global");
+    });
+    expect(screen.getByRole("heading", { name: "Acme Global" })).toBeTruthy();
+  });
+
+  it("supports OkfUndoToast with Cmd/Ctrl+Z undo (safe around text inputs), batch label formatting, and restored confirmation", async () => {
+    const batch: OkfUndoBatch = {
+      id: 1,
+      revision: 1,
+      entries: [
+        {
+          path: "kg/entities/company/acme.md",
+          title: "Acme Corp",
+          previousContent: "---\ntype: company\ntitle: Acme Corp\nstatus: stable\n---\n",
+          kind: "deprecate",
+          wsId: "personal",
+        },
+      ],
+    };
+    expect(formatOkfUndoLabel(batch.entries)).toBe("Deprecated “Acme Corp”");
+    expect(
+      formatOkfUndoLabel([
+        ...batch.entries,
+        { ...batch.entries[0]!, path: "notes/x.md", title: "X", kind: "delete" },
+      ]),
+    ).toBe("1 deprecated, 1 deleted");
+
+    const onUndo = vi.fn(async () => {});
+    const onDismiss = vi.fn();
+
+    render(
+      <div>
+        <input aria-label="Unrelated text input" />
+        <OkfUndoToast batch={batch} duration={7000} onUndo={onUndo} onDismiss={onDismiss} />
+      </div>,
+    );
+
+    const toast = screen.getByTestId("okf-undo-toast");
+    expect(toast.textContent).toContain("Deprecated “Acme Corp”");
+
+    // Cmd+Z while focused inside an input must NOT hijack text-field undo
+    const textInput = screen.getByLabelText("Unrelated text input");
+    textInput.focus();
+    fireEvent.keyDown(textInput, { key: "z", metaKey: true });
+    expect(onUndo).not.toHaveBeenCalled();
+
+    // Global Cmd+Z outside text inputs triggers onUndo and shows Restored confirmation
+    textInput.blur();
+    fireEvent.keyDown(document, { key: "z", metaKey: true });
+    await waitFor(() => {
+      expect(onUndo).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("okf-undo-toast-text").textContent).toBe("Restored “Acme Corp”");
+    });
+  });
+
+  it("computes word-level diffs, hunk decisions, tina-edit proposal extraction, and frontmatter-safe slice apply", () => {
+    const tokens = computeWordDiff("We are going to ship very carefully tomorrow.", "We will ship carefully tomorrow.");
+    const segments = buildWordDiffHunks(tokens);
+    const hunks = segments.filter((s): s is Extract<typeof s, { kind: "hunk" }> => s.kind === "hunk");
+    expect(hunks.length).toBeGreaterThanOrEqual(2);
+
+    // Rejecting the first hunk keeps original prefix while accepting the second hunk
+    const selective = resolveDiffWithDecisions(segments, { [hunks[0]!.id]: "rejected" }, true);
+    expect(selective).toContain("are going to");
+    expect(selective).not.toContain("very carefully");
+
+    // Extract structured ```tina-edit``` proposal and preserve YAML frontmatter untouched
+    const rawDoc = "---\nid: company/acme\ntype: company\ntitle: Acme Corp\nstatus: stable\n---\n\n# Acme Corp\n\nWe are going to launch the integration next week.\n";
+    const agentReply = [
+      "Tightened the opening line for clarity.",
+      "```tina-edit",
+      "label: Intro",
+      "<<<BEFORE",
+      "We are going to launch the integration next week.",
+      "===",
+      "We launch the integration next week.",
+      ">>>AFTER",
+      "```",
+    ].join("\n");
+
+    const extracted = extractAiEditProposals(agentReply, rawDoc, "kg/entities/company/acme.md");
+    expect(extracted.cleanReply).toBe("Tightened the opening line for clarity.");
+    expect(extracted.proposals).toHaveLength(1);
+    expect(extracted.proposals[0]!.label).toBe("Intro");
+    expect(extracted.proposals[0]!.hunkCount).toBeGreaterThan(0);
+
+    const updated = applyDocumentSliceEdit(rawDoc, extracted.proposals[0]!.before, extracted.proposals[0]!.after);
+    expect(updated).toContain("id: company/acme");
+    expect(updated).toContain("We launch the integration next week.");
+    expect(updated).not.toContain("We are going to launch");
+
+    // Sentence/paragraph selection around collapsed caret
+    const expanded = selectSentenceAroundCaret("First note paragraph.\n\nSecond paragraph to refine.", 30);
+    expect(expanded?.text).toBe("Second paragraph to refine.");
+  });
+
+  it("renders OkfAiEditCard with semantic del/ins diff, hunk toggle, Apply/Discard/Undo transitions, and read-only guard", () => {
+    const rawDoc = "---\ntitle: Spec\n---\n\nThe old draft is very slow and verbose.\n";
+    const { proposals } = extractAiEditProposals(
+      "```tina-edit\nlabel: Intro\n<<<BEFORE\nThe old draft is very slow and verbose.\n===\nThe new spec is fast and concise.\n>>>AFTER\n```",
+      rawDoc,
+      "notes/spec.md",
+    );
+    const proposal = proposals[0]!;
+    const onApply = vi.fn();
+    const onDiscard = vi.fn();
+    const onUndo = vi.fn();
+
+    const { rerender } = render(
+      <OkfAiEditCard
+        proposal={proposal}
+        status="pending"
+        onApply={onApply}
+        onDiscard={onDiscard}
+        onUndo={onUndo}
+      />,
+    );
+
+    const card = screen.getByTestId(`okf-ai-edit-card-${proposal.id}`);
+    expect(card.querySelectorAll("del").length).toBeGreaterThan(0);
+    expect(card.querySelectorAll("ins").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByTestId(`okf-ai-edit-apply-${proposal.id}`));
+    expect(onApply).toHaveBeenCalledWith("The new spec is fast and concise.");
+
+    // Applied state exposes Undo control
+    rerender(
+      <OkfAiEditCard
+        proposal={proposal}
+        status="applied"
+        onApply={onApply}
+        onDiscard={onDiscard}
+        onUndo={onUndo}
+      />,
+    );
+    expect(card.textContent).toContain("Applied to page");
+    fireEvent.click(screen.getByTestId(`okf-ai-edit-undo-${proposal.id}`));
+    expect(onUndo).toHaveBeenCalledTimes(1);
+
+    // Read-only disables Apply
+    rerender(
+      <OkfAiEditCard
+        proposal={proposal}
+        status="pending"
+        readOnly={true}
+        onApply={onApply}
+        onDiscard={onDiscard}
+      />,
+    );
+    expect((screen.getByTestId(`okf-ai-edit-apply-${proposal.id}`) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("supports OkfAiInlineEdit streaming diff, hunk-by-hunk accept/reject, Cmd+Enter accept all, and Cmd+K inside KnowledgeDocEditor", async () => {
+    const onApply = vi.fn();
+    const onClose = vi.fn();
+    const onUndoApplied = vi.fn();
+    const onRequestRewrite = vi.fn(async (_req, _signal, onDelta: (p: string) => void) => {
+      onDelta("Teams share files");
+      return "Teams share files and manage projects fast.";
+    });
+
+    const { unmount } = render(
+      <OkfAiInlineEdit
+        open={true}
+        selectedText="People can share files and manage projects very quickly."
+        docPath="notes/spec.md"
+        docTitle="Spec"
+        onRequestRewrite={onRequestRewrite}
+        onApply={onApply}
+        onUndoApplied={onUndoApplied}
+        onClose={onClose}
+      />,
+    );
+
+    // Click quick action "Shorten"
+    fireEvent.click(screen.getByTestId("okf-ai-inline-edit-action-shorten"));
+    await waitFor(() => {
+      expect(screen.getByTestId("okf-ai-inline-edit-review-diff")).toBeTruthy();
+    });
+    expect(onRequestRewrite).toHaveBeenCalledTimes(1);
+
+    // Reject first hunk ("People can" -> "Teams"), then accept all remaining via Cmd+Enter
+    fireEvent.click(screen.getByTestId("okf-ai-inline-edit-hunk-reject-0"));
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+    await waitFor(() => {
+      expect(onApply).toHaveBeenCalledTimes(1);
+    });
+    const appliedText = onApply.mock.calls[0]![0] as string;
+    expect(appliedText).toContain("People can");
+    expect(appliedText).toContain("fast.");
+
+    // Applied receipt offers Undo button
+    fireEvent.click(screen.getByTestId("okf-ai-inline-edit-undo"));
+    expect(onUndoApplied).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Scoped Cmd+K inside KnowledgeDocEditor opens inline AI bar on current paragraph and Escape closes it cleanly
+    const raw = "---\ntitle: Launch Plan\n---\n\nWe are going to ship offline mode on Friday.\n";
+    render(
+      <KnowledgeDocEditor
+        path="notes/launch.md"
+        initialContent={raw}
+        draft={raw}
+        onDraftChange={vi.fn()}
+        files={["notes/launch.md"]}
+        busy={false}
+        devView={false}
+        commitOnSave={true}
+        onCommitOnSaveChange={vi.fn()}
+        commitMsg=""
+        onCommitMsgChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+
+    const ta = screen.getByLabelText("Page content editor") as HTMLTextAreaElement;
+    ta.focus();
+    ta.setSelectionRange(0, 18);
+    fireEvent.keyDown(ta, { key: "k", metaKey: true });
+    expect(screen.getByTestId("editor-ai-inline-edit")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("editor-ai-inline-edit")).toBeNull();
+    });
+  });
+
+  it("parses AI Enrich Column presets and responses safely (normalizes domain/priority, rejects unknown & unsafe URLs)", () => {
+    expect(getEnrichPresetsForObject("company").map((p) => p.targetKey)).toEqual(["industry", "domain", "summary"]);
+    expect(getEnrichPresetsForObject("person").map((p) => p.targetKey)).toEqual(["role", "company", "summary"]);
+    expect(getEnrichPresetsForObject("research").map((p) => p.targetKey)).toEqual(["summary", "owner", "industry"]);
+
+    const parsedJson = parseEnrichResponse(
+      '```json\n{"value": "https://www.stripe.com/docs", "source": "https://stripe.com/about"}\n```',
+      "domain",
+    );
+    expect(parsedJson).toEqual({
+      value: "stripe.com",
+      source: { label: "stripe.com", href: "https://stripe.com/about" },
+    });
+
+    expect(parseEnrichResponse('{"value": "High urgency", "source": "Meeting notes"}', "priority")).toEqual({
+      value: "high",
+      source: { label: "Meeting notes" },
+    });
+
+    // Rejects unknown / empty values and strips unsafe javascript: href
+    expect(parseEnrichResponse('{"value": "Unknown"}', "industry")).toBeNull();
+    expect(parseEnrichResponse('{"value": "N/A"}', "role")).toBeNull();
+    const safeSrc = parseEnrichResponse('{"value": "Cloud Infrastructure", "source": "javascript:alert(1)"}', "industry");
+    expect(safeSrc?.value).toBe("Cloud Infrastructure");
+    expect(safeSrc?.source?.href).toBeUndefined();
+  });
+
+  it("supports AI Enrich Column in OkfObjectWorkspace: toggle, run missing rows, retry failed cell, and edit prompt", async () => {
+    let failOnce = true;
+    const onEnrichRow = vi.fn<OkfEnrichRowFn>(async (row, ctx) => {
+      ctx.setActivity(`Extracting ${ctx.column.name}…`);
+      if (row.path === "kg/entities/company/acme.md" && failOnce) {
+        failOnce = false;
+        throw new Error("No info found in page");
+      }
+      return {
+        value: `Enriched ${row.title}`,
+        source: { label: "From page" },
+      };
+    });
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="personal"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onEnrichRow={onEnrichRow}
+      />,
+    );
+
+    // AI Enrich column is hidden by default until user clicks AI Enrich toggle
+    expect(screen.queryByTestId("okf-enrich-col-header")).toBeNull();
+    fireEvent.click(screen.getByTestId("okf-enrich-toggle"));
+    expect(screen.getByTestId("okf-enrich-bar")).toBeTruthy();
+    expect(screen.getByTestId("okf-enrich-col-header")).toBeTruthy();
+
+    // Run column -> enriches missing rows, surfaces failure on acme.md with Retry button
+    fireEvent.click(screen.getByTestId("okf-enrich-run-col-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("okf-enrich-retry-kg/entities/company/acme.md")).toBeTruthy();
+      expect(screen.getByTestId("okf-enrich-cell-kg/entities/company/beta.md").textContent).toContain(
+        "Enriched Beta Labs",
+      );
+    });
+
+    // Retry failed cell -> succeeds on second attempt
+    fireEvent.click(screen.getByTestId("okf-enrich-retry-kg/entities/company/acme.md"));
+    await waitFor(() => {
+      expect(screen.getByTestId("okf-enrich-cell-kg/entities/company/acme.md").textContent).toContain(
+        "Enriched Acme Corp",
+      );
+    });
+
+    // Edit column prompt popover: Escape cancels cleanly; Save & run updates column name
+    fireEvent.click(screen.getByTestId("okf-enrich-edit-btn"));
+    expect(screen.getByTestId("okf-enrich-editor")).toBeTruthy();
+    const nameInput = screen.getByTestId("okf-enrich-name-input") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Key takeaway" } });
+    fireEvent.keyDown(nameInput, { key: "Escape" });
+    expect(screen.queryByTestId("okf-enrich-editor")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("okf-enrich-edit-btn"));
+    fireEvent.change(screen.getByTestId("okf-enrich-name-input"), { target: { value: "Key takeaway" } });
+    fireEvent.change(screen.getByTestId("okf-enrich-key-input"), { target: { value: "takeaway" } });
+    fireEvent.click(screen.getByTestId("okf-enrich-save-btn"));
+    expect(screen.getByTestId("okf-enrich-col-header").textContent).toContain("Key takeaway");
   });
 });

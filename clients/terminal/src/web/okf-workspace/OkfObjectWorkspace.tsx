@@ -2,12 +2,16 @@
 /** OkfObjectWorkspace — Composable Twenty-style OKF v0.3 Object Workspace shell uniting
  *  OkfObjectSidebar, OkfViewToolbar, OkfObjectTable, OkfObjectBoard, and slots for
  *  Memory Inbox and the Slide-over Record Drawer (wired in Phase 3). */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { WorkspaceOkfStatus } from "../../surfaces/workspaceApi";
+import { OkfEntityPreviewProvider } from "./OkfHoverCard";
 import { OkfObjectBoard } from "./OkfObjectBoard";
 import { OkfObjectSidebar } from "./OkfObjectSidebar";
 import { OkfObjectTable, type OkfCellPatch } from "./OkfObjectTable";
+import type { OkfEnrichRowFn } from "./okfEnrichColumn";
+import { OkfResizeHandle, readOkfSplitShare, useResizablePanel, writeOkfSplitShare } from "./OkfResizeHandle";
 import { OkfViewToolbar } from "./OkfViewToolbar";
+import { ResizablePanel, ResizablePanels } from "../../ui-kit/arc/resizable-panels";
 import {
   EMPTY_OKF_FILTERS,
   buildOkfObjectCatalog,
@@ -36,6 +40,8 @@ import styles from "./okfObjectWorkspace.module.css";
 
 export interface OkfObjectWorkspaceProps {
   workspaceKey: string;
+  slug?: string;
+  cacheVersion?: number;
   okfStatus: WorkspaceOkfStatus | null;
   workspaceFiles: readonly string[];
   titleOverrides?: Readonly<Record<string, string>>;
@@ -47,6 +53,7 @@ export interface OkfObjectWorkspaceProps {
   healthIssueCount?: number;
   devView?: boolean;
   compactDrawer?: boolean;
+  drawerEditing?: boolean;
   bulkBusy?: boolean;
   bulkStatusMessage?: string | null;
   verifyingPath?: string | null;
@@ -83,6 +90,7 @@ export interface OkfObjectWorkspaceProps {
   onRequestDeprecate?: (path: string) => void;
   onSetDraftStatus?: (path: string) => void;
   onQuickPatchCell?: (patch: OkfCellPatch) => Promise<boolean>;
+  onEnrichRow?: OkfEnrichRowFn;
   onReturnToObjects?: () => boolean | void;
   onOpenGraph?: () => void;
   onOpenSync?: () => void;
@@ -136,6 +144,8 @@ function hasVisibleOverlay(root: HTMLElement | null): boolean {
 
 export function OkfObjectWorkspace({
   workspaceKey,
+  slug,
+  cacheVersion = 0,
   okfStatus,
   workspaceFiles,
   titleOverrides,
@@ -147,6 +157,7 @@ export function OkfObjectWorkspace({
   healthIssueCount = 0,
   devView = false,
   compactDrawer = false,
+  drawerEditing = false,
   bulkBusy = false,
   bulkStatusMessage = null,
   verifyingPath = null,
@@ -171,6 +182,7 @@ export function OkfObjectWorkspace({
   onRequestDeprecate,
   onSetDraftStatus,
   onQuickPatchCell,
+  onEnrichRow,
   onReturnToObjects,
   onOpenGraph,
   onOpenSync,
@@ -196,12 +208,50 @@ export function OkfObjectWorkspace({
     readOkfCustomViews(workspaceKey, initialObjectId),
   );
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
+  const [enrichOpen, setEnrichOpen] = useState(false);
+  const [enrichRunning, setEnrichRunning] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const [isDesktopSplit, setIsDesktopSplit] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
+    const mq = window.matchMedia("(min-width: 861px)");
+    // In jsdom matchMedia may return false for width queries even when innerWidth is default 1024; respect innerWidth fallback
+    return mq.matches || window.innerWidth >= 861;
+  });
+  const [initialSidebarShare] = useState<number>(() => readOkfSplitShare("sidebar", 16, 12, 30));
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const lastOpenedPathRef = useRef<string | null>(activeRecordPath);
   const prevRecordPathRef = useRef<string | null>(activeRecordPath);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 861px)");
+    const sync = () => setIsDesktopSplit(mq.matches || window.innerWidth >= 861);
+    sync();
+    mq.addEventListener?.("change", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      mq.removeEventListener?.("change", sync);
+      window.removeEventListener("resize", sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => setWorkspaceWidth(Math.round(el.getBoundingClientRect().width));
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const dynamicDrawerMax =
+    workspaceWidth > 0 ? Math.min(660, Math.max(320, workspaceWidth - 220 - 420)) : 660;
+  const drawerPanel = useResizablePanel("drawer", { maxWidth: dynamicDrawerMax });
+  const isResizingPane = drawerPanel.isResizing;
 
   useEffect(() => {
     if (activeRecordPath) lastOpenedPathRef.current = activeRecordPath;
@@ -677,6 +727,7 @@ export function OkfObjectWorkspace({
     : undefined;
 
   const hasOpenPanel = activeMode === "objects" && activeObject.id !== "memory" && Boolean(activeRecordPath);
+  const isDrawerDocked = hasOpenPanel && !compactDrawer && !drawerEditing;
 
   const handleTogglePanel = useCallback(() => {
     if (activeRecordPath) {
@@ -691,57 +742,49 @@ export function OkfObjectWorkspace({
     if (target) handleOpenRecordWithFocus(target);
   }, [activeRecordPath, filtered.rows, handleOpenRecordWithFocus, onCloseRecord]);
 
-  return (
-    <div
-      ref={workspaceRef}
-      className={[
-        styles.workspace,
-        compactDrawer ? styles.workspaceCompactDrawer : "",
-        hasOpenPanel && !compactDrawer ? styles.workspacePanelDocked : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-      data-panel-open={hasOpenPanel ? "true" : undefined}
-      data-testid="okf-object-workspace"
-    >
-      {mobileSidebarOpen && (
-        <div
-          className={styles.mobileScrim}
-          onClick={() => setMobileSidebarOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-      <OkfObjectSidebar
-        headerSlot={sidebarHeaderSlot}
-        objects={catalog.objects}
-        counts={catalog.counts}
-        activeObjectId={activeObject.id}
-        activeMode={activeMode}
-        memoryTopicCount={memoryTopicCount}
-        healthIssueCount={healthIssueCount}
-        devView={devView}
-        mobileOpen={mobileSidebarOpen}
-        onSelectObject={applyObjectSelection}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
-        onOpenGraph={
-          onOpenGraph
-            ? () => {
-                setMobileSidebarOpen(false);
-                onOpenGraph();
-              }
-            : undefined
-        }
-        onOpenSync={
-          onOpenSync
-            ? () => {
-                setMobileSidebarOpen(false);
-                onOpenSync();
-              }
-            : undefined
-        }
-        onToggleDevView={onToggleDevView}
-      />
+  const workspaceStyle = useMemo(
+    () =>
+      ({
+        "--okf-drawer-width": `${drawerPanel.width}px`,
+      }) as CSSProperties,
+    [drawerPanel.width],
+  );
 
+  const sidebarElement = (
+    <OkfObjectSidebar
+      headerSlot={sidebarHeaderSlot}
+      objects={catalog.objects}
+      counts={catalog.counts}
+      activeObjectId={activeObject.id}
+      activeMode={activeMode}
+      memoryTopicCount={memoryTopicCount}
+      healthIssueCount={healthIssueCount}
+      devView={devView}
+      mobileOpen={mobileSidebarOpen}
+      onSelectObject={applyObjectSelection}
+      onCloseMobile={() => setMobileSidebarOpen(false)}
+      onOpenGraph={
+        onOpenGraph
+          ? () => {
+              setMobileSidebarOpen(false);
+              onOpenGraph();
+            }
+          : undefined
+      }
+      onOpenSync={
+        onOpenSync
+          ? () => {
+              setMobileSidebarOpen(false);
+              onOpenSync();
+            }
+          : undefined
+      }
+      onToggleDevView={onToggleDevView}
+    />
+  );
+
+  const mainAndDrawerContent = (
+    <div className={styles.workspaceContentRow}>
       <section
         className={styles.main}
         aria-label={
@@ -814,6 +857,9 @@ export function OkfObjectWorkspace({
               onResetColumns={handleResetColumns}
               onCreateNew={onCreateNew}
               panelOpen={hasOpenPanel}
+              enrichOpen={enrichOpen}
+              enrichRunning={enrichRunning}
+              onToggleEnrich={onEnrichRow ? () => setEnrichOpen((v) => !v) : undefined}
               onTogglePanel={
                 activeRecordPath
                   ? onCloseRecord
@@ -872,13 +918,110 @@ export function OkfObjectWorkspace({
                 onCreateNew={onCreateNew}
                 onBulkVerify={handleBulkVerify}
                 onBulkDeprecate={handleBulkDeprecate}
+                enrichOpen={enrichOpen}
+                onEnrichRow={onEnrichRow}
+                onCloseEnrich={() => setEnrichOpen(false)}
+                onEnrichRunningChange={setEnrichRunning}
               />
             )}
           </>
         )}
       </section>
 
+      {isDrawerDocked && (
+        <OkfResizeHandle
+          label="Resize record panel"
+          edge="left"
+          width={drawerPanel.width}
+          minWidth={drawerPanel.minWidth}
+          maxWidth={drawerPanel.maxWidth}
+          defaultWidth={drawerPanel.defaultWidth}
+          isResizing={drawerPanel.isResizing}
+          onResizeStart={drawerPanel.onResizeStart}
+          onResize={drawerPanel.onResize}
+          onResizeEnd={drawerPanel.onResizeEnd}
+          onReset={drawerPanel.onReset}
+          className={styles.resizeHandleDrawer}
+          testId="okf-resize-drawer"
+        />
+      )}
+
       {activeMode === "objects" ? (renderDrawer ? renderDrawer(drawerNav) : drawerSlot) : null}
     </div>
+  );
+
+  return (
+    <OkfEntityPreviewProvider
+      workspaceKey={workspaceKey}
+      slug={slug}
+      records={records}
+      activeRecordPath={activeRecordPath}
+      cacheVersion={cacheVersion}
+      onOpenRecord={handleOpenRecordWithFocus}
+    >
+      <div
+        ref={workspaceRef}
+        style={workspaceStyle}
+        className={[
+          styles.workspace,
+          compactDrawer ? styles.workspaceCompactDrawer : "",
+          hasOpenPanel && !compactDrawer ? styles.workspacePanelDocked : "",
+          isDrawerDocked ? styles.workspaceDrawerSplit : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        data-panel-open={hasOpenPanel ? "true" : undefined}
+        data-resizing={isResizingPane ? "true" : undefined}
+        data-testid="okf-object-workspace"
+      >
+        {mobileSidebarOpen && (
+          <div
+            className={styles.mobileScrim}
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
+        {isDesktopSplit ? (
+          <ResizablePanels
+            label="Knowledge workspace"
+            quietHandles
+            handleTestIds={["okf-resize-sidebar"]}
+            className={styles.arcSplitGroup}
+            onLayoutChange={(sizes) => {
+              if (typeof sizes[0] === "number" && sizes[0] > 0) {
+                writeOkfSplitShare("sidebar", sizes[0]);
+              }
+            }}
+          >
+            <ResizablePanel
+              id="sidebar"
+              label="Objects sidebar"
+              defaultSize={initialSidebarShare}
+              minSize={176}
+              maxSize={340}
+              collapsible
+              className={styles.arcSidebarPane}
+            >
+              {sidebarElement}
+            </ResizablePanel>
+            <ResizablePanel
+              id="workspace"
+              label="Knowledge records"
+              defaultSize={100 - initialSidebarShare}
+              minSize={420}
+              className={styles.arcWorkspacePane}
+            >
+              {mainAndDrawerContent}
+            </ResizablePanel>
+          </ResizablePanels>
+        ) : (
+          <>
+            {sidebarElement}
+            {mainAndDrawerContent}
+          </>
+        )}
+      </div>
+    </OkfEntityPreviewProvider>
   );
 }

@@ -6,9 +6,11 @@ import "./lucian-140.css";
 export function LucianSelectionFormatting({
   selectedText,
   onWrap,
+  onAiEdit,
 }: {
   selectedText: string;
   onWrap: (prefix: string, suffix: string, placeholder: string) => void;
+  onAiEdit?: () => void;
 }) {
   const [status, setStatus] = useState("");
   const visible = selectedText.trim().length > 0;
@@ -69,6 +71,18 @@ export function LucianSelectionFormatting({
       >
         [[ ]]
       </button>
+      {onAiEdit && (
+        <button
+          type="button"
+          aria-label="Edit selected text with AI"
+          title="Rewrite selection with Tina (⌘K)"
+          tabIndex={visible ? 0 : -1}
+          data-testid="editor-selection-ai-edit"
+          onClick={onAiEdit}
+        >
+          ✦ AI
+        </button>
+      )}
       <span className="u140-sr" aria-live="polite">
         {status}
       </span>

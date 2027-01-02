@@ -1,0 +1,100 @@
+/* Official @uiarc/button stylesheet (https://uiarc.dev/r/button.json) */
+.button {
+  position: relative;
+  display: inline-flex;
+  min-height: var(--control-height-md);
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  padding: 0 var(--space-4);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-body);
+  letter-spacing: 0;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  --btn-step: white;
+  --btn-step-amount: 8%;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+:global(html[data-theme="light"]) .button {
+  --btn-step: black;
+  --btn-step-amount: 9%;
+}
+.button:disabled { cursor: not-allowed; opacity: 0.52; }
+.button[aria-busy="true"] { cursor: progress; }
+.button:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--focus-outline-offset, 1px); }
+.button:is([aria-haspopup]:not([aria-haspopup="false"]), [data-state], [role="combobox"]) { transform: none !important; }
+
+.labelSlot {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.labelSlot[data-morphing] { clip-path: inset(-50% calc(var(--space-3) * -1)); }
+.labelContent { display: inline-flex; flex: none; align-items: center; }
+.labelPhase { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+.labelPhase svg { flex: none; }
+
+.primary { color: var(--accent-foreground); background: var(--accent); border-color: var(--accent); }
+.secondary { color: var(--foreground); background: var(--surface); border-color: color-mix(in oklab, var(--border) 65%, var(--surface)); }
+.ghost { color: var(--text-secondary); background: transparent; border-color: transparent; }
+.danger { color: var(--danger); background: var(--surface); border-color: color-mix(in oklab, var(--border) 65%, var(--surface)); }
+
+.secondary:disabled, .danger:disabled { opacity: 1; color: var(--text-muted); background: var(--surface-muted); border-color: var(--border); }
+.danger:disabled { color: color-mix(in oklab, var(--danger) 55%, var(--surface-muted)); }
+.ghost:disabled { opacity: 1; color: var(--text-muted); }
+
+@media (hover: hover) and (pointer: fine) {
+  .primary:hover:not(:disabled) {
+    --btn-hover: color-mix(in oklab, var(--accent) calc(100% - var(--btn-step-amount)), var(--btn-step));
+    background: var(--btn-hover);
+    border-color: var(--btn-hover);
+  }
+  .secondary:hover:not(:disabled),
+  .danger:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--surface) calc(100% - var(--btn-step-amount) / 2), var(--btn-step));
+    border-color: color-mix(in oklab, var(--border) calc(100% - var(--btn-step-amount)), var(--btn-step));
+  }
+  .danger:hover:not(:disabled) { border-color: var(--danger); }
+  .ghost:hover:not(:disabled) {
+    color: var(--foreground);
+    background: color-mix(in oklab, var(--surface) calc(100% - var(--btn-step-amount) / 2), var(--btn-step));
+  }
+}
+
+.primary:active:not(:disabled) { opacity: 0.88; }
+.secondary:active:not(:disabled), .ghost:active:not(:disabled) { color: var(--foreground); background: var(--surface-muted); }
+.danger:active:not(:disabled) { border-color: var(--danger); background: var(--surface-muted); }
+
+.sm { --button-size: var(--control-height-sm); min-height: var(--button-size); border-radius: calc(var(--radius-control) - 1px); padding-inline: 11px; font-size: var(--text-sm); }
+.md { --button-size: var(--control-height-md); min-height: var(--button-size); }
+.lg { --button-size: var(--control-height-lg); min-height: var(--button-size); border-radius: var(--radius-control); padding-inline: 18px; font-size: var(--text-sm); }
+
+.iconOnly { flex: none; width: var(--button-size); height: var(--button-size); padding: 0; }
+
+.loader { position: absolute; left: 50%; top: 50%; display: grid; width: var(--space-4); height: var(--space-4); margin: calc(var(--space-4) / -2); }
+.spinner { border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: arcBtnSpin 0.7s linear infinite; }
+.loadingLabel { opacity: 0; }
+@keyframes arcBtnSpin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .button { transition: none; }
+  .labelSlot { transition: none; }
+  .spinner { animation-duration: 0.01ms; animation-iteration-count: 1; }
+}

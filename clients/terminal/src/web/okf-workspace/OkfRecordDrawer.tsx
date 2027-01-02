@@ -17,6 +17,8 @@ import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { TinaPetAvatar } from "../../ui-kit/TinaPetAvatar";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../../ui-kit/docLinks";
+import { InlineEdit } from "../../ui-kit/arc/inline-edit";
+import { OkfDocLinkPreviewBridge, OkfHoverCard } from "./OkfHoverCard";
 import {
   extractOutgoingRelations,
   getDrawerEditableFields,
@@ -72,6 +74,7 @@ export interface OkfRecordDrawerProps {
   onSaveEdit: () => void;
   onCancelEdit: () => void;
   onVerify: () => void;
+  onRenameTitle?: (nextTitle: string) => Promise<void>;
   onPatchProperty?: (patch: OkfPropertyPatch) => Promise<boolean>;
   onOpenSupersede: () => void;
   onExpandFullPage: () => void;
@@ -211,6 +214,7 @@ export function OkfRecordDrawer({
   onSaveEdit,
   onCancelEdit,
   onVerify,
+  onRenameTitle,
   onPatchProperty,
   onOpenSupersede,
   onExpandFullPage,
@@ -262,10 +266,13 @@ export function OkfRecordDrawer({
     }
   };
 
-  // Close drawer on Escape (cancels inline property edit first!) + Alt+ArrowUp/Down stepping
+  // Close drawer on Escape (cancels inline title/property edit first!) + Alt+ArrowUp/Down stepping
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.closest?.("[data-editing]")) return;
         if (editingFieldKey !== null || addingTag) {
           setEditingFieldKey(null);
           setAddingTag(false);
@@ -558,11 +565,22 @@ export function OkfRecordDrawer({
       field.kind === "email" && SIMPLE_EMAIL_RE.test(currentValue.trim())
         ? `mailto:${currentValue.trim()}`
         : null;
+    const isEntityRefField =
+      field.key === "company" || field.key === "owner" || field.key === "assignee";
 
     if (!canInlineEdit) {
+      const valueEl = (
+        <span className={currentValue ? undefined : styles.propPlaceholder}>{currentValue || "—"}</span>
+      );
       return (
         <>
-          <span className={currentValue ? undefined : styles.propPlaceholder}>{currentValue || "—"}</span>
+          {isEntityRefField && currentValue ? (
+            <OkfHoverCard name={currentValue} placement="left" openDelay={240}>
+              {valueEl}
+            </OkfHoverCard>
+          ) : (
+            valueEl
+          )}
           {externalHref && (
             <a
               href={externalHref}
@@ -584,22 +602,32 @@ export function OkfRecordDrawer({
       );
     }
 
+    const triggerBtn = (
+      <button
+        type="button"
+        className={styles.propTriggerBtn}
+        disabled={propertyBusy}
+        onClick={() => {
+          setEditingFieldKey(field.key);
+          setFieldDraft(field.kind === "date" ? (formatOkfDateInput(currentValue) || currentValue) : currentValue);
+        }}
+        data-testid={`okf-prop-edit-${field.key}`}
+      >
+        <span className={currentValue ? undefined : styles.propPlaceholder}>
+          {currentValue || field.placeholder}
+        </span>
+      </button>
+    );
+
     return (
       <>
-        <button
-          type="button"
-          className={styles.propTriggerBtn}
-          disabled={propertyBusy}
-          onClick={() => {
-            setEditingFieldKey(field.key);
-            setFieldDraft(field.kind === "date" ? (formatOkfDateInput(currentValue) || currentValue) : currentValue);
-          }}
-          data-testid={`okf-prop-edit-${field.key}`}
-        >
-          <span className={currentValue ? undefined : styles.propPlaceholder}>
-            {currentValue || field.placeholder}
-          </span>
-        </button>
+        {isEntityRefField && currentValue ? (
+          <OkfHoverCard name={currentValue} placement="left" openDelay={240}>
+            {triggerBtn}
+          </OkfHoverCard>
+        ) : (
+          triggerBtn
+        )}
         {externalHref && (
           <a
             href={externalHref}
@@ -735,7 +763,21 @@ export function OkfRecordDrawer({
                   )}
                 </span>
                 <div className={styles.drawerHeroText}>
-                  <h2 className={styles.drawerTitle}>{title}</h2>
+                  {writable && !editing && onRenameTitle ? (
+                    <InlineEdit
+                      as="h2"
+                      variant="title"
+                      label="Page title"
+                      value={title}
+                      placeholder="Untitled page"
+                      validate={(next) => (!next ? "Title cannot be empty" : null)}
+                      onSave={onRenameTitle}
+                      className={styles.drawerTitleInline}
+                      testId="okf-drawer-title-edit"
+                    />
+                  ) : (
+                    <h2 className={styles.drawerTitle}>{title}</h2>
+                  )}
                   <p className={styles.drawerSubtitle} title={devView ? path : subtitle}>
                     {subtitle}
                   </p>
@@ -1124,7 +1166,9 @@ export function OkfRecordDrawer({
                     <div className={styles.drawerContentBox} data-testid="okf-drawer-content">
                       <DocNavContext.Provider value={onNavigateDoc}>
                         <DocMetaContext.Provider value={docMetaValue}>
-                          <MdxDoc>{parsed.bodyWithoutLeadingH1}</MdxDoc>
+                          <OkfDocLinkPreviewBridge placement="left">
+                            <MdxDoc>{parsed.bodyWithoutLeadingH1}</MdxDoc>
+                          </OkfDocLinkPreviewBridge>
                         </DocMetaContext.Provider>
                       </DocNavContext.Provider>
                     </div>
@@ -1146,21 +1190,22 @@ export function OkfRecordDrawer({
                                 <span>{outgoingRelations.length}</span>
                               </div>
                               {outgoingRelations.map((rel) => (
-                                <button
-                                  key={`out-${rel.path}`}
-                                  type="button"
-                                  className={styles.relationRow}
-                                  onClick={() => onNavigateDoc({ path: rel.path })}
-                                  data-testid={`okf-relation-out-${rel.path}`}
-                                >
-                                  <span className={styles.relationMain}>
-                                    <span className={styles.relationIcon}>
-                                      <WebIcon name={rel.icon} size={14} />
+                                <OkfHoverCard key={`out-${rel.path}`} path={rel.path} placement="left" asBlock>
+                                  <button
+                                    type="button"
+                                    className={styles.relationRow}
+                                    onClick={() => onNavigateDoc({ path: rel.path })}
+                                    data-testid={`okf-relation-out-${rel.path}`}
+                                  >
+                                    <span className={styles.relationMain}>
+                                      <span className={styles.relationIcon}>
+                                        <WebIcon name={rel.icon} size={14} />
+                                      </span>
+                                      <span className={styles.relationTitle}>{rel.title}</span>
                                     </span>
-                                    <span className={styles.relationTitle}>{rel.title}</span>
-                                  </span>
-                                  <span className={styles.relationBadge}>{rel.badge}</span>
-                                </button>
+                                    <span className={styles.relationBadge}>{rel.badge}</span>
+                                  </button>
+                                </OkfHoverCard>
                               ))}
                             </div>
                           )}
@@ -1176,21 +1221,22 @@ export function OkfRecordDrawer({
                               <p className={styles.emptyCopy}>No other pages mention this record yet.</p>
                             ) : (
                               cleanBacklinks.map((bl) => (
-                                <button
-                                  key={`in-${bl.path}`}
-                                  type="button"
-                                  className={styles.relationRow}
-                                  onClick={() => onNavigateDoc({ path: bl.path })}
-                                  data-testid={`okf-relation-in-${bl.path}`}
-                                >
-                                  <span className={styles.relationMain}>
-                                    <span className={styles.relationIcon}>
-                                      <WebIcon name={bl.icon} size={14} />
+                                <OkfHoverCard key={`in-${bl.path}`} path={bl.path} placement="left" asBlock>
+                                  <button
+                                    type="button"
+                                    className={styles.relationRow}
+                                    onClick={() => onNavigateDoc({ path: bl.path })}
+                                    data-testid={`okf-relation-in-${bl.path}`}
+                                  >
+                                    <span className={styles.relationMain}>
+                                      <span className={styles.relationIcon}>
+                                        <WebIcon name={bl.icon} size={14} />
+                                      </span>
+                                      <span className={styles.relationTitle}>{bl.title}</span>
                                     </span>
-                                    <span className={styles.relationTitle}>{bl.title}</span>
-                                  </span>
-                                  <span className={styles.relationBadge}>{bl.badge}</span>
-                                </button>
+                                    <span className={styles.relationBadge}>{bl.badge}</span>
+                                  </button>
+                                </OkfHoverCard>
                               ))
                             )}
                           </div>

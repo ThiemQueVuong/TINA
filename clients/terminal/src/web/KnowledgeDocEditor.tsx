@@ -10,6 +10,8 @@ import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
 import { LucianSelectionFormatting } from "./lucian/LucianSelectionFormatting";
 import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSlidingTabs";
 import { LucianFindReplaceBar } from "./lucian/LucianFindReplaceBar";
+import { OkfAiInlineEdit } from "./okf-workspace/OkfAiInlineEdit";
+import { selectSentenceAroundCaret } from "./okf-workspace/okfAiDiff";
 import { MdxDoc } from "../ui-kit/MdxDoc";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../ui-kit/docLinks";
 import { ScrollArea } from "../ui-kit/ScrollArea";
@@ -100,6 +102,12 @@ export function KnowledgeDocEditor({
   const [findSeedQuery, setFindSeedQuery] = useState("");
   const [findFocusSeq, setFindFocusSeq] = useState(0);
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [aiInlineState, setAiInlineState] = useState<{
+    start: number;
+    end: number;
+    text: string;
+    previousEditorValue: string;
+  } | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const previewPaneRef = useRef<HTMLDivElement>(null);
   const linkPickerAnchorRef = useRef<HTMLSpanElement>(null);
@@ -313,10 +321,49 @@ export function KnowledgeDocEditor({
     });
   };
 
+  const openAiInlineEdit = () => {
+    if (isPreviewMode || isRawMode) return;
+    const ta = taRef.current;
+    const selStart = ta?.selectionStart ?? selectionRange.start;
+    const selEnd = ta?.selectionEnd ?? selectionRange.end;
+    if (selEnd > selStart) {
+      const slice = editorValue.slice(selStart, selEnd);
+      if (slice.trim()) {
+        setLinkPickerOpen(false);
+        setFindOpen(false);
+        setAiInlineState({ start: selStart, end: selEnd, text: slice, previousEditorValue: editorValue });
+        return;
+      }
+    }
+    const expanded = selectSentenceAroundCaret(editorValue, selStart);
+    if (!expanded) return;
+    setLinkPickerOpen(false);
+    setFindOpen(false);
+    setAiInlineState({
+      start: expanded.start,
+      end: expanded.end,
+      text: expanded.text,
+      previousEditorValue: editorValue,
+    });
+    window.requestAnimationFrame(() => {
+      taRef.current?.setSelectionRange(expanded.start, expanded.end);
+    });
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       onSave();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !isRawMode && !isPreviewMode) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (aiInlineState) {
+        setAiInlineState(null);
+      } else {
+        openAiInlineEdit();
+      }
       return;
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
@@ -661,6 +708,27 @@ export function KnowledgeDocEditor({
             <WebIcon name="search" size={12} />
             <span>Find</span>
           </button>
+          {!isRawMode && (
+            <button
+              type="button"
+              className={styles.tinyBtn}
+              title={
+                isPreviewMode
+                  ? "Switch to Write or Split to rewrite with AI"
+                  : "Rewrite selection or current paragraph with Tina (⌘K)"
+              }
+              aria-pressed={Boolean(aiInlineState)}
+              disabled={isPreviewMode || !editorValue.trim()}
+              data-testid="editor-toolbar-ai-edit"
+              onClick={() => {
+                if (aiInlineState) setAiInlineState(null);
+                else openAiInlineEdit();
+              }}
+            >
+              <WebIcon name="sparkleSmall" size={12} />
+              <span>Edit with AI</span>
+            </button>
+          )}
           {devView && (
             <button
               type="button"
@@ -738,6 +806,45 @@ export function KnowledgeDocEditor({
         />
       )}
 
+      {aiInlineState && !isPreviewMode && !isRawMode && (
+        <OkfAiInlineEdit
+          open={true}
+          selectedText={aiInlineState.text}
+          docPath={path}
+          docTitle={parsed.displayTitle}
+          slug={slug}
+          surroundingBefore={editorValue.slice(0, aiInlineState.start)}
+          surroundingAfter={editorValue.slice(aiInlineState.end)}
+          onApply={(replacement) => {
+            const next = `${editorValue.slice(0, aiInlineState.start)}${replacement}${editorValue.slice(aiInlineState.end)}`;
+            const nextEnd = aiInlineState.start + replacement.length;
+            setEditorText(next);
+            setCursorPos(nextEnd);
+            setSelectionRange({ start: aiInlineState.start, end: nextEnd });
+            window.requestAnimationFrame(() => {
+              taRef.current?.focus({ preventScroll: true });
+              taRef.current?.setSelectionRange(aiInlineState.start, nextEnd);
+            });
+          }}
+          onUndoApplied={() => {
+            setEditorText(aiInlineState.previousEditorValue);
+            window.requestAnimationFrame(() => {
+              taRef.current?.focus({ preventScroll: true });
+              taRef.current?.setSelectionRange(aiInlineState.start, aiInlineState.end);
+            });
+          }}
+          onClose={() => {
+            const range = { start: aiInlineState.start, end: aiInlineState.end };
+            setAiInlineState(null);
+            window.requestAnimationFrame(() => {
+              taRef.current?.focus({ preventScroll: true });
+              taRef.current?.setSelectionRange(range.start, range.end);
+            });
+          }}
+          testId="editor-ai-inline-edit"
+        />
+      )}
+
       {/* ── Writing / Preview Canvas ── */}
       <div className={`${styles.editorGrid} ${mode === "split" ? styles.editorGridSplit : ""}`}>
         {mode !== "preview" && (
@@ -750,6 +857,7 @@ export function KnowledgeDocEditor({
               onWrap={(prefix, suffix, placeholder) => {
                 wrapSelection(prefix, suffix, placeholder);
               }}
+              onAiEdit={!isRawMode ? openAiInlineEdit : undefined}
             />
             <textarea
               ref={taRef}

@@ -24,6 +24,15 @@ import { WebIcon } from "../Icons";
 import { safeExternalHttpUrl } from "../knowledgeFriendly";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
+import { ConfirmMorph } from "../../ui-kit/arc/confirm-morph";
+import { Pencil, Play, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { OkfHoverCard } from "./OkfHoverCard";
+import { OkfEnrichCell, OkfEnrichColumnEditor } from "./OkfEnrichCell";
+import {
+  getExistingEnrichValue,
+  useOkfEnrichColumn,
+  type OkfEnrichRowFn,
+} from "./okfEnrichColumn";
 import {
   MAX_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
@@ -50,6 +59,7 @@ import styles from "./okfObjectWorkspace.module.css";
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CHECK_COL_WIDTH = 38;
+const ENRICH_COL_WIDTH = 278;
 const KEY_RESIZE_STEP = 16;
 
 export interface OkfCellPatch {
@@ -150,6 +160,10 @@ export interface OkfObjectTableProps {
   onCreateNew?: (objectDef: OkfObjectDef) => void;
   onBulkVerify?: (paths: readonly string[]) => void;
   onBulkDeprecate?: (paths: readonly string[]) => void;
+  enrichOpen?: boolean;
+  onEnrichRow?: OkfEnrichRowFn;
+  onCloseEnrich?: () => void;
+  onEnrichRunningChange?: (running: boolean) => void;
 }
 
 function normalizeDomainHref(raw: string): string | null {
@@ -351,6 +365,10 @@ export function OkfObjectTable({
   onCreateNew,
   onBulkVerify,
   onBulkDeprecate,
+  enrichOpen = false,
+  onEnrichRow,
+  onCloseEnrich,
+  onEnrichRunningChange,
 }: OkfObjectTableProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const edgeWrapRef = useRef<HTMLDivElement | null>(null);
@@ -384,9 +402,28 @@ export function OkfObjectTable({
   const [cellDraft, setCellDraft] = useState("");
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [cellFeedback, setCellFeedback] = useState<string | null>(null);
+  const [enrichScope, setEnrichScope] = useState<"missing" | "all">("missing");
+  const [enrichEditorOpen, setEnrichEditorOpen] = useState(false);
+  const enrichEditTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const enrich = useOkfEnrichColumn({
+    objectId: activeObject.id,
+    rows,
+    enrichRow: onEnrichRow,
+  });
+
+  useEffect(() => {
+    onEnrichRunningChange?.(enrich.running);
+  }, [enrich.running, onEnrichRunningChange]);
+
+  useEffect(() => {
+    if (!enrichOpen) {
+      setEnrichEditorOpen(false);
+    }
+  }, [enrichOpen]);
+
   const { progress, syncScrollFade } = useScrollFade(
     scrollRef,
-    `${activeObject.id}:${rows.length}:${pagination.pageIndex}:${density}:${isLoading}`,
+    `${activeObject.id}:${rows.length}:${pagination.pageIndex}:${density}:${isLoading}:${enrichOpen}`,
   );
 
   // Sync effective TanStack pagination size when user toggles 25 / 50 / All or row count changes
@@ -573,13 +610,19 @@ export function OkfObjectTable({
             const isVerifying = meta.verifyingPath === rec.path;
             return (
               <div className={styles.nameCellInner}>
-                {renderNameLead(rec)}
-                <span
-                  className={`${styles.nameCellTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
-                  title={rec.title}
+                <OkfHoverCard
+                  record={rec}
+                  openDelay={320}
+                  suppressIfActive
+                  className={styles.nameCellLeadTitle}
                 >
-                  {rec.title}
-                </span>
+                  {renderNameLead(rec)}
+                  <span
+                    className={`${styles.nameCellTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
+                  >
+                    {rec.title}
+                  </span>
+                </OkfHoverCard>
                 <span className={`${styles.nameRowActions} ${isVerifying ? styles.nameRowActionsVisible : ""}`}>
                   {canQuickVerify && (
                     <button
@@ -719,11 +762,18 @@ export function OkfObjectTable({
           const rawVal = formatRecordCellValue(rec, colId);
           const isTabular = colId === "updated" || colId === "date" || colId === "due";
           const isFitPill = (colId === "task_status" || colId === "priority") && rawVal !== "—";
+          const isEntityRefCol =
+            colId === "company" || colId === "owner" || colId === "assignee" || colId === "superseded_by";
           const inlineSpec = INLINE_CELL_SPECS[colId];
           if (inlineSpec && meta.writable && meta.onQuickPatchCell) {
             const isOpen = meta.activeEditor?.path === rec.path && meta.activeEditor.colId === colId;
             const isSaving = meta.savingCellKey === `${rec.path}:${colId}`;
-            return (
+            const content = isSaving ? (
+              <span className={styles.cellSavingText}>Saving…</span>
+            ) : (
+              renderSemanticCellContent(colId, rawVal)
+            );
+            const btn = (
               <button
                 type="button"
                 className={`${styles.cellEditBtn} ${isFitPill ? styles.cellEditBtnFit : ""} ${isTabular ? styles.tdTabular : ""} ${isOpen ? styles.cellEditBtnActive : ""}`}
@@ -734,15 +784,27 @@ export function OkfObjectTable({
                 onClick={(e) => meta.openCellEditor(e, rec, colId)}
                 data-testid={`okf-cell-edit-${colId}-${rec.path}`}
               >
-                {isSaving ? (
-                  <span className={styles.cellSavingText}>Saving…</span>
-                ) : (
-                  renderSemanticCellContent(colId, rawVal)
-                )}
+                {content}
               </button>
             );
+            if (isEntityRefCol && rawVal !== "—") {
+              return (
+                <OkfHoverCard name={rawVal} openDelay={280} disabled={isOpen || isSaving}>
+                  {btn}
+                </OkfHoverCard>
+              );
+            }
+            return btn;
           }
-          return renderSemanticCellContent(colId, rawVal);
+          const staticContent = renderSemanticCellContent(colId, rawVal);
+          if (isEntityRefCol && rawVal !== "—") {
+            return (
+              <OkfHoverCard name={rawVal} openDelay={280}>
+                {staticContent}
+              </OkfHoverCard>
+            );
+          }
+          return staticContent;
         },
       };
     });
@@ -845,7 +907,7 @@ export function OkfObjectTable({
   );
 
   const totalTableWidth = useMemo(() => {
-    let sum = CHECK_COL_WIDTH;
+    let sum = CHECK_COL_WIDTH + (enrichOpen ? ENRICH_COL_WIDTH : 0);
     for (const colId of visibleColumns) {
       sum += draggingCol === colId && liveDragWidth !== null
         ? liveDragWidth
@@ -854,7 +916,7 @@ export function OkfObjectTable({
             : OKF_COLUMNS[colId].width);
     }
     return sum;
-  }, [visibleColumns, columnWidths, draggingCol, liveDragWidth]);
+  }, [visibleColumns, columnWidths, draggingCol, liveDragWidth, enrichOpen]);
 
   const startColumnResize = (e: ReactPointerEvent<HTMLDivElement>, colId: OkfColumnId) => {
     if (!onResizeColumn || e.button !== 0) return;
@@ -969,6 +1031,36 @@ export function OkfObjectTable({
     return pages;
   }, [totalPages, pagination.pageIndex]);
 
+  const pageRecordList = useMemo(() => pageRows.map((r) => r.original), [pageRows]);
+  const enrichTargetRows = useMemo(() => {
+    if (!enrichOpen) return [] as OkfRecord[];
+    const selectedRows =
+      selectedPaths.size > 0
+        ? pageRecordList.filter((r) => selectedPaths.has(r.path))
+        : [];
+    const pool = selectedRows.length > 0 ? selectedRows : pageRecordList;
+    if (enrichScope === "all" || selectedRows.length > 0) return pool;
+    return pool.filter((r) => !getExistingEnrichValue(r, enrich.column.targetKey));
+  }, [enrichOpen, pageRecordList, selectedPaths, enrichScope, enrich.column.targetKey]);
+
+  const enrichFailedRows = useMemo(
+    () => pageRecordList.filter((r) => enrich.cells[r.path]?.status === "failed"),
+    [pageRecordList, enrich.cells],
+  );
+
+  const enrichProgress = useMemo(() => {
+    let completed = 0;
+    let total = 0;
+    for (const r of pageRecordList) {
+      const st = enrich.cells[r.path]?.status;
+      if (st && st !== "idle") {
+        total += 1;
+        if (st === "done" || st === "failed") completed += 1;
+      }
+    }
+    return { completed, total };
+  }, [pageRecordList, enrich.cells]);
+
   if (!isLoading && rows.length === 0) {
     return (
       <div className={styles.emptyState} data-testid="okf-table-empty">
@@ -1014,6 +1106,144 @@ export function OkfObjectTable({
 
   return (
     <div className={styles.surfaceWrap} aria-busy={isLoading || undefined}>
+      {enrichOpen && (
+        <div
+          className={styles.enrichBar}
+          role="region"
+          aria-label="AI Enrich column controls"
+          data-testid="okf-enrich-bar"
+          data-running={enrich.running ? "true" : undefined}
+        >
+          <span className={styles.srOnly} role="status" aria-live="polite" data-testid="okf-enrich-live">
+            {enrich.announcement}
+          </span>
+          <div className={styles.enrichBarLeft}>
+            <div className={styles.enrichBarPresets} role="group" aria-label="Target OKF field">
+              {enrich.presets.map((preset) => {
+                const isActive = enrich.column.targetKey === preset.targetKey;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`${styles.enrichPresetChip} ${isActive ? styles.enrichPresetChipActive : ""}`}
+                    aria-pressed={isActive}
+                    disabled={enrich.running}
+                    onClick={() => enrich.setColumn(preset)}
+                    data-testid={`okf-enrich-preset-${preset.id}`}
+                  >
+                    {preset.name}
+                  </button>
+                );
+              })}
+            </div>
+            {selectedPaths.size === 0 && (
+              <>
+                <span className={styles.enrichBarDivider} aria-hidden="true" />
+                <div className={styles.enrichScopeSwitch} role="group" aria-label="Rows to enrich">
+                  <button
+                    type="button"
+                    className={`${styles.enrichScopeBtn} ${enrichScope === "missing" ? styles.enrichScopeBtnActive : ""}`}
+                    aria-pressed={enrichScope === "missing"}
+                    disabled={enrich.running}
+                    onClick={() => setEnrichScope("missing")}
+                    data-testid="okf-enrich-scope-missing"
+                  >
+                    Missing only
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.enrichScopeBtn} ${enrichScope === "all" ? styles.enrichScopeBtnActive : ""}`}
+                    aria-pressed={enrichScope === "all"}
+                    disabled={enrich.running}
+                    onClick={() => setEnrichScope("all")}
+                    data-testid="okf-enrich-scope-all"
+                  >
+                    All
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className={styles.enrichBarRight}>
+            {!enrich.running && enrichFailedRows.length > 0 && writable && (
+              <button
+                type="button"
+                className={styles.enrichRetryAllBtn}
+                onClick={() => void enrich.runRows(enrichFailedRows)}
+                data-testid="okf-enrich-retry-failed"
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>Retry {enrichFailedRows.length}</span>
+              </button>
+            )}
+            {enrich.running ? (
+              <div className={styles.enrichProgressGroup}>
+                <span className={styles.enrichProgressMeta}>
+                  <span className={styles.enrichLiveDot} aria-hidden="true" />
+                  <span>
+                    Enriching {enrichProgress.completed}/{Math.max(1, enrichProgress.total)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className={styles.enrichStopBtn}
+                  onClick={enrich.stopAll}
+                  data-testid="okf-enrich-stop-btn"
+                >
+                  <Square size={9} fill="currentColor" aria-hidden="true" />
+                  <span>Stop</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className={styles.enrichRunBtn}
+                disabled={!writable || !onEnrichRow || enrichTargetRows.length === 0}
+                onClick={() => void enrich.runRows(enrichTargetRows)}
+                title={
+                  !writable
+                    ? "View-only space"
+                    : enrichTargetRows.length === 0
+                      ? "All visible rows already have a value — switch to All to re-run"
+                      : `Run Tina AI across ${enrichTargetRows.length} rows and write to frontmatter`
+                }
+                data-testid="okf-enrich-run-col-btn"
+              >
+                <Play size={10} fill="currentColor" aria-hidden="true" />
+                <span>
+                  {selectedPaths.size > 0
+                    ? `Enrich ${enrichTargetRows.length} selected`
+                    : `Run · ${enrichTargetRows.length}`}
+                </span>
+              </button>
+            )}
+            {onCloseEnrich && (
+              <button
+                type="button"
+                className={styles.enrichBarCloseBtn}
+                aria-label="Close AI Enrich column"
+                title="Hide Enrich column"
+                onClick={() => {
+                  enrich.stopAll();
+                  onCloseEnrich();
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {enrich.running && (
+            <span
+              className={styles.enrichProgressRail}
+              aria-hidden="true"
+              style={{
+                width: `${Math.max(6, Math.round((enrichProgress.completed / Math.max(1, enrichProgress.total)) * 100))}%`,
+              }}
+            />
+          )}
+        </div>
+      )}
       <div ref={edgeWrapRef} className={styles.tableEdgeWrap}>
       <ScrollArea
         orientation="both"
@@ -1035,15 +1265,19 @@ export function OkfObjectTable({
           >
             <colgroup>
               <col style={{ width: CHECK_COL_WIDTH }} />
-              {visibleColumns.map((colId) => {
+              {visibleColumns.flatMap((colId) => {
                 const isFluidName = colId === "name" && !hasCustomNameWidth && draggingCol !== "name";
-                return (
+                const baseCol = (
                   <col
                     key={colId}
                     style={isFluidName ? undefined : { width: getColWidth(colId) }}
                     data-col-fluid={isFluidName ? "true" : undefined}
                   />
                 );
+                if (colId === "name" && enrichOpen) {
+                  return [baseCol, <col key="__enrich__" style={{ width: ENRICH_COL_WIDTH }} />];
+                }
+                return [baseCol];
               })}
             </colgroup>
             <thead>
@@ -1061,13 +1295,13 @@ export function OkfObjectTable({
                       data-testid="okf-select-all"
                     />
                   </th>
-                  {headerGroup.headers.map((header) => {
+                  {headerGroup.headers.flatMap((header) => {
                     const colId = header.column.id as OkfColumnId;
                     const col = OKF_COLUMNS[colId];
                     const colWidth = getColWidth(colId);
                     const isFluidName = colId === "name" && !hasCustomNameWidth && draggingCol !== "name";
                     const isSorted = col.sortable && sort.field === col.sortable;
-                    return (
+                    const thEl = (
                       <th
                         key={header.id}
                         scope="col"
@@ -1115,6 +1349,67 @@ export function OkfObjectTable({
                         )}
                       </th>
                     );
+                    if (colId === "name" && enrichOpen) {
+                      return [
+                        thEl,
+                        <th
+                          key="__enrich_head__"
+                          scope="col"
+                          style={{ width: ENRICH_COL_WIDTH, minWidth: ENRICH_COL_WIDTH }}
+                          className={`${styles.th} ${styles.thEnrich}`}
+                          data-testid="okf-enrich-col-header"
+                        >
+                          <div className={styles.enrichHeadInner}>
+                            <div className={styles.enrichHeadCopy}>
+                              <span className={styles.enrichHeadTitleRow}>
+                                <Sparkles size={12} aria-hidden="true" className={styles.enrichHeadSparkle} />
+                                <span className={styles.enrichHeadName}>{enrich.column.name}</span>
+                              </span>
+                              <span className={styles.enrichHeadPrompt} title={enrich.column.prompt}>
+                                {enrich.column.prompt}
+                              </span>
+                            </div>
+                            {writable && (
+                              <button
+                                ref={enrichEditTriggerRef}
+                                type="button"
+                                className={styles.enrichHeadEditBtn}
+                                aria-label="Edit enrich prompt"
+                                aria-expanded={enrichEditorOpen}
+                                title="Edit column name, OKF field, and prompt"
+                                data-testid="okf-enrich-edit-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEnrichEditorOpen((v) => !v);
+                                }}
+                              >
+                                <Pencil size={12} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                          {enrichEditorOpen && (
+                            <OkfEnrichColumnEditor
+                              column={enrich.column}
+                              presets={enrich.presets}
+                              onSave={(nextCol) => {
+                                setEnrichEditorOpen(false);
+                                const rowsToRun =
+                                  enrichScope === "all"
+                                    ? pageRecordList
+                                    : pageRecordList.filter((r) => !getExistingEnrichValue(r, nextCol.targetKey));
+                                enrich.setColumn(nextCol, writable && onEnrichRow ? rowsToRun : undefined);
+                                enrichEditTriggerRef.current?.focus();
+                              }}
+                              onCancel={() => {
+                                setEnrichEditorOpen(false);
+                                enrichEditTriggerRef.current?.focus();
+                              }}
+                            />
+                          )}
+                        </th>,
+                      ];
+                    }
+                    return [thEl];
                   })}
                 </tr>
               ))}
@@ -1126,10 +1421,10 @@ export function OkfObjectTable({
                     <td className={`${styles.td} ${styles.tdStickyCheck}`}>
                       <span className={styles.skeletonBox} />
                     </td>
-                    {visibleColumns.map((colId) => {
+                    {visibleColumns.flatMap((colId) => {
                       const col = OKF_COLUMNS[colId];
                       if (colId === "name") {
-                        return (
+                        const nameTd = (
                           <td key={colId} className={`${styles.td} ${styles.tdStickyName}`}>
                             <div className={styles.nameCellInner}>
                               <span className={styles.skeletonCircle} />
@@ -1137,15 +1432,24 @@ export function OkfObjectTable({
                             </div>
                           </td>
                         );
+                        if (enrichOpen) {
+                          return [
+                            nameTd,
+                            <td key="__enrich_skel__" className={styles.td}>
+                              <span className={styles.skeletonBar} style={{ width: "74%" }} />
+                            </td>,
+                          ];
+                        }
+                        return [nameTd];
                       }
                       if (colId === "trust" || colId === "task_status" || colId === "priority") {
-                        return (
+                        return [
                           <td key={colId} className={styles.td}>
                             <span className={styles.skeletonPill} />
-                          </td>
-                        );
+                          </td>,
+                        ];
                       }
-                      return (
+                      return [
                         <td
                           key={colId}
                           className={`${styles.td} ${col.align === "right" ? styles.tdAlignRight : ""}`}
@@ -1154,8 +1458,8 @@ export function OkfObjectTable({
                             className={styles.skeletonBar}
                             style={{ width: col.align === "right" ? "34px" : "68%" }}
                           />
-                        </td>
-                      );
+                        </td>,
+                      ];
                     })}
                   </tr>
                 ))
@@ -1188,7 +1492,7 @@ export function OkfObjectTable({
                           data-testid={`okf-select-${rec.path}`}
                         />
                       </td>
-                      {tableRow.getVisibleCells().map((cell) => {
+                      {tableRow.getVisibleCells().flatMap((cell) => {
                         const colId = cell.column.id as OkfColumnId;
                         const col = OKF_COLUMNS[colId];
                         let tdClass = styles.td;
@@ -1222,11 +1526,28 @@ export function OkfObjectTable({
                                   return raw !== "—" ? raw : undefined;
                                 })()
                               : undefined;
-                        return (
+                        const tdEl = (
                           <td key={cell.id} className={tdClass} title={cellTitle}>
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}
                           </td>
                         );
+                        if (colId === "name" && enrichOpen) {
+                          return [
+                            tdEl,
+                            <td key={`${cell.id}__enrich`} className={`${styles.td} ${styles.tdEnrich}`}>
+                              <OkfEnrichCell
+                                rowPath={rec.path}
+                                rowTitle={rec.title}
+                                existingValue={getExistingEnrichValue(rec, enrich.column.targetKey)}
+                                cell={enrich.cells[rec.path]}
+                                writable={writable && Boolean(onEnrichRow)}
+                                disabled={enrich.running && enrich.cells[rec.path]?.status === "running"}
+                                onRunRow={() => void enrich.runSingleRow(rec)}
+                              />
+                            </td>,
+                          ];
+                        }
+                        return [tdEl];
                       })}
                     </tr>
                   );
@@ -1235,7 +1556,7 @@ export function OkfObjectTable({
 
               {!isLoading && onCreateNew && writable && (
                 <tr className={styles.quickAddRow}>
-                  <td colSpan={visibleColumns.length + 1} className={styles.quickAddCell}>
+                  <td colSpan={visibleColumns.length + 1 + (enrichOpen ? 1 : 0)} className={styles.quickAddCell}>
                     <button
                       type="button"
                       className={styles.quickAddBtn}
@@ -1255,26 +1576,30 @@ export function OkfObjectTable({
       {(selectedInView.length > 0 || bulkStatusMessage) && (
         <div className={styles.bulkDock}>
           <div
-            className={`${styles.bulkBar} ${selectedInView.length === 0 ? styles.bulkBarStatusOnly : ""}`}
+            className={`${styles.bulkBar} ${selectedInView.length === 0 ? styles.bulkBarStatusOnly : ""} ${confirmBulkDeprecate && !bulkStatusMessage ? styles.bulkBarConfirming : ""}`}
             data-testid="okf-bulk-bar"
             data-floating="true"
             role={selectedInView.length > 0 ? "region" : "status"}
             aria-label="Selected record actions"
           >
-            <div className={styles.bulkMeta}>
-              {selectedInView.length > 0 ? (
-                <>
-                  <span className={styles.bulkSelectionDot} aria-hidden="true" />
-                  <span>{selectedInView.length} selected</span>
-                </>
-              ) : (
-                <WebIcon name="check" size={13} className={styles.bulkStatusIcon} />
-              )}
-              {bulkStatusMessage && <span className={styles.bulkStatusNote}>{bulkStatusMessage}</span>}
-            </div>
+            {(!confirmBulkDeprecate || Boolean(bulkStatusMessage)) && (
+              <div className={styles.bulkMeta}>
+                {selectedInView.length > 0 ? (
+                  <>
+                    <span className={styles.bulkSelectionDot} aria-hidden="true" />
+                    <span>{selectedInView.length} selected</span>
+                  </>
+                ) : (
+                  <WebIcon name="check" size={13} className={styles.bulkStatusIcon} />
+                )}
+                {bulkStatusMessage && <span className={styles.bulkStatusNote}>{bulkStatusMessage}</span>}
+              </div>
+            )}
             {selectedInView.length > 0 && (
               <>
-                <span className={styles.bulkDivider} aria-hidden="true" />
+                {(!confirmBulkDeprecate || Boolean(bulkStatusMessage)) && (
+                  <span className={styles.bulkDivider} aria-hidden="true" />
+                )}
                 <div className={styles.bulkActions}>
                   {onBulkVerify && !confirmBulkDeprecate && (
                     <button
@@ -1288,42 +1613,34 @@ export function OkfObjectTable({
                       <span>{bulkBusy ? "Updating…" : `Verify (${verifiableSelected.length})`}</span>
                     </button>
                   )}
-                  {onBulkDeprecate &&
-                    (confirmBulkDeprecate ? (
-                      <>
-                        <button
-                          type="button"
-                          className={`${styles.dangerBtn} ${styles.bulkActionBtn}`}
-                          disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
-                          onClick={() => {
-                            setConfirmBulkDeprecate(false);
-                            onBulkDeprecate(deprecatableSelected);
-                          }}
-                          data-testid="okf-bulk-confirm-deprecate"
-                        >
-                          <span>{bulkBusy ? "Updating…" : `Confirm deprecate (${deprecatableSelected.length})`}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.ghostBtn} ${styles.bulkActionBtn}`}
-                          disabled={bulkBusy}
-                          onClick={() => setConfirmBulkDeprecate(false)}
-                          data-testid="okf-bulk-cancel-deprecate"
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`${styles.ghostBtn} ${styles.bulkActionBtn}`}
-                        disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
-                        onClick={() => setConfirmBulkDeprecate(true)}
-                        data-testid="okf-bulk-deprecate"
-                      >
-                        <span>Deprecate ({deprecatableSelected.length})</span>
-                      </button>
-                    ))}
+                  {onBulkDeprecate && (
+                    <ConfirmMorph
+                      label={`Deprecate (${deprecatableSelected.length})`}
+                      prompt={`Deprecate ${deprecatableSelected.length} ${deprecatableSelected.length === 1 ? "record" : "records"}?`}
+                      confirmLabel={bulkBusy ? "Updating…" : `Confirm deprecate (${deprecatableSelected.length})`}
+                      cancelLabel="Cancel"
+                      pendingLabel="Deprecating…"
+                      doneLabel="Deprecated"
+                      tone="danger"
+                      state={confirmBulkDeprecate ? "confirming" : "idle"}
+                      onStateChange={(next) => {
+                        setConfirmBulkDeprecate(next === "confirming");
+                      }}
+                      onConfirm={() => {
+                        setConfirmBulkDeprecate(false);
+                        onBulkDeprecate(deprecatableSelected);
+                      }}
+                      onCancel={() => setConfirmBulkDeprecate(false)}
+                      disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
+                      confirmTimeout={0}
+                      resultTimeout={0}
+                      cancelOnOutsidePress={false}
+                      triggerTestId="okf-bulk-deprecate"
+                      confirmTestId="okf-bulk-confirm-deprecate"
+                      cancelTestId="okf-bulk-cancel-deprecate"
+                      className={styles.bulkConfirmMorph}
+                    />
+                  )}
                   {!confirmBulkDeprecate && (
                     <button
                       type="button"

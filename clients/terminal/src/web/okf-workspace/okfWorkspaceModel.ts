@@ -50,7 +50,8 @@ export type OkfColumnId =
   | "assignee"
   | "due"
   | "priority"
-  | "phase";
+  | "phase"
+  | "summary";
 
 export type OkfSortField = "updated" | "name" | "stale_after" | "trust" | "sources" | "lifecycle";
 export type OkfSortDir = "asc" | "desc";
@@ -175,6 +176,7 @@ export const OKF_COLUMNS: Record<OkfColumnId, OkfColumnDef> = {
   due: { id: "due", label: "Due", width: 118 },
   priority: { id: "priority", label: "Priority", width: 106 },
   phase: { id: "phase", label: "Phase", width: 114 },
+  summary: { id: "summary", label: "Summary", width: 210 },
 };
 
 const CORE_ALL_COLUMNS: readonly OkfColumnId[] = [
@@ -190,7 +192,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     folderPrefix: null,
     section: "workspace",
     defaultColumns: ["name", "entity_type", "trust", "lifecycle", "stale_after", "sources", "updated"],
-    availableColumns: [...CORE_ALL_COLUMNS, "owner", "folder"],
+    availableColumns: [...CORE_ALL_COLUMNS, "owner", "folder", "summary"],
   },
   {
     id: "needs_review",
@@ -210,7 +212,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     folderPrefix: "kg/entities/company",
     section: "objects",
     defaultColumns: ["name", "domain", "industry", "trust", "lifecycle", "owner", "stale_after", "updated"],
-    availableColumns: ["name", "domain", "industry", "owner", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
+    availableColumns: ["name", "domain", "industry", "owner", "summary", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
   },
   {
     id: "person",
@@ -220,7 +222,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     folderPrefix: "kg/entities/person",
     section: "objects",
     defaultColumns: ["name", "role", "company", "email", "trust", "lifecycle", "updated"],
-    availableColumns: ["name", "role", "company", "email", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
+    availableColumns: ["name", "role", "company", "email", "summary", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
   },
   {
     id: "meeting",
@@ -270,7 +272,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     folderPrefix: "kg/concepts",
     section: "objects",
     defaultColumns: ["name", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
-    availableColumns: ["name", "trust", "lifecycle", "stale_after", "sources", "tags", "owner", "updated"],
+    availableColumns: ["name", "trust", "lifecycle", "stale_after", "sources", "tags", "owner", "summary", "updated"],
   },
   {
     id: "note",
@@ -280,7 +282,7 @@ export const BUILTIN_OBJECTS: readonly OkfObjectDef[] = [
     folderPrefix: "notes",
     section: "objects",
     defaultColumns: ["name", "folder", "trust", "lifecycle", "stale_after", "updated"],
-    availableColumns: ["name", "folder", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
+    availableColumns: ["name", "folder", "summary", "trust", "lifecycle", "stale_after", "sources", "tags", "updated"],
   },
   {
     id: "memory",
@@ -432,7 +434,7 @@ export function buildOkfObjectCatalog(records: readonly OkfRecord[]): {
       section: "objects",
       isCustom: true,
       defaultColumns: ["name", "trust", "lifecycle", "owner", "stale_after", "sources", "updated"],
-      availableColumns: ["name", "trust", "lifecycle", "owner", "stale_after", "sources", "tags", "updated"],
+      availableColumns: ["name", "summary", "trust", "lifecycle", "owner", "stale_after", "sources", "tags", "updated"],
     }));
 
   const workspaceObjs = BUILTIN_OBJECTS.filter((o) => o.section === "workspace");
@@ -824,6 +826,8 @@ export function formatRecordCellValue(rec: OkfRecord, colId: OkfColumnId): strin
       return rec.properties.priority || "—";
     case "phase":
       return rec.properties.phase || rec.properties.stage || rec.properties.status || "—";
+    case "summary":
+      return rec.properties.summary || "—";
     default:
       return "—";
   }

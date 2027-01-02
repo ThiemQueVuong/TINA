@@ -50,6 +50,9 @@ export interface OkfViewToolbarProps {
   onCreateNew?: (objectDef: OkfObjectDef) => void;
   panelOpen?: boolean;
   onTogglePanel?: () => void;
+  enrichOpen?: boolean;
+  enrichRunning?: boolean;
+  onToggleEnrich?: () => void;
 }
 
 const SORT_OPTIONS: ReadonlyArray<{ value: OkfSortField; label: string }> = [
@@ -94,6 +97,9 @@ export function OkfViewToolbar({
   onCreateNew,
   panelOpen = false,
   onTogglePanel,
+  enrichOpen = false,
+  enrichRunning = false,
+  onToggleEnrich,
 }: OkfViewToolbarProps) {
   const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | "save-view" | null>(null);
   const [newViewName, setNewViewName] = useState("");
@@ -404,7 +410,11 @@ export function OkfViewToolbar({
                           />
                         )}
                         {typeof tabCount === "number" && (
-                          <span className={styles.viewTabCount}>{tabCount}</span>
+                          <span
+                            className={`${styles.viewTabCount} ${tabCount === 0 ? styles.viewTabCountZero : ""}`}
+                          >
+                            {tabCount}
+                          </span>
                         )}
                       </button>
                       {view.isCustom && onDeleteCustomView && (
@@ -542,7 +552,7 @@ export function OkfViewToolbar({
           <div className={styles.menuAnchor}>
             <button
               type="button"
-              className={`${styles.toolbarToolBtn} ${openMenu === "filter" || dropdownFilterCount > 0 ? styles.toolbarToolBtnActive : ""}`}
+              className={`${styles.toolbarToolBtn} ${openMenu === "filter" ? styles.toolbarToolBtnOpen : ""} ${dropdownFilterCount > 0 ? styles.toolbarToolBtnActive : ""}`}
               aria-haspopup="dialog"
               aria-expanded={openMenu === "filter"}
               onClick={() => setOpenMenu((m) => (m === "filter" ? null : "filter"))}
@@ -550,6 +560,7 @@ export function OkfViewToolbar({
             >
               <WebIcon name="filter" size={13} />
               <span>{dropdownFilterCount > 0 ? `Filter · ${dropdownFilterCount}` : "Filter"}</span>
+              {dropdownFilterCount > 0 && <span className={styles.toolbarToolDot} aria-hidden="true" />}
             </button>
             {openMenu === "filter" && (
               <div className={`${styles.popover} ${styles.popoverRight} ${styles.filterPopover}`} role="dialog" aria-label="Filter records">
@@ -645,7 +656,7 @@ export function OkfViewToolbar({
           <div className={styles.menuAnchor}>
             <button
               type="button"
-              className={`${styles.toolbarToolBtn} ${openMenu === "sort" || isCustomSort ? styles.toolbarToolBtnActive : ""}`}
+              className={`${styles.toolbarToolBtn} ${openMenu === "sort" ? styles.toolbarToolBtnOpen : ""} ${isCustomSort ? styles.toolbarToolBtnActive : ""}`}
               aria-haspopup="menu"
               aria-expanded={openMenu === "sort"}
               title={`Sorted by ${activeSortLabel} (${sort.dir === "asc" ? "ascending" : "descending"})`}
@@ -654,6 +665,7 @@ export function OkfViewToolbar({
             >
               <WebIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={13} />
               <span>{isCustomSort ? `Sort: ${activeSortLabel}` : "Sort"}</span>
+              {isCustomSort && <span className={styles.toolbarToolDot} aria-hidden="true" />}
             </button>
             {openMenu === "sort" && (
               <div className={`${styles.popover} ${styles.popoverRight}`} role="menu" aria-label="Sort records">
@@ -713,7 +725,7 @@ export function OkfViewToolbar({
             <div className={styles.menuAnchor}>
               <button
                 type="button"
-                className={`${styles.toolbarToolBtn} ${openMenu === "columns" ? styles.toolbarToolBtnActive : ""}`}
+                className={`${styles.toolbarToolBtn} ${openMenu === "columns" ? styles.toolbarToolBtnOpen : ""}`}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "columns"}
                 onClick={() => setOpenMenu((m) => (m === "columns" ? null : "columns"))}
@@ -753,6 +765,24 @@ export function OkfViewToolbar({
                 </div>
               )}
             </div>
+          )}
+
+          {layout === "table" && onToggleEnrich && (
+            <button
+              type="button"
+              className={`${styles.toolbarToolBtn} ${enrichOpen ? styles.toolbarToolBtnEnrichActive : ""}`}
+              aria-pressed={enrichOpen}
+              aria-label="AI Enrich column"
+              title="Run Tina AI across rows to fill missing fields into OKF frontmatter"
+              onClick={onToggleEnrich}
+              data-testid="okf-enrich-toggle"
+            >
+              <span className={styles.toolbarEnrichIcon} aria-hidden="true">
+                <WebIcon name="sparkleSmall" size={13} />
+              </span>
+              <span>Enrich</span>
+              {enrichRunning && <span className={styles.enrichLiveDot} aria-hidden="true" />}
+            </button>
           )}
 
           <span className={styles.toolbarToolSep} aria-hidden="true" />

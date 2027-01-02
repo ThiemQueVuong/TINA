@@ -16,11 +16,13 @@ interface SelectionState {
 export function LucianSelectionTooltip({
   containerRef,
   onAskQuote,
+  onEditWithAi,
   onCreateTask,
   onToggleHighlight,
 }: {
   containerRef: RefObject<HTMLElement | null>;
   onAskQuote?: (quote: string) => void;
+  onEditWithAi?: (quote: string, anchor: { x: number; y: number }) => void;
   onCreateTask?: (quote: string) => void;
   onToggleHighlight?: (segmentKey: string) => boolean | void;
 }) {
@@ -217,6 +219,16 @@ export function LucianSelectionTooltip({
     clearSelection();
   };
 
+  const handleEditWithAi = () => {
+    if (!selection || !onEditWithAi) return;
+    const quote = selection.text.slice(0, 1800);
+    const anchor = { x: selection.x, y: selection.y };
+    pointerInsideTipRef.current = false;
+    onEditWithAi(quote, anchor);
+    window.getSelection?.()?.removeAllRanges();
+    clearSelection();
+  };
+
   const handleCreateTask = () => {
     if (!selection || !onCreateTask) return;
     const quote = selection.text.slice(0, 240);
@@ -265,6 +277,28 @@ export function LucianSelectionTooltip({
     >
       {selection && (
         <>
+          {onEditWithAi && (
+            <button
+              type="button"
+              className="u220-ask"
+              aria-label="Edit selection with AI"
+              title="Edit selection with Tina (⌘K)"
+              data-testid="lucian-selection-ai-edit"
+              onClick={handleEditWithAi}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M11.6 2.4l2 2-7.4 7.4-2.6.6.6-2.6 7.4-7.4Z"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>Edit with AI</span>
+            </button>
+          )}
+
           {onAskQuote && (
             <button
               type="button"

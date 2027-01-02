@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -31,7 +32,21 @@ import { OkfObjectWorkspace } from "./okf-workspace/OkfObjectWorkspace";
 import type { OkfCellPatch } from "./okf-workspace/OkfObjectTable";
 import { OkfRecordDrawer, type OkfPropertyPatch } from "./okf-workspace/OkfRecordDrawer";
 import { OkfMemoryInbox } from "./okf-workspace/OkfMemoryInbox";
+import { OkfDocLinkPreviewBridge, OkfEntityPreviewProvider, OkfHoverCard } from "./okf-workspace/OkfHoverCard";
+import { readOkfSplitShare, writeOkfSplitShare } from "./okf-workspace/OkfResizeHandle";
+import { OkfUndoToast, type OkfUndoBatch, type OkfUndoSnapshot } from "./okf-workspace/OkfUndoToast";
+import { OkfAiInlineEdit } from "./okf-workspace/OkfAiInlineEdit";
+import { applyDocumentSliceEdit } from "./okf-workspace/okfAiDiff";
 import {
+  buildRowEnrichPrompt,
+  parseEnrichResponse,
+  type OkfEnrichRowFn,
+} from "./okf-workspace/okfEnrichColumn";
+import { streamChatTurn } from "../surfaces/chatStream";
+import { InlineEdit } from "../ui-kit/arc/inline-edit";
+import { ResizablePanel, ResizablePanels } from "../ui-kit/arc/resizable-panels";
+import {
+  buildOkfWorkspaceRecords,
   getDrawerEditableFields,
   getObjectDisplayMeta,
   getPersonAvatarTone,
@@ -79,6 +94,7 @@ import {
   isUploadedOrNonMarkdown,
   parseDocumentClean,
   patchFrontmatterField,
+  renameDocumentTitle,
   safeExternalHttpUrl,
   sectionFromPath,
   upsertFrontmatterField,
@@ -858,6 +874,54 @@ export function KnowledgeView({
     writeKnowledgeCopilotOpen(copilotOpen);
   }, [copilotOpen]);
   const [graphRefreshKey, setGraphRefreshKey] = useState(0);
+  const [undoBatch, setUndoBatch] = useState<OkfUndoBatch | null>(null);
+  const undoBatchIdRef = useRef(0);
+  const pushUndoSnapshots = useCallback((entries: readonly OkfUndoSnapshot[]) => {
+    if (entries.length === 0) return;
+    setUndoBatch((prev) => {
+      const sameWs =
+        prev &&
+        prev.entries.length > 0 &&
+        prev.entries[0]!.wsId === entries[0]!.wsId &&
+        prev.entries[0]!.slug === entries[0]!.slug;
+      if (sameWs && prev) {
+        const merged = new Map<string, OkfUndoSnapshot>();
+        for (const e of prev.entries) merged.set(e.path, e);
+        for (const e of entries) {
+          if (!merged.has(e.path)) merged.set(e.path, e);
+        }
+        return {
+          id: prev.id,
+          revision: prev.revision + 1,
+          entries: Array.from(merged.values()),
+        };
+      }
+      undoBatchIdRef.current += 1;
+      return {
+        id: undoBatchIdRef.current,
+        revision: 1,
+        entries: [...entries],
+      };
+    });
+  }, []);
+  const [initialOutlineShare] = useState<number>(() => readOkfSplitShare("outline", 22, 14, 38));
+  const [isDesktopDocSplit, setIsDesktopDocSplit] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
+    const mq = window.matchMedia("(min-width: 1181px)");
+    return mq.matches || window.innerWidth >= 1181;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1181px)");
+    const sync = () => setIsDesktopDocSplit(mq.matches || window.innerWidth >= 1181);
+    sync();
+    mq.addEventListener?.("change", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      mq.removeEventListener?.("change", sync);
+      window.removeEventListener("resize", sync);
+    };
+  }, []);
   const [backlinks, setBacklinks] = useState<WorkspaceSearchHit[]>([]);
   const [backlinksLoading, setBacklinksLoading] = useState(false);
 
@@ -1009,9 +1073,34 @@ export function KnowledgeView({
   const notifyInline = useCallback((message: string, tone: "warn" | "info" | "success" = "warn") => {
     setNotice({ message, tone });
   }, []);
+  const [copilotSelection, setCopilotSelection] = useState<{ text: string; docPath: string } | null>(null);
+  const [readerAiEdit, setReaderAiEdit] = useState<{ text: string; anchor: { x: number; y: number } } | null>(null);
+  const [aiAppliedFlash, setAiAppliedFlash] = useState(false);
+  const aiAppliedTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const docScrollRef = useRef<HTMLDivElement>(null);
   const docProseRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCopilotSelection(null);
+    setReaderAiEdit(null);
+  }, [selectedPath, selectedWsId]);
+
+  useEffect(() => {
+    return () => {
+      if (aiAppliedTimerRef.current !== null) window.clearTimeout(aiAppliedTimerRef.current);
+    };
+  }, []);
+
+  const triggerAiAppliedSweep = useCallback(() => {
+    setAiAppliedFlash(false);
+    window.requestAnimationFrame(() => setAiAppliedFlash(true));
+    if (aiAppliedTimerRef.current !== null) window.clearTimeout(aiAppliedTimerRef.current);
+    aiAppliedTimerRef.current = window.setTimeout(() => {
+      setAiAppliedFlash(false);
+      aiAppliedTimerRef.current = null;
+    }, 950);
+  }, []);
 
   // Automatically expand Advanced GitHub Sync when Developer view is enabled
   useEffect(() => {
@@ -1251,6 +1340,46 @@ export function KnowledgeView({
     activeTabRef.current = activeTab;
   }, [activeWs, selectedPath, editing, activeTab]);
   const doc = loadedDocKey === `${activeWs.slug ?? ""}/${selectedPath}` ? documentValue : null;
+
+  // Scoped Cmd/Ctrl+K in Full-page Reader: activates ONLY when text is selected inside docProseRef on a writable page
+  useEffect(() => {
+    const canEditCurrentReader = Boolean(
+      selectedPath &&
+        doc?.writable &&
+        !editing &&
+        !activeWs.readOnly &&
+        activeWs.kind !== "global" &&
+        !isUploadedOrNonMarkdown(selectedPath),
+    );
+    if (!canEditCurrentReader) return;
+
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+      const container = docProseRef.current;
+      if (!container) return;
+      const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const anchorNode = sel.anchorNode;
+      const focusNode = sel.focusNode;
+      if (!anchorNode || !focusNode || !container.contains(anchorNode) || !container.contains(focusNode)) {
+        return;
+      }
+      const text = sel.toString().replace(/\s+/g, " ").trim();
+      if (text.length < 3) return;
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      e.preventDefault();
+      e.stopPropagation();
+      setReaderAiEdit({
+        text: text.slice(0, 1800),
+        anchor: {
+          x: rect.left + rect.width / 2,
+          y: rect.bottom,
+        },
+      });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [selectedPath, doc?.writable, editing, activeWs.readOnly, activeWs.kind]);
 
   const isUnsaved = editing && doc !== null && draft !== doc.content;
   const confirmDiscardDraft = useCallback((): boolean => {
@@ -1950,6 +2079,325 @@ export function KnowledgeView({
     [activeWs],
   );
 
+  const handleEnrichTableRow = useCallback<OkfEnrichRowFn>(
+    async (row, ctx) => {
+      if (!activeWs || activeWs.readOnly || activeWs.kind === "global") {
+        throw new Error("View-only space");
+      }
+      const targetWs = activeWs;
+      ctx.setActivity(`Reading ${row.title}…`);
+      const loaded = await readWorkspaceDocument(row.path, targetWs.slug ? { slug: targetWs.slug } : undefined);
+      if (ctx.signal.aborted) throw new Error("Stopped");
+      if (!loaded.writable) throw new Error("Read-only file");
+
+      ctx.setActivity(`Extracting ${ctx.column.name}…`);
+      const prompt = buildRowEnrichPrompt({
+        row,
+        column: ctx.column,
+        pageContent: loaded.content,
+      });
+      const safeSlug = (targetWs.slug || "personal").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 18);
+      const session = `kb-enrich-${safeSlug}-${Date.now().toString(36)}-${ctx.attempt}`;
+      let accum = "";
+      let finalReply = "";
+      let streamErr: string | null = null;
+
+      await streamChatTurn(
+        {
+          prompt,
+          session,
+          active: { kind: "file", ref: `@file:${row.path}` },
+          context: {
+            tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+            surface: { list: "files", tab: { kind: "doc" } },
+            focus: { kind: "file", ref: `@file:${row.path}` },
+          },
+        },
+        {
+          onDelta: (chunk) => {
+            accum += chunk;
+          },
+          onReply: (reply) => {
+            if (reply) finalReply = reply;
+          },
+          onTool: (tool) => {
+            if (tool) ctx.setActivity(`Checking ${tool.replace(/_/g, " ")}…`);
+          },
+          onCommit: () => {},
+          onRejected: () => {
+            streamErr = "Not allowed in this space";
+          },
+          onModelFailure: (reply) => {
+            streamErr = reply || "Tina could not enrich row";
+          },
+          onError: (msg) => {
+            streamErr = msg || "Enrich request failed";
+          },
+          onStarting: () => {},
+        },
+        { signal: ctx.signal },
+      );
+
+      if (ctx.signal.aborted) throw new Error("Stopped");
+      if (streamErr) throw new Error(streamErr);
+
+      const parsed = parseEnrichResponse(finalReply || accum, ctx.column.targetKey);
+      if (!parsed) {
+        throw new Error("No info found in page");
+      }
+
+      ctx.setActivity("Saving to OKF…");
+      const ok = await handleQuickPatchTableCell({
+        path: row.path,
+        key: ctx.column.targetKey,
+        label: ctx.column.name,
+        value: parsed.value,
+      });
+      if (!ok) {
+        throw new Error("Could not save to OKF");
+      }
+      return parsed;
+    },
+    [activeWs, handleQuickPatchTableCell],
+  );
+
+  const handleRenameCurrentDocTitle = useCallback(
+    async (nextTitle: string): Promise<void> => {
+      if (!selectedPath || !doc?.writable || !doc.sha256 || !activeWs || editingRef.current) {
+        throw new Error("Document is not writable.");
+      }
+      const cleanTitle = nextTitle.replace(/\s+/g, " ").trim();
+      if (!cleanTitle) throw new Error("Title cannot be empty.");
+      const targetWs = activeWs;
+      const targetPath = selectedPath;
+      const startDocKey = `${targetWs.slug ?? ""}/${targetPath}`;
+      const startDocReq = docRequest.current;
+
+      const parsedBefore = parseDocumentClean(doc.content, targetPath);
+      let nextContent = renameDocumentTitle(doc.content, targetPath, cleanTitle);
+      if (nextContent === doc.content) return;
+      if (parsedBefore.fieldMap.updated !== undefined) {
+        nextContent = patchFrontmatterField(nextContent, "updated", new Date().toISOString());
+      }
+
+      const res = await saveWorkspaceDocument({
+        path: targetPath,
+        content: nextContent,
+        expected_sha256: doc.sha256,
+        slug: targetWs.slug,
+        commit: true,
+        commit_message: `Rename page to ${cleanTitle}`,
+      });
+      invalidateDocLinkCaches();
+      setGraphRefreshKey((k) => k + 1);
+
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
+      const sameDoc = startDocReq === docRequest.current && activeDocKeyRef.current === startDocKey;
+      const cacheKey = titleCacheKey(targetWs.id, targetWs.slug, targetPath);
+      setResolvedTitles((prev) => ({ ...prev, [cacheKey]: cleanTitle }));
+      if (sameWs && sameDoc) {
+        setDoc({ content: nextContent, sha256: res.sha256, writable: true });
+        if (!editingRef.current) setDraft(nextContent);
+      }
+      if (sameWs) {
+        const okfReq = ++okfRequestRef.current;
+        void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+          .then((next) => {
+            const nowWs = activeTreeWorkspace.current;
+            const stillSameWs =
+              nowWs.id === targetWs.id && nowWs.slug === targetWs.slug && nowWs.slotSlug === targetWs.slotSlug;
+            if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
+          })
+          .catch(() => {});
+      }
+    },
+    [selectedPath, doc, activeWs],
+  );
+
+  const handleUndoBatch = useCallback(
+    async (entries: readonly OkfUndoSnapshot[]): Promise<void> => {
+      if (entries.length === 0) return;
+      let restoredCount = 0;
+      let recreatedAny = false;
+      let lastRestoredDeletePath: string | null = null;
+      const targetWsId = entries[0]!.wsId;
+      const targetSlug = entries[0]!.slug;
+
+      for (const entry of entries) {
+        let expectedSha: string | null = null;
+        if (entry.kind === "deprecate" || entry.kind === "ai-edit") {
+          const current = await readWorkspaceDocument(entry.path, entry.slug ? { slug: entry.slug } : undefined);
+          if (!current.writable || !current.sha256) {
+            throw new Error(`Cannot restore ${entry.title}`);
+          }
+          expectedSha = current.sha256;
+        }
+        const saved = await saveWorkspaceDocument({
+          path: entry.path,
+          content: entry.previousContent,
+          expected_sha256: expectedSha,
+          slug: entry.slug,
+          commit: true,
+          commit_message:
+            entry.kind === "delete"
+              ? `Restore deleted page ${entry.title}`
+              : entry.kind === "ai-edit"
+                ? `Undo AI edit on ${entry.title}`
+                : `Restore ${entry.title} from deprecated`,
+        });
+        restoredCount += 1;
+        if (entry.kind === "delete") {
+          recreatedAny = true;
+          lastRestoredDeletePath = entry.path;
+        }
+        const curWs = activeTreeWorkspace.current;
+        const sameWs = curWs.id === targetWsId && curWs.slug === targetSlug;
+        const docKey = `${targetSlug ?? ""}/${entry.path}`;
+        if (sameWs && activeDocKeyRef.current === docKey) {
+          setDoc({ content: entry.previousContent, sha256: saved.sha256, writable: true });
+          if (!editingRef.current) setDraft(entry.previousContent);
+        }
+      }
+
+      if (restoredCount === 0) {
+        throw new Error("Nothing restored");
+      }
+
+      invalidateDocLinkCaches();
+      setGraphRefreshKey((k) => k + 1);
+      const curWs = activeTreeWorkspace.current;
+      const sameWs = curWs.id === targetWsId && curWs.slug === targetSlug;
+      if (sameWs && activeWs) {
+        if (recreatedAny) {
+          await loadTreeAndMeta(activeWs, false);
+          if (lastRestoredDeletePath && !selectedPath) {
+            setSelectedPath(lastRestoredDeletePath);
+          }
+        } else {
+          const okfReq = ++okfRequestRef.current;
+          const nextOkf = await readWorkspaceOkfStatus(targetSlug ? { slug: targetSlug } : undefined).catch(() => null);
+          if (nextOkf && okfReq === okfRequestRef.current) setOkfStatus(nextOkf);
+        }
+      }
+    },
+    [activeWs, loadTreeAndMeta, selectedPath],
+  );
+
+  const handleApplyAiDocumentSlice = useCallback(
+    async (opts: {
+      before: string;
+      after: string;
+      label: string;
+      pushToastUndo?: boolean;
+    }): Promise<{ previousContent: string } | null> => {
+      if (!selectedPath || !doc?.writable || !doc.sha256 || !activeWs || activeWs.readOnly || editingRef.current) {
+        return null;
+      }
+      const targetWs = activeWs;
+      const targetPath = selectedPath;
+      const startDocKey = `${targetWs.slug ?? ""}/${targetPath}`;
+      const startDocReq = docRequest.current;
+      const previousContent = doc.content;
+
+      const parsedBefore = parseDocumentClean(previousContent, targetPath);
+      let nextContent = applyDocumentSliceEdit(previousContent, opts.before, opts.after);
+      if (!nextContent || nextContent === previousContent) return null;
+      if (parsedBefore.fieldMap.updated !== undefined) {
+        nextContent = patchFrontmatterField(nextContent, "updated", new Date().toISOString());
+      }
+
+      const titleLabel = friendlyPageTitle(targetPath, nextContent);
+      const res = await saveWorkspaceDocument({
+        path: targetPath,
+        content: nextContent,
+        expected_sha256: doc.sha256,
+        slug: targetWs.slug,
+        commit: true,
+        commit_message: `Apply AI edit (${opts.label}) on ${titleLabel}`,
+      });
+      invalidateDocLinkCaches();
+      setGraphRefreshKey((k) => k + 1);
+
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
+      const sameDoc = startDocReq === docRequest.current && activeDocKeyRef.current === startDocKey;
+      if (sameWs && sameDoc) {
+        setDoc({ content: nextContent, sha256: res.sha256, writable: true });
+        if (!editingRef.current) setDraft(nextContent);
+        triggerAiAppliedSweep();
+      }
+      if (sameWs) {
+        const okfReq = ++okfRequestRef.current;
+        void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+          .then((next) => {
+            const nowWs = activeTreeWorkspace.current;
+            const stillSameWs =
+              nowWs.id === targetWs.id && nowWs.slug === targetWs.slug && nowWs.slotSlug === targetWs.slotSlug;
+            if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
+          })
+          .catch(() => {});
+      }
+      if (opts.pushToastUndo) {
+        pushUndoSnapshots([
+          {
+            path: targetPath,
+            title: titleLabel,
+            previousContent,
+            kind: "ai-edit",
+            slug: targetWs.slug,
+            wsId: targetWs.id,
+          },
+        ]);
+      }
+      return { previousContent };
+    },
+    [selectedPath, doc, activeWs, triggerAiAppliedSweep, pushUndoSnapshots],
+  );
+
+  const handleUndoAiDocumentContent = useCallback(
+    async (previousContent: string): Promise<void> => {
+      if (!selectedPath || !doc?.writable || !activeWs || activeWs.readOnly) return;
+      const targetWs = activeWs;
+      const targetPath = selectedPath;
+      const startDocKey = `${targetWs.slug ?? ""}/${targetPath}`;
+      const current = await readWorkspaceDocument(targetPath, targetWs.slug ? { slug: targetWs.slug } : undefined);
+      if (!current.writable || !current.sha256) {
+        throw new Error("Could not undo edit on this document.");
+      }
+      const titleLabel = friendlyPageTitle(targetPath, previousContent);
+      const saved = await saveWorkspaceDocument({
+        path: targetPath,
+        content: previousContent,
+        expected_sha256: current.sha256,
+        slug: targetWs.slug,
+        commit: true,
+        commit_message: `Undo AI edit on ${titleLabel}`,
+      });
+      invalidateDocLinkCaches();
+      setGraphRefreshKey((k) => k + 1);
+      const curWs = activeTreeWorkspace.current;
+      const sameWs =
+        curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
+      if (sameWs && activeDocKeyRef.current === startDocKey) {
+        setDoc({ content: previousContent, sha256: saved.sha256, writable: true });
+        if (!editingRef.current) setDraft(previousContent);
+        triggerAiAppliedSweep();
+      }
+      if (sameWs) {
+        const okfReq = ++okfRequestRef.current;
+        void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+          .then((next) => {
+            if (okfReq === okfRequestRef.current) setOkfStatus(next);
+          })
+          .catch(() => {});
+      }
+    },
+    [selectedPath, doc?.writable, activeWs, triggerAiAppliedSweep],
+  );
+
   const handlePatchDrawerProperty = useCallback(
     async (patch: OkfPropertyPatch): Promise<boolean> => {
       if (!selectedPath || !doc?.writable || !doc.sha256 || !activeWs || editingRef.current) return false;
@@ -2477,18 +2925,20 @@ export function KnowledgeView({
   const handleDeleteDoc = async () => {
     if (!selectedPath || !doc?.sha256 || !doc.writable || !activeWs) return;
     setPageMenuOpen(false);
-    const label = friendlyPageTitle(selectedPath, doc.content);
-    if (typeof window !== "undefined" && !window.confirm(`Delete "${label}"? This cannot be undone.`)) return;
+    const targetWs = activeWs;
+    const targetPath = selectedPath;
+    const previousContent = doc.content;
+    const label = friendlyPageTitle(targetPath, previousContent);
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       await deleteWorkspaceDocument({
-        path: selectedPath,
+        path: targetPath,
         expected_sha256: doc.sha256,
-        slug: activeWs.slug,
+        slug: targetWs.slug,
       });
-      const delKey = titleCacheKey(activeWs.id, activeWs.slug, selectedPath);
+      const delKey = titleCacheKey(targetWs.id, targetWs.slug, targetPath);
       titleHydrateAttemptedRef.current.delete(delKey);
       setResolvedTitles((prev) => {
         if (!(delKey in prev)) return prev;
@@ -2498,8 +2948,18 @@ export function KnowledgeView({
       });
       invalidateDocLinkCaches();
       setGraphRefreshKey((k) => k + 1);
-      notifySuccess(`Deleted “${label}”`);
-      await loadTreeAndMeta(activeWs, false);
+      setFullPageReader(false);
+      pushUndoSnapshots([
+        {
+          path: targetPath,
+          title: label,
+          previousContent,
+          kind: "delete",
+          slug: targetWs.slug,
+          wsId: targetWs.id,
+        },
+      ]);
+      await loadTreeAndMeta(targetWs, false);
     } catch (err) {
       setError(presentError(err).headline);
     } finally {
@@ -3165,7 +3625,8 @@ export function KnowledgeView({
     setError(null);
     setNotice(null);
     try {
-      const titleLabel = friendlyPageTitle(targetPath, doc.content);
+      const previousContent = doc.content;
+      const titleLabel = friendlyPageTitle(targetPath, previousContent);
       const replacementLabel = chosenReplacement ? libraryPageTitle(chosenReplacement) : null;
       const res = await supersedeWorkspaceDocument({
         path: targetPath,
@@ -3203,11 +3664,16 @@ export function KnowledgeView({
         if (res.commit_error) {
           notifyInline(res.commit_error, "warn");
         } else {
-          notifySuccess(
-            replacementLabel
-              ? `Deprecated “${titleLabel}” → replaced by “${replacementLabel}”`
-              : `Marked “${titleLabel}” as deprecated`,
-          );
+          pushUndoSnapshots([
+            {
+              path: targetPath,
+              title: titleLabel,
+              previousContent,
+              kind: "deprecate",
+              slug: targetWs.slug,
+              wsId: targetWs.id,
+            },
+          ]);
         }
       }
     } catch (err) {
@@ -5156,16 +5622,20 @@ export function KnowledgeView({
     </>
   );
 
-  const docReaderPane = selectedPath ? (
-    <div className={styles.docBodySplit}>
-      <ScrollArea
-        orientation="vertical"
-        className={styles.docScrollWrap}
-        viewportRef={docScrollRef}
-        viewportClassName={styles.docScroll}
-        overlaySlot={<ScrollFade progress={docFadeProgress} />}
-        onScroll={syncDocScrollFade}
-      >
+  const classicPreviewRecords = useMemo(
+    () => (layoutMode === "classic" ? buildOkfWorkspaceRecords(okfStatus, files, workspaceTitleOverrides) : []),
+    [layoutMode, okfStatus, files, workspaceTitleOverrides],
+  );
+
+  const docScrollContent = selectedPath ? (
+    <ScrollArea
+      orientation="vertical"
+      className={styles.docScrollWrap}
+      viewportRef={docScrollRef}
+      viewportClassName={styles.docScroll}
+      overlaySlot={<ScrollFade progress={docFadeProgress} />}
+      onScroll={syncDocScrollFade}
+    >
         <div className={styles.docInner} style={editing ? { maxWidth: 960 } : undefined}>
           {docLoading || loadedDocKey !== `${activeWs?.slug ?? ""}/${selectedPath}` ? (
             <LucianSkeletonList count={4} variant="chat" label="Opening page…" />
@@ -5264,7 +5734,21 @@ export function KnowledgeView({
                   )}
 
                   <div className={styles.pageHeroText}>
-                    <h1 className={styles.pageTitle}>{parsedDoc.displayTitle}</h1>
+                    {doc.writable && !activeWs?.readOnly && activeWs?.kind !== "global" ? (
+                      <InlineEdit
+                        as="h1"
+                        variant="title"
+                        label="Page title"
+                        value={parsedDoc.displayTitle}
+                        placeholder="Untitled page"
+                        validate={(next) => (!next ? "Title cannot be empty" : null)}
+                        onSave={handleRenameCurrentDocTitle}
+                        className={styles.pageTitleInline}
+                        testId="knowledge-page-title-edit"
+                      />
+                    ) : (
+                      <h1 className={styles.pageTitle}>{parsedDoc.displayTitle}</h1>
+                    )}
                     <div className={styles.pageSubtitleRow}>
                       <span className={styles.pageEntityLabel} data-testid="knowledge-page-entity-label">
                         {openPageObjectMeta?.singular ?? openPageCategory?.singular ?? "Page"}
@@ -5383,26 +5867,34 @@ export function KnowledgeView({
 
                 {(docProperties.length > 0 || parsedDoc.tags.length > 0) && (
                   <dl className={styles.pagePropsStrip} data-testid="knowledge-page-properties">
-                    {docProperties.map((prop) => (
-                      <div key={prop.key} className={styles.pagePropRow}>
-                        <dt className={styles.pagePropLabel}>{prop.label}</dt>
-                        <dd className={`${styles.pagePropValue} ${prop.warn ? styles.pagePropValueWarn : ""}`}>
-                          {prop.href ? (
-                            <a
-                              href={prop.href}
-                              target={prop.external ? "_blank" : undefined}
-                              rel={prop.external ? "noopener noreferrer" : undefined}
-                              className={styles.pagePropLink}
-                            >
+                    {docProperties.map((prop) => {
+                      const isEntityRefProp =
+                        prop.key === "company" || prop.key === "owner" || prop.key === "assignee";
+                      return (
+                        <div key={prop.key} className={styles.pagePropRow}>
+                          <dt className={styles.pagePropLabel}>{prop.label}</dt>
+                          <dd className={`${styles.pagePropValue} ${prop.warn ? styles.pagePropValueWarn : ""}`}>
+                            {prop.href ? (
+                              <a
+                                href={prop.href}
+                                target={prop.external ? "_blank" : undefined}
+                                rel={prop.external ? "noopener noreferrer" : undefined}
+                                className={styles.pagePropLink}
+                              >
+                                <span>{prop.value}</span>
+                                <WebIcon name="externalLink" size={11} />
+                              </a>
+                            ) : isEntityRefProp ? (
+                              <OkfHoverCard name={prop.value} placement="bottom" openDelay={240}>
+                                <span>{prop.value}</span>
+                              </OkfHoverCard>
+                            ) : (
                               <span>{prop.value}</span>
-                              <WebIcon name="externalLink" size={11} />
-                            </a>
-                          ) : (
-                            <span>{prop.value}</span>
-                          )}
-                        </dd>
-                      </div>
-                    ))}
+                            )}
+                          </dd>
+                        </div>
+                      );
+                    })}
                     {parsedDoc.tags.length > 0 && (
                       <div className={`${styles.pagePropRow} ${styles.pagePropRowFull}`}>
                         <dt className={styles.pagePropLabel}>Tags</dt>
@@ -5555,43 +6047,84 @@ export function KnowledgeView({
                   )}
                 </div>
               )}
-              <div ref={docProseRef} className={styles.docProse}>
+              <div
+                ref={docProseRef}
+                className={styles.docProse}
+                data-ai-applied={aiAppliedFlash ? "true" : undefined}
+              >
                 <DocNavContext.Provider value={handleDocNavigate}>
                   <DocMetaContext.Provider value={{ path: selectedPath, slug: activeWs?.slug }}>
-                    <MdxDoc>{parsedDoc.bodyWithoutLeadingH1}</MdxDoc>
+                    <OkfDocLinkPreviewBridge placement="auto">
+                      <MdxDoc>{parsedDoc.bodyWithoutLeadingH1}</MdxDoc>
+                    </OkfDocLinkPreviewBridge>
                   </DocMetaContext.Provider>
                 </DocNavContext.Provider>
               </div>
               <LucianSelectionTooltip
                 containerRef={docProseRef}
+                onEditWithAi={
+                  doc.writable && !activeWs?.readOnly && activeWs?.kind !== "global"
+                    ? (quote, anchor) => {
+                        setReaderAiEdit({ text: quote, anchor });
+                      }
+                    : undefined
+                }
                 onAskQuote={(quote) => {
+                  if (selectedPath) {
+                    setCopilotSelection({ text: quote, docPath: selectedPath });
+                  }
                   setCopilotSeedPrompt(
                     `About "${parsedDoc.displayTitle}":\n> ${quote}\n\nExplain or summarize the context around this excerpt.`,
                   );
                   setCopilotOpen(true);
                 }}
               />
+              {readerAiEdit && doc.writable && !activeWs?.readOnly && (
+                <OkfAiInlineEdit
+                  open={true}
+                  selectedText={readerAiEdit.text}
+                  docPath={selectedPath}
+                  docTitle={parsedDoc.displayTitle}
+                  slug={activeWs?.slug}
+                  anchor={readerAiEdit.anchor}
+                  onApply={async (replacement, original) => {
+                    const res = await handleApplyAiDocumentSlice({
+                      before: original,
+                      after: replacement,
+                      label: "Selection",
+                      pushToastUndo: true,
+                    });
+                    if (!res) {
+                      throw new Error("Could not match that exact passage in Markdown — switch to Edit mode to rewrite inline.");
+                    }
+                    setReaderAiEdit(null);
+                  }}
+                  onClose={() => setReaderAiEdit(null)}
+                  testId="reader-ai-inline-edit"
+                />
+              )}
             </>
           ) : (
             <p className={styles.cardSub}>This page could not be opened.</p>
           )}
         </div>
       </ScrollArea>
+  ) : null;
 
-      {showOutlineRail && (() => {
-        const okfSources = parsedDoc?.okf.sources ?? [];
-        const hasContextSources = Boolean(selectedSource?.meeting || okfSources.length > 0);
-        const effectiveContextView =
-          contextView === "sources" && !hasContextSources ? "outline" : contextView;
-        return (
-          <ScrollArea
-            orientation="vertical"
-            ref={contextRef}
-            className={styles.outlineRail}
-            viewportClassName={styles.outlineRailViewport}
-            contentClassName={styles.outlineRailContent}
-            viewportProps={{ role: "complementary", tabIndex: -1, "aria-label": "Page context" }}
-          >
+  const outlineRailContent = selectedPath && showOutlineRail ? (() => {
+    const okfSources = parsedDoc?.okf.sources ?? [];
+    const hasContextSources = Boolean(selectedSource?.meeting || okfSources.length > 0);
+    const effectiveContextView =
+      contextView === "sources" && !hasContextSources ? "outline" : contextView;
+    return (
+      <ScrollArea
+        orientation="vertical"
+        ref={contextRef}
+        className={styles.outlineRail}
+        viewportClassName={styles.outlineRailViewport}
+        contentClassName={styles.outlineRailContent}
+        viewportProps={{ role: "complementary", tabIndex: -1, "aria-label": "Page context" }}
+      >
             <div className={styles.contextActions}>
               {hasContextSources ? (
                 <div className={styles.contextTabs}>
@@ -5757,39 +6290,40 @@ export function KnowledgeView({
                   ) : (
                     <div className={styles.inspectorLinkList}>
                       {cleanBacklinks.map((bl) => (
-                        <button
-                          key={bl.path}
-                          type="button"
-                          className={styles.inspectorLinkRow}
-                          onClick={() => openPage(bl.path)}
-                          data-testid={`knowledge-backlink-${bl.path}`}
-                        >
-                          {bl.entityType === "person" ? (
-                            <span
-                              className={`${styles.inspectorOrb} ${styles.inspectorOrbRow}`}
-                              aria-hidden="true"
-                              data-lead-shape="circle"
-                              data-avatar-style="orb"
-                              data-person-tone={getPersonAvatarTone(bl.title)}
-                            >
-                              <span className={styles.inspectorOrbSr}>{getRecordMonogram(bl.title)}</span>
-                            </span>
-                          ) : bl.entityType === "company" ? (
-                            <span
-                              className={styles.inspectorAvatarCompanyRow}
-                              aria-hidden="true"
-                              data-lead-shape="square"
-                            >
-                              {getRecordMonogram(bl.title)}
-                            </span>
-                          ) : (
-                            <span className={styles.inspectorRowIcon} aria-hidden="true">
-                              <WebIcon name={bl.icon} size={13} />
-                            </span>
-                          )}
-                          <span className={styles.treeLabel}>{bl.title}</span>
-                          <span className={styles.inspectorLinkMeta}>{bl.singular}</span>
-                        </button>
+                        <OkfHoverCard key={bl.path} path={bl.path} placement="left" asBlock>
+                          <button
+                            type="button"
+                            className={styles.inspectorLinkRow}
+                            onClick={() => openPage(bl.path)}
+                            data-testid={`knowledge-backlink-${bl.path}`}
+                          >
+                            {bl.entityType === "person" ? (
+                              <span
+                                className={`${styles.inspectorOrb} ${styles.inspectorOrbRow}`}
+                                aria-hidden="true"
+                                data-lead-shape="circle"
+                                data-avatar-style="orb"
+                                data-person-tone={getPersonAvatarTone(bl.title)}
+                              >
+                                <span className={styles.inspectorOrbSr}>{getRecordMonogram(bl.title)}</span>
+                              </span>
+                            ) : bl.entityType === "company" ? (
+                              <span
+                                className={styles.inspectorAvatarCompanyRow}
+                                aria-hidden="true"
+                                data-lead-shape="square"
+                              >
+                                {getRecordMonogram(bl.title)}
+                              </span>
+                            ) : (
+                              <span className={styles.inspectorRowIcon} aria-hidden="true">
+                                <WebIcon name={bl.icon} size={13} />
+                              </span>
+                            )}
+                            <span className={styles.treeLabel}>{bl.title}</span>
+                            <span className={styles.inspectorLinkMeta}>{bl.singular}</span>
+                          </button>
+                        </OkfHoverCard>
                       ))}
                     </div>
                   )}
@@ -5797,8 +6331,49 @@ export function KnowledgeView({
               </div>
             )}
           </ScrollArea>
-        );
-      })()}
+    );
+  })() : null;
+
+  const docReaderPane = selectedPath ? (
+    <div className={styles.docBodySplit}>
+      {outlineRailContent && isDesktopDocSplit ? (
+        <ResizablePanels
+          label="Document layout"
+          handleTestIds={["okf-resize-outline"]}
+          className={styles.arcDocSplit}
+          onLayoutChange={(sizes) => {
+            if (typeof sizes[1] === "number" && sizes[1] > 0) {
+              writeOkfSplitShare("outline", sizes[1]);
+            }
+          }}
+        >
+          <ResizablePanel
+            id="doc-body"
+            label="Document content"
+            defaultSize={100 - initialOutlineShare}
+            minSize={380}
+            className={styles.arcDocPane}
+          >
+            {docScrollContent}
+          </ResizablePanel>
+          <ResizablePanel
+            id="outline"
+            label="Page outline"
+            defaultSize={initialOutlineShare}
+            minSize={196}
+            maxSize={360}
+            collapsible
+            className={styles.arcOutlinePane}
+          >
+            {outlineRailContent}
+          </ResizablePanel>
+        </ResizablePanels>
+      ) : (
+        <>
+          {docScrollContent}
+          {outlineRailContent}
+        </>
+      )}
     </div>
   ) : null;
 
@@ -5826,6 +6401,8 @@ export function KnowledgeView({
       {layoutMode === "objects" && activeWs ? (
         <OkfObjectWorkspace
           workspaceKey={`${activeWs.id}:${activeWs.slug ?? ""}`}
+          slug={activeWs.slug}
+          cacheVersion={graphRefreshKey}
           okfStatus={okfStatus}
           workspaceFiles={files}
           titleOverrides={workspaceTitleOverrides}
@@ -5845,6 +6422,7 @@ export function KnowledgeView({
           healthIssueCount={okfValidation?.summary.errors ?? 0}
           devView={devView}
           compactDrawer={copilotOpen}
+          drawerEditing={editing}
           bulkBusy={bulkOkfBusy}
           bulkStatusMessage={bulkOkfStatus}
           verifyingPath={quickVerifyingPath}
@@ -6074,6 +6652,7 @@ export function KnowledgeView({
               let okCount = 0;
               let failCount = 0;
               let anyLogUpdated = false;
+              const undoSnapshots: OkfUndoSnapshot[] = [];
               const isSameWs = () => {
                 const cur = activeTreeWorkspace.current;
                 return cur.id === targetWs.id && cur.slug === targetWs.slug && cur.slotSlug === targetWs.slotSlug;
@@ -6087,15 +6666,24 @@ export function KnowledgeView({
                       failCount += 1;
                       continue;
                     }
+                    const pageTitle = friendlyPageTitle(p, loaded.content);
                     const res = await supersedeWorkspaceDocument({
                       path: p,
                       expected_sha256: loaded.sha256,
                       superseded_by: null,
                       slug: targetWs.slug,
                       commit: true,
-                      commit_message: `Deprecate ${friendlyPageTitle(p, loaded.content)} (OKF v0.3)`,
+                      commit_message: `Deprecate ${pageTitle} (OKF v0.3)`,
                     });
                     okCount += 1;
+                    undoSnapshots.push({
+                      path: p,
+                      title: pageTitle,
+                      previousContent: loaded.content,
+                      kind: "deprecate",
+                      slug: targetWs.slug,
+                      wsId: targetWs.id,
+                    });
                     if (res.log_updated) anyLogUpdated = true;
                     const docKey = `${targetWs.slug ?? ""}/${p}`;
                     if (isSameWs() && activeDocKeyRef.current === docKey) {
@@ -6116,11 +6704,16 @@ export function KnowledgeView({
                   const nextOkf = await readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined).catch(() => null);
                   if (isSameWs() && nextOkf && okfReq === okfRequestRef.current) setOkfStatus(nextOkf);
                   if (isSameWs()) {
-                    setBulkOkfStatus(
-                      failCount > 0
-                        ? `Deprecated ${okCount} of ${paths.length} records (${failCount} skipped).`
-                        : `Deprecated ${okCount} record${okCount === 1 ? "" : "s"}.`,
-                    );
+                    if (undoSnapshots.length > 0) {
+                      pushUndoSnapshots(undoSnapshots);
+                    }
+                    if (failCount > 0 || undoSnapshots.length === 0) {
+                      setBulkOkfStatus(
+                        failCount > 0
+                          ? `Deprecated ${okCount} of ${paths.length} records (${failCount} skipped).`
+                          : `Deprecated ${okCount} record${okCount === 1 ? "" : "s"}.`,
+                      );
+                    }
                   }
                 }
               } finally {
@@ -6231,6 +6824,7 @@ export function KnowledgeView({
             })();
           }}
           onQuickPatchCell={handleQuickPatchTableCell}
+          onEnrichRow={handleEnrichTableRow}
           onOpenGraph={() => {
             if (!confirmDiscardDraft()) return;
             setEditing(false);
@@ -6527,6 +7121,7 @@ export function KnowledgeView({
                   if (doc) setDraft(doc.content);
                 }}
                 onVerify={() => void handleVerifyDoc()}
+                onRenameTitle={handleRenameCurrentDocTitle}
                 onPatchProperty={handlePatchDrawerProperty}
                 onOpenSupersede={openSupersedeDialog}
                 onExpandFullPage={() => setFullPageReader(true)}
@@ -7201,6 +7796,17 @@ export function KnowledgeView({
                   </div>
                 </div>
               </ScrollArea>
+            ) : activeWs ? (
+              <OkfEntityPreviewProvider
+                workspaceKey={`${activeWs.id}:${activeWs.slug ?? ""}`}
+                slug={activeWs.slug}
+                records={classicPreviewRecords}
+                activeRecordPath={selectedPath}
+                cacheVersion={graphRefreshKey}
+                onOpenRecord={(p) => openPage(p)}
+              >
+                {docReaderPane}
+              </OkfEntityPreviewProvider>
             ) : (
               docReaderPane
             )}
@@ -7216,6 +7822,13 @@ export function KnowledgeView({
         </>
       )}
 
+      {/* ── Reversible Action Undo Toast (Cmd/Ctrl+Z) ── */}
+      <OkfUndoToast
+        batch={undoBatch}
+        onUndo={handleUndoBatch}
+        onDismiss={() => setUndoBatch(null)}
+      />
+
       {/* ── #075 Floating Per-File Upload Progress Panel ── */}
       <LucianUploadProgressPanel
         items={uploadTasks}
@@ -7227,7 +7840,7 @@ export function KnowledgeView({
         onHoverChange={setUploadPanelHovered}
       />
 
-      {/* ── Right Docked Inline Ask Tina Drawer ── */}
+      {/* ── Right Docked Inline Ask Tina AI Side Panel ── */}
       {activeWs && (
         <KnowledgeCopilotDrawer
           open={copilotOpen}
@@ -7235,6 +7848,19 @@ export function KnowledgeView({
           slug={activeWs.slug}
           docPath={selectedPath}
           docTitle={openPageTitle}
+          docContent={doc?.content ?? null}
+          selectionContext={copilotSelection}
+          onClearSelectionContext={() => setCopilotSelection(null)}
+          onApplyProposedEdit={
+            doc?.writable && !activeWs.readOnly && activeWs.kind !== "global" && !editing
+              ? handleApplyAiDocumentSlice
+              : undefined
+          }
+          onUndoProposedEdit={
+            doc?.writable && !activeWs.readOnly && activeWs.kind !== "global"
+              ? handleUndoAiDocumentContent
+              : undefined
+          }
           isReadOnly={activeWs.readOnly}
           devView={devView}
           initialPrompt={copilotSeedPrompt}
