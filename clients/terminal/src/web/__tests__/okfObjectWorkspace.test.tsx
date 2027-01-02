@@ -3571,8 +3571,10 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(safeSrc?.source?.href).toBeUndefined();
   });
 
-  it("supports AI Enrich Column in OkfObjectWorkspace: toggle, run missing rows, retry failed cell, and edit prompt", async () => {
+  it("supports AI Enrich Column in OkfObjectWorkspace: toggle, inspect/edit detail popover, idle click-through, retry, and edit prompt", async () => {
     let failOnce = true;
+    const onOpenRecord = vi.fn();
+    const onQuickPatchCell = vi.fn(async () => true);
     const onEnrichRow = vi.fn<OkfEnrichRowFn>(async (row, ctx) => {
       ctx.setActivity(`Extracting ${ctx.column.name}…`);
       if (row.path === "kg/entities/company/acme.md" && failOnce) {
@@ -3580,7 +3582,7 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
         throw new Error("No info found in page");
       }
       return {
-        value: `Enriched ${row.title}`,
+        value: `Enriched ${row.title} with full concise takeaway`,
         source: { label: "From page" },
       };
     });
@@ -3592,31 +3594,64 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
         workspaceFiles={SAMPLE_FILES}
         writable={true}
         activeRecordPath={null}
-        onOpenRecord={vi.fn()}
+        onOpenRecord={onOpenRecord}
+        onQuickPatchCell={onQuickPatchCell}
         onEnrichRow={onEnrichRow}
       />,
     );
 
-    // AI Enrich column is hidden by default until user clicks AI Enrich toggle
+    // AI Enrich column is hidden by default until user clicks Enrich toggle
     expect(screen.queryByTestId("okf-enrich-col-header")).toBeNull();
     fireEvent.click(screen.getByTestId("okf-enrich-toggle"));
     expect(screen.getByTestId("okf-enrich-bar")).toBeTruthy();
     expect(screen.getByTestId("okf-enrich-col-header")).toBeTruthy();
+
+    // Clicking an idle ("Not run") cell lets the row click bubble up and opens the Record Panel
+    fireEvent.click(screen.getByTestId("okf-enrich-cell-kg/entities/company/beta.md"));
+    expect(onOpenRecord).toHaveBeenCalledWith("kg/entities/company/beta.md");
+    onOpenRecord.mockClear();
 
     // Run column -> enriches missing rows, surfaces failure on acme.md with Retry button
     fireEvent.click(screen.getByTestId("okf-enrich-run-col-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("okf-enrich-retry-kg/entities/company/acme.md")).toBeTruthy();
       expect(screen.getByTestId("okf-enrich-cell-kg/entities/company/beta.md").textContent).toContain(
-        "Enriched Beta Labs",
+        "Enriched Beta Labs with full concise takeaway",
       );
     });
+
+    // Click enriched cell -> opens Enrich Detail Popover without opening row, supports inline edit + Open page
+    fireEvent.click(screen.getByTestId("okf-enrich-inspect-kg/entities/company/beta.md"));
+    expect(onOpenRecord).not.toHaveBeenCalled();
+    expect(screen.getByTestId("okf-enrich-detail-popover")).toBeTruthy();
+    expect(screen.getByTestId("okf-enrich-detail-value").textContent).toBe(
+      "Enriched Beta Labs with full concise takeaway",
+    );
+
+    fireEvent.click(screen.getByTestId("okf-enrich-detail-edit-btn"));
+    fireEvent.change(screen.getByTestId("okf-enrich-detail-input"), {
+      target: { value: "Edited summary for Beta Labs" },
+    });
+    fireEvent.click(screen.getByTestId("okf-enrich-detail-save"));
+    await waitFor(() => {
+      expect(onQuickPatchCell).toHaveBeenCalledWith({
+        path: "kg/entities/company/beta.md",
+        key: "summary",
+        label: "Summary",
+        value: "Edited summary for Beta Labs",
+      });
+      expect(screen.getByTestId("okf-enrich-detail-value").textContent).toBe("Edited summary for Beta Labs");
+    });
+
+    fireEvent.click(screen.getByTestId("okf-enrich-detail-open-record"));
+    expect(onOpenRecord).toHaveBeenCalledWith("kg/entities/company/beta.md");
+    expect(screen.queryByTestId("okf-enrich-detail-popover")).toBeNull();
 
     // Retry failed cell -> succeeds on second attempt
     fireEvent.click(screen.getByTestId("okf-enrich-retry-kg/entities/company/acme.md"));
     await waitFor(() => {
       expect(screen.getByTestId("okf-enrich-cell-kg/entities/company/acme.md").textContent).toContain(
-        "Enriched Acme Corp",
+        "Enriched Acme Corp with full concise takeaway",
       );
     });
 

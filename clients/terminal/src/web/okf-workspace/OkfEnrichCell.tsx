@@ -1,7 +1,15 @@
 "use client";
-/** OkfEnrichCell & OkfEnrichColumnEditor — Cell state crossfades (shimmer, drawn check, source link,
- *  failure retry) and inline header prompt editor for the OKF AI Enrich Column. */
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+/** OkfEnrichCell, OkfEnrichDetailPopover & OkfEnrichColumnEditor — Cell state crossfades
+ *  (shimmer, drawn check, source link, failure retry), click-to-inspect detail popover,
+ *  and inline header prompt editor for the OKF AI Enrich Column. */
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from "react";
 import { KnowledgeIcon } from "./KnowledgeIcon";
 import { SourceBrandMark, detectSourceBrand } from "./OkfBrandMarks";
 import {
@@ -19,7 +27,9 @@ export function OkfEnrichCell({
   cell,
   writable,
   disabled,
+  isInspecting = false,
   onRunRow,
+  onInspect,
 }: {
   rowPath: string;
   rowTitle: string;
@@ -27,7 +37,9 @@ export function OkfEnrichCell({
   cell?: OkfEnrichCellState;
   writable: boolean;
   disabled?: boolean;
+  isInspecting?: boolean;
   onRunRow: () => void;
+  onInspect?: (anchorEl: HTMLButtonElement) => void;
 }) {
   const status = cell?.status ?? "idle";
 
@@ -36,7 +48,6 @@ export function OkfEnrichCell({
       className={styles.enrichCell}
       data-enrich-status={status}
       data-testid={`okf-enrich-cell-${rowPath}`}
-      onClick={(e) => e.stopPropagation()}
     >
       {status === "queued" ? (
         <span className={styles.enrichStateQueued}>
@@ -52,12 +63,23 @@ export function OkfEnrichCell({
         </span>
       ) : status === "done" && cell?.value ? (
         <div className={styles.enrichStateDone}>
-          <span className={styles.enrichCheckIcon} aria-hidden="true">
-            <KnowledgeIcon name="check" size={12} weight="bold" />
-          </span>
-          <span className={styles.enrichValueText} title={cell.value}>
-            {cell.value}
-          </span>
+          <button
+            type="button"
+            className={`${styles.enrichValueTrigger} ${isInspecting ? styles.enrichValueTriggerActive : ""}`}
+            aria-haspopup="dialog"
+            aria-expanded={isInspecting}
+            title="Click to read full value and details"
+            data-testid={`okf-enrich-inspect-${rowPath}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect?.(e.currentTarget);
+            }}
+          >
+            <span className={styles.enrichCheckIcon} aria-hidden="true">
+              <KnowledgeIcon name="check" size={11} weight="bold" />
+            </span>
+            <span className={styles.enrichValueText}>{cell.value}</span>
+          </button>
           {cell.source?.href ? (
             <a
               href={cell.source.href}
@@ -66,6 +88,7 @@ export function OkfEnrichCell({
               className={styles.enrichSourceLink}
               title={`Source: ${cell.source.label} (opens in new tab)`}
               aria-label={`Source ${cell.source.label} (opens in new tab)`}
+              onClick={(e) => e.stopPropagation()}
             >
               <SourceBrandMark
                 brand={detectSourceBrand({ url: cell.source.href, label: cell.source.label })}
@@ -88,7 +111,10 @@ export function OkfEnrichCell({
               aria-label={`Re-run enrichment for ${rowTitle}`}
               title={`Re-run ${rowTitle}`}
               data-testid={`okf-enrich-run-${rowPath}`}
-              onClick={onRunRow}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRunRow();
+              }}
             >
               <KnowledgeIcon name="rotateCcw" size={11} />
             </button>
@@ -96,10 +122,21 @@ export function OkfEnrichCell({
         </div>
       ) : status === "failed" ? (
         <div className={styles.enrichStateFailed}>
-          <KnowledgeIcon name="alertCircle" size={12} className={styles.enrichFailIcon} />
-          <span className={styles.enrichFailText} title={cell?.error || "Enrichment failed"}>
-            {cell?.error || "Failed"}
-          </span>
+          <button
+            type="button"
+            className={`${styles.enrichValueTrigger} ${isInspecting ? styles.enrichValueTriggerActive : ""}`}
+            aria-haspopup="dialog"
+            aria-expanded={isInspecting}
+            title="Click to inspect failure details"
+            data-testid={`okf-enrich-inspect-${rowPath}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect?.(e.currentTarget);
+            }}
+          >
+            <KnowledgeIcon name="alertCircle" size={12} className={styles.enrichFailIcon} />
+            <span className={styles.enrichFailText}>{cell?.error || "Failed"}</span>
+          </button>
           {writable && (
             <button
               type="button"
@@ -107,7 +144,10 @@ export function OkfEnrichCell({
               disabled={disabled}
               aria-label={`Retry enrichment for ${rowTitle}`}
               data-testid={`okf-enrich-retry-${rowPath}`}
-              onClick={onRunRow}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRunRow();
+              }}
             >
               <KnowledgeIcon name="rotateCcw" size={10} />
               <span>Retry</span>
@@ -116,9 +156,20 @@ export function OkfEnrichCell({
         </div>
       ) : existingValue ? (
         <div className={styles.enrichStateExisting}>
-          <span className={styles.enrichValueText} title={existingValue}>
-            {existingValue}
-          </span>
+          <button
+            type="button"
+            className={`${styles.enrichValueTrigger} ${isInspecting ? styles.enrichValueTriggerActive : ""}`}
+            aria-haspopup="dialog"
+            aria-expanded={isInspecting}
+            title="Click to read full value and details"
+            data-testid={`okf-enrich-inspect-${rowPath}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect?.(e.currentTarget);
+            }}
+          >
+            <span className={styles.enrichValueText}>{existingValue}</span>
+          </button>
           {writable && (
             <button
               type="button"
@@ -127,7 +178,10 @@ export function OkfEnrichCell({
               aria-label={`Re-run enrichment for ${rowTitle}`}
               title={`Re-run ${rowTitle}`}
               data-testid={`okf-enrich-run-${rowPath}`}
-              onClick={onRunRow}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRunRow();
+              }}
             >
               <KnowledgeIcon name="rotateCcw" size={11} />
             </button>
@@ -144,13 +198,286 @@ export function OkfEnrichCell({
               aria-label={`Run enrichment for ${rowTitle}`}
               title={`Run ${rowTitle}`}
               data-testid={`okf-enrich-run-${rowPath}`}
-              onClick={onRunRow}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRunRow();
+              }}
             >
               <KnowledgeIcon name="play" size={10} weight="fill" />
             </button>
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+export function OkfEnrichDetailPopover({
+  popoverRef,
+  style,
+  column,
+  rowTitle,
+  existingValue,
+  cell,
+  writable,
+  saving = false,
+  onSaveValue,
+  onRunRow,
+  onOpenRecord,
+  onClose,
+}: {
+  popoverRef: RefObject<HTMLDivElement | null>;
+  style: CSSProperties;
+  column: OkfEnrichColumnConfig;
+  rowTitle: string;
+  existingValue: string;
+  cell?: OkfEnrichCellState;
+  writable: boolean;
+  saving?: boolean;
+  onSaveValue?: (nextValue: string) => Promise<void>;
+  onRunRow: () => void;
+  onOpenRecord: () => void;
+  onClose: () => void;
+}) {
+  const status = cell?.status ?? (existingValue ? "done" : "idle");
+  const currentValue = (cell?.status === "done" ? cell.value : undefined) ?? existingValue;
+  const isRunning = status === "running" || status === "queued";
+  const isFailed = status === "failed";
+
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(currentValue);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!editing) setDraft(currentValue);
+  }, [currentValue, editing]);
+
+  useEffect(() => {
+    if (editing) {
+      textareaRef.current?.focus({ preventScroll: true });
+      textareaRef.current?.select();
+    }
+  }, [editing]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = () => {
+    const text = isFailed ? cell?.error || "" : currentValue;
+    if (!text) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(
+        () => {
+          setCopied(true);
+          if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
+        },
+        () => {},
+      );
+    }
+  };
+
+  const commitEdit = async () => {
+    if (!onSaveValue || saving) return;
+    await onSaveValue(draft.trim());
+    setEditing(false);
+  };
+
+  return (
+    <div
+      ref={popoverRef}
+      className={styles.enrichDetailPopover}
+      style={style}
+      role="dialog"
+      aria-label={`${column.name} details for ${rowTitle}`}
+      data-testid="okf-enrich-detail-popover"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (editing) {
+            setEditing(false);
+            setDraft(currentValue);
+          } else {
+            onClose();
+          }
+        }
+      }}
+    >
+      <div className={styles.enrichDetailHead}>
+        <div className={styles.enrichDetailHeading}>
+          <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" className={styles.enrichHeadSparkle} />
+          <span className={styles.enrichDetailColName}>{column.name}</span>
+          <span className={styles.enrichDetailKey}>{column.targetKey}</span>
+        </div>
+        <button
+          type="button"
+          className={styles.enrichEditorClose}
+          aria-label="Close details"
+          onClick={onClose}
+        >
+          <KnowledgeIcon name="close" size={13} />
+        </button>
+      </div>
+
+      <div className={styles.enrichDetailRecord} title={rowTitle}>
+        {rowTitle}
+      </div>
+
+      {isRunning ? (
+        <div className={styles.enrichDetailRunning}>
+          <span className={styles.enrichSpinner} aria-hidden="true" />
+          <span className={styles.enrichShimmerText}>{cell?.activity || "Enriching…"}</span>
+        </div>
+      ) : isFailed ? (
+        <div className={styles.enrichDetailError} data-testid="okf-enrich-detail-error">
+          <KnowledgeIcon name="alertCircle" size={13} weight="duotone" className={styles.enrichFailIcon} />
+          <span>{cell?.error || "Enrichment failed."}</span>
+        </div>
+      ) : editing ? (
+        <div className={styles.enrichDetailEditWrap}>
+          <textarea
+            ref={textareaRef}
+            rows={3}
+            className={styles.enrichEditorTextarea}
+            aria-label={`Edit ${column.name}`}
+            value={draft}
+            disabled={saving}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                void commitEdit();
+              }
+            }}
+            data-testid="okf-enrich-detail-input"
+          />
+          <div className={styles.enrichDetailEditActions}>
+            <button
+              type="button"
+              className={styles.aiEditDiscardBtn}
+              disabled={saving}
+              onClick={() => {
+                setEditing(false);
+                setDraft(currentValue);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={styles.aiEditApplyBtn}
+              disabled={saving}
+              onClick={() => void commitEdit()}
+              data-testid="okf-enrich-detail-save"
+            >
+              <KnowledgeIcon name="check" size={12} weight="bold" />
+              <span>{saving ? "Saving…" : "Save"}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <p className={styles.enrichDetailValue} data-testid="okf-enrich-detail-value">
+          {currentValue || "No value yet."}
+        </p>
+      )}
+
+      <div className={styles.enrichDetailMeta}>
+        {cell?.source?.href ? (
+          <div className={styles.enrichDetailMetaRow}>
+            <span className={styles.enrichDetailMetaLabel}>Source</span>
+            <a
+              href={cell.source.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.enrichSourceLink}
+            >
+              <SourceBrandMark
+                brand={detectSourceBrand({ url: cell.source.href, label: cell.source.label })}
+                size={11}
+              />
+              <span>{cell.source.label}</span>
+              <KnowledgeIcon name="arrowUpRight" size={10} />
+            </a>
+          </div>
+        ) : cell?.source?.label ? (
+          <div className={styles.enrichDetailMetaRow}>
+            <span className={styles.enrichDetailMetaLabel}>Source</span>
+            <span className={styles.enrichDetailMetaValue} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <SourceBrandMark brand={detectSourceBrand({ label: cell.source.label })} size={11} />
+              <span>{cell.source.label}</span>
+            </span>
+          </div>
+        ) : (
+          <div className={styles.enrichDetailMetaRow}>
+            <span className={styles.enrichDetailMetaLabel}>Stored in</span>
+            <span className={styles.enrichDetailMetaValue}>YAML frontmatter ({column.targetKey})</span>
+          </div>
+        )}
+        <div className={styles.enrichDetailMetaRow}>
+          <span className={styles.enrichDetailMetaLabel}>Prompt</span>
+          <span className={styles.enrichDetailPromptText}>{column.prompt}</span>
+        </div>
+      </div>
+
+      <div className={styles.enrichDetailFoot}>
+        <button
+          type="button"
+          className={styles.enrichDetailOpenBtn}
+          onClick={onOpenRecord}
+          data-testid="okf-enrich-detail-open-record"
+        >
+          <span>Open page</span>
+          <KnowledgeIcon name="arrowUpRight" size={12} />
+        </button>
+
+        <div className={styles.enrichDetailActions}>
+          {!isRunning && (currentValue || isFailed) && (
+            <button
+              type="button"
+              className={styles.enrichDetailIconBtn}
+              aria-label={copied ? "Copied" : "Copy value"}
+              title={copied ? "Copied" : "Copy"}
+              onClick={handleCopy}
+              data-testid="okf-enrich-detail-copy"
+            >
+              {copied ? <KnowledgeIcon name="check" size={12} weight="bold" /> : <KnowledgeIcon name="copy" size={12} />}
+            </button>
+          )}
+          {writable && !isRunning && !isFailed && !editing && onSaveValue && (
+            <button
+              type="button"
+              className={styles.enrichDetailActionBtn}
+              onClick={() => setEditing(true)}
+              data-testid="okf-enrich-detail-edit-btn"
+            >
+              <KnowledgeIcon name="edit" size={11} />
+              <span>Edit</span>
+            </button>
+          )}
+          {writable && !isRunning && (
+            <button
+              type="button"
+              className={styles.enrichDetailActionBtn}
+              onClick={() => {
+                setEditing(false);
+                onRunRow();
+              }}
+              data-testid="okf-enrich-detail-rerun"
+            >
+              <KnowledgeIcon name="rotateCcw" size={11} />
+              <span>{isFailed ? "Retry" : "Re-run"}</span>
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

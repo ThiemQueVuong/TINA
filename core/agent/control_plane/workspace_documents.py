@@ -71,6 +71,7 @@ _OBJECT_PROPERTY_KEYS = (
     'task_status',
     'status',
     'participants',
+    'summary',
 )
 
 
@@ -185,7 +186,7 @@ def _extract_object_item_fields(
                     preview = f'{preview} +{len(names) - 3}'
                 props[key] = preview[:120]
             continue
-        val = _clean_ui_scalar(raw_val, max_len=120)
+        val = _clean_ui_scalar(raw_val, max_len=240 if key == 'summary' else 120)
         if val is not None:
             props[key] = val
 

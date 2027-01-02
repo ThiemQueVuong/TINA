@@ -27,7 +27,7 @@ import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { ConfirmMorph } from "../../ui-kit/arc/confirm-morph";
 import { OkfHoverCard } from "./OkfHoverCard";
-import { OkfEnrichCell, OkfEnrichColumnEditor } from "./OkfEnrichCell";
+import { OkfEnrichCell, OkfEnrichColumnEditor, OkfEnrichDetailPopover } from "./OkfEnrichCell";
 import {
   getExistingEnrichValue,
   useOkfEnrichColumn,
@@ -113,6 +113,7 @@ const INLINE_CELL_SPECS: Readonly<Partial<Record<OkfColumnId, InlineCellSpec>>> 
   industry: { kind: "text", key: "industry", label: "Industry", placeholder: "Set industry…" },
   role: { kind: "text", key: "role", label: "Role", placeholder: "Set role…" },
   company: { kind: "text", key: "company", label: "Company", placeholder: "Set company…" },
+  summary: { kind: "text", key: "summary", label: "Summary", placeholder: "Add 1-line summary…" },
 };
 
 function isoDateOffsetDays(days: number): string {
@@ -419,7 +420,14 @@ export function OkfObjectTable({
   const [cellFeedback, setCellFeedback] = useState<string | null>(null);
   const [enrichScope, setEnrichScope] = useState<"missing" | "all">("missing");
   const [enrichEditorOpen, setEnrichEditorOpen] = useState(false);
+  const [activeEnrichInspect, setActiveEnrichInspect] = useState<{
+    path: string;
+    rect: { top: number; bottom: number; left: number; width: number };
+    triggerEl: HTMLButtonElement | null;
+  } | null>(null);
+  const [savingEnrichDetail, setSavingEnrichDetail] = useState(false);
   const enrichEditTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const enrichDetailPopoverRef = useRef<HTMLDivElement | null>(null);
   const enrich = useOkfEnrichColumn({
     objectId: activeObject.id,
     rows,
@@ -433,6 +441,7 @@ export function OkfObjectTable({
   useEffect(() => {
     if (!enrichOpen) {
       setEnrichEditorOpen(false);
+      setActiveEnrichInspect(null);
     }
   }, [enrichOpen]);
 
@@ -507,10 +516,48 @@ export function OkfObjectTable({
     }
   };
 
+  const closeEnrichInspect = (restoreFocus = false) => {
+    const trigger = activeEnrichInspect?.triggerEl ?? null;
+    setActiveEnrichInspect(null);
+    if (restoreFocus && trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  };
+
   useEffect(() => {
     setActiveEditor(null);
     setCellDraft("");
-  }, [activeObject.id]);
+    setActiveEnrichInspect(null);
+  }, [activeObject.id, enrich.column.targetKey]);
+
+  useEffect(() => {
+    if (!activeEnrichInspect) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        enrichDetailPopoverRef.current &&
+        !enrichDetailPopoverRef.current.contains(target) &&
+        (!activeEnrichInspect.triggerEl || !activeEnrichInspect.triggerEl.contains(target))
+      ) {
+        closeEnrichInspect(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.closest?.('[data-testid="okf-enrich-detail-input"]')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeEnrichInspect(true);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [activeEnrichInspect]);
 
   useEffect(() => {
     if (!activeEditor) return;
@@ -546,6 +593,7 @@ export function OkfObjectTable({
       closeCellEditor(false);
       return;
     }
+    setActiveEnrichInspect(null);
     const r = btn.getBoundingClientRect();
     setCellDraft(initialCellEditValue(rec, colId));
     setActiveEditor({
@@ -1269,6 +1317,7 @@ export function OkfObjectTable({
         onScroll={() => {
           syncScrollFade();
           if (activeEditor) closeCellEditor(false);
+          if (activeEnrichInspect) closeEnrichInspect(false);
         }}
       >
         <table
@@ -1557,7 +1606,22 @@ export function OkfObjectTable({
                                 cell={enrich.cells[rec.path]}
                                 writable={writable && Boolean(onEnrichRow)}
                                 disabled={enrich.running && enrich.cells[rec.path]?.status === "running"}
+                                isInspecting={activeEnrichInspect?.path === rec.path}
                                 onRunRow={() => void enrich.runSingleRow(rec)}
+                                onInspect={(anchorEl) => {
+                                  if (activeEnrichInspect?.path === rec.path) {
+                                    closeEnrichInspect(false);
+                                    return;
+                                  }
+                                  closeCellEditor(false);
+                                  setEnrichEditorOpen(false);
+                                  const r = anchorEl.getBoundingClientRect();
+                                  setActiveEnrichInspect({
+                                    path: rec.path,
+                                    rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+                                    triggerEl: anchorEl,
+                                  });
+                                }}
                               />
                             </td>,
                           ];
@@ -2079,6 +2143,62 @@ export function OkfObjectTable({
           </div>
         );
       })()}
+      {activeEnrichInspect &&
+        (() => {
+          const rec = rows.find((r) => r.path === activeEnrichInspect.path);
+          if (!rec) return null;
+          const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+          const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+          const popW = Math.min(352, vw - 24);
+          const left = Math.max(12, Math.min(activeEnrichInspect.rect.left, vw - popW - 12));
+          const openAbove = activeEnrichInspect.rect.bottom + 270 > vh && activeEnrichInspect.rect.top > 240;
+          const posStyle = openAbove
+            ? { left, bottom: Math.max(12, vh - activeEnrichInspect.rect.top + 6), width: popW }
+            : { left, top: Math.min(vh - 80, activeEnrichInspect.rect.bottom + 6), width: popW };
+          return (
+            <OkfEnrichDetailPopover
+              popoverRef={enrichDetailPopoverRef}
+              style={posStyle}
+              column={enrich.column}
+              rowTitle={rec.title}
+              existingValue={getExistingEnrichValue(rec, enrich.column.targetKey)}
+              cell={enrich.cells[rec.path]}
+              writable={writable && Boolean(onEnrichRow)}
+              saving={savingEnrichDetail}
+              onSaveValue={
+                writable && onQuickPatchCell
+                  ? async (nextVal) => {
+                      setSavingEnrichDetail(true);
+                      try {
+                        const ok = await onQuickPatchCell({
+                          path: rec.path,
+                          key: enrich.column.targetKey,
+                          label: enrich.column.name,
+                          value: nextVal,
+                        });
+                        if (ok) {
+                          enrich.setCellValue(rec.path, nextVal);
+                          setCellFeedback(
+                            nextVal ? `Updated ${enrich.column.name}` : `Cleared ${enrich.column.name}`,
+                          );
+                          if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+                          feedbackTimerRef.current = window.setTimeout(() => setCellFeedback(null), 2600);
+                        }
+                      } finally {
+                        setSavingEnrichDetail(false);
+                      }
+                    }
+                  : undefined
+              }
+              onRunRow={() => void enrich.runSingleRow(rec)}
+              onOpenRecord={() => {
+                closeEnrichInspect(false);
+                onOpenRecord(rec.path);
+              }}
+              onClose={() => closeEnrichInspect(true)}
+            />
+          );
+        })()}
     </div>
   );
 }

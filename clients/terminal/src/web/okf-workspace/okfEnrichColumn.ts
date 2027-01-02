@@ -523,6 +523,28 @@ export function useOkfEnrichColumn({
     [stopAll, runRows],
   );
 
+  const setCellValue = useCallback((rowPath: string, value: string) => {
+    const clean = value.trim();
+    setCells((prev) => {
+      if (!clean) {
+        if (!(rowPath in prev)) return prev;
+        const next = { ...prev };
+        delete next[rowPath];
+        return next;
+      }
+      const existing = prev[rowPath];
+      return {
+        ...prev,
+        [rowPath]: {
+          status: "done",
+          value: clean,
+          source: existing?.source,
+          attempt: existing?.attempt ?? 1,
+        },
+      };
+    });
+  }, []);
+
   return {
     presets,
     column,
@@ -530,6 +552,7 @@ export function useOkfEnrichColumn({
     running,
     announcement,
     setColumn: updateColumn,
+    setCellValue,
     runRows,
     runSingleRow,
     stopAll,

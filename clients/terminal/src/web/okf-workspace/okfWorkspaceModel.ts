@@ -1258,13 +1258,21 @@ const DRAWER_FIELDS_BY_TYPE: Readonly<Record<string, readonly OkfDrawerFieldDef[
   ],
 };
 
+const SUMMARY_DRAWER_FIELD: OkfDrawerFieldDef = {
+  key: "summary",
+  label: "Summary",
+  kind: "text",
+  placeholder: "Add 1-line summary…",
+};
+
 const DEFAULT_DRAWER_FIELDS: readonly OkfDrawerFieldDef[] = [
   { key: "owner", label: "Owner", kind: "text", placeholder: "Assign owner…" },
 ];
 
 export function getDrawerEditableFields(entityType: string): readonly OkfDrawerFieldDef[] {
   const norm = (entityType || "").trim().toLowerCase();
-  return DRAWER_FIELDS_BY_TYPE[norm] ?? DEFAULT_DRAWER_FIELDS;
+  const base = DRAWER_FIELDS_BY_TYPE[norm] ?? DEFAULT_DRAWER_FIELDS;
+  return base.some((f) => f.key === "summary") ? base : [...base, SUMMARY_DRAWER_FIELD];
 }
 
 export function getObjectDisplayMeta(entityType: string): {

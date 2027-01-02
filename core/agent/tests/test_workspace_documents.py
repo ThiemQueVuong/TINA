@@ -1332,6 +1332,7 @@ def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_pa
         "domain: acme.io\n"
         "industry: SaaS\n"
         "owner: Alice\n"
+        "summary: Enterprise B2B workflow automation platform targeting mid-market teams with OKF governance.\n"
         "api_secret: should-never-appear-in-properties\n"
         "tags:\n  - enterprise\n  - strategic\n"
         "status: stable\n"
@@ -1398,6 +1399,9 @@ def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_pa
     assert acme["properties"]["domain"] == "acme.io"
     assert acme["properties"]["industry"] == "SaaS"
     assert acme["properties"]["owner"] == "Alice"
+    assert acme["properties"]["summary"] == (
+        "Enterprise B2B workflow automation platform targeting mid-market teams with OKF governance."
+    )
     assert "api_secret" not in acme["properties"]
     assert by_path["kg/entities/vendor/floci-cloud.md"]["entity_type"] == "vendor"
 
