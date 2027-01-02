@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
-from .backend import Backend, WorkloadHandle
+from .backend import Backend, WorkloadHandle, WorkloadStopping
 from .clock import Clock, SystemClock
 from .models import RuntimeEvent, RuntimeState, StopReason, WorkloadSpec, WorkloadStatus
 from .process_backend import ProcessBackend
@@ -198,12 +198,18 @@ class Runtime:
             wid = rec.spec.workloadId
             if wid in discovered_ids:
                 continue
-            if rec.status.state in (RuntimeState.starting, RuntimeState.running):
+            if rec.status.state in (RuntimeState.starting, RuntimeState.running, RuntimeState.stopping):
                 st = rec.status
-                was_starting = st.state is RuntimeState.starting
+                prev = st.state
                 st.state = RuntimeState.stopped
                 st.stoppedAt = _now()
-                st.stopReason = StopReason.start_failed if was_starting else StopReason.completed
+                st.stopReason = (
+                    StopReason.start_failed
+                    if prev is RuntimeState.starting
+                    else StopReason.stopped
+                    if prev is RuntimeState.stopping
+                    else StopReason.completed
+                )
                 self._persist(rec.spec, st)
                 self._handles.pop(wid, None)
                 if self.enforcer is not None:
@@ -235,6 +241,10 @@ class Runtime:
             if self.enforcer is not None:
                 self.enforcer.touch(spec.workloadId)
             return existing
+        if existing is not None and existing.state is RuntimeState.stopping:
+            raise WorkloadStopping(
+                f"workload {spec.workloadId!r} is stopping; wait for it to stop before recreating"
+            )
 
         profile = self.profiles.get(spec.profile)
         if profile is None:
@@ -311,7 +321,7 @@ class Runtime:
             wid = rec.spec.workloadId
             if wid == skip_wid:
                 continue
-            if rec.status.state not in (RuntimeState.starting, RuntimeState.running):
+            if rec.status.state not in (RuntimeState.starting, RuntimeState.running, RuntimeState.stopping):
                 continue
             lock = self._workload_lock(wid)
             if not lock.acquire(blocking=False):
@@ -339,7 +349,7 @@ class Runtime:
         # error), mark it stopped so vanished containers/tasks never leak quota slots.
         handle = self._handles.get(workload_id)
         definitively_missing = False
-        if status.state == RuntimeState.running and handle is None:
+        if status.state in (RuntimeState.running, RuntimeState.stopping) and handle is None:
             finder = getattr(self.backend, "find", None)
             if finder is not None:
                 try:
@@ -351,23 +361,29 @@ class Runtime:
                         self._handles[workload_id] = handle
                     else:
                         definitively_missing = True
-        if status.state == RuntimeState.running and definitively_missing:
+        if status.state in (RuntimeState.running, RuntimeState.stopping) and definitively_missing:
+            was_stopping = status.state is RuntimeState.stopping
             status.state = RuntimeState.stopped
             status.stoppedAt = _now()
-            status.stopReason = StopReason.completed
+            status.stopReason = StopReason.stopped if was_stopping else StopReason.completed
             self._persist(record.spec, status)
             if self.enforcer is not None:
                 self.enforcer.forget(workload_id)
             self._emit(workload_id, RuntimeState.stopped, stopReason=status.stopReason)
             return status
-        # reflect a workload that exited on its own (only observable while we hold a live handle)
-        if status.state == RuntimeState.running and handle is not None:
+        # reflect a workload that exited on its own (or finished an async stop)
+        if status.state in (RuntimeState.running, RuntimeState.stopping) and handle is not None:
             code = self.backend.exit_code(handle)
             if code is not None:
+                was_stopping = status.state is RuntimeState.stopping
                 status.state = RuntimeState.stopped
                 status.exitCode = code
                 status.stoppedAt = _now()
-                status.stopReason = StopReason.completed if code == 0 else StopReason.failed
+                status.stopReason = (
+                    StopReason.stopped
+                    if was_stopping
+                    else (StopReason.completed if code == 0 else StopReason.failed)
+                )
                 self._persist(record.spec, status)
                 if self.enforcer is not None:
                     self.enforcer.forget(workload_id)
@@ -383,9 +399,10 @@ class Runtime:
             status = record.status
             if status.state in (RuntimeState.stopped, RuntimeState.destroyed):
                 return status
-            status.state = RuntimeState.stopping
-            self._persist(record.spec, status)
-            self._emit(workload_id, RuntimeState.stopping)
+            if status.state is not RuntimeState.stopping:
+                status.state = RuntimeState.stopping
+                self._persist(record.spec, status)
+                self._emit(workload_id, RuntimeState.stopping)
             h = self._handle_for(workload_id)                           # re-derives post-restart handles
             if h is not None:
                 self.backend.terminate(h)                               # graceful SIGTERM + grace window
@@ -412,11 +429,23 @@ class Runtime:
             record = self._record(workload_id)
             h = self._handle_for(workload_id, raise_on_error=True)      # never mark destroyed on lookup failure
             if h is not None:
-                self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
+                try:
+                    self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
+                except WorkloadStopping:
+                    status = record.status
+                    if status.state not in (RuntimeState.stopping, RuntimeState.stopped, RuntimeState.destroyed):
+                        status.state = RuntimeState.stopping
+                        self._persist(record.spec, status)
+                        if self.enforcer is not None:
+                            self.enforcer.forget(workload_id)
+                        self._emit(workload_id, RuntimeState.stopping)
+                    raise
             self._handles.pop(workload_id, None)
             status = record.status
             status.state = RuntimeState.destroyed
             self._persist(record.spec, status)
+            if self.enforcer is not None:
+                self.enforcer.forget(workload_id)
             self._emit(workload_id, RuntimeState.destroyed)
             result = status
         self._prune_stale_locks()

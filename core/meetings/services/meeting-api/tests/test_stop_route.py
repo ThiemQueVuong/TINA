@@ -351,3 +351,86 @@ def test_stop_terminalizes_booting_bot_immediately_on_teardown_and_untracked_wor
     assert row4["data"]["failure_stage"] == "joining"
     assert row4["data"]["completion_reason"] == "stopped"
     assert any(ch == "u:7:meetings" and json.loads(msg)["status"] == "failed" for ch, msg in pub4.published)
+
+
+def test_stop_repeat_delete_while_ecs_booting_workload_is_stopping_returns_200_not_404():
+    """Meeting #133 regression: when an ECS booting bot is still stopping (runtime 409 ->
+    WorkloadStopping), repeat DELETE /bots/... must return 200 {"status": "stopping"} (not 404),
+    must NOT re-publish a leave command, must NOT prematurely terminalize while the task is still
+    running, and must terminalize cleanly once the runtime confirms teardown."""
+    from meeting_api.bot_spawn.fakes import FakeRuntimeClient
+    from meeting_api.bot_spawn.ports import WorkloadStopping
+
+    class _AsyncStoppingRuntime(FakeRuntimeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.still_stopping = True
+            self.delete_calls = 0
+
+        async def delete_workload(self, workload_id: str) -> None:
+            self.delete_calls += 1
+            if self.still_stopping:
+                raise WorkloadStopping(workload_id, "ECS task is stopping; retry cleanup after it has stopped")
+            self.deleted.append(workload_id)
+
+    repo, pub = InMemoryMeetingRepo(), InMemoryCommandPublisher()
+    runtime = _AsyncStoppingRuntime()
+    app = create_app(meeting_repo=repo, command_publisher=pub, runtime=runtime)
+    booting = _seed(repo, user_id=7, platform="google_meet", native="ecs-133", status="joining")
+    asyncio.run(repo.set_bot_container(meeting_id=booting["id"], bot_container_id="mtg-133-abc"))
+
+    # 1st DELETE: marks stop_requested, publishes 1 leave command, gets WorkloadStopping -> stays joining
+    r1 = TestClient(app).delete("/bots/google_meet/ecs-133", headers={"x-user-id": "7"})
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["status"] == "stopping"
+    assert runtime.delete_calls == 1
+    leave_publishes = [c for c, _ in pub.published if c.startswith("bot_commands:")]
+    assert len(leave_publishes) == 1
+    row_after_1 = asyncio.run(repo.get_meeting(booting["id"]))
+    assert row_after_1["status"] == "joining"
+    assert row_after_1["data"]["stop_requested"] is True
+
+    # 2nd DELETE while ECS is still stopping: returns 200 stopping (NEVER 404), no duplicate leave
+    r2 = TestClient(app).delete("/bots/google_meet/ecs-133", headers={"x-user-id": "7"})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["status"] == "stopping"
+    assert r2.json()["meeting_id"] == booting["id"]
+    assert runtime.delete_calls == 2
+    assert len([c for c, _ in pub.published if c.startswith("bot_commands:")]) == 1
+    assert asyncio.run(repo.get_meeting(booting["id"]))["status"] == "joining"
+
+    # 3rd DELETE once ECS task has stopped: confirms teardown and terminalizes immediately
+    runtime.still_stopping = False
+    r3 = TestClient(app).delete("/bots/google_meet/ecs-133", headers={"x-user-id": "7"})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["status"] == "stopping"
+    assert "mtg-133-abc" in runtime.deleted
+    row_final = asyncio.run(repo.get_meeting(booting["id"]))
+    assert row_final["status"] == "failed"
+    assert row_final["data"]["failure_stage"] == "joining"
+    assert row_final["data"]["completion_reason"] == "stopped"
+
+    # 4th DELETE after terminalization: 404
+    r4 = TestClient(app).delete("/bots/google_meet/ecs-133", headers={"x-user-id": "7"})
+    assert r4.status_code == 404
+
+
+def test_stop_repeat_delete_hard_runtime_error_returns_502_not_404():
+    """When a stuck stop_requested booting row fails teardown with a hard runtime fault (5xx/network),
+    repeat DELETE must surface 502 instead of misleadingly returning 404 'No active meeting'."""
+    from meeting_api.bot_spawn.fakes import FakeRuntimeClient
+    from meeting_api.bot_spawn.ports import SpawnFailed
+
+    class _BrokenRuntime(FakeRuntimeClient):
+        async def delete_workload(self, workload_id: str) -> None:
+            raise SpawnFailed("runtime kernel delete_workload returned 500")
+
+    repo, pub = InMemoryMeetingRepo(), InMemoryCommandPublisher()
+    app = create_app(meeting_repo=repo, command_publisher=pub, runtime=_BrokenRuntime())
+    stuck = _seed(repo, user_id=7, platform="google_meet", native="ecs-502", status="requested")
+    asyncio.run(repo.set_bot_container(meeting_id=stuck["id"], bot_container_id="mtg-broken"))
+    asyncio.run(repo.merge_meeting_data(stuck["id"], {"stop_requested": True}))
+
+    r = TestClient(app).delete("/bots/google_meet/ecs-502", headers={"x-user-id": "7"})
+    assert r.status_code == 502, r.text
+    assert asyncio.run(repo.get_meeting(stuck["id"]))["status"] == "requested"

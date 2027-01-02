@@ -200,3 +200,49 @@ def test_inline_env_fallback_activates_only_with_flag_and_local_http_endpoint(ba
     assert override["environment"] == [
         {"name": "TINA_BOT_CONFIG", "value": '{"token":"private-invocation"}'},
     ]
+
+
+def test_cleanup_polls_bounded_wait_and_raises_workload_stopping_if_still_running(backend):
+    from runtime_kernel.backend import WorkloadStopping
+
+    handle = backend.start("mtg-poll", Runnable(image=IMAGE), ENV)
+    # 1. Task transitions RUNNING -> STOPPED within the bounded cleanup wait -> succeeds on first call
+    backend.cleanup_wait_sec = 0.2
+    backend.cleanup_poll_interval = 0.01
+    backend.ecs.describe_tasks.side_effect = [
+        {"tasks": [{"taskArn": TASK, "lastStatus": "RUNNING", "containers": []}]},
+        {"tasks": [{"taskArn": TASK, "lastStatus": "STOPPED", "containers": [{"name": "bot", "exitCode": 0}]}]},
+    ]
+    backend.cleanup(handle)
+    backend.ecs.stop_task.assert_called_once()
+    backend.s3.delete_object.assert_called_once_with(Bucket="private-test", Key=backend._key("mtg-poll"))
+
+    # 2. Task stays RUNNING past cleanup_wait_sec -> raises WorkloadStopping (RuntimeError subclass)
+    backend.ecs.stop_task.reset_mock()
+    backend.s3.delete_object.reset_mock()
+    backend.cleanup_wait_sec = 0.02
+    backend.ecs.describe_tasks.side_effect = None
+    backend.ecs.describe_tasks.return_value = {
+        "tasks": [{"taskArn": TASK, "lastStatus": "RUNNING", "containers": []}],
+    }
+    with pytest.raises(WorkloadStopping, match="stopping"):
+        backend.cleanup(handle)
+    backend.ecs.stop_task.assert_called_once()
+    backend.s3.delete_object.assert_not_called()
+
+
+def test_cleanup_exited_only_reclaims_stopped_or_missing_ecs_tasks(backend):
+    handle = backend.start("mtg-exited", Runnable(image=IMAGE), ENV)
+    backend.ecs.describe_tasks.return_value = {
+        "tasks": [{"taskArn": TASK, "lastStatus": "RUNNING", "containers": []}],
+    }
+    assert backend.cleanup_exited(handle) is False
+    backend.ecs.stop_task.assert_not_called()
+    backend.s3.delete_object.assert_not_called()
+
+    backend.ecs.describe_tasks.return_value = {
+        "tasks": [{"taskArn": TASK, "lastStatus": "STOPPED", "containers": [{"name": "bot", "exitCode": 0}]}],
+    }
+    assert backend.cleanup_exited(handle) is True
+    backend.ecs.stop_task.assert_not_called()
+    backend.s3.delete_object.assert_called_once_with(Bucket="private-test", Key=backend._key("mtg-exited"))

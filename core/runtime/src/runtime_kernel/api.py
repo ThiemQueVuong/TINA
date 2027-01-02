@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from .backend import WorkloadStopping
 from .callbacks import CallbackQueue
 from .kernel import QuotaExceeded, Runtime, StartFailed
 from .models import RuntimeEvent, StopReason, WorkloadSpec
@@ -138,6 +139,8 @@ def create_app(
                 fields={"workload_id": spec.workloadId, "profile": spec.profile, "error": str(e)},
             )
             raise HTTPException(status_code=429, detail=str(e))
+        except WorkloadStopping as e:
+            raise HTTPException(status_code=409, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
@@ -158,6 +161,15 @@ def create_app(
             return dump(rt.stop(workload_id, body.reason or StopReason.stopped))
         except KeyError:
             raise HTTPException(status_code=404, detail="unknown workload")
+        except WorkloadStopping as e:
+            log_event(
+                "workload_stop_in_progress",
+                audience="system",
+                level="info",
+                span="workloads.stop",
+                fields={"workload_id": workload_id, "detail": str(e)},
+            )
+            raise HTTPException(status_code=409, detail=str(e))
 
     @app.delete("/workloads/{workload_id}")
     def destroy(workload_id: str):
@@ -165,6 +177,15 @@ def create_app(
             return dump(rt.destroy(workload_id))
         except KeyError:
             raise HTTPException(status_code=404, detail="unknown workload")
+        except WorkloadStopping as e:
+            log_event(
+                "workload_destroy_stopping",
+                audience="system",
+                level="info",
+                span="workloads.destroy",
+                fields={"workload_id": workload_id, "detail": str(e)},
+            )
+            raise HTTPException(status_code=409, detail=str(e))
 
     # ── schedule.v1 — the durable cron over HTTP (the control plane registers routine jobs here) ──
     def _require_scheduler() -> Scheduler:

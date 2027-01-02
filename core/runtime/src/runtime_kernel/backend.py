@@ -8,6 +8,12 @@ from .models import Resources
 from .profiles import Runnable
 
 
+class WorkloadStopping(RuntimeError):
+    """Raised when teardown/stop was initiated on an asynchronous substrate (e.g. ECS StopTask)
+    and termination has not yet been confirmed. Callers must NOT mark the workload destroyed yet
+    and should retry cleanup once the substrate confirms exit."""
+
+
 class WorkloadHandle:
     """An opaque, backend-specific handle to a started workload."""
     __slots__ = ("id", "_impl")

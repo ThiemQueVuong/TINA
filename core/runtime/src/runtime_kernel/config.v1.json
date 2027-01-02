@@ -164,6 +164,13 @@
    "description": "Private security group required when the ECS draft worker is enabled."
   },
   {
+   "key": "RUNTIME_ECS_CLEANUP_WAIT_SEC",
+   "class": "defaulted",
+   "default": "2.0",
+   "targets": [],
+   "description": "Bounded seconds ECSBackend.cleanup waits after StopTask for ECS to confirm STOPPED before returning HTTP 409 (clamped 0-15s)."
+  },
+  {
    "key": "RUNTIME_BACKEND",
    "class": "defaulted",
    "default": "docker",

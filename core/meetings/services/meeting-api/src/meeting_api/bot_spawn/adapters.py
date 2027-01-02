@@ -27,6 +27,7 @@ from .ports import (
     MeetingStopped,
     QuotaExceeded,
     SpawnFailed,
+    WorkloadStopping,
     WorkloadUnknown,
     _archive_completion,
     _parse_utc_dt,
@@ -1323,6 +1324,15 @@ class HttpRuntimeClient:
         )
         if resp.status_code == 404:
             raise WorkloadUnknown(workload_id)
+        if resp.status_code == 409:
+            detail = ""
+            try:
+                body = resp.json()
+                if isinstance(body, dict):
+                    detail = str(body.get("detail") or "")
+            except Exception:
+                pass
+            raise WorkloadStopping(workload_id, detail)
         if resp.status_code >= 400:
             raise SpawnFailed(f"runtime kernel delete_workload returned {resp.status_code}")
 

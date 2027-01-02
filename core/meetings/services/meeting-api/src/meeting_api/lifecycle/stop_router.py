@@ -34,7 +34,7 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 from fastapi import APIRouter, Header, HTTPException
 
-from ..bot_spawn.ports import MeetingRepo, WorkloadUnknown
+from ..bot_spawn.ports import MeetingRepo, WorkloadStopping, WorkloadUnknown
 from .stop import leave_command_channel, leave_command_payload
 
 
@@ -197,23 +197,32 @@ def build_stop_router(repo: MeetingRepo, publisher: CommandPublisher, runtime=No
             )
             if not stuck_booting:
                 raise HTTPException(status_code=404, detail="No active meeting for this bot")
-            cleaned: list[dict] = []
+            handled: list[dict] = []
+            had_teardown_error = False
             for row in stuck_booting:
                 fresh = await _reread(repo, row)
                 if not _is_stale_stopped_booting(fresh):
                     continue
-                if await _teardown_and_terminalize_booting(
+                outcome = await _teardown_and_terminalize_booting(
                     repo, publisher, runtime, user_id, fresh, native_meeting_id=native_meeting_id,
                     allow_missing_container=True,
-                ):
-                    cleaned.append(fresh)
-            if not cleaned:
+                )
+                if outcome in ("terminalized", "stopping"):
+                    handled.append(fresh)
+                elif outcome == "failed":
+                    had_teardown_error = True
+            if not handled:
+                if had_teardown_error:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="runtime workload teardown failed; stop is recorded and will retry",
+                    )
                 raise HTTPException(status_code=404, detail="No active meeting for this bot")
             return {
                 "status": "stopping",
-                "meeting_id": cleaned[0]["id"],
+                "meeting_id": handled[0]["id"],
                 "native_meeting_id": native_meeting_id,
-                "also_stopped": [row["id"] for row in cleaned[1:]],
+                "also_stopped": [row["id"] for row in handled[1:]],
                 "cancelled": [],
             }
         meeting = pending[0]
@@ -376,20 +385,23 @@ async def _teardown_and_terminalize_booting(
     *,
     native_meeting_id: str,
     allow_missing_container: bool,
-) -> bool:
-    """Tear down a pre-active booting bot workload and terminalize the meeting immediately.
+) -> str:
+    """Tear down a pre-active booting bot workload and terminalize the meeting immediately once
+    teardown is confirmed.
 
-    A booting bot (`requested`/`joining`/`awaiting_admission`) never reached `active` and has no
-    recording to finalize. Leaving its row stuck in `joining` after teardown (or after a runtime
-    restart made the dead workload `WorkloadUnknown`) traps the UI in a zombie `Joining` pill until
-    the long reconcile grace expires. Terminalizing as `failed` with `failure_stage=boot_stage` and
-    `completion_reason='stopped'` preserves the #807 stage attribution while clearing the UI right away.
+    Returns one of:
+      * ``"terminalized"`` — workload confirmed destroyed (or untracked/missing container allowed)
+        and the row was transitioned to ``failed``/``stopped``.
+      * ``"stopping"`` — runtime confirmed teardown is in progress on an async substrate (HTTP 409
+        ``WorkloadStopping``); do NOT terminalize prematurely while the task may still be running.
+      * ``"failed"`` — unexpected runtime error or no container when ``allow_missing_container``
+        is False; reconcile remains the backstop.
     """
     boot_stage = row.get("status")
     container = row.get("bot_container_id")
     if not container:
         if not allow_missing_container:
-            return False
+            return "failed"
         reason = "stopped by the user before the bot joined"
     else:
         reason = "stopped by the user while booting"
@@ -398,9 +410,12 @@ async def _teardown_and_terminalize_booting(
         except WorkloadUnknown as e:
             _log_stop_teardown_failed(row["id"], container, e)
             reason = "stopped by the user; booting workload no longer tracked by runtime"
+        except WorkloadStopping as e:
+            _log_stop_teardown_stopping(row["id"], container, e)
+            return "stopping"
         except Exception as e:  # noqa: BLE001 — transient teardown failure; reconcile backstops
             _log_stop_teardown_failed(row["id"], container, e)
-            return False
+            return "failed"
 
     await repo.fail_meeting(
         meeting_id=row["id"],
@@ -422,7 +437,7 @@ async def _teardown_and_terminalize_booting(
         )
     except Exception:  # noqa: BLE001 — terminal state is already durable in Postgres
         pass
-    return True
+    return "terminalized"
 
 
 async def _mark_stop_requested(repo, row: dict) -> None:
@@ -471,6 +486,21 @@ def _log_stop_evicted(meeting_id, sibling_ids, native_meeting_id) -> None:
             "stop_evicted_siblings", audience="operator", level="warning", span="bots.stop",
             fields={"meeting_id": meeting_id, "evicted": sibling_ids,
                     "native_meeting_id": native_meeting_id},
+        )
+    except Exception:
+        pass
+
+
+def _log_stop_teardown_stopping(meeting_id, workload_id, err) -> None:
+    try:
+        from ..obs import log_event
+
+        log_event(
+            "stop_workload_teardown_stopping",
+            audience="system",
+            level="info",
+            span="bots.stop",
+            fields={"meeting_id": meeting_id, "workload_id": workload_id, "detail": str(err)},
         )
     except Exception:
         pass

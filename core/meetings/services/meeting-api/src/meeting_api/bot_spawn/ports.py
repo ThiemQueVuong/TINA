@@ -430,6 +430,21 @@ class SpawnFailed(Exception):
     the route maps it to 502 and no inconsistent half-spawned state is left behind."""
 
 
+class WorkloadStopping(SpawnFailed):
+    """The runtime initiated teardown on an asynchronous substrate (HTTP 409) but has not yet
+    confirmed the workload is destroyed.
+
+    Subclass of ``SpawnFailed`` so existing callers that treat any non-2xx as unconfirmed keep
+    retrying (never advancing a meeting to terminal over a possibly-live container), while
+    ``stop_router`` and ``reconcile`` can distinguish an in-flight stop from a hard runtime fault."""
+
+    def __init__(self, workload_id: str, detail: str = ""):
+        self.workload_id = workload_id
+        self.detail = detail
+        suffix = f": {detail}" if detail else ""
+        super().__init__(f"runtime workload {workload_id!r} is still stopping{suffix}")
+
+
 class WorkloadUnknown(Exception):
     """The runtime answered 404 for a workload id — it does NOT know the workload.
 

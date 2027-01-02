@@ -448,6 +448,45 @@ async def test_stop_reconcile_kill_failure_never_completes_the_row():
     )
 
 
+async def test_stop_reconcile_workload_stopping_409_defers_completion_until_confirmed():
+    """HTTP 409 (WorkloadStopping) means ECS StopTask is in flight, NOT yet confirmed stopped:
+    reconcile must keep the row `stopping` (no premature completion) and complete on a later tick
+    once teardown confirms."""
+    import logging
+
+    from meeting_api.bot_spawn.ports import WorkloadStopping
+    from meeting_api.lifecycle.reconcile import reconcile_stale_stopping_sweep
+
+    class _StoppingThenDoneRuntime(FakeRuntimeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stopping = True
+
+        async def delete_workload(self, workload_id):
+            if self.stopping:
+                raise WorkloadStopping(workload_id, "ECS task is stopping")
+            self.deleted.append(workload_id)
+
+    repo = _StaleStoppingRepo([(11, "sess-11", "mtg-11-ecs")])
+    runtime = _StoppingThenDoneRuntime()
+    posted: list[dict] = []
+
+    async def post_lifecycle(body):
+        posted.append(body)
+        return 200
+
+    n1 = await reconcile_stale_stopping_sweep(
+        repo, runtime, post_lifecycle, stop_grace=45, log=logging.getLogger("t"),
+    )
+    assert n1 == 0 and posted == []
+
+    runtime.stopping = False
+    n2 = await reconcile_stale_stopping_sweep(
+        repo, runtime, post_lifecycle, stop_grace=45, log=logging.getLogger("t"),
+    )
+    assert n2 == 1 and [b["connection_id"] for b in posted] == ["sess-11"]
+
+
 async def test_stop_reconcile_runtime_404_never_completes_the_row():
     """THE INCIDENT (defect C): the user pressed Stop, the recreated runtime 404'd the DELETE, and
     the meeting was completed anyway — over a container still capturing audio. A WorkloadUnknown
@@ -480,24 +519,39 @@ async def test_http_runtime_client_delete_404_raises_workload_unknown():
     import pytest
 
     from meeting_api.bot_spawn.adapters import HttpRuntimeClient
-    from meeting_api.bot_spawn.ports import SpawnFailed, WorkloadUnknown
+    from meeting_api.bot_spawn.ports import SpawnFailed, WorkloadStopping, WorkloadUnknown
 
     class _Resp:
-        def __init__(self, status_code):
+        def __init__(self, status_code, body=None):
             self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            if self._body is None:
+                raise ValueError("no json")
+            return self._body
 
     class _StubHttp:
-        def __init__(self, status_code):
+        def __init__(self, status_code, body=None):
             self._code = status_code
+            self._body = body
             self.deleted: list[str] = []
 
         async def delete(self, url, timeout=None):
             self.deleted.append(url)
-            return _Resp(self._code)
+            return _Resp(self._code, self._body)
 
     rt404 = HttpRuntimeClient(_StubHttp(404), "http://runtime:8090")
     with pytest.raises(WorkloadUnknown):
         await rt404.delete_workload("mtg-2-d93eee39")
+
+    rt409 = HttpRuntimeClient(
+        _StubHttp(409, {"detail": "ECS task is stopping; retry cleanup after it has stopped"}),
+        "http://runtime:8090",
+    )
+    with pytest.raises(WorkloadStopping, match="ECS task is stopping") as exc_409:
+        await rt409.delete_workload("mtg-2-d93eee39")
+    assert isinstance(exc_409.value, SpawnFailed)
 
     rt500 = HttpRuntimeClient(_StubHttp(500), "http://runtime:8090")
     with pytest.raises(SpawnFailed):

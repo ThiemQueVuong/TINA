@@ -4,13 +4,15 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+import math
 import os
 import re
+import time
 from urllib.parse import urlsplit
 
 from botocore.exceptions import ClientError
 
-from .backend import WorkloadHandle
+from .backend import WorkloadHandle, WorkloadStopping
 from .dynamic_workspace import DynamicWorkspaceConfig, DynamicWorkspaceProvisioner
 from .models import Resources
 from .profiles import Runnable
@@ -191,6 +193,19 @@ def _inline_env_pairs(env: dict[str, str]) -> list[dict[str, str]]:
     return [{"name": k, "value": v} for k, v in sorted(env.items())]
 
 
+def _cleanup_wait_sec() -> float:
+    raw = (os.environ.get("RUNTIME_ECS_CLEANUP_WAIT_SEC") or "").strip()
+    if not raw:
+        return 2.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 2.0
+    if not math.isfinite(value):
+        return 2.0
+    return max(0.0, min(15.0, value))
+
+
 class ECSBackend:
     name = "ecs"
     stop_poll_interval = 1.0
@@ -202,7 +217,9 @@ class ECSBackend:
                  dynamic_workspace: DynamicWorkspaceProvisioner | None = None,
                  s3_workspace: S3WorkspaceLauncher | None = None,
                  nova_workspace: S3WorkspaceLauncher | None = None,
-                 nova_owners: frozenset[str] = frozenset()):
+                 nova_owners: frozenset[str] = frozenset(),
+                 cleanup_wait_sec: float = 0.0,
+                 cleanup_poll_interval: float = 0.25):
         if not all((cluster, task_definition, subnets, security_groups, bucket)):
             raise ValueError("ECS Runtime needs a cluster, task revision, network and staging bucket")
         self.workspace_tasks = [WorkspaceTask.load(ecs, owner, spec)
@@ -211,6 +228,8 @@ class ECSBackend:
         self.s3_workspace = s3_workspace
         self.nova_workspace = nova_workspace
         self.nova_owners = nova_owners
+        self.cleanup_wait_sec = max(0.0, float(cleanup_wait_sec))
+        self.cleanup_poll_interval = max(0.01, float(cleanup_poll_interval))
         self.ecs = ecs
         self.s3 = s3
         self.cluster = cluster
@@ -285,6 +304,7 @@ class ECSBackend:
             s3_workspace=s3_workspace,
             nova_workspace=nova_workspace,
             nova_owners=nova_owners,
+            cleanup_wait_sec=_cleanup_wait_sec(),
         )
 
     def _token(self, workload_id: str) -> str:
@@ -550,21 +570,11 @@ class ECSBackend:
         # StopTask sends SIGTERM and ECS enforces the task definition's stopTimeout.
         self.terminate(handle)
         if self.exit_code(handle) is None:
-            raise RuntimeError("ECS has not confirmed task termination yet")
+            raise WorkloadStopping("ECS has not confirmed task termination yet")
 
-    def cleanup(self, handle: WorkloadHandle) -> None:
-        tasks = self._describe([handle._impl])
-        if not tasks:
-            # Task already stopped and pruned by ECS (MISSING): reclaim bot/draft invocation file
-            # best-effort without raising a permanent "stopping" error.
-            if not handle.id.startswith("agent-"):
-                self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
-            return
-        if self._exit_code(tasks[0]) is None:
-            self.terminate(handle)
-            raise RuntimeError("ECS task is stopping; retry cleanup after it has stopped")
-        if any(c["name"] == "worker" for c in tasks[0]["containers"]):
-            overrides = tasks[0].get("overrides", {}).get("containerOverrides", [])
+    def _delete_task_env_files(self, task: dict, handle: WorkloadHandle) -> None:
+        if any(c["name"] == "worker" for c in task["containers"]):
+            overrides = task.get("overrides", {}).get("containerOverrides", [])
             prefix = f"arn:{self.partition}:s3:::{self.bucket}/"
             for entry in overrides:
                 if entry.get("name") not in ("worker", "sync"):
@@ -577,5 +587,47 @@ class ECSBackend:
                     ):
                         self.s3.delete_object(Bucket=self.bucket, Key=key)
             return
-        draft = any(container["name"] == "draft" for container in tasks[0]["containers"])
+        draft = any(container["name"] == "draft" for container in task["containers"])
         self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=draft))
+
+    def cleanup_exited(self, handle: WorkloadHandle) -> bool:
+        """Safely reclaim an already-stopped (or ECS-pruned MISSING) task's S3 invocation file(s)
+        without terminating a still-running task."""
+        tasks = self._describe([handle._impl])
+        if not tasks:
+            if not handle.id.startswith("agent-"):
+                self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
+            return True
+        if self._exit_code(tasks[0]) is None:
+            return False
+        self._delete_task_env_files(tasks[0], handle)
+        return True
+
+    def cleanup(self, handle: WorkloadHandle) -> None:
+        tasks = self._describe([handle._impl])
+        if not tasks:
+            # Task already stopped and pruned by ECS (MISSING): reclaim bot/draft invocation file
+            # best-effort without raising a permanent "stopping" error.
+            if not handle.id.startswith("agent-"):
+                self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
+            return
+        if self._exit_code(tasks[0]) is None:
+            self.terminate(handle)
+            if self.cleanup_wait_sec > 0:
+                deadline = time.monotonic() + self.cleanup_wait_sec
+                interval = max(0.01, min(self.cleanup_poll_interval, self.cleanup_wait_sec))
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(interval, remaining))
+                    tasks = self._describe([handle._impl])
+                    if not tasks:
+                        if not handle.id.startswith("agent-"):
+                            self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
+                        return
+                    if self._exit_code(tasks[0]) is not None:
+                        break
+            if self._exit_code(tasks[0]) is None:
+                raise WorkloadStopping("ECS task is stopping; retry cleanup after it has stopped")
+        self._delete_task_env_files(tasks[0], handle)

@@ -1,4 +1,5 @@
 """The runtime kernel — implements runtime.v1 (spawn/execute workloads through the lifecycle)."""
+from .backend import WorkloadStopping
 from .kernel import Runtime, QuotaExceeded, StartFailed
 from .models import WorkloadSpec, WorkloadStatus, RuntimeEvent, RuntimeState, StopReason, BackendKind
 from .profiles import Runnable, Profile, ProfileRegistry, default_registry
@@ -22,7 +23,7 @@ from .callbacks import (
 )
 
 __all__ = [
-    "Runtime", "QuotaExceeded", "StartFailed",
+    "Runtime", "QuotaExceeded", "StartFailed", "WorkloadStopping",
     "Runnable", "Profile", "ProfileRegistry", "default_registry",
     "ProcessBackend", "DockerBackend", "K8sBackend",
     "WorkloadSpec", "WorkloadStatus", "RuntimeEvent",

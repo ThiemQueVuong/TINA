@@ -72,3 +72,80 @@ def test_double_create_over_http_touches_not_respawns():
     finally:
         client.post("/workloads/w1/stop", json={"reason": "stopped"})
         client.delete("/workloads/w1")
+
+
+def test_async_stopping_backend_returns_409_and_reflects_stopping_to_stopped():
+    """ECS StopTask is asynchronous: DELETE /workloads/{id} while the task is still stopping must
+    return HTTP 409 (never an unhandled 500 traceback), truthfully mark the workload `stopping`,
+    block duplicate recreates with 409, reflect `stopping -> stopped` once exit_code appears,
+    and return 200 destroyed once cleanup confirms."""
+    from runtime_kernel.backend import WorkloadHandle, WorkloadStopping
+    from runtime_kernel.profiles import Runnable
+
+    class _AsyncEcsLikeBackend:
+        name = "ecs"
+        stop_poll_interval = 0.01
+
+        def __init__(self) -> None:
+            self.code: int | None = None
+            self.stop_calls = 0
+
+        def start(self, workload_id: str, runnable: Runnable, env: dict, resources=None) -> WorkloadHandle:
+            return WorkloadHandle(workload_id, f"arn:task/{workload_id}")
+
+        def exit_code(self, h: WorkloadHandle) -> int | None:
+            return self.code
+
+        def terminate(self, h: WorkloadHandle) -> None:
+            self.stop_calls += 1
+
+        def kill(self, h: WorkloadHandle) -> None:
+            self.terminate(h)
+            if self.code is None:
+                raise WorkloadStopping("ECS has not confirmed task termination yet")
+
+        def cleanup(self, h: WorkloadHandle) -> None:
+            if self.code is None:
+                self.terminate(h)
+                raise WorkloadStopping("ECS task is stopping; retry cleanup after it has stopped")
+
+    events = []
+    backend = _AsyncEcsLikeBackend()
+    rt = Runtime(backend=backend, profiles={"bot": Runnable(image="tina/bot:dev")}, grace_sec=0.02)
+    client = TestClient(create_app(rt, deliver=events.append))
+
+    created = client.post("/workloads", json={"workloadId": "mtg-133", "profile": "bot", "env": {}})
+    assert created.status_code == 201 and created.json()["state"] == "running"
+
+    # First & second DELETE while ECS task is still stopping -> HTTP 409 (never 500)
+    d1 = client.delete("/workloads/mtg-133")
+    assert d1.status_code == 409, d1.text
+    assert "stopping" in d1.json()["detail"].lower()
+    assert client.get("/workloads/mtg-133").json()["state"] == "stopping"
+
+    d2 = client.delete("/workloads/mtg-133")
+    assert d2.status_code == 409, d2.text
+    # Idempotent stopping event: emitted once, not duplicated on repeat DELETE
+    assert [e.state.value for e in events] == ["starting", "running", "stopping"]
+
+    # POST /workloads while stopping must return 409 instead of respawning
+    recreate = client.post("/workloads", json={"workloadId": "mtg-133", "profile": "bot", "env": {}})
+    assert recreate.status_code == 409
+
+    # POST /workloads/{id}/stop when kill() cannot confirm yet also returns 409 (not 500)
+    stop_resp = client.post("/workloads/mtg-133/stop", json={"reason": "stopped"})
+    assert stop_resp.status_code == 409
+
+    # Once substrate reports exit code, GET reflects stopping -> stopped (stopReason=stopped)
+    backend.code = 143
+    stopped = client.get("/workloads/mtg-133")
+    assert stopped.status_code == 200
+    assert stopped.json()["state"] == "stopped"
+    assert stopped.json()["stopReason"] == "stopped"
+    assert stopped.json()["exitCode"] == 143
+
+    # Follow-up DELETE confirms cleanup and returns 200 destroyed
+    d3 = client.delete("/workloads/mtg-133")
+    assert d3.status_code == 200 and d3.json()["state"] == "destroyed"
+    _conforms(d3.json(), "WorkloadStatus")
+    assert [e.state.value for e in events] == ["starting", "running", "stopping", "stopped", "destroyed"]

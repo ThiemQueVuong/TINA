@@ -28,7 +28,7 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
-from ..bot_spawn.ports import WorkloadUnknown
+from ..bot_spawn.ports import WorkloadStopping, WorkloadUnknown
 from .machine import dominant_completion_reason
 
 
@@ -59,6 +59,12 @@ async def _teardown_verdict(
         )
         _log_orphan_kill_failed(meeting_id, bot_container_id, e, unconfirmed=True)
         return "untracked"
+    except WorkloadStopping as e:
+        log.info(
+            "reconcile: workload %s for meeting %s is still stopping (%s); retrying next sweep",
+            bot_container_id, meeting_id, e,
+        )
+        return "stopping"
     except Exception as e:  # noqa: BLE001 — transient runtime error: retry on the next sweep
         _log_orphan_kill_failed(meeting_id, bot_container_id, e)
         return "failed"
@@ -516,6 +522,11 @@ async def reconcile_dismissed_workloads_sweep(
                 except WorkloadUnknown:
                     reaped_ids.add(wid)
                     reaped += 1
+                except WorkloadStopping as e:
+                    log.info(
+                        "dismissed-reconcile: workload %s for meeting %s is still stopping (%s); retrying next tick",
+                        wid, meeting_id, e,
+                    )
                 except Exception as e:  # noqa: BLE001 — retry on next tick
                     log.warning(
                         "dismissed-reconcile: failed to delete workload %s for meeting %s: %s",
