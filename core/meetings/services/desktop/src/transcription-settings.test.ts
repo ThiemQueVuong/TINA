@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { WebSocket } from 'ws';
-import { encodeAudioFrame } from '@tina/capture-codec';
+import { AUDIO_ACK_MODE, encodeAudioFrame } from '@tina/capture-codec';
 import { startDesktop } from './desktop.js';
 import { transcriptionResolver } from './transcription-settings.js';
 
@@ -42,10 +43,15 @@ const desk = await startDesktop({ statePath: ':memory:', ingestPort: 0, gatewayP
   txUrl: 'http://never-fallback.invalid', transcriptionSettings: { url: identityUrl, secret: 'identity-only-secret' } });
 const sockets: WebSocket[] = [];
 const open = (id: string, token = '') => new Promise<{ ws: WebSocket; frame: any }>((resolve, reject) => {
-  const ws = new WebSocket(`ws://127.0.0.1:${desk.ingestPort}/ingest?platform=desktop&native_meeting_id=${id}&api_key=${token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${desk.ingestPort}/ingest?platform=desktop&native_meeting_id=${id}&api_key=${token}&client_session=${id}&audio_ack=${AUDIO_ACK_MODE}`);
   sockets.push(ws); ws.on('error', reject);
   ws.once('message', bytes => resolve({ ws, frame: JSON.parse(bytes.toString()) }));
 });
+const sendAudio = async (ws: WebSocket, samples: Float32Array) => {
+  const ack = once(ws, 'message');
+  ws.send(Buffer.from(encodeAudioFrame(1000, Date.now(), samples, 'You', 0)));
+  assert.equal(JSON.parse(String((await ack)[0])).type, 'audio-ack');
+};
 const base = `http://127.0.0.1:${desk.gatewayPort}`;
 try {
   const preview = await (await fetch(`${base}/transcription/config`, { headers: { 'X-API-Key': 'owner-key' } })).json() as any;
@@ -61,8 +67,8 @@ try {
   const existing = await (await fetch(`${base}/transcripts/desktop/first`)).json() as any;
   assert.equal(existing.transcription.backend, 'sherpa', 'saving settings cannot change the running session');
   const pcm = Float32Array.from({ length: 48000 }, (_, i) => 0.1 * Math.sin(i * 0.05));
-  first.ws.send(Buffer.from(encodeAudioFrame(1000, Date.now(), pcm, 'You')));
-  second.ws.send(Buffer.from(encodeAudioFrame(1000, Date.now(), pcm, 'You')));
+  await sendAudio(first.ws, pcm);
+  await sendAudio(second.ws, pcm);
   for (const id of ['first', 'second']) {
     await fetch(`${base}/extension/sessions/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ platform: 'desktop', native_meeting_id: id }) });
@@ -84,7 +90,7 @@ try {
     const localTinyAsr = await open('docker-dns-tinyasr');
     assert.equal(localTinyAsr.frame.type, 'ready');
     assert.equal(localTinyAsr.frame.transcription.backend, 'tinyasr');
-    localTinyAsr.ws.send(Buffer.from(encodeAudioFrame(1000, Date.now(), pcm, 'You')));
+    await sendAudio(localTinyAsr.ws, pcm);
     await fetch(`${base}/extension/sessions/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ platform: 'desktop', native_meeting_id: 'docker-dns-tinyasr' }) });
     assert.ok(seen.length > beforeCount && seen.at(-1) === 'second', 'http://tinyasr:8000 must route audio to host loopback TINYASR_HOST_PORT');
