@@ -85,7 +85,7 @@ def create_app(
     dump = lambda s: s.model_dump(exclude_none=True)
 
     @app.get("/health")
-    def health():
+    async def health():
         results = {}
         for name, probe in checks.items():
             try:

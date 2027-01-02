@@ -250,23 +250,28 @@ class DockerBackend:
         if api_mounts:
             host_config["Mounts"] = api_mounts
 
-        # The Runtime BROKERS model credentials. Subscription credentials are mounted read-only;
-        # API-style provider env (the TINA_LLM_* completion dials + the claude-code runner's
-        # ANTHROPIC_*) is copied from the trusted runtime service into spawned workers.
-        creds = os.getenv("HOST_CLAUDE_CREDENTIALS")
+        # The Runtime BROKERS model credentials into trusted agent/worker workloads only —
+        # untrusted meeting/Discord bots (`mtg-*`, `dc-*`, or any workload with bot config)
+        # must never receive host LLM API keys, Claude credentials, or dev agent source mounts.
+        is_agent_worker = (
+            workload_id.startswith("agent-")
+            and "TINA_BOT_CONFIG" not in env
+            and "BOT_CONFIG" not in env
+        )
+        creds = os.getenv("HOST_CLAUDE_CREDENTIALS") if is_agent_worker else None
         if creds:
             binds.append(f"{creds}:/root/.claude/.credentials.json:ro")
         # DEV hot-mount (parallels the dev.yml service hot-reload): bind the HOST agent_api source over
         # the image's baked copy so a SPAWNED worker runs the latest worker.py with NO image rebuild —
         # the next spawn picks up the change. Host path (daemon-resolved); set only in dev.
-        dev_src = os.getenv("TINA_AGENT_SRC_MOUNT")
+        dev_src = os.getenv("TINA_AGENT_SRC_MOUNT") if is_agent_worker else None
         if dev_src:
             binds.append(f"{dev_src}:/app/src/agent_api:ro")
         if binds:
             host_config["Binds"] = binds
 
         spawn_env = dict(env)
-        for key in (
+        brokered_env_keys = (
             # llm-module dials (provider-agnostic): completion endpoint/credential/model + the
             # harness runner selection. Dispatch-stamped values win (`key not in spawn_env`).
             "TINA_LLM_PROVIDER",
@@ -313,7 +318,8 @@ class DockerBackend:
             "ANTHROPIC_DEFAULT_OPUS_MODEL",
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-        ):
+        ) if is_agent_worker else ()
+        for key in brokered_env_keys:
             value = os.getenv(key)
             if value and key not in spawn_env:
                 spawn_env[key] = value

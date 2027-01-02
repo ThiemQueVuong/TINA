@@ -87,6 +87,9 @@ class Runtime:
         self._handles: dict[str, WorkloadHandle] = {}
         self._locks_guard = threading.Lock()
         self._workload_locks: dict[str, threading.RLock] = {}
+        self._quota_lock = threading.Lock()
+        self._destroying: set[str] = set()
+        self._stopping: set[str] = set()
 
     def _workload_lock(self, workload_id: str) -> threading.RLock:
         with self._locks_guard:
@@ -116,11 +119,15 @@ class Runtime:
         self.on_event(ev)
         return ev
 
-    def _persist(self, spec: WorkloadSpec, status: WorkloadStatus) -> None:
-        owner = self.owner_resolver(spec)
+    def _persist(self, spec: WorkloadSpec, status: WorkloadStatus, *, owner: Optional[str] = None) -> None:
+        resolved_owner = owner if owner is not None else self.owner_resolver(spec)
+        if not resolved_owner:
+            existing = self.store.get(spec.workloadId)
+            if existing is not None and existing.owner:
+                resolved_owner = existing.owner
         if spec.env.get("TINA_POST_MEETING_DRAFT") == "1" or spec.profile == "workspace-agent":
             spec = spec.model_copy(update={"env": {}})
-        self.store.set(WorkloadRecord(spec=spec, status=status, owner=owner))
+        self.store.set(WorkloadRecord(spec=spec, status=status, owner=resolved_owner))
 
     def _record(self, workload_id: str) -> WorkloadRecord:
         record = self.store.get(workload_id)
@@ -233,6 +240,10 @@ class Runtime:
         # path, where the backend's stale-name replace reclaims the exited container. `starting` is
         # touched too — the truthful read of a concurrent create mid-spawn; a record crashed stuck
         # in `starting` was already unrecoverable-by-create before this (stop/destroy clears it).
+        if spec.workloadId in self._destroying:
+            raise WorkloadStopping(
+                f"workload {spec.workloadId!r} is stopping; wait for it to stop before recreating"
+            )
         try:
             existing = self.get(spec.workloadId)
         except KeyError:
@@ -251,33 +262,42 @@ class Runtime:
             raise ValueError(f"unknown profile: {spec.profile!r}")
         runnable = profile.runnable
 
-        # Quota checks (O-RT-2 + org/global cap): refresh exited workloads before rejecting so a
-        # self-exited Fargate task never falsely trips 429 QuotaExceeded.
-        if self.owner_quota is not None or self.global_quota is not None:
-            owner = self.owner_resolver(spec)
-            owner_over = self.owner_quota is not None and self.store.count_for_owner(owner) >= self.owner_quota
-            active_total = sum(
-                1 for r in self.store.list()
-                if r.status.state in (RuntimeState.starting, RuntimeState.running)
-            )
-            global_over = self.global_quota is not None and active_total >= self.global_quota
-            if owner_over or global_over:
-                self._refresh_exited_for_quota(spec.workloadId)
-                if self.owner_quota is not None and self.store.count_for_owner(owner) >= self.owner_quota:
-                    raise QuotaExceeded(owner, self.owner_quota)
-                if self.global_quota is not None:
-                    active_total = sum(
-                        1 for r in self.store.list()
-                        if r.status.state in (RuntimeState.starting, RuntimeState.running)
-                    )
-                    if active_total >= self.global_quota:
-                        raise QuotaExceeded("__global__", self.global_quota)
-
+        # Quota checks (O-RT-2 + org/global cap): serialize quota check + `starting` reservation
+        # under `_quota_lock` so concurrent distinct-ID creates cannot oversubscribe quota.
+        # Refresh exited peers OUTSIDE `_quota_lock` to preserve strict lock ordering.
+        owner = self.owner_resolver(spec)
         status = WorkloadStatus(
             workloadId=spec.workloadId, profile=spec.profile,
             state=RuntimeState.starting, backend=self.backend.name,
         )
-        self._persist(spec, status)
+        if self.owner_quota is not None or self.global_quota is not None:
+            needs_refresh = False
+            with self._quota_lock:
+                owner_over = self.owner_quota is not None and self.store.count_for_owner(owner) >= self.owner_quota
+                active_total = sum(
+                    1 for r in self.store.list()
+                    if r.status.state in (RuntimeState.starting, RuntimeState.running, RuntimeState.stopping)
+                )
+                global_over = self.global_quota is not None and active_total >= self.global_quota
+                if owner_over or global_over:
+                    needs_refresh = True
+                else:
+                    self._persist(spec, status, owner=owner)
+            if needs_refresh:
+                self._refresh_exited_for_quota(spec.workloadId)
+                with self._quota_lock:
+                    if self.owner_quota is not None and self.store.count_for_owner(owner) >= self.owner_quota:
+                        raise QuotaExceeded(owner, self.owner_quota)
+                    if self.global_quota is not None:
+                        active_total = sum(
+                            1 for r in self.store.list()
+                            if r.status.state in (RuntimeState.starting, RuntimeState.running, RuntimeState.stopping)
+                        )
+                        if active_total >= self.global_quota:
+                            raise QuotaExceeded("__global__", self.global_quota)
+                    self._persist(spec, status, owner=owner)
+        else:
+            self._persist(spec, status, owner=owner)
         self._emit(spec.workloadId, RuntimeState.starting)
         try:
             # The profile's base_env is the deployment-wide floor (e.g. meeting-bot's BOT_SPEAKER_*
@@ -397,57 +417,112 @@ class Runtime:
         with self._workload_lock(workload_id):
             record = self._record(workload_id)
             status = record.status
+            if workload_id in self._destroying:
+                raise WorkloadStopping(f"workload {workload_id!r} is stopping; wait for cleanup to complete")
             if status.state in (RuntimeState.stopped, RuntimeState.destroyed):
                 return status
+            if workload_id in self._stopping:
+                return status
+            self._stopping.add(workload_id)
             if status.state is not RuntimeState.stopping:
                 status.state = RuntimeState.stopping
-                self._persist(record.spec, status)
+                self._persist(record.spec, status, owner=record.owner)
                 self._emit(workload_id, RuntimeState.stopping)
             h = self._handle_for(workload_id)                           # re-derives post-restart handles
+        # Release `_workload_lock` across blocking SIGTERM grace wait & kill so GET /workloads
+        # and the reaper never stall for up to `grace_sec` behind a single stopping container.
+        try:
             if h is not None:
                 self.backend.terminate(h)                               # graceful SIGTERM + grace window
-                deadline = time.time() + self.grace_sec
-                while self.backend.exit_code(h) is None and time.time() < deadline:
+                deadline = time.monotonic() + self.grace_sec
+                while self.backend.exit_code(h) is None and time.monotonic() < deadline:
                     time.sleep(getattr(self.backend, "stop_poll_interval", 0.02))
                 if self.backend.exit_code(h) is None:
                     self.backend.kill(h)                                # force after grace
                 code = self.backend.exit_code(h)
             else:
                 code = None                                             # no live handle (post-restart stop)
-            status.state = RuntimeState.stopped
-            status.exitCode = code
-            status.stoppedAt = _now()
-            status.stopReason = reason
-            self._persist(record.spec, status)
+        except Exception:
+            with self._workload_lock(workload_id):
+                self._stopping.discard(workload_id)
+            raise
+        with self._workload_lock(workload_id):
+            self._stopping.discard(workload_id)
+            current = self.store.get(workload_id)
+            if current is None:
+                raise KeyError(workload_id)
+            cur_status = current.status
+            # Never clobber a concurrent destroy() or a newly respawned handle.
+            if cur_status.state is not RuntimeState.stopping or workload_id in self._destroying:
+                return cur_status
+            if h is not None and self._handles.get(workload_id) not in (None, h):
+                return cur_status
+            cur_status.state = RuntimeState.stopped
+            cur_status.exitCode = code
+            cur_status.stoppedAt = _now()
+            cur_status.stopReason = reason
+            self._persist(current.spec, cur_status, owner=current.owner)
             if self.enforcer is not None:
                 self.enforcer.forget(workload_id)
             self._emit(workload_id, RuntimeState.stopped, exitCode=code, stopReason=reason)
-            return status
+            return cur_status
 
     def destroy(self, workload_id: str) -> WorkloadStatus:
         with self._workload_lock(workload_id):
             record = self._record(workload_id)
+            if workload_id in self._destroying or workload_id in self._stopping:
+                raise WorkloadStopping(f"workload {workload_id!r} is stopping; retry cleanup after it has stopped")
             h = self._handle_for(workload_id, raise_on_error=True)      # never mark destroyed on lookup failure
-            if h is not None:
-                try:
-                    self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
-                except WorkloadStopping:
-                    status = record.status
-                    if status.state not in (RuntimeState.stopping, RuntimeState.stopped, RuntimeState.destroyed):
-                        status.state = RuntimeState.stopping
-                        self._persist(record.spec, status)
+            if h is None:
+                self._handles.pop(workload_id, None)
+                status = record.status
+                if status.state is not RuntimeState.destroyed:
+                    status.state = RuntimeState.destroyed
+                    self._persist(record.spec, status, owner=record.owner)
+                    if self.enforcer is not None:
+                        self.enforcer.forget(workload_id)
+                    self._emit(workload_id, RuntimeState.destroyed)
+                result = status
+            else:
+                self._destroying.add(workload_id)
+                result = None
+        if result is not None:
+            self._prune_stale_locks()
+            return result
+        # Run potentially blocking backend cleanup (e.g. ECS bounded stop-wait) outside
+        # `_workload_lock` while `_destroying` fences concurrent create/destroy on the same ID.
+        try:
+            self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
+        except WorkloadStopping:
+            with self._workload_lock(workload_id):
+                self._destroying.discard(workload_id)
+                current = self.store.get(workload_id)
+                if current is not None:
+                    cur_status = current.status
+                    if cur_status.state not in (RuntimeState.stopping, RuntimeState.stopped, RuntimeState.destroyed):
+                        cur_status.state = RuntimeState.stopping
+                        self._persist(current.spec, cur_status, owner=current.owner)
                         if self.enforcer is not None:
                             self.enforcer.forget(workload_id)
                         self._emit(workload_id, RuntimeState.stopping)
-                    raise
-            self._handles.pop(workload_id, None)
-            status = record.status
-            status.state = RuntimeState.destroyed
-            self._persist(record.spec, status)
-            if self.enforcer is not None:
-                self.enforcer.forget(workload_id)
-            self._emit(workload_id, RuntimeState.destroyed)
-            result = status
+            raise
+        except Exception:
+            with self._workload_lock(workload_id):
+                self._destroying.discard(workload_id)
+            raise
+        with self._workload_lock(workload_id):
+            self._destroying.discard(workload_id)
+            if self._handles.get(workload_id) is h:
+                self._handles.pop(workload_id, None)
+            current = self._record(workload_id)
+            cur_status = current.status
+            if cur_status.state is not RuntimeState.destroyed:
+                cur_status.state = RuntimeState.destroyed
+                self._persist(current.spec, cur_status, owner=current.owner)
+                if self.enforcer is not None:
+                    self.enforcer.forget(workload_id)
+                self._emit(workload_id, RuntimeState.destroyed)
+            result = cur_status
         self._prune_stale_locks()
         return result
 
@@ -460,6 +535,8 @@ class Runtime:
             return False
         reclaimed = False
         with self._workload_lock(workload_id):
+            if workload_id in self._destroying or workload_id in self._stopping:
+                return False
             status = self.get(workload_id)
             if status.state is not RuntimeState.stopped:
                 return False
@@ -476,7 +553,7 @@ class Runtime:
             self._handles.pop(workload_id, None)
             status = current.status
             status.state = RuntimeState.destroyed
-            self._persist(current.spec, status)
+            self._persist(current.spec, status, owner=current.owner)
             self._emit(workload_id, RuntimeState.destroyed)
             reclaimed = True
         if reclaimed:
