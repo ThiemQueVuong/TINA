@@ -4419,6 +4419,47 @@ button.okfSourceLink:hover {
   gap: 8px;
 }
 
+.spaceTypeGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.spaceTypeCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 76px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--tw-line);
+  background: transparent;
+  color: var(--tw-text-2);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+.spaceTypeCard:hover {
+  border-color: var(--tw-line-strong);
+  background: color-mix(in oklch, var(--tw-text) 4.5%, transparent);
+  color: var(--tw-text);
+}
+
+.spaceTypeCard:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
+}
+
+.spaceTypeCardActive {
+  border-color: color-mix(in srgb, var(--tw-mint) 55%, var(--tw-line));
+  background: var(--tw-surface-teal);
+  color: var(--tw-mint-bright);
+}
+
 .templateCard {
   display: inline-flex;
   align-items: center;
@@ -4458,6 +4499,9 @@ button.okfSourceLink:hover {
   font-weight: 550;
   color: inherit;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .templateCardDesc {
@@ -5674,9 +5718,24 @@ button.okfSourceLink:hover {
   }
 }
 
+@media (max-width: 620px) {
+  .templateChipGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 560px) {
   .templateCardGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 440px) {
+  .templateChipGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .spaceTypeGrid {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -938,9 +938,10 @@ export function KnowledgeView({
   const [backlinks, setBacklinks] = useState<WorkspaceSearchHit[]>([]);
   const [backlinksLoading, setBacklinksLoading] = useState(false);
 
-  // Reading history stack (Back / Forward)
-  const [navHistory, setNavHistory] = useState<HistoryEntry[]>([]);
-  const [navIndex, setNavIndex] = useState<number>(-1);
+  // Reading history stack (Back / Forward) — combined state avoids nested setState inside updaters
+  const [navState, setNavState] = useState<{ items: HistoryEntry[]; index: number }>({ items: [], index: -1 });
+  const navHistory = navState.items;
+  const navIndex = navState.index;
   const navigatingHistoryRef = useRef(false);
 
   // Drag & drop upload state + #075 per-file upload progress queue
@@ -1126,11 +1127,14 @@ export function KnowledgeView({
   useEffect(() => {
     setNewDocError(null);
     if (!newDocOpen) {
+      setNewDocTitle("");
+      setNewDocCustomPath("");
       setNewDocCustomEntityType(null);
       setNewDocFields({});
     }
   }, [newDocOpen]);
   useEffect(() => {
+    setNotice(null);
     setBulkOkfStatus(null);
     setQuickVerifyingPath(null);
     setHealthSeverityFilter("all");
@@ -1201,6 +1205,20 @@ export function KnowledgeView({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [newDocOpen, busy]);
+
+  // Close Rename/Move and Create Space modals on Escape when idle
+  useEffect(() => {
+    if (!moveOpen && !createWsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        if (moveOpen) setMoveOpen(false);
+        if (createWsOpen) setCreateWsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [moveOpen, createWsOpen, busy]);
 
   // Close Space Lifecycle confirmation modal on Escape when idle
   useEffect(() => {
@@ -1507,15 +1525,14 @@ export function KnowledgeView({
       navigatingHistoryRef.current = false;
       return;
     }
-    setNavHistory((prev) => {
-      const cur = prev[navIndex];
+    setNavState((prev) => {
+      const cur = prev.items[prev.index];
       if (cur && cur.wsId === activeWs.id && cur.path === selectedPath) return prev;
-      const trimmed = prev.slice(0, navIndex + 1);
+      const trimmed = prev.items.slice(0, prev.index + 1);
       const next = [...trimmed, { wsId: activeWs.id, path: selectedPath }].slice(-40);
-      setNavIndex(next.length - 1);
-      return next;
+      return { items: next, index: next.length - 1 };
     });
-  }, [activeWs?.id, selectedPath]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeWs?.id, selectedPath]);
 
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
@@ -1527,7 +1544,7 @@ export function KnowledgeView({
       if (!entry) return;
       const proceed = () => {
         navigatingHistoryRef.current = true;
-        setNavIndex(targetIdx);
+        setNavState((prev) => ({ ...prev, index: targetIdx }));
         setEditing(false);
         setSelectedWsId(entry.wsId);
         setSelectedPath(entry.path);
@@ -2268,6 +2285,17 @@ export function KnowledgeView({
             throw new Error(`Cannot restore ${entry.title}`);
           }
           expectedSha = current.sha256;
+        } else if (entry.kind === "delete") {
+          // On retry after a partial batch failure, an earlier deleted entry may already be restored.
+          const existing = await readWorkspaceDocument(entry.path, entry.slug ? { slug: entry.slug } : undefined).catch(
+            () => null,
+          );
+          if (existing && existing.content === entry.previousContent) {
+            restoredCount += 1;
+            recreatedAny = true;
+            lastRestoredDeletePath = entry.path;
+            continue;
+          }
         }
         const saved = await saveWorkspaceDocument({
           path: entry.path,
@@ -2393,21 +2421,26 @@ export function KnowledgeView({
   );
 
   const handleUndoAiDocumentContent = useCallback(
-    async (previousContent: string): Promise<void> => {
-      if (!selectedPath || !doc?.writable || !activeWs || activeWs.readOnly) return;
-      const targetWs = activeWs;
-      const targetPath = selectedPath;
-      const startDocKey = `${targetWs.slug ?? ""}/${targetPath}`;
-      const current = await readWorkspaceDocument(targetPath, targetWs.slug ? { slug: targetWs.slug } : undefined);
+    async (target: { path: string; slug?: string; previousContent: string }): Promise<void> => {
+      const targetPath = target.path;
+      const targetSlug = target.slug;
+      const targetWs = targetSlug
+        ? workspaces.find((w) => w.slug === targetSlug)
+        : workspaces.find((w) => !w.slug);
+      if (!targetPath || !targetWs || targetWs.readOnly) {
+        throw new Error("Could not undo edit: target space is read-only or unavailable.");
+      }
+      const startDocKey = `${targetSlug ?? ""}/${targetPath}`;
+      const current = await readWorkspaceDocument(targetPath, targetSlug ? { slug: targetSlug } : undefined);
       if (!current.writable || !current.sha256) {
         throw new Error("Could not undo edit on this document.");
       }
-      const titleLabel = friendlyPageTitle(targetPath, previousContent);
+      const titleLabel = friendlyPageTitle(targetPath, target.previousContent);
       const saved = await saveWorkspaceDocument({
         path: targetPath,
-        content: previousContent,
+        content: target.previousContent,
         expected_sha256: current.sha256,
-        slug: targetWs.slug,
+        slug: targetSlug,
         commit: true,
         commit_message: `Undo AI edit on ${titleLabel}`,
       });
@@ -2417,20 +2450,20 @@ export function KnowledgeView({
       const sameWs =
         curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug;
       if (sameWs && activeDocKeyRef.current === startDocKey) {
-        setDoc({ content: previousContent, sha256: saved.sha256, writable: true });
-        if (!editingRef.current) setDraft(previousContent);
+        setDoc({ content: target.previousContent, sha256: saved.sha256, writable: true });
+        if (!editingRef.current) setDraft(target.previousContent);
         triggerAiAppliedSweep();
       }
       if (sameWs) {
         const okfReq = ++okfRequestRef.current;
-        void readWorkspaceOkfStatus(targetWs.slug ? { slug: targetWs.slug } : undefined)
+        void readWorkspaceOkfStatus(targetSlug ? { slug: targetSlug } : undefined)
           .then((next) => {
             if (okfReq === okfRequestRef.current) setOkfStatus(next);
           })
           .catch(() => {});
       }
     },
-    [selectedPath, doc?.writable, activeWs, triggerAiAppliedSweep],
+    [workspaces, triggerAiAppliedSweep],
   );
 
   const handlePatchDrawerProperty = useCallback(
@@ -3097,7 +3130,10 @@ export function KnowledgeView({
           );
         }
         if (firstErr && uploadedCount === 0) {
-          setError(firstErr);
+          const curWs = activeTreeWorkspace.current;
+          if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
+            setError(firstErr);
+          }
         }
       } finally {
         pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
@@ -3129,7 +3165,9 @@ export function KnowledgeView({
             `Uploaded ${result.count} ${result.count === 1 ? "file" : "files"} to ${target.workspaceName}`,
           );
         } else if (result.error) {
-          setError(result.error);
+          if (activeTreeWorkspace.current.id === target.workspaceId) {
+            setError(result.error);
+          }
         }
       } finally {
         pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
@@ -3234,10 +3272,9 @@ export function KnowledgeView({
   };
 
   const pruneHistoryForWorkspace = useCallback((removedWsId: string) => {
-    setNavHistory((prev) => {
-      const filtered = prev.filter((item) => item.wsId !== removedWsId);
-      setNavIndex((idx) => Math.min(idx, filtered.length - 1));
-      return filtered;
+    setNavState((prev) => {
+      const filtered = prev.items.filter((item) => item.wsId !== removedWsId);
+      return { items: filtered, index: Math.min(prev.index, filtered.length - 1) };
     });
   }, []);
 
@@ -4836,7 +4873,6 @@ export function KnowledgeView({
                         <>
                           <div
                             className={styles.okfIssueListContent}
-                            role="list"
                             aria-label="Knowledge health issues"
                           >
                             {visibleGroups.map((group) => {
@@ -4903,7 +4939,7 @@ export function KnowledgeView({
                                   </button>
 
                                   {isOpen && (
-                                    <div className={styles.healthGroupRows}>
+                                    <div className={styles.healthGroupRows} role="list" aria-label={group.title}>
                                       {displayedItems.map((issue, idx) => {
                                         const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
                                         const issueLabel = issue.path
@@ -5229,17 +5265,22 @@ export function KnowledgeView({
                             <KnowledgeIcon name="upload" size={13} />
                             <span>Push to GitHub</span>
                           </button>
-                          {remoteStatus.url && (
-                            <a
-                              href={remoteStatus.url.replace(/\.git$/, "")}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={styles.btn}
-                            >
-                              <KnowledgeIcon name="externalLink" size={13} />
-                              <span>Open repository</span>
-                            </a>
-                          )}
+                          {(() => {
+                            const repoHref = remoteStatus.url
+                              ? safeExternalHttpUrl(remoteStatus.url.replace(/\.git$/, ""))
+                              : null;
+                            return repoHref ? (
+                              <a
+                                href={repoHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={styles.btn}
+                              >
+                                <KnowledgeIcon name="externalLink" size={13} />
+                                <span>Open repository</span>
+                              </a>
+                            ) : null;
+                          })()}
                         </div>
                       ) : (
                         <form
@@ -5676,8 +5717,13 @@ export function KnowledgeView({
                 onClick={() => {
                   setPageMenuOpen(false);
                   if (typeof window !== "undefined") {
-                    void navigator.clipboard?.writeText(window.location.href);
-                    notifySuccess("Copied page link to clipboard");
+                    void copyTextToClipboard(window.location.href).then((ok) => {
+                      if (ok) {
+                        notifySuccess("Copied page link to clipboard");
+                      } else {
+                        notifyInline("Could not copy link automatically — copy the URL from your browser bar.", "warn");
+                      }
+                    });
                   }
                 }}
               >
@@ -5853,6 +5899,7 @@ export function KnowledgeView({
                   <div className={styles.pageHeroText}>
                     {doc.writable && !activeWs?.readOnly && activeWs?.kind !== "global" ? (
                       <InlineEdit
+                        key={`${activeWs?.id ?? ""}:${selectedPath ?? ""}`}
                         as="h1"
                         variant="title"
                         label="Page title"
@@ -6800,9 +6847,11 @@ export function KnowledgeView({
                   if (isSameWs() && nextOkf && okfReq === okfRequestRef.current) setOkfStatus(nextOkf);
                   if (isSameWs()) {
                     setBulkOkfStatus(
-                      failCount > 0
-                        ? `Verified ${okCount} of ${paths.length} records (${failCount} skipped).`
-                        : `Verified ${okCount} record${okCount === 1 ? "" : "s"}.`,
+                      okCount === 0
+                        ? `Could not verify any of ${paths.length} records.`
+                        : failCount > 0
+                          ? `Verified ${okCount} of ${paths.length} records (${failCount} skipped).`
+                          : `Verified ${okCount} record${okCount === 1 ? "" : "s"}.`,
                     );
                   }
                 }
@@ -6875,9 +6924,11 @@ export function KnowledgeView({
                     }
                     if (failCount > 0 || undoSnapshots.length === 0) {
                       setBulkOkfStatus(
-                        failCount > 0
-                          ? `Deprecated ${okCount} of ${paths.length} records (${failCount} skipped).`
-                          : `Deprecated ${okCount} record${okCount === 1 ? "" : "s"}.`,
+                        okCount === 0
+                          ? `Could not deprecate any of ${paths.length} records.`
+                          : failCount > 0
+                            ? `Deprecated ${okCount} of ${paths.length} records (${failCount} skipped).`
+                            : `Deprecated ${okCount} record${okCount === 1 ? "" : "s"}.`,
                       );
                     }
                   }
@@ -8540,10 +8591,10 @@ export function KnowledgeView({
             <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
             <h3 className={styles.modalTitle}>Create a new space</h3>
             <p className={styles.cardSub}>Keep a private library for yourself or start a shared space with your team.</p>
-            <div className={styles.templateCardGrid}>
+            <div className={styles.spaceTypeGrid}>
               <button
                 type="button"
-                className={`${styles.templateCard} ${!newWsShared ? styles.templateCardActive : ""}`}
+                className={`${styles.spaceTypeCard} ${!newWsShared ? styles.spaceTypeCardActive : ""}`}
                 onClick={() => setNewWsShared(false)}
               >
                 <KnowledgeIcon name="user" size={16} />
@@ -8552,7 +8603,7 @@ export function KnowledgeView({
               </button>
               <button
                 type="button"
-                className={`${styles.templateCard} ${newWsShared ? styles.templateCardActive : ""}`}
+                className={`${styles.spaceTypeCard} ${newWsShared ? styles.spaceTypeCardActive : ""}`}
                 onClick={() => setNewWsShared(true)}
               >
                 <KnowledgeIcon name="users" size={16} />
