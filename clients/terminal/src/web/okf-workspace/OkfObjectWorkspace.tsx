@@ -82,8 +82,11 @@ export interface OkfObjectWorkspaceProps {
     nextPath: string | null;
     index: number;
     total: number;
+    availableTags: readonly string[];
   }) => ReactNode;
   onOpenRecord: (path: string) => void;
+  onOpenFullPage?: (path: string) => void;
+  onAskTinaRecord?: (path: string, title: string) => void;
   onCloseRecord?: () => void;
   onCreateNew?: (objectDef: OkfObjectDef) => void;
   onBulkVerify?: (paths: readonly string[]) => void | Promise<void>;
@@ -124,10 +127,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function hasVisibleOverlay(root: HTMLElement | null): boolean {
   if (typeof document === "undefined") return false;
   const globalOverlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"], [role="alertdialog"], [data-testid="okf-cell-popover"]',
+    '[role="dialog"][aria-modal="true"], [role="alertdialog"], [data-testid="okf-cell-popover"], [data-testid="okf-record-context-menu"], [data-testid="okf-enrich-detail-popover"]',
   );
   for (const el of globalOverlays) {
-    if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert") || el.hasAttribute("hidden")) {
+    if (el.closest('[inert], [aria-hidden="true"], [hidden]')) {
       continue;
     }
     return true;
@@ -135,7 +138,7 @@ function hasVisibleOverlay(root: HTMLElement | null): boolean {
   if (root) {
     const localOverlays = root.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
     for (const el of localOverlays) {
-      if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert") || el.hasAttribute("hidden")) {
+      if (el.closest('[inert], [aria-hidden="true"], [hidden]')) {
         continue;
       }
       return true;
@@ -177,6 +180,8 @@ export function OkfObjectWorkspace({
   drawerSlot,
   renderDrawer,
   onOpenRecord,
+  onOpenFullPage,
+  onAskTinaRecord,
   onCloseRecord,
   onCreateNew,
   onBulkVerify,
@@ -697,19 +702,20 @@ export function OkfObjectWorkspace({
   const drawerNav = useMemo(() => {
     const total = filtered.rows.length;
     if (!activeRecordPath || total === 0) {
-      return { prevPath: null, nextPath: null, index: -1, total };
+      return { prevPath: null, nextPath: null, index: -1, total, availableTags };
     }
     const index = filtered.rows.findIndex((r) => r.path === activeRecordPath);
     if (index < 0) {
-      return { prevPath: null, nextPath: null, index: -1, total };
+      return { prevPath: null, nextPath: null, index: -1, total, availableTags };
     }
     return {
       prevPath: index > 0 ? filtered.rows[index - 1].path : null,
       nextPath: index < total - 1 ? filtered.rows[index + 1].path : null,
       index,
       total,
+      availableTags,
     };
-  }, [filtered.rows, activeRecordPath]);
+  }, [filtered.rows, activeRecordPath, availableTags]);
 
   const handleBulkVerify = onBulkVerify
     ? (paths: readonly string[]) => {
@@ -885,6 +891,8 @@ export function OkfObjectWorkspace({
                 verifyingPath={verifyingPath}
                 meetingLookup={meetingLookup}
                 onOpenRecord={handleOpenRecordWithFocus}
+                onOpenFullPage={onOpenFullPage}
+                onAskTinaRecord={onAskTinaRecord}
                 onQuickVerify={onQuickVerify}
                 onRequestDeprecate={onRequestDeprecate}
                 onSetDraftStatus={onSetDraftStatus}
@@ -913,6 +921,8 @@ export function OkfObjectWorkspace({
                 onResetColumnWidth={handleResetColumnWidth}
                 onResetAllColumnWidths={handleResetAllColumnWidths}
                 onOpenRecord={handleOpenRecordWithFocus}
+                onOpenFullPage={onOpenFullPage}
+                onAskTinaRecord={onAskTinaRecord}
                 onQuickVerify={onQuickVerify}
                 onRequestDeprecate={onRequestDeprecate}
                 onQuickPatchCell={onQuickPatchCell}
@@ -924,6 +934,7 @@ export function OkfObjectWorkspace({
                 onBulkVerify={handleBulkVerify}
                 onBulkDeprecate={handleBulkDeprecate}
                 enrichOpen={enrichOpen}
+                onRequestOpenEnrich={() => setEnrichOpen(true)}
                 onEnrichRow={onEnrichRow}
                 onCloseEnrich={() => setEnrichOpen(false)}
                 onEnrichRunningChange={setEnrichRunning}

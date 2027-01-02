@@ -3,7 +3,9 @@
  *  drag-and-drop transitions (`Draft`, `Human-reviewed`, `Deprecated`), object badges,
  *  tags, Draft quick-add, and reconciled bottom summary bar. */
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { ContextMenuPortal } from "../../ui-kit/arc/context-menu";
 import { KnowledgeIcon } from "./KnowledgeIcon";
+import { buildRecordContextMenuItems, useRecordContextMenu } from "./OkfRecordContextMenu";
 import {
   CompanyLogo,
   SourceBrandMark,
@@ -45,6 +47,8 @@ export interface OkfObjectBoardProps {
   verifyingPath?: string | null;
   meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
   onOpenRecord: (path: string) => void;
+  onOpenFullPage?: (path: string) => void;
+  onAskTinaRecord?: (path: string, title: string) => void;
   onQuickVerify?: (path: string) => void;
   onRequestDeprecate?: (path: string) => void;
   onSetDraftStatus?: (path: string) => void;
@@ -103,6 +107,8 @@ export function OkfObjectBoard({
   verifyingPath = null,
   meetingLookup = null,
   onOpenRecord,
+  onOpenFullPage,
+  onAskTinaRecord,
   onQuickVerify,
   onRequestDeprecate,
   onSetDraftStatus,
@@ -114,6 +120,15 @@ export function OkfObjectBoard({
   const [hoverColId, setHoverColId] = useState<OkfBoardColumnId | null>(null);
   const [groupByPref, setGroupByPref] = useState<OkfBoardGroupBy>(() => readOkfBoardGroupBy());
   const [expandedLanes, setExpandedLanes] = useState<Record<string, boolean>>({});
+  const [boardNotice, setBoardNotice] = useState<string | null>(null);
+  const boardNoticeTimerRef = useRef<number | null>(null);
+  const cardContextMenu = useRecordContextMenu();
+
+  useEffect(() => {
+    return () => {
+      if (boardNoticeTimerRef.current !== null) window.clearTimeout(boardNoticeTimerRef.current);
+    };
+  }, []);
 
   const groupOptions = useMemo<ReadonlyArray<{ id: OkfBoardGroupBy; label: string }>>(() => {
     const opts: Array<{ id: OkfBoardGroupBy; label: string }> = [{ id: "trust", label: "Trust" }];
@@ -408,6 +423,7 @@ export function OkfObjectBoard({
                             draggable={isDraggable}
                             onDragStart={(e) => isDraggable && handleCardDragStart(e, rec)}
                             onDragEnd={clearDragState}
+                            onContextMenu={(e) => cardContextMenu.openAtEvent(e, rec)}
                             className={[
                               styles.boardCard,
                               isDraggable ? styles.boardCardDraggable : "",
@@ -423,6 +439,13 @@ export function OkfObjectBoard({
                               data-okf-nav-item="card"
                               className={styles.boardCardMain}
                               onClick={() => onOpenRecord(rec.path)}
+                              onKeyDown={(e) => {
+                                if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  cardContextMenu.openAtElement(e.currentTarget, rec);
+                                }
+                              }}
                               data-testid={`okf-board-card-${rec.path}`}
                             >
                               {objMeta && (
@@ -652,6 +675,11 @@ export function OkfObjectBoard({
         </div>
 
         <div className={styles.tableFooterActions}>
+          {boardNotice && (
+            <span role="status" aria-live="polite">
+              {boardNotice}
+            </span>
+          )}
           {isFilteredView && <span>Filtered from {effectiveTotalInObject}</span>}
           {writable && (
             <span>
@@ -662,6 +690,33 @@ export function OkfObjectBoard({
           )}
         </div>
       </footer>
+
+      {cardContextMenu.state.record && (
+        <ContextMenuPortal
+          open={cardContextMenu.state.open}
+          x={cardContextMenu.state.x}
+          y={cardContextMenu.state.y}
+          openKey={cardContextMenu.state.openKey}
+          label={`Actions for ${cardContextMenu.state.record.title}`}
+          menuTestId="okf-record-context-menu"
+          returnFocusEl={cardContextMenu.state.returnFocusEl}
+          onClose={cardContextMenu.close}
+          items={buildRecordContextMenuItems({
+            record: cardContextMenu.state.record,
+            writable,
+            onOpenRecord,
+            onOpenFullPage,
+            onQuickVerify,
+            onAskTinaRecord,
+            onRequestDeprecate,
+            onCopiedWikilink: (copiedTitle) => {
+              setBoardNotice(`Copied [[${copiedTitle}]]`);
+              if (boardNoticeTimerRef.current !== null) window.clearTimeout(boardNoticeTimerRef.current);
+              boardNoticeTimerRef.current = window.setTimeout(() => setBoardNotice(null), 2400);
+            },
+          })}
+        />
+      )}
     </div>
   );
 }

@@ -1515,18 +1515,21 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
         ).toBe(true);
       });
 
-      // 4. P1-10 + P0-7 + P2-4: Overwrite requires confirm; cancelling skips POST; confirming overwrites, resets toggle, surfaces invalid detail & reloads open Alpha page
+      // 4. P1-10 + P0-7 + P2-4: Overwrite requires inline ConfirmMorph confirmation; cancelling skips POST; confirming overwrites, resets toggle, surfaces invalid detail & reloads open Alpha page
       const overwriteBox = within(healthCard).getByRole("checkbox", { name: /Overwrite existing pages on import/i }) as HTMLInputElement;
       fireEvent.click(overwriteBox);
       expect(overwriteBox.checked).toBe(true);
 
-      confirmSpy.mockReturnValueOnce(false);
       fireEvent.change(fileInput, { target: { files: [fakeZip] } });
-      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      const confirmRegion = await within(healthCard).findByRole("region", { name: "Confirm overwrite import" });
+      fireEvent.click(within(confirmRegion).getByRole("button", { name: "Cancel" }));
+      expect(within(healthCard).queryByRole("region", { name: "Confirm overwrite import" })).toBeNull();
+      expect(confirmSpy).not.toHaveBeenCalled();
       expect(importUrls).toHaveLength(1);
 
-      confirmSpy.mockReturnValueOnce(true);
       fireEvent.change(fileInput, { target: { files: [fakeZip] } });
+      const confirmRegion2 = await within(healthCard).findByRole("region", { name: "Confirm overwrite import" });
+      fireEvent.click(within(confirmRegion2).getByTestId("okf-overwrite-import-confirm"));
       await waitFor(() => {
         expect(importUrls).toHaveLength(2);
         expect(importUrls[1]).toContain("mode=overwrite");

@@ -2,7 +2,8 @@
 /** OkfViewToolbar — Calm 2-row Object header (Identity + Primary Actions on Row 1,
  *  borderless 1-click Saved View tabs + quiet Search/Filter/Sort/Columns/Layout controls on Row 2,
  *  and a conditional active-filter strip that stays invisible when unfiltered). */
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { FilterMenu, FilterToolbar, type FilterChip, type FilterField } from "../../ui-kit/arc/filter-toolbar";
 import { KnowledgeIcon } from "./KnowledgeIcon";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import {
@@ -101,7 +102,8 @@ export function OkfViewToolbar({
   enrichRunning = false,
   onToggleEnrich,
 }: OkfViewToolbarProps) {
-  const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | "save-view" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"sort" | "columns" | "save-view" | null>(null);
+  const [filterCloseSignal, setFilterCloseSignal] = useState(0);
   const [newViewName, setNewViewName] = useState("");
   const [tabsScrollEdge, setTabsScrollEdge] = useState<{ left: boolean; right: boolean }>({
     left: false,
@@ -231,7 +233,7 @@ export function OkfViewToolbar({
     });
   };
 
-  const activeFilterChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
+  const activeFilterChips: FilterChip[] = [];
   if (filters.trust !== "all") {
     const labelMap = {
       "human-reviewed": "Human-reviewed",
@@ -239,9 +241,9 @@ export function OkfViewToolbar({
       unverified: "Unverified",
     } as const;
     activeFilterChips.push({
-      key: "trust",
-      label: `Trust: ${labelMap[filters.trust]}`,
-      onRemove: () => onChangeFilters({ ...filters, trust: "all" }),
+      id: "trust",
+      label: "Trust",
+      value: labelMap[filters.trust],
     });
   }
   if (filters.lifecycle !== "all") {
@@ -252,9 +254,9 @@ export function OkfViewToolbar({
       deprecated: "Deprecated",
     } as const;
     activeFilterChips.push({
-      key: "lifecycle",
-      label: `Lifecycle: ${labelMap[filters.lifecycle]}`,
-      onRemove: () => onChangeFilters({ ...filters, lifecycle: "all" }),
+      id: "lifecycle",
+      label: "Lifecycle",
+      value: labelMap[filters.lifecycle],
     });
   }
   if (filters.review !== "all") {
@@ -264,23 +266,99 @@ export function OkfViewToolbar({
       contested: "Contested",
     } as const;
     activeFilterChips.push({
-      key: "review",
-      label: `Review: ${labelMap[filters.review]}`,
-      onRemove: () => onChangeFilters({ ...filters, review: "all" }),
+      id: "review",
+      label: "Review",
+      value: labelMap[filters.review],
     });
   }
   if (filters.tag.trim()) {
     activeFilterChips.push({
-      key: "tag",
-      label: `Tag: ${filters.tag.trim()}`,
-      onRemove: () => onChangeFilters({ ...filters, tag: "" }),
+      id: "tag",
+      label: "Tag",
+      value: filters.tag.trim(),
     });
   }
   const dropdownFilterCount = activeFilterChips.length;
 
+  const filterFields = useMemo<FilterField[]>(() => {
+    const fields: FilterField[] = [
+      {
+        id: "trust",
+        label: "Trust tier",
+        icon: <KnowledgeIcon name="shield" size={13} />,
+        options: [
+          { value: "human-reviewed", label: "Human-reviewed" },
+          { value: "machine-confirmed", label: "Machine-confirmed" },
+          { value: "unverified", label: "Unverified" },
+        ],
+      },
+      {
+        id: "lifecycle",
+        label: "Lifecycle",
+        icon: <KnowledgeIcon name="layers" size={13} />,
+        options: [
+          { value: "stable", label: "Stable" },
+          { value: "draft", label: "Draft" },
+          { value: "contested", label: "Contested" },
+          { value: "deprecated", label: "Deprecated" },
+        ],
+      },
+      {
+        id: "review",
+        label: "Review status",
+        icon: <KnowledgeIcon name="needsReview" size={13} />,
+        options: [
+          ...(activeObject.id !== "needs_review" ? [{ value: "needs_review", label: "Needs review" }] : []),
+          { value: "stale", label: "Stale / overdue" },
+          { value: "contested", label: "Contested" },
+        ],
+      },
+    ];
+    if (availableTags.length > 0) {
+      fields.push({
+        id: "tag",
+        label: "Tag",
+        icon: <KnowledgeIcon name="hash" size={13} />,
+        options: availableTags.map((t) => ({ value: t, label: t })),
+      });
+    }
+    return fields;
+  }, [activeObject.id, availableTags]);
+
+  const handleSelectFilter = useCallback(
+    (_chip: FilterChip, field: FilterField, rawValue: string) => {
+      if (field.id === "trust") {
+        const next = filters.trust === rawValue ? "all" : (rawValue as OkfFilterState["trust"]);
+        onChangeFilters({ ...filters, trust: next });
+      } else if (field.id === "lifecycle") {
+        const next = filters.lifecycle === rawValue ? "all" : (rawValue as OkfFilterState["lifecycle"]);
+        onChangeFilters({ ...filters, lifecycle: next });
+      } else if (field.id === "review") {
+        const next = filters.review === rawValue ? "all" : (rawValue as OkfFilterState["review"]);
+        onChangeFilters({ ...filters, review: next });
+      } else if (field.id === "tag") {
+        const next = filters.tag === rawValue ? "" : rawValue;
+        onChangeFilters({ ...filters, tag: next });
+      }
+    },
+    [filters, onChangeFilters],
+  );
+
+  const handleRemoveFilterChip = useCallback(
+    (chipId: string) => {
+      if (chipId === "trust") onChangeFilters({ ...filters, trust: "all" });
+      else if (chipId === "lifecycle") onChangeFilters({ ...filters, lifecycle: "all" });
+      else if (chipId === "review") onChangeFilters({ ...filters, review: "all" });
+      else if (chipId === "tag") onChangeFilters({ ...filters, tag: "" });
+    },
+    [filters, onChangeFilters],
+  );
+
   const capturedSummaryParts: string[] = [];
   if (query.trim()) capturedSummaryParts.push(`Search "${query.trim()}"`);
-  for (const chip of activeFilterChips) capturedSummaryParts.push(chip.label);
+  for (const chip of activeFilterChips) {
+    capturedSummaryParts.push(chip.value ? `${chip.label}: ${chip.value}` : chip.label);
+  }
   if (isCustomSort) capturedSummaryParts.push(`Sort: ${activeSortLabel} (${sort.dir})`);
   if (layout === "board") capturedSummaryParts.push("Board");
   else if (visibleColumns.length !== activeObject.defaultColumns.length) {
@@ -387,6 +465,7 @@ export function OkfViewToolbar({
                         className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
                         onClick={(e) => {
                           setOpenMenu(null);
+                          setFilterCloseSignal((n) => n + 1);
                           onSelectView(view);
                           const reducedMotion =
                             typeof window !== "undefined" &&
@@ -549,109 +628,24 @@ export function OkfViewToolbar({
             )}
           </div>
 
-          <div className={styles.menuAnchor}>
-            <button
-              type="button"
-              className={`${styles.toolbarToolBtn} ${openMenu === "filter" ? styles.toolbarToolBtnOpen : ""} ${dropdownFilterCount > 0 ? styles.toolbarToolBtnActive : ""}`}
-              aria-haspopup="dialog"
-              aria-expanded={openMenu === "filter"}
-              onClick={() => setOpenMenu((m) => (m === "filter" ? null : "filter"))}
-              data-testid="okf-filter-btn"
-            >
-              <KnowledgeIcon name="filter" size={13} active={dropdownFilterCount > 0 || openMenu === "filter"} />
-              <span>{dropdownFilterCount > 0 ? `Filter · ${dropdownFilterCount}` : "Filter"}</span>
-              {dropdownFilterCount > 0 && <span className={styles.toolbarToolDot} aria-hidden="true" />}
-            </button>
-            {openMenu === "filter" && (
-              <div className={`${styles.popover} ${styles.popoverRight} ${styles.filterPopover}`} role="dialog" aria-label="Filter records">
-                <ScrollArea className={styles.popoverScroll} contentClassName={styles.popoverContent}>
-                <div className={styles.popoverHeader}>
-                  <span>Filters</span>
-                  {dropdownFilterCount > 0 && (
-                    <button
-                      type="button"
-                      className={styles.popoverResetLink}
-                      onClick={() => onChangeFilters({ trust: "all", lifecycle: "all", review: "all", tag: "" })}
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-
-                <label className={styles.filterField}>
-                  <span>Trust tier</span>
-                  <select
-                    className={styles.filterFieldSelect}
-                    aria-label="Filter by trust tier"
-                    value={filters.trust}
-                    onChange={(e) => onChangeFilters({ ...filters, trust: e.target.value as OkfFilterState["trust"] })}
-                    data-testid="okf-filter-trust"
-                  >
-                    <option value="all">All trust tiers</option>
-                    <option value="human-reviewed">Human-reviewed</option>
-                    <option value="machine-confirmed">Machine-confirmed</option>
-                    <option value="unverified">Unverified</option>
-                  </select>
-                </label>
-
-                <label className={styles.filterField}>
-                  <span>Lifecycle</span>
-                  <select
-                    className={styles.filterFieldSelect}
-                    aria-label="Filter by lifecycle"
-                    value={filters.lifecycle}
-                    onChange={(e) =>
-                      onChangeFilters({ ...filters, lifecycle: e.target.value as OkfFilterState["lifecycle"] })
-                    }
-                    data-testid="okf-filter-lifecycle"
-                  >
-                    <option value="all">All lifecycle states</option>
-                    <option value="stable">Stable</option>
-                    <option value="draft">Draft</option>
-                    <option value="contested">Contested</option>
-                    <option value="deprecated">Deprecated</option>
-                  </select>
-                </label>
-
-                <label className={styles.filterField}>
-                  <span>Review status</span>
-                  <select
-                    className={styles.filterFieldSelect}
-                    aria-label="Filter by review state"
-                    value={filters.review}
-                    onChange={(e) =>
-                      onChangeFilters({ ...filters, review: e.target.value as OkfFilterState["review"] })
-                    }
-                    data-testid="okf-filter-review"
-                  >
-                    <option value="all">All review states</option>
-                    {activeObject.id !== "needs_review" && <option value="needs_review">Needs review</option>}
-                    <option value="stale">Stale / overdue</option>
-                    <option value="contested">Contested</option>
-                  </select>
-                </label>
-
-                {availableTags.length > 0 && (
-                  <label className={styles.filterField}>
-                    <span>Tag</span>
-                    <select
-                      className={styles.filterFieldSelect}
-                      aria-label="Filter by tag"
-                      value={filters.tag}
-                      onChange={(e) => onChangeFilters({ ...filters, tag: e.target.value })}
-                      data-testid="okf-filter-tag"
-                    >
-                      <option value="">All tags</option>
-                      {availableTags.map((t) => (
-                        <option key={t} value={t}>{t}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                </ScrollArea>
-              </div>
-            )}
-          </div>
+          <FilterMenu
+            fields={filterFields}
+            active={activeFilterChips}
+            label={dropdownFilterCount > 0 ? `Filter · ${dropdownFilterCount}` : "Filter"}
+            dialogLabel="Filter records"
+            bareTrigger
+            triggerActive={dropdownFilterCount > 0}
+            triggerIcon={<KnowledgeIcon name="filter" size={13} active={dropdownFilterCount > 0} />}
+            triggerTestId="okf-filter-btn"
+            testIdPrefix="okf-filter"
+            closeSignal={filterCloseSignal}
+            onOpenChange={(isOpen) => {
+              if (isOpen) setOpenMenu(null);
+            }}
+            onResetAll={() => onChangeFilters({ trust: "all", lifecycle: "all", review: "all", tag: "" })}
+            onSelect={handleSelectFilter}
+            align="end"
+          />
 
           <div className={styles.menuAnchor}>
             <button
@@ -660,7 +654,10 @@ export function OkfViewToolbar({
               aria-haspopup="menu"
               aria-expanded={openMenu === "sort"}
               title={`Sorted by ${activeSortLabel} (${sort.dir === "asc" ? "ascending" : "descending"})`}
-              onClick={() => setOpenMenu((m) => (m === "sort" ? null : "sort"))}
+              onClick={() => {
+                setFilterCloseSignal((n) => n + 1);
+                setOpenMenu((m) => (m === "sort" ? null : "sort"));
+              }}
               data-testid="okf-sort-btn"
             >
               <KnowledgeIcon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={13} />
@@ -728,7 +725,10 @@ export function OkfViewToolbar({
                 className={`${styles.toolbarToolBtn} ${openMenu === "columns" ? styles.toolbarToolBtnOpen : ""}`}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "columns"}
-                onClick={() => setOpenMenu((m) => (m === "columns" ? null : "columns"))}
+                onClick={() => {
+                  setFilterCloseSignal((n) => n + 1);
+                  setOpenMenu((m) => (m === "columns" ? null : "columns"));
+                }}
                 data-testid="okf-columns-btn"
               >
                 <KnowledgeIcon name="sliders" size={13} active={openMenu === "columns"} />
@@ -819,50 +819,49 @@ export function OkfViewToolbar({
       {showActiveBar ? (
         <div className={styles.toolbarActiveBar} data-testid="okf-active-filter-bar">
           <div className={styles.toolbarActiveChips}>
-            {activeFilterChips.map((chip) => (
-              <span key={chip.key} className={styles.filterChip} data-testid={`okf-active-chip-${chip.key}`}>
-                <span>{chip.label}</span>
+            <FilterToolbar
+              compact
+              hideEmpty
+              label="Active filters"
+              separator=": "
+              filters={activeFilterChips}
+              onRemove={handleRemoveFilterChip}
+              onClearAll={onResetFilters}
+              clearLabel="Clear"
+              clearTestId={activeFilterChips.length > 0 ? "okf-reset-filters" : undefined}
+              chipTestIdPrefix="okf-active-chip-"
+            >
+              {activeFilterCount > 0 && activeFilterChips.length === 0 && (
                 <button
                   type="button"
-                  className={styles.filterChipRemove}
-                  onClick={chip.onRemove}
-                  aria-label={`Remove ${chip.label} filter`}
+                  className={styles.toolbarClearLink}
+                  onClick={onResetFilters}
+                  data-testid="okf-reset-filters"
                 >
-                  <KnowledgeIcon name="close" size={11} />
+                  Clear
                 </button>
-              </span>
-            ))}
+              )}
 
-            {activeFilterCount > 0 && (
-              <button
-                type="button"
-                className={styles.toolbarClearLink}
-                onClick={onResetFilters}
-                data-testid="okf-reset-filters"
-              >
-                Clear
-              </button>
-            )}
-
-            {activeView?.isCustom && isActiveCustomViewDirty && onUpdateCustomView ? (
-              <button
-                type="button"
-                className={styles.toolbarSaveLink}
-                onClick={() => onUpdateCustomView(activeView.id)}
-                data-testid="okf-update-view-btn"
-              >
-                Update "{activeView.label}"
-              </button>
-            ) : onSaveCustomView ? (
-              <button
-                type="button"
-                className={styles.toolbarSaveLink}
-                onClick={openSaveViewPopover}
-                data-testid="okf-save-view-bar-btn"
-              >
-                Save view
-              </button>
-            ) : null}
+              {activeView?.isCustom && isActiveCustomViewDirty && onUpdateCustomView ? (
+                <button
+                  type="button"
+                  className={styles.toolbarSaveLink}
+                  onClick={() => onUpdateCustomView(activeView.id)}
+                  data-testid="okf-update-view-btn"
+                >
+                  Update "{activeView.label}"
+                </button>
+              ) : onSaveCustomView ? (
+                <button
+                  type="button"
+                  className={styles.toolbarSaveLink}
+                  onClick={openSaveViewPopover}
+                  data-testid="okf-save-view-bar-btn"
+                >
+                  Save view
+                </button>
+              ) : null}
+            </FilterToolbar>
           </div>
 
           <div

@@ -798,14 +798,13 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     fireEvent.click(screen.getByTestId("okf-layout-table"));
     expect(screen.getByTestId("okf-object-table").textContent).toContain("Invalid date");
 
-    // P2-1: Switch to Needs Review -> Filter popover review dropdown omits redundant `needs_review` option
+    // P2-1: Switch to Needs Review -> FilterMenu review step omits redundant `needs_review` option
     fireEvent.click(screen.getByTestId("okf-nav-object-needs_review"));
     fireEvent.click(screen.getByTestId("okf-filter-btn"));
-    const reviewSelect = screen.getByTestId("okf-filter-review") as HTMLSelectElement;
-    const optionValues = Array.from(reviewSelect.options).map((o) => o.value);
-    expect(optionValues).not.toContain("needs_review");
-    expect(optionValues).toContain("stale");
-    expect(optionValues).toContain("contested");
+    fireEvent.click(screen.getByTestId("okf-filter-field-review"));
+    expect(screen.queryByTestId("okf-filter-opt-review-needs_review")).toBeNull();
+    expect(screen.getByTestId("okf-filter-opt-review-stale")).toBeTruthy();
+    expect(screen.getByTestId("okf-filter-opt-review-contested")).toBeTruthy();
   });
 
   it("regression (Round 3 review): 2-step bulk deprecate, verified-row exclusion, async clear, drawer/board staleMalformed + overdue quick-verify, sidebar classic toggle, and KnowledgeView Object preservation", async () => {
@@ -996,9 +995,10 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     expect(container.querySelector("main")).toBeNull();
     expect(container.querySelector("section[aria-label='All Knowledge workspace']")).toBeTruthy();
 
-    // V-P0-2: Open Filter popover -> pick Human-reviewed -> active chip renders & removes cleanly
+    // V-P0-2: Open FilterMenu -> drill into Trust tier -> pick Human-reviewed -> active chip renders & removes cleanly
     fireEvent.click(screen.getByTestId("okf-filter-btn"));
-    fireEvent.change(screen.getByTestId("okf-filter-trust"), { target: { value: "human-reviewed" } });
+    fireEvent.click(screen.getByTestId("okf-filter-field-trust"));
+    fireEvent.click(screen.getByTestId("okf-filter-opt-trust-human-reviewed"));
     expect(screen.getByTestId("okf-filter-btn").textContent).toContain("Filter · 1");
     const chip = screen.getByTestId("okf-active-chip-trust");
     expect(chip.textContent).toContain("Trust: Human-reviewed");
@@ -1178,9 +1178,9 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
       expect(screen.getByTestId("okf-prop-feedback").textContent).toContain("Updated Owner");
     });
 
-    // Inline tag add + remove
-    fireEvent.click(screen.getByTestId("okf-tag-add"));
+    // Inline tag add + remove via @uiarc/tag-input
     const tagInput = screen.getByTestId("okf-tag-input") as HTMLInputElement;
+    fireEvent.focus(tagInput);
     fireEvent.change(tagInput, { target: { value: "tier-1" } });
     fireEvent.keyDown(tagInput, { key: "Enter" });
     await waitFor(() => {
@@ -2569,10 +2569,10 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
       />,
     );
 
-    // Apply Filter (Unverified) + Search ("Jane") + Sort (Name asc)
+    // Apply Filter (Unverified) + Search ("Beta") + Sort (Name asc)
     fireEvent.click(screen.getByTestId("okf-filter-btn"));
-    fireEvent.change(screen.getByTestId("okf-filter-trust"), { target: { value: "unverified" } });
-    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    fireEvent.click(screen.getByTestId("okf-filter-field-trust"));
+    fireEvent.click(screen.getByTestId("okf-filter-opt-trust-unverified"));
 
     const searchInput = screen.getByTestId("okf-table-search") as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: "Beta" } });
@@ -3729,5 +3729,210 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     fireEvent.click(boardBtn);
     expect(screen.getByTestId("okf-layout-table").querySelector("svg")?.getAttribute("data-icon-weight")).toBe("regular");
     expect(screen.getByTestId("okf-layout-board").querySelector("svg")?.getAttribute("data-icon-weight")).toBe("duotone");
+  });
+
+  it("supports Gói #6 official Free @uiarc primitives: Table & Board ContextMenu, FilterMenu 2-step drill-down, and Record Panel TagInput with suggestions & Backspace pick-remove", async () => {
+    const onOpenRecord = vi.fn();
+    const onOpenFullPage = vi.fn();
+    const onQuickVerify = vi.fn();
+    const onAskTinaRecord = vi.fn();
+    const onRequestDeprecate = vi.fn();
+    const onEnrichRow = vi.fn<OkfEnrichRowFn>(async () => ({
+      value: "Quick context-menu summary",
+      source: { label: "From page" },
+    }));
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-goi6"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={onOpenRecord}
+        onOpenFullPage={onOpenFullPage}
+        onQuickVerify={onQuickVerify}
+        onAskTinaRecord={onAskTinaRecord}
+        onRequestDeprecate={onRequestDeprecate}
+        onEnrichRow={onEnrichRow}
+      />,
+    );
+
+    // 1. Right-click Table row (Beta Labs — unverified) -> opens official @uiarc/context-menu with actions
+    const betaRow = screen.getByTestId("okf-row-kg/entities/company/beta.md");
+    fireEvent.contextMenu(betaRow, { clientX: 240, clientY: 180 });
+    const menu = await screen.findByTestId("okf-record-context-menu");
+    expect(menu).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-open-panel")).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-open-full")).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-verify")).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-enrich")).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-copy-wikilink")).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-ask-tina")).toBeTruthy();
+    expect(screen.getByTestId("okf-ctx-deprecate")).toBeTruthy();
+
+    // Selecting "Verify now" invokes onQuickVerify and closes menu
+    fireEvent.click(screen.getByTestId("okf-ctx-verify"));
+    expect(onQuickVerify).toHaveBeenCalledWith("kg/entities/company/beta.md");
+    await waitFor(() => {
+      expect(screen.queryByTestId("okf-record-context-menu")).toBeNull();
+    });
+
+    // Right-click again -> "Open full page" invokes onOpenFullPage
+    fireEvent.contextMenu(betaRow, { clientX: 240, clientY: 180 });
+    fireEvent.click(await screen.findByTestId("okf-ctx-open-full"));
+    expect(onOpenFullPage).toHaveBeenCalledWith("kg/entities/company/beta.md");
+
+    // Right-click again -> "Ask Tina about this page" invokes onAskTinaRecord
+    fireEvent.contextMenu(betaRow, { clientX: 240, clientY: 180 });
+    fireEvent.click(await screen.findByTestId("okf-ctx-ask-tina"));
+    expect(onAskTinaRecord).toHaveBeenCalledWith("kg/entities/company/beta.md", "Beta Labs");
+
+    // Right-click again -> "Deprecate & supersede…" invokes onRequestDeprecate
+    fireEvent.contextMenu(betaRow, { clientX: 240, clientY: 180 });
+    fireEvent.click(await screen.findByTestId("okf-ctx-deprecate"));
+    expect(onRequestDeprecate).toHaveBeenCalledWith("kg/entities/company/beta.md");
+
+    // Right-click again -> Escape closes menu cleanly
+    fireEvent.contextMenu(betaRow, { clientX: 240, clientY: 180 });
+    expect(await screen.findByTestId("okf-record-context-menu")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("okf-record-context-menu")).toBeNull();
+    });
+
+    // 2. Board card right-click also opens @uiarc/context-menu and triggers "Copy [[wikilink]]"
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    const betaCard = screen.getByTestId("okf-board-card-kg/entities/company/beta.md");
+    fireEvent.contextMenu(betaCard, { clientX: 180, clientY: 200 });
+    expect(await screen.findByTestId("okf-record-context-menu")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-ctx-copy-wikilink"));
+    expect(await screen.findByText(/Copied \[\[Beta Labs\]\]/i)).toBeTruthy();
+
+    // 3. FilterMenu 2-step drill-down by Tag + Reset inside header
+    fireEvent.click(screen.getByTestId("okf-layout-table"));
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    fireEvent.click(screen.getByTestId("okf-filter-field-tag"));
+    fireEvent.click(screen.getByTestId("okf-filter-opt-tag-enterprise"));
+    expect(screen.getByTestId("okf-active-chip-tag").textContent).toContain("Tag: enterprise");
+
+    // Open FilterMenu again -> Reset clears active filters
+    fireEvent.click(screen.getByTestId("okf-filter-btn"));
+    fireEvent.click(screen.getByTestId("okf-filter-reset"));
+    expect(screen.queryByTestId("okf-active-chip-tag")).toBeNull();
+
+    cleanup();
+
+    // 4. Record Panel TagInput: existing tag autocomplete suggestions + Backspace pick-then-remove
+    const patches: OkfPropertyPatch[] = [];
+    const onPatchProperty = vi.fn(async (patch: OkfPropertyPatch) => {
+      patches.push(patch);
+      return true;
+    });
+    const baseDoc = [
+      "---",
+      "type: company",
+      "id: company/acme",
+      "title: Acme Corp",
+      "tags:",
+      "  - enterprise",
+      "---",
+      "",
+      "# Acme Corp",
+    ].join("\n");
+
+    const { rerender } = render(
+      <OkfRecordDrawer
+        path="kg/entities/company/acme.md"
+        content={baseDoc}
+        loading={false}
+        writable={true}
+        editing={false}
+        draft={baseDoc}
+        saveBusy={false}
+        verifyBusy={false}
+        devView={false}
+        commitOnSave={true}
+        commitMsg=""
+        files={["kg/entities/company/acme.md"]}
+        availableTags={["enterprise", "prospect", "priority"]}
+        resolveTitle={(p) => p}
+        onDraftChange={vi.fn()}
+        onCommitOnSaveChange={vi.fn()}
+        onCommitMsgChange={vi.fn()}
+        onStartEdit={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onVerify={vi.fn()}
+        onPatchProperty={onPatchProperty}
+        onOpenSupersede={vi.fn()}
+        onExpandFullPage={vi.fn()}
+        onClose={vi.fn()}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+
+    const tagInput = screen.getByTestId("okf-tag-input") as HTMLInputElement;
+    fireEvent.focus(tagInput);
+    const suggestions = screen.getByTestId("okf-tag-suggestions");
+    // Already-present "enterprise" is omitted; available tags "prospect" and "priority" appear
+    expect(within(suggestions).queryByTestId("okf-tag-suggest-enterprise")).toBeNull();
+    fireEvent.click(screen.getByTestId("okf-tag-suggest-prospect"));
+    await waitFor(() => {
+      expect(onPatchProperty).toHaveBeenCalledWith({
+        key: "tags",
+        label: "Tags",
+        list: ["enterprise", "prospect"],
+      });
+    });
+
+    // Re-render with updated doc containing both tags, then verify Backspace pick -> second Backspace remove
+    const updatedDoc = baseDoc.replace("  - enterprise", "  - enterprise\n  - prospect");
+    rerender(
+      <OkfRecordDrawer
+        path="kg/entities/company/acme.md"
+        content={updatedDoc}
+        loading={false}
+        writable={true}
+        editing={false}
+        draft={updatedDoc}
+        saveBusy={false}
+        verifyBusy={false}
+        devView={false}
+        commitOnSave={true}
+        commitMsg=""
+        files={["kg/entities/company/acme.md"]}
+        availableTags={["enterprise", "prospect", "priority"]}
+        resolveTitle={(p) => p}
+        onDraftChange={vi.fn()}
+        onCommitOnSaveChange={vi.fn()}
+        onCommitMsgChange={vi.fn()}
+        onStartEdit={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onVerify={vi.fn()}
+        onPatchProperty={onPatchProperty}
+        onOpenSupersede={vi.fn()}
+        onExpandFullPage={vi.fn()}
+        onClose={vi.fn()}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+
+    const tagInput2 = screen.getByTestId("okf-tag-input") as HTMLInputElement;
+    tagInput2.setSelectionRange(0, 0);
+    // First Backspace picks the last tag ("prospect") without removing it yet
+    onPatchProperty.mockClear();
+    fireEvent.keyDown(tagInput2, { key: "Backspace" });
+    expect(onPatchProperty).not.toHaveBeenCalled();
+    // Second Backspace removes the picked tag
+    fireEvent.keyDown(tagInput2, { key: "Backspace" });
+    await waitFor(() => {
+      expect(onPatchProperty).toHaveBeenCalledWith({
+        key: "tags",
+        label: "Tags",
+        list: ["enterprise"],
+      });
+    });
   });
 });

@@ -6702,6 +6702,17 @@ export function KnowledgeView({
             setBulkOkfStatus(null);
             openPage(path);
           }}
+          onOpenFullPage={(path) => {
+            setBulkOkfStatus(null);
+            openPage(path);
+            setFullPageReader(true);
+          }}
+          onAskTinaRecord={(path, title) => {
+            setBulkOkfStatus(null);
+            openPage(path);
+            setCopilotSeedPrompt(`Summarize key facts, open questions, and related pages for "${title}".`);
+            setCopilotOpen(true);
+          }}
           onCloseRecord={() => {
             const proceed = () => {
               setEditing(false);
@@ -7242,7 +7253,7 @@ export function KnowledgeView({
               }}
             />
           )}
-          renderDrawer={({ prevPath, nextPath, index, total }) =>
+          renderDrawer={({ prevPath, nextPath, index, total, availableTags }) =>
             selectedPath && !isUploadedOrNonMarkdown(selectedPath) ? (
               <OkfRecordDrawer
                 path={selectedPath}
@@ -7259,6 +7270,7 @@ export function KnowledgeView({
                 commitOnSave={commitOnSave}
                 commitMsg={commitMsg}
                 files={files}
+                availableTags={availableTags}
                 backlinks={backlinks}
                 backlinksLoading={backlinksLoading}
                 meetingLookup={meetingMetaById}

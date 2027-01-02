@@ -26,6 +26,7 @@ import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { TinaPetAvatar } from "../../ui-kit/TinaPetAvatar";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../../ui-kit/docLinks";
 import { InlineEdit } from "../../ui-kit/arc/inline-edit";
+import { TagInput } from "../../ui-kit/arc/tag-input";
 import { OkfDocLinkPreviewBridge, OkfHoverCard } from "./OkfHoverCard";
 import {
   extractOutgoingRelations,
@@ -69,6 +70,7 @@ export interface OkfRecordDrawerProps {
   commitOnSave: boolean;
   commitMsg: string;
   files: string[];
+  availableTags?: readonly string[];
   backlinks?: readonly OkfDrawerBacklink[];
   backlinksLoading?: boolean;
   meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
@@ -210,6 +212,7 @@ export function OkfRecordDrawer({
   commitOnSave,
   commitMsg,
   files,
+  availableTags = [],
   backlinks = [],
   backlinksLoading = false,
   meetingLookup = null,
@@ -237,8 +240,6 @@ export function OkfRecordDrawer({
   const [activeTab, setActiveTab] = useState<DrawerTab>("content");
   const [editingFieldKey, setEditingFieldKey] = useState<string | null>(null);
   const [fieldDraft, setFieldDraft] = useState("");
-  const [addingTag, setAddingTag] = useState(false);
-  const [tagDraft, setTagDraft] = useState("");
   const [propFeedback, setPropFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
 
   const feedbackTimerRef = useRef<number | null>(null);
@@ -250,8 +251,6 @@ export function OkfRecordDrawer({
     setActiveTab("content");
     setEditingFieldKey(null);
     setFieldDraft("");
-    setAddingTag(false);
-    setTagDraft("");
     setPropFeedback(null);
   }, [path]);
 
@@ -284,10 +283,8 @@ export function OkfRecordDrawer({
         if (e.defaultPrevented) return;
         const targetEl = e.target as HTMLElement | null;
         if (targetEl?.closest?.("[data-editing]")) return;
-        if (editingFieldKey !== null || addingTag) {
+        if (editingFieldKey !== null) {
           setEditingFieldKey(null);
-          setAddingTag(false);
-          setTagDraft("");
           return;
         }
         if (editing) return;
@@ -297,7 +294,7 @@ export function OkfRecordDrawer({
         onClose();
         return;
       }
-      if (e.altKey && !editing && editingFieldKey === null && !addingTag && onStepRecord) {
+      if (e.altKey && !editing && editingFieldKey === null && onStepRecord) {
         if (e.key === "ArrowUp" && prevPath) {
           e.preventDefault();
           onStepRecord(prevPath);
@@ -309,7 +306,7 @@ export function OkfRecordDrawer({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [editing, editingFieldKey, addingTag, onClose, onStepRecord, prevPath, nextPath]);
+  }, [editing, editingFieldKey, onClose, onStepRecord, prevPath, nextPath]);
 
   const parsed = useMemo(() => {
     if (content === null) return null;
@@ -516,23 +513,15 @@ export function OkfRecordDrawer({
     }
   };
 
-  const commitAddTag = async (raw: string) => {
-    const clean = raw.replace(/,/g, "").trim();
-    setAddingTag(false);
-    setTagDraft("");
-    if (!clean || !parsed || !onPatchProperty || propertyBusy) return;
-    if (parsed.tags.some((t) => t.toLowerCase() === clean.toLowerCase())) return;
-    const ok = await onPatchProperty({ key: "tags", label: "Tags", list: [...parsed.tags, clean] });
-    if (ok) showFeedback("saved", "Added tag");
-    else showFeedback("error", "Could not update tags");
-  };
-
-  const handleRemoveTag = async (tagToRemove: string) => {
+  const handleTagsChange = async (nextTags: string[]) => {
     if (!parsed || !onPatchProperty || propertyBusy) return;
-    const next = parsed.tags.filter((t) => t !== tagToRemove);
-    const ok = await onPatchProperty({ key: "tags", label: "Tags", list: next });
-    if (ok) showFeedback("saved", "Removed tag");
-    else showFeedback("error", "Could not update tags");
+    const prevCount = parsed.tags.length;
+    const ok = await onPatchProperty({ key: "tags", label: "Tags", list: nextTags });
+    if (ok) {
+      showFeedback("saved", nextTags.length >= prevCount ? "Added tag" : "Removed tag");
+    } else {
+      showFeedback("error", "Could not update tags");
+    }
   };
 
   const renderEditableFieldValue = (field: OkfDrawerFieldDef) => {
@@ -1075,63 +1064,21 @@ export function OkfRecordDrawer({
 
                     {(canInlineEdit || parsed.tags.length > 0) && (
                       <>
-                        <dt className={styles.propLabel}>Tags</dt>
+                        <dt className={`${styles.propLabel} ${styles.propLabelTop}`}>Tags</dt>
                         <dd className={styles.propValue}>
                           <div className={styles.propTagWrap} data-testid="okf-prop-tags">
-                            {parsed.tags.map((tag) => (
-                              <span key={tag} className={styles.propTagChip}>
-                                <span>{tag}</span>
-                                {canInlineEdit && (
-                                  <button
-                                    type="button"
-                                    className={styles.propTagRemove}
-                                    disabled={propertyBusy}
-                                    onClick={() => void handleRemoveTag(tag)}
-                                    aria-label={`Remove tag ${tag}`}
-                                    data-testid={`okf-tag-remove-${tag}`}
-                                  >
-                                    <KnowledgeIcon name="close" size={10} />
-                                  </button>
-                                )}
-                              </span>
-                            ))}
-                            {canInlineEdit &&
-                              (addingTag ? (
-                                <input
-                                  type="text"
-                                  className={styles.propTagInput}
-                                  value={tagDraft}
-                                  placeholder="Tag name…"
-                                  aria-label="New tag name"
-                                  autoFocus
-                                  disabled={propertyBusy}
-                                  onChange={(e) => setTagDraft(e.target.value)}
-                                  onBlur={() => void commitAddTag(tagDraft)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.key === ",") {
-                                      e.preventDefault();
-                                      void commitAddTag(tagDraft);
-                                    } else if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      setAddingTag(false);
-                                      setTagDraft("");
-                                    }
-                                  }}
-                                  data-testid="okf-tag-input"
-                                />
-                              ) : (
-                                <button
-                                  type="button"
-                                  className={styles.propTagAddBtn}
-                                  disabled={propertyBusy}
-                                  onClick={() => setAddingTag(true)}
-                                  data-testid="okf-tag-add"
-                                >
-                                  <KnowledgeIcon name="plus" size={10} />
-                                  <span>Add tag</span>
-                                </button>
-                              ))}
+                            <TagInput
+                              label="Tags"
+                              hideLabel
+                              compact
+                              value={parsed.tags}
+                              placeholder="Add tag…"
+                              disabled={!canInlineEdit || propertyBusy}
+                              suggestions={availableTags}
+                              inputTestId="okf-tag-input"
+                              removeTestIdPrefix="okf-tag-remove-"
+                              onValueChange={(nextTags) => void handleTagsChange(nextTags)}
+                            />
                           </div>
                         </dd>
                       </>

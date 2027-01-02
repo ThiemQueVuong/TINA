@@ -33,6 +33,8 @@ import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import { ConfirmMorph } from "../../ui-kit/arc/confirm-morph";
 import { OkfHoverCard } from "./OkfHoverCard";
+import { ContextMenuPortal } from "../../ui-kit/arc/context-menu";
+import { buildRecordContextMenuItems, useRecordContextMenu } from "./OkfRecordContextMenu";
 import { OkfEnrichCell, OkfEnrichColumnEditor, OkfEnrichDetailPopover } from "./OkfEnrichCell";
 import {
   getExistingEnrichValue,
@@ -159,6 +161,8 @@ export interface OkfObjectTableProps {
   onResetColumnWidth?: (colId: OkfColumnId) => void;
   onResetAllColumnWidths?: () => void;
   onOpenRecord: (path: string) => void;
+  onOpenFullPage?: (path: string) => void;
+  onAskTinaRecord?: (path: string, title: string) => void;
   onQuickVerify?: (path: string) => void;
   onRequestDeprecate?: (path: string) => void;
   onQuickPatchCell?: (patch: OkfCellPatch) => Promise<boolean>;
@@ -170,6 +174,7 @@ export interface OkfObjectTableProps {
   onBulkVerify?: (paths: readonly string[]) => void;
   onBulkDeprecate?: (paths: readonly string[]) => void;
   enrichOpen?: boolean;
+  onRequestOpenEnrich?: () => void;
   onEnrichRow?: OkfEnrichRowFn;
   onCloseEnrich?: () => void;
   onEnrichRunningChange?: (running: boolean) => void;
@@ -383,6 +388,8 @@ export function OkfObjectTable({
   onResetColumnWidth,
   onResetAllColumnWidths,
   onOpenRecord,
+  onOpenFullPage,
+  onAskTinaRecord,
   onQuickVerify,
   onRequestDeprecate,
   onQuickPatchCell,
@@ -394,6 +401,7 @@ export function OkfObjectTable({
   onBulkVerify,
   onBulkDeprecate,
   enrichOpen = false,
+  onRequestOpenEnrich,
   onEnrichRow,
   onCloseEnrich,
   onEnrichRunningChange,
@@ -440,6 +448,7 @@ export function OkfObjectTable({
   const [savingEnrichDetail, setSavingEnrichDetail] = useState(false);
   const enrichEditTriggerRef = useRef<HTMLButtonElement | null>(null);
   const enrichDetailPopoverRef = useRef<HTMLDivElement | null>(null);
+  const rowContextMenu = useRecordContextMenu();
   const enrich = useOkfEnrichColumn({
     objectId: activeObject.id,
     rows,
@@ -1082,11 +1091,19 @@ export function OkfObjectTable({
     .filter((r) => selectedPaths.has(r.path) && r.lifecycleStatus !== "deprecated")
     .map((r) => r.path);
 
-  const handleRowKeyDown = (e: KeyboardEvent<HTMLTableRowElement>, path: string) => {
+  const handleRowKeyDown = (e: KeyboardEvent<HTMLTableRowElement>, rec: OkfRecord) => {
     if (e.target !== e.currentTarget) return;
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCellEditor(false);
+      closeEnrichInspect(false);
+      rowContextMenu.openAtElement(e.currentTarget, rec);
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
-      onOpenRecord(path);
+      onOpenRecord(rec.path);
       return;
     }
     if (e.key === "ArrowDown") {
@@ -1563,7 +1580,12 @@ export function OkfObjectTable({
                       data-checked={isSelected ? "true" : undefined}
                       className={`${styles.tr} ${revealRows ? styles.trReveal : ""} ${isSelected ? styles.trSelected : ""} ${isActive ? styles.trActive : ""}`}
                       onClick={() => onOpenRecord(rec.path)}
-                      onKeyDown={(e) => handleRowKeyDown(e, rec.path)}
+                      onContextMenu={(e) => {
+                        closeCellEditor(false);
+                        closeEnrichInspect(false);
+                        rowContextMenu.openAtEvent(e, rec);
+                      }}
+                      onKeyDown={(e) => handleRowKeyDown(e, rec)}
                       data-testid={`okf-row-${rec.path}`}
                     >
                       <td
@@ -2225,6 +2247,38 @@ export function OkfObjectTable({
             />
           );
         })()}
+      {rowContextMenu.state.record && (
+        <ContextMenuPortal
+          open={rowContextMenu.state.open}
+          x={rowContextMenu.state.x}
+          y={rowContextMenu.state.y}
+          openKey={rowContextMenu.state.openKey}
+          label={`Actions for ${rowContextMenu.state.record.title}`}
+          menuTestId="okf-record-context-menu"
+          returnFocusEl={rowContextMenu.state.returnFocusEl}
+          onClose={rowContextMenu.close}
+          items={buildRecordContextMenuItems({
+            record: rowContextMenu.state.record,
+            writable,
+            onOpenRecord,
+            onOpenFullPage,
+            onQuickVerify,
+            onEnrichRecord: onEnrichRow
+              ? (targetRec) => {
+                  if (!enrichOpen) onRequestOpenEnrich?.();
+                  void enrich.runSingleRow(targetRec);
+                }
+              : undefined,
+            onAskTinaRecord,
+            onRequestDeprecate,
+            onCopiedWikilink: (copiedTitle) => {
+              setCellFeedback(`Copied [[${copiedTitle}]]`);
+              if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+              feedbackTimerRef.current = window.setTimeout(() => setCellFeedback(null), 2400);
+            },
+          })}
+        />
+      )}
     </div>
   );
 }

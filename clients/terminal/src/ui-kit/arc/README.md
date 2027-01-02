@@ -8,4 +8,7 @@ This directory contains official Free components imported from the [Arc UI](http
 - `hover-card.tsx` + `hover-card.module.css` — `@uiarc/hover-card` (`https://uiarc.dev/r/hover-card.json`, powered by `@radix-ui/react-popover` + `motion/react`)
 - `inline-edit.tsx` + `inline-edit.module.css` — `@uiarc/inline-edit` (`https://uiarc.dev/r/inline-edit.json`, React 19.1-safe + `@phosphor-icons/react/ssr`)
 - `confirm-morph.tsx` + `confirm-morph.module.css` — `@uiarc/confirm-morph` (`https://uiarc.dev/r/confirm-morph.json`, `@phosphor-icons/react/ssr` + controlled/test hooks)
+- `context-menu.tsx` + `context-menu.module.css` — `@uiarc/context-menu` (`https://uiarc.dev/r/context-menu.json`, `@phosphor-icons/react/ssr` + shared `ContextMenuPortal` for table rows)
+- `filter-toolbar.tsx` + `filter-toolbar.module.css` — `@uiarc/filter-toolbar` (`https://uiarc.dev/r/filter-toolbar.json`, `@phosphor-icons/react/ssr` + optional compact/bareTrigger modes)
+- `tag-input.tsx` + `tag-input.module.css` — `@uiarc/tag-input` (`https://uiarc.dev/r/tag-input.json`, `@phosphor-icons/react/ssr` + compact inline & tag-suggestion support)
 - `arcTokens.css` — Lightweight CSS custom property bridge from Arc tokens (`--surface-raised`, `--border`, `--foreground`, `--danger`, `--success`, etc.) to TINA's semantic `--tw-*` theme ladder.
