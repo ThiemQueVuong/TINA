@@ -631,12 +631,10 @@ def _apply_config_update(stored: dict, cleaned: dict) -> dict:
     legacy_antigravity_upgrade = old_mode == "antigravity" and new_mode == "gemini"
     if ("mode" in cleaned and new_mode != old_mode
             and not legacy_antigravity_upgrade
-            and (_DIRECT_API_MODES.intersection((old_mode, new_mode)) or new_mode == "")):
+            and _DIRECT_API_MODES.intersection((old_mode, new_mode))):
         for field in _API_PROVIDER_FIELDS:
             if field not in cleaned:
                 out.pop(field, None)
-        if new_mode == "" and "base_url" not in cleaned:
-            out.pop("base_url", None)
     for field, value in cleaned.items():
         if value == "":
             out.pop(field, None)
