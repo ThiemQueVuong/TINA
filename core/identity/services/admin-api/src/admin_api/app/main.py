@@ -17,6 +17,7 @@ exercises:
   `expires_in` in body or query; an invalid scope → 422. A JSON body with unknown fields
   is refused (422) — never silently dropped (#922).
 """
+import hashlib
 import hmac
 import json
 import os
@@ -475,13 +476,21 @@ def _is_obfuscated_numeric_host(host: str) -> bool:
     if not parts:
         return False
     if len(parts) == 1:
-        p = parts[0]
-        if p.isdigit() or p.startswith(("0x", "0X")):
-            return True
-    if all(p.startswith(("0x", "0X")) or (p.isdigit() and (len(p) == 1 or p.startswith("0"))) for p in parts):
-        if any(p.startswith(("0x", "0X")) or (len(p) > 1 and p.startswith("0")) for p in parts):
-            return True
-    return False
+        p = parts[0].lower()
+        return p.isdigit() or (p.startswith("0x") and len(p) > 2 and all(c in "0123456789abcdef" for c in p[2:]))
+    all_numeric = all(
+        part
+        and (
+            part.isdigit()
+            or (part.lower().startswith("0x") and len(part) > 2 and all(c in "0123456789abcdef" for c in part[2:].lower()))
+        )
+        for part in parts
+    )
+    if not all_numeric:
+        return False
+    if len(parts) != 4:
+        return True
+    return any(part.lower().startswith("0x") or (len(part) > 1 and part.startswith("0")) for part in parts)
 
 
 def _is_blocked_metadata_host(host: str, *, block_private: bool = False) -> bool:
@@ -489,7 +498,7 @@ def _is_blocked_metadata_host(host: str, *, block_private: bool = False) -> bool
     import socket
 
     h = (host or "").strip().rstrip(".").lower()
-    if not h:
+    if not h or "%" in h:
         return True
     if h in ("metadata", "metadata.google.internal", "metadata.goog", "instance-data", "169.254.169.254"):
         return True
@@ -498,6 +507,7 @@ def _is_blocked_metadata_host(host: str, *, block_private: bool = False) -> bool
     if block_private and (
         h in ("localhost", "localhost.localdomain", "host.docker.internal", "gateway.docker.internal")
         or h.endswith((".internal", ".local", ".localhost", ".svc", ".cluster.local"))
+        or ("." not in h and ":" not in h)
     ):
         return True
     ip_obj = None
@@ -509,11 +519,22 @@ def _is_blocked_metadata_host(host: str, *, block_private: bool = False) -> bool
             ip_obj = ipaddress.IPv4Address(packed)
         except OSError:
             return False
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        ip_obj = ip_obj.ipv4_mapped
+    if getattr(ip_obj, "scope_id", None):
+        return True
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        elif ip_obj.sixtofour is not None:
+            ip_obj = ip_obj.sixtofour
+        elif ip_obj.teredo is not None:
+            ip_obj = ip_obj.teredo[1]
+        elif ip_obj in ipaddress.ip_network("64:ff9b::/96") or ip_obj in ipaddress.ip_network("64:ff9b:1::/48"):
+            ip_obj = ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
     if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
         return True
     if block_private and (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved):
+        return True
+    if block_private and isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in ipaddress.ip_network("100.64.0.0/10"):
         return True
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in ipaddress.ip_network("fd00:ec2::254/128"):
         return True
@@ -610,10 +631,12 @@ def _apply_config_update(stored: dict, cleaned: dict) -> dict:
     legacy_antigravity_upgrade = old_mode == "antigravity" and new_mode == "gemini"
     if ("mode" in cleaned and new_mode != old_mode
             and not legacy_antigravity_upgrade
-            and _DIRECT_API_MODES.intersection((old_mode, new_mode))):
+            and (_DIRECT_API_MODES.intersection((old_mode, new_mode)) or new_mode == "")):
         for field in _API_PROVIDER_FIELDS:
             if field not in cleaned:
                 out.pop(field, None)
+        if new_mode == "" and "base_url" not in cleaned:
+            out.pop("base_url", None)
     for field, value in cleaned.items():
         if value == "":
             out.pop(field, None)
