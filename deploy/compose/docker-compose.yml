@@ -581,6 +581,7 @@ services:
       - TINA_LIVEKIT_AUDIO=${TINA_LIVEKIT_AUDIO:-0}
       - TINA_LIVEKIT_VAD_SHADOW=${TINA_LIVEKIT_VAD_SHADOW:-0}
       - LIVEKIT_AGENT_URL=${LIVEKIT_AGENT_URL:-}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-}
       - AGENT_API_URL=${AGENT_API_URL:-http://agent-api:8100}
       - TTS_SERVICE_URL=${TTS_SERVICE_URL:-}
       - TTS_API_TOKEN=${TTS_API_TOKEN:-}
@@ -1242,6 +1243,7 @@ services:
       # (/api/meeting/jitsi-hosts) so pasted links on these hosts are recognized in the UI,
       # matching meeting-api's and mcp's parsers (same setting).
       - TINA_JITSI_HOSTS=${TINA_JITSI_HOSTS:-}
+      - TINA_DISABLE_EXTERNAL_LOGOS=${TINA_DISABLE_EXTERNAL_LOGOS:-}
       # Composer mic dictation (/api/stt) — same STT service the meeting pipeline uses; token stays
       # server-side. Empty → the mic button reports "not configured" instead of failing silently.
       # MODEL rides along so dictation hits a validating backend with the same id as the bots.
