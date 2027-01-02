@@ -202,10 +202,32 @@ export function parseEnrichResponse(raw: string, targetKey: string): OkfEnrichRe
   let value = "";
   let sourceRaw = "";
 
-  // Attempt JSON extraction (either whole string or first {...} object)
-  const jsonCandidate = unfenced.startsWith("{")
-    ? unfenced
-    : (unfenced.match(/\{[\s\S]*?\}/)?.[0] ?? "");
+  // Attempt balanced-brace JSON extraction (handles nested objects and trailing commentary)
+  let jsonCandidate = "";
+  const firstBrace = unfenced.indexOf("{");
+  if (firstBrace >= 0) {
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = firstBrace; i < unfenced.length; i += 1) {
+      const ch = unfenced[i]!;
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') {
+        inStr = true;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          jsonCandidate = unfenced.slice(firstBrace, i + 1);
+          break;
+        }
+      }
+    }
+  }
 
   if (jsonCandidate) {
     try {
@@ -294,12 +316,14 @@ export function sanitizeFrontmatterKey(raw: string): string {
 
 /** Concurrency-capped, staggered worker hook managing column & single-row AI enrichment runs. */
 export function useOkfEnrichColumn({
+  workspaceKey = "",
   objectId,
   rows,
   enrichRow,
   concurrency = 2,
   staggerMs = 140,
 }: {
+  workspaceKey?: string;
   objectId: OkfObjectId;
   rows: readonly OkfRecord[];
   enrichRow?: OkfEnrichRowFn;
@@ -320,6 +344,8 @@ export function useOkfEnrichColumn({
   enrichRef.current = enrichRow;
   const runAbortRef = useRef<AbortController | null>(null);
   const rowAbortsRef = useRef<Map<string, AbortController>>(new Map());
+  const inFlightPathsRef = useRef<Map<string, AbortSignal>>(new Map());
+  const attemptCountsRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -329,30 +355,37 @@ export function useOkfEnrichColumn({
       runAbortRef.current?.abort();
       for (const ctrl of rowAbortsRef.current.values()) ctrl.abort();
       rowAbortsRef.current.clear();
+      inFlightPathsRef.current.clear();
     };
   }, []);
 
-  // Reset column default preset cleanly whenever user switches Object
-  const prevObjectRef = useRef<OkfObjectId>(objectId);
+  // Abort & reset enrichment cleanly whenever user switches Space OR Object
+  const prevScopeRef = useRef<{ workspaceKey: string; objectId: OkfObjectId }>({ workspaceKey, objectId });
   useEffect(() => {
-    if (prevObjectRef.current === objectId) return;
-    prevObjectRef.current = objectId;
+    if (prevScopeRef.current.workspaceKey === workspaceKey && prevScopeRef.current.objectId === objectId) return;
+    const objectChanged = prevScopeRef.current.objectId !== objectId;
+    prevScopeRef.current = { workspaceKey, objectId };
     runAbortRef.current?.abort();
     runAbortRef.current = null;
     for (const ctrl of rowAbortsRef.current.values()) ctrl.abort();
     rowAbortsRef.current.clear();
-    const nextPresets = getEnrichPresetsForObject(objectId);
-    setColumn(nextPresets[0]!);
+    inFlightPathsRef.current.clear();
+    attemptCountsRef.current.clear();
+    if (objectChanged) {
+      const nextPresets = getEnrichPresetsForObject(objectId);
+      setColumn(nextPresets[0]!);
+    }
     setCells({});
     setRunning(false);
     setAnnouncement("");
-  }, [objectId]);
+  }, [workspaceKey, objectId]);
 
   const stopAll = useCallback(() => {
     runAbortRef.current?.abort();
     runAbortRef.current = null;
     for (const ctrl of rowAbortsRef.current.values()) ctrl.abort();
     rowAbortsRef.current.clear();
+    inFlightPathsRef.current.clear();
     setCells((prev) => {
       const next: Record<string, OkfEnrichCellState> = {};
       for (const [k, v] of Object.entries(prev)) {
@@ -369,21 +402,25 @@ export function useOkfEnrichColumn({
   }, []);
 
   const executeOneRow = useCallback(
-    async (row: OkfRecord, signal: AbortSignal, colSnapshot: OkfEnrichColumnConfig): Promise<boolean> => {
-      const fn = enrichRef.current;
+    async (
+      row: OkfRecord,
+      signal: AbortSignal,
+      colSnapshot: OkfEnrichColumnConfig,
+      fnSnapshot?: OkfEnrichRowFn,
+    ): Promise<boolean> => {
+      const fn = fnSnapshot ?? enrichRef.current;
       if (!fn) return false;
-      let nextAttempt = 1;
-      setCells((prev) => {
-        nextAttempt = (prev[row.path]?.attempt ?? 0) + 1;
-        return {
-          ...prev,
-          [row.path]: {
-            status: "running",
-            activity: `Reading ${row.title}…`,
-            attempt: nextAttempt,
-          },
-        };
-      });
+      const nextAttempt = (attemptCountsRef.current.get(row.path) ?? 0) + 1;
+      attemptCountsRef.current.set(row.path, nextAttempt);
+      inFlightPathsRef.current.set(row.path, signal);
+      setCells((prev) => ({
+        ...prev,
+        [row.path]: {
+          status: "running",
+          activity: `Reading ${row.title}…`,
+          attempt: nextAttempt,
+        },
+      }));
 
       try {
         const res = await fn(row, {
@@ -422,6 +459,10 @@ export function useOkfEnrichColumn({
           },
         }));
         return false;
+      } finally {
+        if (inFlightPathsRef.current.get(row.path) === signal) {
+          inFlightPathsRef.current.delete(row.path);
+        }
       }
     },
     [],
@@ -429,7 +470,8 @@ export function useOkfEnrichColumn({
 
   const runRows = useCallback(
     async (targetRows: readonly OkfRecord[], colOverride?: OkfEnrichColumnConfig) => {
-      if (!enrichRef.current || targetRows.length === 0) return;
+      const fnSnapshot = enrichRef.current;
+      if (!fnSnapshot || targetRows.length === 0) return;
       runAbortRef.current?.abort();
       for (const ctrl of rowAbortsRef.current.values()) ctrl.abort();
       rowAbortsRef.current.clear();
@@ -445,7 +487,7 @@ export function useOkfEnrichColumn({
         for (const r of targetRows) {
           next[r.path] = {
             status: "queued",
-            attempt: prev[r.path]?.attempt ?? 0,
+            attempt: attemptCountsRef.current.get(r.path) ?? prev[r.path]?.attempt ?? 0,
           };
         }
         return next;
@@ -469,7 +511,7 @@ export function useOkfEnrichColumn({
         while (!controller.signal.aborted && queue.length > 0) {
           const item = queue.shift();
           if (!item) break;
-          const ok = await executeOneRow(item, controller.signal, colSnapshot);
+          const ok = await executeOneRow(item, controller.signal, colSnapshot, fnSnapshot);
           if (controller.signal.aborted) break;
           if (ok) doneCount += 1;
           else failedCount += 1;
@@ -495,12 +537,17 @@ export function useOkfEnrichColumn({
 
   const runSingleRow = useCallback(
     async (row: OkfRecord) => {
-      if (!enrichRef.current) return;
+      const fnSnapshot = enrichRef.current;
+      if (!fnSnapshot) return;
+      if (inFlightPathsRef.current.has(row.path) && !rowAbortsRef.current.has(row.path)) {
+        // Already actively running inside a column batch — avoid parallel 409 conflict on same file.
+        return;
+      }
       rowAbortsRef.current.get(row.path)?.abort();
       const ctrl = new AbortController();
       rowAbortsRef.current.set(row.path, ctrl);
       setAnnouncement(`Enriching ${row.title}…`);
-      const ok = await executeOneRow(row, ctrl.signal, columnRef.current);
+      const ok = await executeOneRow(row, ctrl.signal, columnRef.current, fnSnapshot);
       if (rowAbortsRef.current.get(row.path) === ctrl) {
         rowAbortsRef.current.delete(row.path);
       }
@@ -514,6 +561,7 @@ export function useOkfEnrichColumn({
   const updateColumn = useCallback(
     (nextCol: OkfEnrichColumnConfig, autoRunTargetRows?: readonly OkfRecord[]) => {
       stopAll();
+      attemptCountsRef.current.clear();
       setColumn(nextCol);
       setCells({});
       if (autoRunTargetRows && autoRunTargetRows.length > 0) {

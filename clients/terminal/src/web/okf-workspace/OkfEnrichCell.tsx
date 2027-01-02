@@ -234,7 +234,7 @@ export function OkfEnrichDetailPopover({
   cell?: OkfEnrichCellState;
   writable: boolean;
   saving?: boolean;
-  onSaveValue?: (nextValue: string) => Promise<void>;
+  onSaveValue?: (nextValue: string) => Promise<boolean | void>;
   onRunRow: () => void;
   onOpenRecord: () => void;
   onClose: () => void;
@@ -246,6 +246,7 @@ export function OkfEnrichDetailPopover({
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(currentValue);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -284,7 +285,12 @@ export function OkfEnrichDetailPopover({
 
   const commitEdit = async () => {
     if (!onSaveValue || saving) return;
-    await onSaveValue(draft.trim());
+    setSaveError(null);
+    const res = await onSaveValue(draft.trim());
+    if (res === false) {
+      setSaveError("Could not save changes. Try again.");
+      return;
+    }
     setEditing(false);
   };
 
@@ -360,6 +366,11 @@ export function OkfEnrichDetailPopover({
             data-testid="okf-enrich-detail-input"
           />
           <div className={styles.enrichDetailEditActions}>
+            {saveError && (
+              <span className={styles.enrichDetailError} role="alert" style={{ marginRight: "auto" }}>
+                {saveError}
+              </span>
+            )}
             <button
               type="button"
               className={styles.aiEditDiscardBtn}
@@ -485,21 +496,48 @@ export function OkfEnrichDetailPopover({
 export function OkfEnrichColumnEditor({
   column,
   presets,
+  triggerRef,
   onSave,
   onCancel,
 }: {
   column: OkfEnrichColumnConfig;
   presets: readonly OkfEnrichPreset[];
+  triggerRef?: React.RefObject<HTMLElement | null>;
   onSave: (next: OkfEnrichColumnConfig) => void;
-  onCancel: () => void;
+  onCancel: (returnFocus?: boolean) => void;
 }) {
   const [name, setName] = useState(column.name);
   const [targetKey, setTargetKey] = useState(column.targetKey);
   const [prompt, setPrompt] = useState(column.prompt);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const triggerElRef = useRef(triggerRef);
+  triggerElRef.current = triggerRef;
 
   useEffect(() => {
     nameInputRef.current?.focus({ preventScroll: true });
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (editorRef.current?.contains(target)) return;
+      if (triggerElRef.current?.current?.contains(target)) return;
+      onCancelRef.current(false);
+    };
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancelRef.current(true);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onDocKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onDocKeyDown, true);
+    };
   }, []);
 
   const commitSave = () => {
@@ -518,7 +556,7 @@ export function OkfEnrichColumnEditor({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      onCancel();
+      onCancel(true);
       return;
     }
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -530,6 +568,7 @@ export function OkfEnrichColumnEditor({
 
   return (
     <div
+      ref={editorRef}
       className={styles.enrichEditorPopover}
       role="dialog"
       aria-label="Configure AI Enrich column"
@@ -546,7 +585,7 @@ export function OkfEnrichColumnEditor({
           type="button"
           className={styles.enrichEditorClose}
           aria-label="Close column editor"
-          onClick={onCancel}
+          onClick={() => onCancel(true)}
         >
           <KnowledgeIcon name="close" size={13} />
         </button>
@@ -615,7 +654,7 @@ export function OkfEnrichColumnEditor({
       <div className={styles.enrichEditorFoot}>
         <span className={styles.enrichEditorHint}>Saves to YAML frontmatter</span>
         <div className={styles.enrichEditorActions}>
-          <button type="button" className={styles.aiEditDiscardBtn} onClick={onCancel}>
+          <button type="button" className={styles.aiEditDiscardBtn} onClick={() => onCancel(true)}>
             Cancel
           </button>
           <button
