@@ -6,7 +6,7 @@
   bottom: 20px;
   width: min(332px, calc(100vw - 24px));
   max-width: 100%;
-  z-index: 120;
+  z-index: 140;
   pointer-events: none;
 }
 

@@ -147,6 +147,8 @@ export function TasksView({
   const syncedWorkspacesRef = useRef<Set<string>>(new Set());
 
   const [tasks, setTasks] = useState<WorkspaceTaskItem[]>([]);
+  const tasksRef = useRef<WorkspaceTaskItem[]>(tasks);
+  tasksRef.current = tasks;
   const [selectedKey, setSelectedKey] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     return new URLSearchParams(window.location.search).get("task");
@@ -1326,6 +1328,8 @@ export function TasksView({
     setTaskInUrl(task.key);
   }, [setTaskInUrl]);
 
+  const cancelBoardEdit = useCallback(() => setEditingKey(null), []);
+  const cancelBoardDelete = useCallback(() => setConfirmDeleteKey(null), []);
   const closeBoardDrawer = useCallback(() => {
     setDrawerOpen(false);
     setEditingKey(null);
@@ -1453,11 +1457,9 @@ export function TasksView({
             if (drawerOpen) setTaskInUrl(movedTask.key);
           }
         } else {
-          setTasks((cur) => {
-            const next = cur.filter((item) => item.key !== task.key);
-            setSelectedKey((sel) => (sel === task.key ? next[0]?.key ?? null : sel));
-            return next;
-          });
+          const fallbackKey = tasksRef.current.find((item) => item.key !== task.key)?.key ?? null;
+          setTasks((cur) => cur.filter((item) => item.key !== task.key));
+          setSelectedKey((sel) => (sel === task.key ? fallbackKey : sel));
           if (drawerOpen && selectedKey === task.key) {
             setDrawerOpen(false);
             setTaskInUrl(null);
@@ -2141,7 +2143,7 @@ export function TasksView({
           onCopyLink={handleCopyTaskLink}
           onToggleStar={(task) => void handleToggleStar(task)}
           onStartEdit={startEditing}
-          onCancelEdit={() => setEditingKey(null)}
+          onCancelEdit={cancelBoardEdit}
           onChangeEdit={(patch) => {
             if (patch.title !== undefined) setEditTitle(patch.title);
             if (patch.state !== undefined) setEditState(patch.state);
@@ -2152,7 +2154,7 @@ export function TasksView({
           }}
           onSaveEdit={(e, task) => void handleSaveEdit(e, task)}
           onRequestDelete={(key) => setConfirmDeleteKey(key)}
-          onCancelDelete={() => setConfirmDeleteKey(null)}
+          onCancelDelete={cancelBoardDelete}
           onConfirmDelete={(task) => handleDeleteTask(task)}
           onConfirmDraft={(task) => void handleConfirmDraft(task)}
           onChangeTitle={handleInlineTitleChange}

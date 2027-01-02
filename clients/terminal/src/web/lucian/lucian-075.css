@@ -3,7 +3,7 @@
 .u075-dock {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  bottom: 88px;
   z-index: 95;
   width: min(350px, calc(100vw - 24px));
   color: var(--ux-ink);
