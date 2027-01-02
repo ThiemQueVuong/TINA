@@ -62,7 +62,12 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
     if (!['deployment', 'custom', 'funasr', 'sherpa', 'tinyasr'].includes(config?.backend)) {
       throw new TranscriptionSettingsError('Invalid transcription backend');
     }
-    if (!config.url && config.backend === 'deployment') return fallback();
+    const rawScope = typeof config.asr_scope === 'string' ? config.asr_scope.trim() : '';
+    const asrScope = rawScope && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawScope) && config.backend !== 'custom' ? rawScope : undefined;
+    if (!config.url && config.backend === 'deployment') {
+      const fb = fallback();
+      return asrScope ? { ...fb, asrScope } : fb;
+    }
     if (typeof config.url !== 'string' || (config.token != null && typeof config.token !== 'string')) {
       throw new TranscriptionSettingsError('The selected transcription backend is not configured');
     }
@@ -79,8 +84,6 @@ export function transcriptionResolver(defaults: { url: string; token: string; mo
       throw new TranscriptionSettingsError('Invalid transcription settings summary');
     }
     const model = typeof config.model === 'string' && config.model ? config.model : 'whisper-1';
-    const rawScope = typeof config.asr_scope === 'string' ? config.asr_scope.trim() : '';
-    const asrScope = rawScope && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawScope) && config.backend !== 'custom' ? rawScope : undefined;
     return {
       url: resolvedUrl, token: config.token || '', model,
       ...(asrScope ? { asrScope } : {}),
