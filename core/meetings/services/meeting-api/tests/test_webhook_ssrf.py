@@ -79,3 +79,26 @@ async def test_sink_blocks_ssrf_without_touching_transport(receiver):
     result = await sink.deliver("http://localhost/hook", env, "s", events_config={"meeting.completed": True})
     assert result.status == "blocked"
     assert receiver.received == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[::ffff:127.0.0.1]/hook",
+        "https://[::ffff:169.254.169.254]/latest",
+        "https://[64:ff9b::169.254.169.254]/latest",
+        "https://[64:ff9b:1::10.0.0.1]/hook",
+        "https://[2002:7f00:0001::1]/hook",
+        "https://[fd00:ec2::254%25eth0]/latest",
+        "https://[64:ff9b::169.254.169.254%25eth0]/latest",
+        "https://[::]/hook",
+        "https://100.100.100.200/latest",
+        "http://localhost./hook",
+        "http://agent-api/internal",
+        "http://core.tina-staging.local/hook",
+        "http://svc.internal/hook",
+    ],
+)
+def test_ssrf_blocks_ipv6_mapped_nat64_cgnat_and_internal_suffixes(url):
+    with pytest.raises(SSRFError):
+        validate_webhook_url(url, resolver=_PUBLIC)

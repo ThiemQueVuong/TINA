@@ -103,7 +103,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (transcription.token) headers.Authorization = `Bearer ${transcription.token}`;
 
   try {
-    const r = await fetch(endpoint, { method: "POST", headers, body: form, signal: AbortSignal.timeout(30000) });
+    const r = await fetch(endpoint, { method: "POST", headers, body: form, redirect: "error", signal: AbortSignal.timeout(30000) });
     if (!r.ok) {
       const detail = await r.text().catch(() => "");
       return NextResponse.json({ error: `Transcription failed (${r.status})`, detail: detail.slice(0, 300) }, { status: 502 });
