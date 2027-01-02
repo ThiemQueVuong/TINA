@@ -223,9 +223,13 @@ export function InlineEdit({
     setSeen(value);
     if (value !== committed) {
       setCommitted(value);
-      if (!editing && phase !== "saving" && value !== shown) {
-        setShown(value);
-        setLayer((current) => ({ key: current.key + 1, direction: 1 }));
+      if (!editing && phase !== "saving") {
+        if (failed !== null) setFailed(null);
+        if (error !== null) setError(null);
+        if (value !== shown) {
+          setShown(value);
+          setLayer((current) => ({ key: current.key + 1, direction: 1 }));
+        }
       }
     }
   }

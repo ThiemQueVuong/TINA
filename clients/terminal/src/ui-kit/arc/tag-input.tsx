@@ -269,7 +269,7 @@ export function TagInput({
     inputRef.current?.focus();
   }
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (disabled) return;
+    if (disabled || event.nativeEvent.isComposing || event.keyCode === 229) return;
     const { key, currentTarget: input } = event;
     const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
     const index = active === null ? tags.length : tags.indexOf(active);

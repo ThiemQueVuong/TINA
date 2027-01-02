@@ -174,7 +174,7 @@ export function HoverCard({
   const triggerRef = useRef<HTMLDivElement>(null);
   const cardNodeRef = useRef<HTMLDivElement | null>(null);
   const timers = useRef({ open: 0, close: 0 });
-  const inside = useRef({ trigger: false, card: false, focus: false });
+  const inside = useRef({ trigger: false, card: false, focus: false, cardFocus: false });
   const dismissed = useRef(false);
   const pointerType = useRef("");
 
@@ -247,8 +247,8 @@ export function HoverCard({
 
   const scheduleClose = () => {
     window.clearTimeout(timers.current.open);
-    const { trigger, card, focus } = inside.current;
-    if (trigger || card || focus) return;
+    const { trigger, card, focus, cardFocus } = inside.current;
+    if (trigger || card || focus || cardFocus) return;
     window.clearTimeout(timers.current.close);
     timers.current.close = window.setTimeout(() => cards.close(id), closeDelay);
   };
@@ -257,7 +257,7 @@ export function HoverCard({
   const resolvedPortalContainer =
     portalContainer !== undefined
       ? portalContainer ?? undefined
-      : typeof document !== "undefined"
+      : open && typeof document !== "undefined"
         ? ((document.querySelector(".tina-web") as HTMLElement | null) ?? undefined)
         : undefined;
 
@@ -368,6 +368,16 @@ export function HoverCard({
               }}
               onMouseLeave={() => {
                 inside.current.card = false;
+                scheduleClose();
+              }}
+              onFocusCapture={() => {
+                inside.current.cardFocus = true;
+                window.clearTimeout(timers.current.close);
+              }}
+              onBlurCapture={(event) => {
+                const next = event.relatedTarget as Node | null;
+                if (next && event.currentTarget.contains(next)) return;
+                inside.current.cardFocus = false;
                 scheduleClose();
               }}
             >
