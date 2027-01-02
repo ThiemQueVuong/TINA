@@ -255,7 +255,7 @@ export function LiveTranscriptEngine({
     </div>;
   }
   const pendingLine = (segment: EngineSegment, index: number) => (
-    <div data-segment-ids={segment.id || undefined} key={segment.id ?? `pending-${index}`}>
+    <div data-segment-ids={segment.id || undefined} data-transcript-segments={JSON.stringify(segment.id ? [segment.id] : [])} key={segment.id ?? `pending-${index}`}>
       {head(segment.speaker, segment.tsMs)}
       <div style={{ fontSize: 13.5, color: "var(--t3)", lineHeight: 1.6, fontStyle: "italic" }}>
         <BlockText text={segment.text.trim()} entities={entities} actions={actions} /> …

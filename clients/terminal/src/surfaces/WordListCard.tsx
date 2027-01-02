@@ -39,8 +39,10 @@ export function WordListCard() {
   bulkTextRef.current = bulkText;
   const lastFailedActionRef = useRef<FailedAction | null>(null);
   const savingRef = useRef(false);
+  const loadingRef = useRef(true);
   const pendingExternalReloadRef = useRef(false);
   const [loading, setLoading] = useState(true);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -58,6 +60,7 @@ export function WordListCard() {
 
   async function loadGlossary() {
     const seq = ++loadSeqRef.current;
+    loadingRef.current = true;
     setLoading(true);
     setError("");
     try {
@@ -67,6 +70,7 @@ export function WordListCard() {
       if (!mounted.current || loadSeqRef.current !== seq) return;
       const list = Array.isArray(data.terms) ? data.terms.filter((t): t is string => typeof t === "string" && !!t.trim()) : [];
       setTerms(list);
+      setLoadedOnce(true);
       if (!bulkDirtyRef.current) setBulkText(list.join("\n"));
       lastFailedActionRef.current = null;
       if (typeof data.max_terms === "number" && data.max_terms > 0) setMaxTerms(data.max_terms);
@@ -76,7 +80,10 @@ export function WordListCard() {
         setError("Could not load Word List right now.");
       }
     } finally {
-      if (mounted.current && loadSeqRef.current === seq) setLoading(false);
+      if (mounted.current && loadSeqRef.current === seq) {
+        loadingRef.current = false;
+        setLoading(false);
+      }
     }
   }
 
@@ -106,10 +113,12 @@ export function WordListCard() {
     const syncBulk = options.syncBulk ?? true;
     const lockHeld = options.lockHeld ?? false;
     if (!lockHeld) {
-      if (loading || saving || savingRef.current) return false;
+      if (loadingRef.current || loading || saving || savingRef.current) return false;
       savingRef.current = true;
       setSaving(true);
       loadSeqRef.current += 1;
+      loadingRef.current = false;
+      setLoading(false);
     }
     setError("");
     setStatus("");
@@ -128,6 +137,7 @@ export function WordListCard() {
       if (!mounted.current) return true;
       const saved = Array.isArray(data.terms) ? data.terms : nextTerms;
       setTerms(saved);
+      setLoadedOnce(true);
       if (syncBulk || !bulkDirtyRef.current) {
         setBulkText(saved.join("\n"));
         setBulkDirty(false);
@@ -156,7 +166,7 @@ export function WordListCard() {
   }
 
   async function commitDraft() {
-    if (loading || saving || savingRef.current) return;
+    if (loadingRef.current || loading || saving || savingRef.current) return;
     const currentTerms = termsRef.current;
     const currentMaxTerms = maxTermsRef.current;
     if (currentTerms.length >= currentMaxTerms) {
@@ -173,6 +183,8 @@ export function WordListCard() {
     savingRef.current = true;
     setSaving(true);
     loadSeqRef.current += 1;
+    loadingRef.current = false;
+    setLoading(false);
     setError("");
     setStatus("");
     try {
@@ -191,6 +203,7 @@ export function WordListCard() {
       if (!mounted.current) return;
       const saved = Array.isArray(data.terms) ? data.terms : parseWordListInput([...currentTerms, ...added].join("\n"), currentMaxTerms);
       setTerms(saved);
+      setLoadedOnce(true);
       if (!bulkDirtyRef.current) setBulkText(saved.join("\n"));
       setDraft("");
       lastFailedActionRef.current = null;
@@ -222,10 +235,12 @@ export function WordListCard() {
   }
 
   async function handleRemove(termToRemove: string) {
-    if (loading || saving || savingRef.current) return;
+    if (loadingRef.current || loading || saving || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     loadSeqRef.current += 1;
+    loadingRef.current = false;
+    setLoading(false);
     setRemovingTerms((prev) => {
       const nextSet = new Set(prev);
       nextSet.add(termToRemove);
@@ -266,7 +281,7 @@ export function WordListCard() {
   }
 
   async function handleBulkSave() {
-    if (loading || saving || savingRef.current) return;
+    if (loadingRef.current || loading || saving || savingRef.current) return;
     const currentBulkText = bulkTextRef.current;
     const currentMaxTerms = maxTermsRef.current;
     const rawEntries = currentBulkText
@@ -409,7 +424,7 @@ export function WordListCard() {
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <button
               type="button"
-              disabled={loading || saving}
+              disabled={loading || saving || !loadedOnce}
               onClick={() => void handleBulkSave()}
               style={{
                 minHeight: 34,
