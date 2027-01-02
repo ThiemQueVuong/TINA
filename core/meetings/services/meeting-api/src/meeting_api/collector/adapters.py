@@ -1041,7 +1041,7 @@ class SqlAlchemyTranscriptStore:
         import copy
         from sqlalchemy import select
         from .models import Meeting, Transcription
-        from .memory import canonical, persist
+        from .memory import _observed_rows, canonical, persist
 
         bounded_tail = int(tail_limit) if isinstance(tail_limit, int) and 1 <= tail_limit <= 2000 else None
 
@@ -1091,8 +1091,9 @@ class SqlAlchemyTranscriptStore:
             }
             if bounded_tail is not None:
                 # Sliding tail projection for 2+ hour live translation: read-only, never clobbers
-                # the meeting's full canonical_transcript metadata.
-                return {"canonical": canonical(identity, data, segments, include_words=False), "memory": None}
+                # the meeting's full canonical_transcript metadata, while still resolving speakers/diarization.
+                observed = _observed_rows(identity, data, segments)
+                return {"canonical": canonical(identity, data, observed, include_words=False), "memory": None}
             result = persist(identity, data, segments)
             if data == (meeting.data or {}):
                 return result

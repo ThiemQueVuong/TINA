@@ -507,10 +507,12 @@ class InMemoryMeetingRepo:
 
     async def fail_meeting(
         self, *, meeting_id, reason, failure_stage="requested",
-        completion_reason="start_failed", data=None,
+        completion_reason="start_failed", data=None, expected_statuses=None,
     ) -> Optional[dict]:
         row = self._meetings.get(meeting_id)
         if row is None:
+            return None
+        if expected_statuses is not None and row["status"] not in expected_statuses:
             return None
         row["status"] = "failed"
         if row.get("end_time") is None:
@@ -775,12 +777,12 @@ class InMemoryMeetingRepo:
                 continue
             if u.tzinfo is None:
                 u = u.replace(tzinfo=timezone.utc)
+            stop_req = bool(row.get("data", {}).get("stop_requested"))
             grace = reconcile_grace_for_status(
-                row["status"], stop_grace, active_grace, preactive_grace
+                row["status"], stop_grace, active_grace, preactive_grace, stop_requested=stop_req,
             )
             if (now - u).total_seconds() < grace:
                 continue
-            stop_req = bool(row.get("data", {}).get("stop_requested"))
             out[mid] = (row["status"], s["session_uid"], row.get("bot_container_id"), stop_req)
         return [(mid, st, sid, bcid, sr) for mid, (st, sid, bcid, sr) in out.items()]
 

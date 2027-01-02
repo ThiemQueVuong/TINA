@@ -172,6 +172,7 @@ class MeetingRepo(Protocol):
         failure_stage: Optional[str] = "requested",
         completion_reason: str = "start_failed",
         data: Optional[dict] = None,
+        expected_statuses: Optional[Any] = None,
     ) -> Optional[dict]:
         """Mark a meeting ``failed`` BY ID (no session_uid), stamping ``reason``/``failure_stage`` into
         ``meeting.data`` — the spawn-time failure path (#718). A workload dead on arrival is refused
@@ -538,15 +539,17 @@ def reconcile_grace_for_status(
     stop_grace: float,
     active_grace: float,
     preactive_grace: Optional[float] = None,
+    *,
+    stop_requested: bool = False,
 ) -> float:
     """The reconcile window a stale row is measured against — the ONE definition both the SQL adapter
     and the in-memory fake read, so the two listings can never drift.
 
-      * ``stopping``   → ``stop_grace``      (a stop was requested: clear it fast)
+      * ``stopping`` or ``stop_requested`` → ``stop_grace`` (a stop was requested: clear it fast)
       * PRE-ACTIVE     → ``preactive_grace`` (must OUTLAST the lobby budget we issued — #862)
       * everything else→ ``active_grace``    (a bot-present row: a longer idle before we look)
     """
-    if status == "stopping":
+    if status == "stopping" or stop_requested:
         return stop_grace
     if status in PRE_ACTIVE_MEETING_STATUSES:
         return active_grace if preactive_grace is None else preactive_grace

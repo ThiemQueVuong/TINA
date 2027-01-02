@@ -54,6 +54,7 @@ from .ports import (
     RuntimeClient,
     SpawnFailed,
     TranscriptionNotConfigured,
+    WorkloadStopping,
     _stopped_reopen_detail,
     parse_bot_userdata_pool,
 )
@@ -439,7 +440,12 @@ async def resolve_summon_bot_context(
     default_audience_mode = "external" if voice_prefs.get("audience_mode") == "external" else "internal"
     default_whisper_enabled = bool(voice_prefs.get("whisper_enabled"))
     configured = _transcription_from_context(bot_context)
-    if configured.get("url"):
+    configured_backend = configured.get("backend")
+    if configured.get("disabled") and transcribe_enabled:
+        transcription_service_url = None
+        transcription_service_token = None
+        transcription_model = None
+    elif configured.get("url"):
         transcription_service_url = configured["url"]
         transcription_service_token = configured.get("token") or None
         transcription_model = configured.get("model") or None
@@ -463,7 +469,9 @@ async def resolve_summon_bot_context(
                 transcription_service_url,
                 transcription_service_token,
                 transcription_model,
-                asr_scope=_asr_scope_for_user(user_id, transcription_service_url, transcription_model),
+                asr_scope=_asr_scope_for_user(
+                    user_id, transcription_service_url, transcription_model, backend=configured_backend,
+                ),
             )
             audio_bridge = True
         except ValueError:
@@ -473,6 +481,7 @@ async def resolve_summon_bot_context(
         "transcription_service_url": transcription_service_url,
         "transcription_service_token": transcription_service_token,
         "transcription_model": transcription_model,
+        "transcription_backend": configured_backend,
         "capture_signal_enabled": capture_signal_enabled,
         "audio_bridge": audio_bridge,
         "bot_name": default_bot_name,
@@ -481,7 +490,14 @@ async def resolve_summon_bot_context(
     }
 
 
-def _should_bind_asr_scope(url: Optional[str], model: Optional[str]) -> bool:
+def _should_bind_asr_scope(
+    url: Optional[str],
+    model: Optional[str],
+    *,
+    backend: Optional[str] = None,
+) -> bool:
+    if (backend or "").strip().lower() == "tinyasr":
+        return True
     if model and re.search(r"tinyasr", str(model), re.IGNORECASE):
         return True
     if not url:
@@ -507,8 +523,14 @@ def _should_bind_asr_scope(url: Optional[str], model: Optional[str]) -> bool:
         return False
 
 
-def _asr_scope_for_user(user_id: Optional[int], url: Optional[str], model: Optional[str]) -> str:
-    if user_id is None or not _should_bind_asr_scope(url, model):
+def _asr_scope_for_user(
+    user_id: Optional[int],
+    url: Optional[str],
+    model: Optional[str],
+    *,
+    backend: Optional[str] = None,
+) -> str:
+    if user_id is None or not _should_bind_asr_scope(url, model, backend=backend):
         return ""
     subject = str(user_id).strip()
     if not subject:
@@ -533,6 +555,7 @@ def build_meeting_bot_spec(
     transcription_service_url: Optional[str] = None,
     transcription_service_token: Optional[str] = None,
     transcription_model: Optional[str] = None,
+    transcription_backend: Optional[str] = None,
     audio_bridge: bool = False,
     voice_agent_enabled: bool = False,
     voice_assistant_capable: bool = False,
@@ -572,7 +595,9 @@ def build_meeting_bot_spec(
                 resolved_stt_url,
                 resolved_stt_token,
                 transcription_model,
-                asr_scope=_asr_scope_for_user(user_id, resolved_stt_url, transcription_model),
+                asr_scope=_asr_scope_for_user(
+                    user_id, resolved_stt_url, transcription_model, backend=transcription_backend,
+                ),
             )
             resolved_stt_url = f"{agent_url}/audio/{meeting_id}/{connection_id}"
             resolved_stt_token = audio_token
@@ -823,7 +848,9 @@ async def request_bot(
                 transcription_service_url,
                 transcription_service_token,
                 transcription_model,
-                asr_scope=_asr_scope_for_user(user_id, transcription_service_url, transcription_model),
+                asr_scope=_asr_scope_for_user(
+                    user_id, transcription_service_url, transcription_model, backend=configured_backend,
+                ),
             )
         except ValueError:raise TranscriptionNotConfigured('LiveKit audio capability is not configured') from None
     # 1b-ii. SET-but-MISCONFIGURED is the other half of the same gate (#511 C3): a URL/token that is
@@ -1181,6 +1208,7 @@ async def request_bot(
             transcription_service_url=transcription_service_url,
             transcription_service_token=transcription_service_token,
             transcription_model=transcription_model,
+            transcription_backend=configured_backend,
             audio_bridge=audio_bridge,
             voice_agent_enabled=bool(voice_agent_enabled),
             voice_assistant_capable=voice_assistant_capable,
@@ -1311,21 +1339,28 @@ async def request_bot(
     raced_status = (raced or {}).get("status")
     raced_stop = bool(((raced or {}).get("data") or {}).get("stop_requested"))
     if raced_stop or raced_status in ("stopping", "completed", "failed"):
+        teardown_stopping = False
         try:
             await runtime.delete_workload(workload_id)
             log_event("bot_spawn_raced_stop_torn_down", audience="system", level="warning",
                       span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
                       fields={"workload_id": workload_id, "raced_status": raced_status,
                               "stop_requested": raced_stop})
+        except WorkloadStopping as teardown_stopping_err:
+            teardown_stopping = True
+            log_event("bot_spawn_raced_stop_stopping", audience="system", level="info",
+                      span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
+                      fields={"workload_id": workload_id, "detail": str(teardown_stopping_err)})
         except Exception as teardown_err:  # noqa: BLE001 — teardown is best-effort, never masks the spawn
             log_event("bot_spawn_raced_stop_teardown_failed", audience="system", level="error",
                       span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
                       fields={"workload_id": workload_id, "error": str(teardown_err)})
         if raced_stop:
-            # The run is over before it began, and the row must SAY SO now rather than sit
-            # non-terminal until a reaper guesses. Truthfully: `failed` (the FSM's only legal
-            # pre-active terminal) with the user's own reason.
-            await _terminalize_as_stopped(repo, meeting_id, raced_status)
+            if not teardown_stopping:
+                # Teardown is confirmed (or non-async): mark terminal immediately so the row does
+                # not linger. When ECS returns 409 WorkloadStopping, leave non-terminal with
+                # stop_requested=True so reconcile/callback terminalizes once stopped is confirmed.
+                await _terminalize_as_stopped(repo, meeting_id, raced_status)
             raise MeetingStopped(_stopped_spawn_detail(meeting_id))
 
     # The response lists the meeting's sessions (P3c) — all session_uids that ran against this row.
