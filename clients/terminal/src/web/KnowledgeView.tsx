@@ -52,6 +52,7 @@ import { LucianTypeNameConfirm } from "./lucian/LucianTypeNameConfirm";
 import { LucianActivityChangelog } from "./lucian/LucianActivityChangelog";
 import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
 import { LucianCheckbox, LucianSwitch } from "./lucian/LucianFormControls";
+import { emitWebToast } from "./lucian/webToast";
 import { readKnowledgeCopilotOpen, writeKnowledgeCopilotOpen } from "./askSessionPersistence";
 import {
   CATEGORY_BY_ID,
@@ -763,7 +764,14 @@ export function KnowledgeView({
   const [okfValidationError, setOkfValidationError] = useState<string | null>(null);
   const okfValidateReqRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ message: string; tone: "warn" | "info" | "success" } | null>(null);
+  const notifySuccess = useCallback((message: string, tone: "success" | "info" = "success") => {
+    setNotice(null);
+    emitWebToast({ message, tone });
+  }, []);
+  const notifyInline = useCallback((message: string, tone: "warn" | "info" | "success" = "warn") => {
+    setNotice({ message, tone });
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const docScrollRef = useRef<HTMLDivElement>(null);
   const docProseRef = useRef<HTMLDivElement>(null);
@@ -1060,7 +1068,10 @@ export function KnowledgeView({
     } else {
       pendingDeepLinkRef.current = null;
       setSelectedPath(null);
-      setNotice(`Space "${pendingDeepLinkWs}" is not available; showing your current space.`);
+      setNotice({
+        message: `Space "${pendingDeepLinkWs}" is not available; showing your current space.`,
+        tone: "warn",
+      });
     }
     setPendingDeepLinkWs(null);
   }, [wsLoading, pendingDeepLinkWs, workspaces]);
@@ -1168,7 +1179,10 @@ export function KnowledgeView({
       } else {
         if (pendingDoc) {
           pendingDeepLinkRef.current = { ...pendingDeepLinkRef.current, doc: undefined };
-          setNotice(`Page "${friendlyPageTitle(pendingDoc)}" was not found in ${ws.name}.`);
+          setNotice({
+            message: `Page "${friendlyPageTitle(pendingDoc)}" was not found in ${ws.name}.`,
+            tone: "warn",
+          });
         }
         setSelectedPath((prev) => {
           if (keepSelection && prev && treeFiles.includes(prev)) return prev;
@@ -1599,11 +1613,15 @@ export function KnowledgeView({
             if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
           })
           .catch(() => {});
-        setNotice(
-          devView && res.commit
-            ? `Saved & committed (${res.commit.slice(0, 7)})`
-            : res.commit_error || "Saved your changes.",
-        );
+        if (res.commit_error) {
+          notifyInline(res.commit_error, "warn");
+        } else {
+          notifySuccess(
+            devView && res.commit
+              ? `Saved & committed (${res.commit.slice(0, 7)})`
+              : "Saved your changes",
+          );
+        }
       }
     } catch (err) {
       const curWs = activeTreeWorkspace.current;
@@ -1613,7 +1631,7 @@ export function KnowledgeView({
     } finally {
       setBusy(false);
     }
-  }, [selectedPath, doc, activeWs, draft, devView, commitOnSave, commitMsg]);
+  }, [selectedPath, doc, activeWs, draft, devView, commitOnSave, commitMsg, notifyInline, notifySuccess]);
 
   const currentDocKey = `${activeWs?.slug ?? ""}/${selectedPath ?? ""}`;
   const verifyingCurrentDoc = Boolean(selectedPath && verifyingDocKey === currentDocKey);
@@ -1795,10 +1813,16 @@ export function KnowledgeView({
             if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
           })
           .catch(() => {});
-        const baseNotice = res.okf.stale
-          ? `Verified "${titleLabel}" as human-reviewed (update or remove stale_after to clear Stale).`
-          : `Verified "${titleLabel}" as human-reviewed.`;
-        setNotice(res.commit_error || baseNotice);
+        if (res.commit_error) {
+          notifyInline(res.commit_error, "warn");
+        } else if (res.okf.stale) {
+          notifyInline(
+            `Verified "${titleLabel}" as human-reviewed — update or remove stale_after to clear Stale.`,
+            "warn",
+          );
+        } else {
+          notifySuccess(`Verified “${titleLabel}” as human-reviewed`);
+        }
       }
     } catch (err) {
       const curWs = activeTreeWorkspace.current;
@@ -1808,7 +1832,7 @@ export function KnowledgeView({
     } finally {
       setVerifyingDocKey((prev) => (prev === startDocKey ? null : prev));
     }
-  }, [selectedPath, doc, activeWs, parsedDoc, verifyingDocKey]);
+  }, [selectedPath, doc, activeWs, parsedDoc, verifyingDocKey, notifyInline, notifySuccess]);
 
   const handleUpgradeOkfBundle = useCallback(async () => {
     if (!activeWs || activeWs.readOnly || upgradingBundleWsId === activeWs.id) return;
@@ -1823,12 +1847,13 @@ export function KnowledgeView({
       const curWs = activeTreeWorkspace.current;
       if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
         if (activeTabRef.current === "sync") void loadOkfValidation(targetWs);
-        setNotice(
-          res.commit_error ||
-            (res.upgraded
-              ? "Upgraded this space's knowledge graph to OKF v0.3."
-              : "This space's knowledge graph already uses OKF v0.3."),
-        );
+        if (res.commit_error) {
+          notifyInline(res.commit_error, "warn");
+        } else if (res.upgraded) {
+          notifySuccess("Upgraded knowledge graph to OKF v0.3", "success");
+        } else {
+          notifySuccess("Knowledge graph already uses OKF v0.3", "info");
+        }
       }
     } catch (err) {
       const curWs = activeTreeWorkspace.current;
@@ -1838,7 +1863,7 @@ export function KnowledgeView({
     } finally {
       setUpgradingBundleWsId((prev) => (prev === targetWs.id ? null : prev));
     }
-  }, [activeWs, upgradingBundleWsId, loadTreeAndMeta, loadOkfValidation]);
+  }, [activeWs, upgradingBundleWsId, loadTreeAndMeta, loadOkfValidation, notifyInline, notifySuccess]);
 
   const handleExportOkfBundle = useCallback(async () => {
     if (
@@ -1876,9 +1901,12 @@ export function KnowledgeView({
       }
       const curWs = activeTreeWorkspace.current;
       if (curWs.id === targetWs.id && curWs.slug === targetWs.slug && curWs.slotSlug === targetWs.slotSlug) {
-        const countText = res.count > 0 ? `${res.count} file(s) ` : "";
-        const truncText = res.truncated ? " (archive truncated at export limit)" : "";
-        setNotice(`Exported ${countText}as ${res.filename}${truncText}.`);
+        const countText = res.count > 0 ? `${res.count} ${res.count === 1 ? "file" : "files"} ` : "";
+        if (res.truncated) {
+          notifyInline(`Exported ${countText}as ${res.filename} (archive truncated at export limit).`, "warn");
+        } else {
+          notifySuccess(`Exported ${countText}as ${res.filename}`);
+        }
       }
     } catch (err) {
       const curWs = activeTreeWorkspace.current;
@@ -1889,7 +1917,7 @@ export function KnowledgeView({
       exportingBundleWsRef.current.delete(targetWs.id);
       setExportingBundleWsIds(new Set(exportingBundleWsRef.current));
     }
-  }, [activeWs, okfExportAll]);
+  }, [activeWs, okfExportAll, notifyInline, notifySuccess]);
 
   const handleImportOkfZipChange = useCallback(
     async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1994,7 +2022,13 @@ export function KnowledgeView({
             msg = `No pages imported${skippedParts.length ? ` (${skippedParts.join(", ")})` : ""}.`;
           }
           if (treeReloaded) {
-            setNotice(`${msg}${openPageWarn}${res.commit_error ? ` ${res.commit_error}` : ""}`);
+            if (openPageWarn || res.commit_error) {
+              notifyInline(`${msg}${openPageWarn}${res.commit_error ? ` ${res.commit_error}` : ""}`, "warn");
+            } else if (res.total_imported === 0) {
+              notifyInline(msg, "info");
+            } else {
+              notifySuccess(msg.replace(/\.$/, ""));
+            }
           }
         }
       } catch (err) {
@@ -2008,7 +2042,17 @@ export function KnowledgeView({
         setImportingBundleWsIds(new Set(importingBundleWsRef.current));
       }
     },
-    [activeWs, canImportOkfBundle, okfImportOverwrite, loadTreeAndMeta, loadOkfValidation, loadGitAndSync, loadDocument],
+    [
+      activeWs,
+      canImportOkfBundle,
+      okfImportOverwrite,
+      loadTreeAndMeta,
+      loadOkfValidation,
+      loadGitAndSync,
+      loadDocument,
+      notifyInline,
+      notifySuccess,
+    ],
   );
 
   const handleCreateDoc = async (e: FormEvent) => {
@@ -2051,7 +2095,7 @@ export function KnowledgeView({
       await loadTreeAndMeta(activeWs, true);
       setActiveTab("documents");
       setSelectedPath(targetPath);
-      setNotice(`Created "${newDocTitle.trim() || friendlyPageTitle(targetPath)}".`);
+      notifySuccess(`Created “${newDocTitle.trim() || friendlyPageTitle(targetPath)}”`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setNewDocError("A page with this name already exists in this section. Choose a different title.");
@@ -2169,10 +2213,10 @@ export function KnowledgeView({
       setMoveError(null);
       await loadTreeAndMeta(activeWs, false);
       setSelectedPath(res.path);
-      setNotice(
+      notifySuccess(
         res.updated_links
-          ? `Moved to "${friendlyPageTitle(res.path)}" and updated ${res.updated_links} link(s).`
-          : `Moved to "${friendlyPageTitle(res.path)}".`,
+          ? `Moved to “${friendlyPageTitle(res.path)}” (${res.updated_links} ${res.updated_links === 1 ? "link" : "links"} updated)`
+          : `Moved to “${friendlyPageTitle(res.path)}”`,
       );
     } catch (err) {
       setMoveError(presentError(err).headline);
@@ -2205,7 +2249,7 @@ export function KnowledgeView({
       });
       invalidateDocLinkCaches();
       setGraphRefreshKey((k) => k + 1);
-      setNotice(`Deleted "${label}".`);
+      notifySuccess(`Deleted “${label}”`);
       await loadTreeAndMeta(activeWs, false);
     } catch (err) {
       setError(presentError(err).headline);
@@ -2304,7 +2348,9 @@ export function KnowledgeView({
         if (uploadedCount > 0) {
           invalidateDocLinkCaches();
           await loadTreeAndMeta(targetWs, true);
-          setNotice(`Uploaded ${uploadedCount} file(s) to ${targetWs.name}.`);
+          notifySuccess(
+            `Uploaded ${uploadedCount} ${uploadedCount === 1 ? "file" : "files"} to ${targetWs.name}`,
+          );
         }
         if (firstErr && uploadedCount === 0) {
           setError(firstErr);
@@ -2314,7 +2360,7 @@ export function KnowledgeView({
         if (pendingUploadsRef.current === 0) setBusy(false);
       }
     },
-    [activeWs, loadTreeAndMeta, runSingleFileUpload],
+    [activeWs, loadTreeAndMeta, notifySuccess, runSingleFileUpload],
   );
 
   const handleRetryUpload = useCallback(
@@ -2335,7 +2381,9 @@ export function KnowledgeView({
           invalidateDocLinkCaches();
           const matchingWs = workspaces.find((w) => w.id === target.workspaceId);
           if (matchingWs) await loadTreeAndMeta(matchingWs, true);
-          setNotice(`Uploaded ${result.count} file(s) to ${target.workspaceName}.`);
+          notifySuccess(
+            `Uploaded ${result.count} ${result.count === 1 ? "file" : "files"} to ${target.workspaceName}`,
+          );
         } else if (result.error) {
           setError(result.error);
         }
@@ -2344,7 +2392,7 @@ export function KnowledgeView({
         if (pendingUploadsRef.current === 0) setBusy(false);
       }
     },
-    [loadTreeAndMeta, runSingleFileUpload, workspaces],
+    [loadTreeAndMeta, notifySuccess, runSingleFileUpload, workspaces],
   );
 
   const handleUploadChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -2388,7 +2436,7 @@ export function KnowledgeView({
     setNotice(null);
     try {
       await fn();
-      if (ok) setNotice(ok);
+      if (ok) notifySuccess(ok.replace(/\.$/, ""));
     } catch (err) {
       setError(presentError(err).headline);
     } finally {
@@ -2419,7 +2467,7 @@ export function KnowledgeView({
       setCreateWsError(null);
       setActiveTab("documents");
       setSelectedPath(null);
-      setNotice(`Created ${newWsShared ? "team" : "private"} space "${label}".`);
+      notifySuccess(`Created ${newWsShared ? "team" : "private"} space “${label}”`);
     } catch (err) {
       setCreateWsError(presentError(err).headline);
     } finally {
@@ -2542,7 +2590,8 @@ export function KnowledgeView({
         const deletedName = lifecycleModal.name;
         setLifecycleModal(null);
         setDeleteConfirmInput("");
-        setNotice(`Permanently deleted "${deletedName}".`);
+        setNotice(null);
+        notifySuccess(`Permanently deleted “${deletedName}”`);
       } else if (lifecycleModal.action === "unshare") {
         const res = await unshareWorkspace(lifecycleModal.workspaceId);
         invalidateDocLinkCaches();
@@ -2554,7 +2603,8 @@ export function KnowledgeView({
         setInviteLink(null);
         const unsharedName = lifecycleModal.name;
         setLifecycleModal(null);
-        setNotice(`Stopped sharing "${unsharedName}". It is now a private space.`);
+        setNotice(null);
+        notifySuccess(`Stopped sharing “${unsharedName}” — now private`);
       } else if (lifecycleModal.action === "leave") {
         await leaveWorkspace(lifecycleModal.workspaceId);
         invalidateDocLinkCaches();
@@ -2566,7 +2616,8 @@ export function KnowledgeView({
         setInviteLink(null);
         const leftName = lifecycleModal.name;
         setLifecycleModal(null);
-        setNotice(`Left "${leftName}".`);
+        setNotice(null);
+        notifySuccess(`Left “${leftName}”`);
       }
     } catch (err) {
       setLifecycleError(presentError(err).headline);
@@ -2896,10 +2947,15 @@ export function KnowledgeView({
             if (stillSameWs && okfReq === okfRequestRef.current) setOkfStatus(next);
           })
           .catch(() => {});
-        const baseNotice = replacementLabel
-          ? `Deprecated "${titleLabel}" and linked replacement "${replacementLabel}".`
-          : `Marked "${titleLabel}" as deprecated.`;
-        setNotice(res.commit_error || baseNotice);
+        if (res.commit_error) {
+          notifyInline(res.commit_error, "warn");
+        } else {
+          notifySuccess(
+            replacementLabel
+              ? `Deprecated “${titleLabel}” → replaced by “${replacementLabel}”`
+              : `Marked “${titleLabel}” as deprecated`,
+          );
+        }
       }
     } catch (err) {
       const curWs = activeTreeWorkspace.current;
@@ -2911,7 +2967,7 @@ export function KnowledgeView({
     } finally {
       setSupersedingDocKey((prev) => (prev === startDocKey ? null : prev));
     }
-  }, [selectedPath, doc, activeWs, parsedDoc, supersedingDocKey, supersedeTarget, libraryPageTitle]);
+  }, [selectedPath, doc, activeWs, parsedDoc, supersedingDocKey, supersedeTarget, libraryPageTitle, notifyInline, notifySuccess]);
 
   const categoryTreeNodes = useMemo<UiTreeNode[]>(
     () =>
@@ -3530,7 +3586,7 @@ export function KnowledgeView({
                                 }
                                 setError(null);
                                 setInviteCopied(true);
-                                setNotice("Copied invite link to clipboard.");
+                                notifySuccess("Copied invite link to clipboard");
                                 if (inviteCopyTimerRef.current) window.clearTimeout(inviteCopyTimerRef.current);
                                 inviteCopyTimerRef.current = window.setTimeout(() => {
                                   inviteCopyTimerRef.current = 0;
@@ -4022,10 +4078,11 @@ export function KnowledgeView({
                                 const r = await pullWorkspace({ slug: activeWs.slug });
                                 await loadGitAndSync(activeWs);
                                 await loadTreeAndMeta(activeWs, true);
-                                setNotice(
+                                notifySuccess(
                                   r.updated
-                                    ? `Pulled latest updates from GitHub (${r.head_sha.slice(0, 7)}).`
-                                    : "Already up to date with GitHub.",
+                                    ? `Pulled latest updates from GitHub (${r.head_sha.slice(0, 7)})`
+                                    : "Already up to date with GitHub",
+                                  r.updated ? "success" : "info",
                                 );
                               })
                             }
@@ -4041,7 +4098,7 @@ export function KnowledgeView({
                               void runAction(async () => {
                                 const r = await pushWorkspace({ slug: activeWs.slug });
                                 await loadGitAndSync(activeWs);
-                                setNotice(`Pushed updates to GitHub (${r.head_sha.slice(0, 7)}).`);
+                                notifySuccess(`Pushed updates to GitHub (${r.head_sha.slice(0, 7)})`);
                               })
                             }
                           >
@@ -4075,7 +4132,7 @@ export function KnowledgeView({
                                 activeWs.slug,
                               );
                               await loadGitAndSync(activeWs);
-                              setNotice(`Published to ${r.repo_url}`);
+                              notifySuccess(`Published to ${r.repo_url}`);
                             });
                           }}
                         >
@@ -4462,17 +4519,46 @@ export function KnowledgeView({
             error || notice ? (
               <div className={styles.bannerRow} data-testid="okf-workspace-banners">
                 {error && (
-                  <div role="alert" className={`${styles.alert} ${styles.alertDanger}`}>
-                    <span>{error}</span>
-                    <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
+                  <div role="alert" data-tone="danger" className={`${styles.alert} ${styles.alertDanger}`}>
+                    <span className={styles.alertLeadIcon} aria-hidden="true">
+                      <WebIcon name="alertTriangle" size={14} />
+                    </span>
+                    <span className={styles.alertText}>{error}</span>
+                    <button
+                      type="button"
+                      className={styles.alertDismiss}
+                      onClick={() => setError(null)}
+                      aria-label="Dismiss error"
+                    >
                       <WebIcon name="close" size={13} />
                     </button>
                   </div>
                 )}
                 {notice && (
-                  <div role="status" className={`${styles.alert} ${styles.alertSuccess}`}>
-                    <span>{notice}</span>
-                    <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice">
+                  <div
+                    role="status"
+                    data-tone={notice.tone}
+                    className={`${styles.alert} ${
+                      notice.tone === "warn"
+                        ? styles.alertWarn
+                        : notice.tone === "info"
+                          ? styles.alertInfo
+                          : styles.alertSuccess
+                    }`}
+                  >
+                    <span className={styles.alertLeadIcon} aria-hidden="true">
+                      <WebIcon
+                        name={notice.tone === "warn" ? "alertTriangle" : notice.tone === "info" ? "info" : "check"}
+                        size={14}
+                      />
+                    </span>
+                    <span className={styles.alertText}>{notice.message}</span>
+                    <button
+                      type="button"
+                      className={styles.alertDismiss}
+                      onClick={() => setNotice(null)}
+                      aria-label="Dismiss notice"
+                    >
                       <WebIcon name="close" size={13} />
                     </button>
                   </div>
@@ -5467,7 +5553,7 @@ export function KnowledgeView({
                         setPageMenuOpen(false);
                         if (typeof window !== "undefined") {
                           void navigator.clipboard?.writeText(window.location.href);
-                          setNotice("Copied page link to clipboard.");
+                          notifySuccess("Copied page link to clipboard");
                         }
                       }}
                     >
@@ -5508,19 +5594,48 @@ export function KnowledgeView({
         </header>
 
         {(error || notice) && (
-          <div className={styles.bannerRow}>
+          <div className={styles.bannerRow} data-testid="classic-workspace-banners">
             {error && (
-              <div role="alert" className={`${styles.alert} ${styles.alertDanger}`}>
-                <span>{error}</span>
-                <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
+              <div role="alert" data-tone="danger" className={`${styles.alert} ${styles.alertDanger}`}>
+                <span className={styles.alertLeadIcon} aria-hidden="true">
+                  <WebIcon name="alertTriangle" size={14} />
+                </span>
+                <span className={styles.alertText}>{error}</span>
+                <button
+                  type="button"
+                  className={styles.alertDismiss}
+                  onClick={() => setError(null)}
+                  aria-label="Dismiss error"
+                >
                   <WebIcon name="close" size={13} />
                 </button>
               </div>
             )}
             {notice && (
-              <div role="status" className={`${styles.alert} ${styles.alertSuccess}`}>
-                <span>{notice}</span>
-                <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice">
+              <div
+                role="status"
+                data-tone={notice.tone}
+                className={`${styles.alert} ${
+                  notice.tone === "warn"
+                    ? styles.alertWarn
+                    : notice.tone === "info"
+                      ? styles.alertInfo
+                      : styles.alertSuccess
+                }`}
+              >
+                <span className={styles.alertLeadIcon} aria-hidden="true">
+                  <WebIcon
+                    name={notice.tone === "warn" ? "alertTriangle" : notice.tone === "info" ? "info" : "check"}
+                    size={14}
+                  />
+                </span>
+                <span className={styles.alertText}>{notice.message}</span>
+                <button
+                  type="button"
+                  className={styles.alertDismiss}
+                  onClick={() => setNotice(null)}
+                  aria-label="Dismiss notice"
+                >
                   <WebIcon name="close" size={13} />
                 </button>
               </div>

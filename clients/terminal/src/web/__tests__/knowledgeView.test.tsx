@@ -427,19 +427,32 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     const upload = new Promise<Response>((resolve) => { resolveUpload = resolve; });
     vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/workspace/upload")
       ? upload : fallback(input, init));
-    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
-    const library = screen.getByRole("region", { name: "Documents" });
-    await within(library).findByRole("button", { name: "Q4-Report.pdf" });
-    fireEvent.change(screen.getByLabelText("Upload files"), {
-      target: { files: [new File(["Fixture"], "upload.txt")] },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Team Alpha/i }));
-    await within(library).findByRole("button", { name: "Team Notes" });
-    resolveUpload(Response.json({ files: [{ name: "upload.txt", path: "uploads/upload.txt" }] }));
-    await screen.findByText("Uploaded 1 file(s) to My Space.");
-    expect(within(library).queryByText("Loading library…")).toBeNull();
-    expect(within(library).getByRole("button", { name: "Team Notes" })).toBeTruthy();
+    const toasts: Array<{ message?: string; tone?: string }> = [];
+    const onToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; tone?: string }>).detail;
+      if (detail) toasts.push(detail);
+    };
+    window.addEventListener("tina:web-toast", onToast);
+    try {
+      render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
+      const library = screen.getByRole("region", { name: "Documents" });
+      await within(library).findByRole("button", { name: "Q4-Report.pdf" });
+      fireEvent.change(screen.getByLabelText("Upload files"), {
+        target: { files: [new File(["Fixture"], "upload.txt")] },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /Team Alpha/i }));
+      await within(library).findByRole("button", { name: "Team Notes" });
+      resolveUpload(Response.json({ files: [{ name: "upload.txt", path: "uploads/upload.txt" }] }));
+      await waitFor(() => {
+        expect(toasts.some((t) => t.tone === "success" && t.message === "Uploaded 1 file to My Space")).toBe(true);
+      });
+      expect(screen.queryByTestId("classic-workspace-banners")).toBeNull();
+      expect(within(library).queryByText("Loading library…")).toBeNull();
+      expect(within(library).getByRole("button", { name: "Team Notes" })).toBeTruthy();
+    } finally {
+      window.removeEventListener("tina:web-toast", onToast);
+    }
   });
 
   it("shows full-text matches in the library and opens a result from another workspace", async () => {
@@ -2338,5 +2351,77 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     expect(deepButtons[0]?.className).not.toContain("is-sub");
     expect(deepButtons[1]?.className).toContain("is-sub");
     expect(deepButtons[2]?.className).toContain("is-sub-deep");
+  });
+
+  it("emits success toasts without inline banner shift and surfaces commit errors as warn banners", async () => {
+    const toasts: Array<{ message?: string; tone?: string }> = [];
+    const onToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; tone?: string }>).detail;
+      if (detail) toasts.push(detail);
+    };
+    window.addEventListener("tina:web-toast", onToast);
+    try {
+      const fallback = vi.mocked(fetch).getMockImplementation()!;
+      let saveCall = 0;
+      let createdPath = "notes/tquang.md";
+      vi.mocked(fetch).mockImplementation((input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "PUT" && url.startsWith("/api/workspace/document")) {
+          saveCall += 1;
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          if (typeof body.path === "string") createdPath = body.path;
+          return Promise.resolve(
+            Response.json({
+              path: createdPath,
+              sha256: `sha-save-${saveCall}`,
+              commit: saveCall === 1 ? "abc1234567" : null,
+              commit_error: saveCall === 2 ? "Git commit skipped: lock file exists." : null,
+            }),
+          );
+        }
+        if (method === "GET" && url.startsWith("/api/workspace/document") && url.includes(encodeURIComponent(createdPath))) {
+          return Promise.resolve(
+            Response.json({
+              path: createdPath,
+              content: "---\ntitle: TQUANG\n---\n\n# TQUANG\n\nBody text.\n",
+              sha256: "sha-save-1",
+              writable: true,
+            }),
+          );
+        }
+        return fallback(input, init);
+      });
+
+      render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
+      await screen.findByRole("heading", { name: "My Space" });
+
+      // 1. Create page -> fires toast, zero inline success banner
+      fireEvent.click(screen.getByRole("button", { name: /^New page$/i }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /Person/i }));
+      const dialog = await screen.findByRole("dialog", { name: /Create new page/i });
+      fireEvent.change(within(dialog).getByLabelText("Page title"), { target: { value: "TQUANG" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: /Create page/i }));
+
+      await waitFor(() => {
+        expect(toasts.some((t) => t.tone === "success" && t.message === "Created “TQUANG”")).toBe(true);
+      });
+      expect(screen.queryByTestId("classic-workspace-banners")).toBeNull();
+
+      // 2. Edit + Save with commit_error -> inline banner uses data-tone="warn" and dismisses cleanly
+      fireEvent.click(await screen.findByRole("button", { name: /^Edit$/i }));
+      const editor = await screen.findByLabelText("Page content editor");
+      fireEvent.change(editor, { target: { value: "Updated body." } });
+      fireEvent.click(screen.getByRole("button", { name: /^Save changes$/i }));
+
+      const bannerRow = await screen.findByTestId("classic-workspace-banners");
+      const banner = within(bannerRow).getByRole("status");
+      expect(banner.getAttribute("data-tone")).toBe("warn");
+      expect(banner.textContent).toContain("Git commit skipped: lock file exists.");
+      fireEvent.click(within(banner).getByRole("button", { name: "Dismiss notice" }));
+      expect(screen.queryByTestId("classic-workspace-banners")).toBeNull();
+    } finally {
+      window.removeEventListener("tina:web-toast", onToast);
+    }
   });
 });

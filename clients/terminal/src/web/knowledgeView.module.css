@@ -597,34 +597,109 @@
 }
 
 .bannerRow {
-  padding: 8px 20px 0;
+  padding: 10px 20px 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
+@keyframes okfBannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .alert {
+  --alert-accent: var(--tw-text-3);
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  border: 1px solid var(--tw-line);
-  background: var(--tw-card);
+  min-height: 38px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--tw-text);
+  border: 1px solid color-mix(in srgb, var(--alert-accent) 28%, var(--tw-line));
+  background: color-mix(in srgb, var(--alert-accent) 7%, var(--tw-card));
+  animation: okfBannerIn 160ms ease;
+}
+
+.alertLeadIcon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--alert-accent);
+  background: color-mix(in srgb, var(--alert-accent) 14%, transparent);
+}
+
+.alertText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.alertDismiss {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tw-text-3);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.alertDismiss:hover {
+  background: color-mix(in srgb, var(--tw-text) 8%, transparent);
+  color: var(--tw-text);
+}
+
+.alertDismiss:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 1px;
 }
 
 .alertDanger {
-  color: var(--tw-danger);
-  background: var(--tw-danger-bg);
-  border-color: rgba(240, 141, 144, 0.32);
+  --alert-accent: var(--tw-danger);
+  color: var(--tw-text);
+}
+
+.alertWarn {
+  --alert-accent: var(--tw-warn);
+  color: var(--tw-text);
+}
+
+.alertInfo {
+  --alert-accent: var(--tw-info);
+  color: var(--tw-text);
 }
 
 .alertSuccess {
-  color: var(--tw-mint-bright);
-  background: var(--tw-surface-teal);
-  border-color: rgba(145, 215, 190, 0.3);
+  --alert-accent: var(--tw-mint);
+  color: var(--tw-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alert {
+    animation: none;
+  }
+  .alertDismiss {
+    transition: none;
+  }
 }
 
 /* Library and meeting sources */
