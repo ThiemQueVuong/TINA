@@ -3,6 +3,7 @@
  *  YAML/inline `#tags`, hub-centered gravity, spring drag elasticity, and cursor-anchored zoom/pan. */
 import { categorizePath, friendlyPageTitle, parseDocumentClean } from "./knowledgeFriendly";
 import { parseFrontmatterDocument, yamlAsStringList } from "../ui-kit/frontmatter";
+import { resolveCompanyDomain } from "./okf-workspace/OkfBrandMarks";
 
 export interface GraphSourceFile {
   wsId: string;
@@ -195,7 +196,7 @@ export function buildConstellationGraph(
         wsName: file.wsName,
         title,
         type,
-        domain: clean.fieldMap.domain || clean.fieldMap.website || undefined,
+        domain: resolveCompanyDomain(clean.fieldMap) ?? undefined,
         logo: clean.fieldMap.logo || undefined,
         platform: clean.fieldMap.platform || undefined,
         meetingUrl: clean.fieldMap.meeting_url || clean.fieldMap.url || undefined,

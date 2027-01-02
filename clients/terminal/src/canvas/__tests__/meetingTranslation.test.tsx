@@ -745,10 +745,10 @@ it('R2 P1-10/P1-11/P1-12: preserves authoritative POST & monotonic completions a
   expect(c1.textContent).toContain('Chào mọi người hôm nay mình bàn thêm phần kiến trúc mới');
   expect(c1.textContent).toContain('Hello everyone');
 
-  // 2. Authoritative POST finishing AFTER intermediate GET(running) wins top-level status/service_error,
-  //    AND a slower GET(running) finishing AFTER POST(complete) never regresses completed groups back to running.
+  // 2. Authoritative POST(paused, service_error='auth') wins over a slower/concurrent GET(running),
+  //    AND a slower GET(running) finishing AFTER POST(complete) never regresses completed groups.
   let resolvePost!: (res: Response) => void;
-  let resolveMidGet!: (res: Response) => void;
+  let resolveMidGet: ((res: Response) => void) | undefined;
   let getCount = 0;
   let postCount = 0;
   vi.stubGlobal('EventSource', undefined as unknown as typeof EventSource);
@@ -768,8 +768,8 @@ it('R2 P1-10/P1-11/P1-12: preserves authoritative POST & monotonic completions a
     postCount += 1;
     return new Promise<Response>(resolve => { resolvePost = resolve; });
   }));
-  function Probe() {
-    const state = useMeetingTranslation('9', 'en', ['s1']);
+  function Probe({ ids }: { ids: string[] }) {
+    const state = useMeetingTranslation('9', 'en', ids);
     return (
       <div>
         <span data-testid="status">{state.snapshot?.status ?? 'none'}</span>
@@ -778,27 +778,27 @@ it('R2 P1-10/P1-11/P1-12: preserves authoritative POST & monotonic completions a
       </div>
     );
   }
-  const view = render(<Probe />);
+  const view = render(<Probe ids={['s1']} />);
   await waitFor(() => expect(postCount).toBe(1));
-  // Trigger a mid-POST GET (seq > POST's seq) via glossary wake or polling timer.
-  window.dispatchEvent(new CustomEvent('tina:glossary-updated'));
-  // Wait for either mid-GET or resolve POST first, then test monotonic protection.
+  // Trigger a genuinely overlapping GET (seq > POST's seq) via new segment id while POST is in flight.
+  view.rerender(<Probe ids={['s1', 's2']} />);
+  await waitFor(() => expect(resolveMidGet).toBeDefined());
+  // Authoritative POST resolves first with paused + service_error='auth'
   resolvePost(Response.json({
     version: 'meeting-translation.v2', meeting_id: 9, target_language: 'en',
-    status: 'complete', total: 1, completed: 1, retry_after: 0, can_advance: false,
-    groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], 'Hello.'), status: 'complete' }],
+    status: 'paused', total: 1, completed: 0, retry_after: 30, can_advance: false, service_error: 'auth',
+    groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], null), status: 'failed' }],
   }));
-  await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('complete'));
-  expect(screen.getByTestId('text').textContent).toBe('Hello.');
-  if (resolveMidGet) {
-    resolveMidGet(Response.json({
-      version: 'meeting-translation.v2', meeting_id: 9, target_language: 'en',
-      status: 'running', total: 1, completed: 0, retry_after: 0, can_advance: false,
-      groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], null), status: 'running' }],
-    }));
-    await new Promise(r => setTimeout(r, 20));
-    expect(screen.getByTestId('status').textContent).toBe('complete');
-    expect(screen.getByTestId('text').textContent).toBe('Hello.');
-  }
+  await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('paused'));
+  expect(screen.getByTestId('err-code').textContent).toBe('auth');
+  // Slower overlapping non-authoritative GET(running) must NOT overwrite paused/service_error
+  resolveMidGet!(Response.json({
+    version: 'meeting-translation.v2', meeting_id: 9, target_language: 'en',
+    status: 'running', total: 1, completed: 0, retry_after: 0, can_advance: false,
+    groups: [{ ...group([{ segment_id: 's1', source_text: 'Xin chào.' }], null), status: 'running' }],
+  }));
+  await new Promise(r => setTimeout(r, 25));
+  expect(screen.getByTestId('status').textContent).toBe('paused');
+  expect(screen.getByTestId('err-code').textContent).toBe('auth');
   view.unmount();
 });

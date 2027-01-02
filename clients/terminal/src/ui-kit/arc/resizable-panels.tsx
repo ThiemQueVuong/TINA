@@ -336,6 +336,33 @@ export function ResizablePanels({
     if (current.samples.length > 16) current.samples.shift();
   }
 
+  function cancelActiveDrag() {
+    const current = drag.current;
+    if (!current) return;
+    drag.current = null;
+    setResizing(null);
+    const { handle, pair } = current;
+    setCollapsedPair(handle, current.startMode);
+    glide(sizes.map((_, index) => (index === handle ? current.a0 : index === handle + 1 ? pair - current.a0 : null)));
+  }
+
+  const cancelActiveDragRef = useRef<() => void>(() => {});
+  cancelActiveDragRef.current = cancelActiveDrag;
+
+  useEffect(() => {
+    return () => {
+      running.current.forEach((controls) => controls.stop());
+      running.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    if (resizing === null) return;
+    const onBlur = () => cancelActiveDragRef.current();
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [resizing]);
+
   function finish(event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) {
     const current = drag.current;
     if (!current || current.pointer !== event.pointerId) return;
@@ -495,6 +522,7 @@ export function ResizablePanels({
               onPointerMove={onPointerMove}
               onPointerUp={(event) => finish(event, false)}
               onPointerCancel={(event) => finish(event, true)}
+              onLostPointerCapture={(event) => finish(event, true)}
               onKeyDown={(event) => onKeyDown(index - 1, event)}
               onDoubleClick={reset}
             />
@@ -579,6 +607,7 @@ type HandleProps = {
   onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerCancel: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onLostPointerCapture: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onDoubleClick: () => void;
 };
@@ -599,6 +628,7 @@ function Handle({
   onPointerMove,
   onPointerUp,
   onPointerCancel,
+  onLostPointerCapture,
   onKeyDown,
   onDoubleClick,
 }: HandleProps) {
@@ -626,6 +656,7 @@ function Handle({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onLostPointerCapture}
       onKeyDown={onKeyDown}
       onDoubleClick={onDoubleClick}
     >

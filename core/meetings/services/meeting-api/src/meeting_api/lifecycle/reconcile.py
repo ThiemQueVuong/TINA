@@ -359,7 +359,7 @@ async def reconcile_stale_nonterminal_sweep(
         # incident advanced a live, capturing meeting to `completed` on exactly that 404). `stopping`
         # is exempt (a stop was requested → it converges on its grace, gated on a CONFIRMED teardown
         # below).
-        if status in _LIVENESS_GATED and bot_container_id:
+        if status in _LIVENESS_GATED and not stop_requested and bot_container_id:
             probe, probe_info = await _probe_bot_workload(runtime, bot_container_id, log=log)
             if probe == "untracked":
                 _log_workload_untracked(meeting_id, status, bot_container_id)
@@ -403,7 +403,7 @@ async def reconcile_stale_nonterminal_sweep(
             # process backend the bot dies WITH the runtime, so without this a `stopping` row sits
             # untracked for the full untracked_grace (10 min default) — and the in-process window resets
             # on every restart, so a redeploy burst can keep it stuck ~indefinitely (the observed bug).
-            esc_grace = stop_grace if status == "stopping" else untracked_grace
+            esc_grace = stop_grace if (status == "stopping" or stop_requested) else untracked_grace
             if verdict == "untracked" and _untracked_window_elapsed(
                 tracker, meeting_id, seen_untracked, grace=esc_grace, now=now
             ) and await _escalate_untracked_zombie(

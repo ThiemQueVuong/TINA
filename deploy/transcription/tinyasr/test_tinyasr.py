@@ -903,11 +903,12 @@ def test_r2_p2_2_ws_scope_validation_and_atomic_control_frames(client_and_runtim
     # Non-ASCII scope is rejected cleanly.
     assert client.post('/custom-words', headers=headers, json={'scope': 'u-việt', 'words': ['Bad']}).status_code == 422
 
-    # Invalid ?scope= query param closes WS with 1008 before emitting ready.
+    # Invalid ?scope= query param closes WS with 1008 before emitting ready and must NOT leak a WS slot.
     with pytest.raises(WebSocketDisconnect) as exc_info:
         with client.websocket_connect('/v1/audio/stream?scope=bad!!', subprotocols=['tinyasr-ws-v1', f'bearer.{TOKEN}']) as ws:
             ws.receive_json()
     assert exc_info.value.code == 1008
+    assert client.get('/status').json()['streaming']['connections'] == 0
 
     # Partially invalid config frame must NOT mutate existing conn_lang / conn_scope.
     with client.websocket_connect('/v1/audio/stream?scope=u-alpha', subprotocols=['tinyasr-ws-v1', f'bearer.{TOKEN}']) as ws:

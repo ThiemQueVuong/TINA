@@ -277,7 +277,7 @@ class InMemoryTranscriptStore:
 
     async def get_meeting_memory(self, user_id, meeting_id, *, tail_limit: Optional[int] = None):
         import copy
-        from .memory import canonical, persist
+        from .memory import _observed_rows, canonical, persist
         meeting = self._meetings.get(meeting_id)
         if not meeting or meeting["user_id"] != user_id or meeting["data"].get("artifact_deletion"):
             return None
@@ -285,7 +285,9 @@ class InMemoryTranscriptStore:
         rows = list(meeting["segments"].values())
         if isinstance(tail_limit, int) and 1 <= tail_limit <= 2000:
             rows = sorted(rows, key=lambda r: (r.get("start", 0), str(r.get("segment_id", ""))))[-tail_limit:]
-            return copy.deepcopy({"canonical": canonical(identity, copy.deepcopy(meeting["data"]), rows, include_words=False), "memory": None})
+            snapshot_data = copy.deepcopy(meeting["data"])
+            observed = _observed_rows(identity, snapshot_data, rows)
+            return copy.deepcopy({"canonical": canonical(identity, snapshot_data, observed, include_words=False), "memory": None})
         return copy.deepcopy(persist(identity, meeting["data"], rows))
 
     async def processed_notes(self, user_id, meeting_id, *, action='state', payload=None):

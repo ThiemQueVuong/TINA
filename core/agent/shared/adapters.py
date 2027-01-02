@@ -318,6 +318,10 @@ class GitHubVcs(VcsPort):
         return push_with_token(work, remote_url, ref, brokered.reveal(), remote=_PUSH_REMOTE)
 
 
+class WorkloadStoppingError(RuntimeError):
+    """Raised when runtime.v1 returns HTTP 409 because the workload is currently stopping."""
+
+
 class RuntimeHttpClient(RuntimePort):
     """A ``RuntimePort`` over runtime.v1's HTTP surface (``POST /workloads``) — the control-plane→kernel
     edge. agent-api never runs a worker in-process (P7); it asks the runtime kernel to spawn the
@@ -334,8 +338,13 @@ class RuntimeHttpClient(RuntimePort):
             f"{self._base}/workloads", data=body,
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self._timeout) as r:
-            status = json.loads(r.read())
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as r:
+                status = json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                raise WorkloadStoppingError(f"workload {workload_id} is currently stopping") from exc
+            raise
         return status.get("workloadId", workload_id)
 
     def status(self, workload_id: str) -> dict:
@@ -364,7 +373,7 @@ class RuntimeHttpClient(RuntimePort):
             with urllib.request.urlopen(req, timeout=self._timeout):
                 pass
         except urllib.error.HTTPError as exc:
-            if exc.code != 404:
+            if exc.code not in (404, 409):
                 raise
 
     def destroy(self, workload_id: str) -> None:
@@ -373,7 +382,7 @@ class RuntimeHttpClient(RuntimePort):
             with urllib.request.urlopen(req, timeout=self._timeout):
                 pass
         except urllib.error.HTTPError as exc:
-            if exc.code != 404:
+            if exc.code not in (404, 409):
                 raise
 
 

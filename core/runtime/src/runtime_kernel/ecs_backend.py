@@ -529,17 +529,43 @@ class ECSBackend:
 
     def _discover(self, **filters):
         paginator = self.ecs.get_paginator("list_tasks")
-        for page in paginator.paginate(cluster=self.cluster, **filters):
-            yield from self._describe(page["taskArns"], tags=True)
+        seen_arns: set[str] = set()
+        for desired_status in ("RUNNING", "STOPPED"):
+            for page in paginator.paginate(cluster=self.cluster, desiredStatus=desired_status, **filters):
+                fresh = [arn for arn in page.get("taskArns", []) if arn not in seen_arns]
+                if fresh:
+                    seen_arns.update(fresh)
+                    yield from self._describe(fresh, tags=True)
+
+    @staticmethod
+    def _task_recency_key(task: dict) -> float:
+        for field in ("stoppedAt", "startedAt", "createdAt"):
+            raw = task.get(field)
+            if isinstance(raw, (int, float)):
+                return float(raw)
+            if hasattr(raw, "timestamp"):
+                try:
+                    return float(raw.timestamp())
+                except Exception:  # noqa: BLE001
+                    continue
+        return 0.0
 
     def find(self, workload_id: str) -> WorkloadHandle | None:
+        fallback: WorkloadHandle | None = None
+        fallback_ts = -1.0
         for item in self._discover(startedBy=self._token(workload_id)[:32]):
             if {"key": self._managed, "value": workload_id} in item.get("tags", []):
-                return WorkloadHandle(workload_id, item["taskArn"])
-        return None
+                handle = WorkloadHandle(workload_id, item["taskArn"])
+                if self._exit_code(item) is None:
+                    return handle
+                ts = self._task_recency_key(item)
+                if fallback is None or ts > fallback_ts:
+                    fallback = handle
+                    fallback_ts = ts
+        return fallback
 
     def list_workload_containers(self) -> list[dict]:
-        workloads = []
+        by_wid: dict[str, tuple[float, dict]] = {}
         families = [self.family]
         if self.draft_task_definition:
             families.append(self.draft_task_definition.rsplit("/", 1)[1].split(":")[0])
@@ -553,15 +579,25 @@ class ECSBackend:
         for task in (item for family in dict.fromkeys(families) for item in self._discover(family=family)):
             tags = {tag["key"]: tag["value"] for tag in task.get("tags", [])}
             if self._managed in tags:
+                wid = tags[self._managed]
                 code = self._exit_code(task)
                 entry = {
-                    "workload_id": tags[self._managed], "name": task["taskArn"],
+                    "workload_id": wid, "name": task["taskArn"],
                     "running": code is None, "exit_code": code,
                 }
                 if tags.get("tina:runtime-owner"):
                     entry["owner"] = tags["tina:runtime-owner"]
-                workloads.append(entry)
-        return workloads
+                ts = self._task_recency_key(task)
+                existing = by_wid.get(wid)
+                if existing is None:
+                    by_wid[wid] = (ts, entry)
+                else:
+                    prev_ts, prev_entry = existing
+                    if (entry["running"] and not prev_entry["running"]) or (
+                        entry["running"] == prev_entry["running"] and ts > prev_ts
+                    ):
+                        by_wid[wid] = (ts, entry)
+        return [entry for _, entry in by_wid.values()]
 
     def terminate(self, handle: WorkloadHandle) -> None:
         self.ecs.stop_task(cluster=self.cluster, task=handle._impl, reason="TINA workload stop")
@@ -571,6 +607,12 @@ class ECSBackend:
         self.terminate(handle)
         if self.exit_code(handle) is None:
             raise WorkloadStopping("ECS has not confirmed task termination yet")
+
+    def _delete_missing_env_files(self, handle: WorkloadHandle) -> None:
+        if re.search(r"-chat-meeting-knowledge-[0-9a-f]{32}$", handle.id):
+            self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=True))
+        elif not handle.id.startswith("agent-"):
+            self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
 
     def _delete_task_env_files(self, task: dict, handle: WorkloadHandle) -> None:
         if any(c["name"] == "worker" for c in task["containers"]):
@@ -595,8 +637,7 @@ class ECSBackend:
         without terminating a still-running task."""
         tasks = self._describe([handle._impl])
         if not tasks:
-            if not handle.id.startswith("agent-"):
-                self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
+            self._delete_missing_env_files(handle)
             return True
         if self._exit_code(tasks[0]) is None:
             return False
@@ -608,8 +649,7 @@ class ECSBackend:
         if not tasks:
             # Task already stopped and pruned by ECS (MISSING): reclaim bot/draft invocation file
             # best-effort without raising a permanent "stopping" error.
-            if not handle.id.startswith("agent-"):
-                self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
+            self._delete_missing_env_files(handle)
             return
         if self._exit_code(tasks[0]) is None:
             self.terminate(handle)
@@ -623,8 +663,7 @@ class ECSBackend:
                     time.sleep(min(interval, remaining))
                     tasks = self._describe([handle._impl])
                     if not tasks:
-                        if not handle.id.startswith("agent-"):
-                            self.s3.delete_object(Bucket=self.bucket, Key=self._key(handle.id, draft=False))
+                        self._delete_missing_env_files(handle)
                         return
                     if self._exit_code(tasks[0]) is not None:
                         break

@@ -229,6 +229,12 @@ class _RedisMeetingHub:
                             await redis_client.aclose()
                         except Exception:  # noqa: BLE001
                             pass
+                    if self._subs:
+                        for existing_bucket in list(self._subs.values()):
+                            for existing_wake, existing_pending in list(existing_bucket.items()):
+                                existing_pending['redis_broken'] = True
+                                existing_wake.set()
+                        self._subs.clear()
                     return False
                 self._redis = redis_client
                 self._pubsub = pubsub
@@ -257,20 +263,22 @@ class _RedisMeetingHub:
         if self._loop is not loop or self._lock is None:
             return
         async with self._lock:
-            bucket = self._subs.get(meeting_id)
-            if bucket is not None:
-                bucket.pop(wake, None)
-                if not bucket:
-                    self._subs.pop(meeting_id, None)
-                    if self._pubsub is not None and hasattr(self._pubsub, 'unsubscribe'):
-                        try:
-                            await self._pubsub.unsubscribe(
-                                f'tc:meeting:{meeting_id}:mutable', f'bm:meeting:{meeting_id}:status',
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-            if not self._subs:
-                await self._teardown_locked()
+            try:
+                bucket = self._subs.get(meeting_id)
+                if bucket is not None:
+                    bucket.pop(wake, None)
+                    if not bucket:
+                        self._subs.pop(meeting_id, None)
+                        if self._pubsub is not None and hasattr(self._pubsub, 'unsubscribe'):
+                            try:
+                                await self._pubsub.unsubscribe(
+                                    f'tc:meeting:{meeting_id}:mutable', f'bm:meeting:{meeting_id}:status',
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+            finally:
+                if not self._subs:
+                    await self._teardown_locked()
 
 
 def _snapshot_digest(snap: dict) -> str:
@@ -440,6 +448,10 @@ class TranslationStore:
             ).fetchall()
         if not rows:
             return
+        # Always persist the full local phrase map (each carrying its own `updated_at`) so an
+        # uncontested S3 IfMatch PUT never overwrites the meeting object with only the latest batch.
+        # Concurrent cross-task edits merge per-phrase by `updated_at` inside save_meeting_translations.
+        _ = updated_phrases
         entries = {
             str(r['phrase']): {
                 'source_hash': str(r['source_hash']),
@@ -448,7 +460,6 @@ class TranslationStore:
             }
             for r in rows
             if r['phrase'] and r['source_hash'] and r['translated']
-            and (updated_phrases is None or str(r['phrase']) in updated_phrases)
         }
         if entries:
             saver(owner, meeting, self._lang, entries)
@@ -960,11 +971,12 @@ class TranslationStore:
             status = 'pending'
             if translated:
                 status = 'complete'
-                self.clear_draft(owner, meeting, group['group_id'])
-                for member in group.get('members') or ():
-                    sid = member.get('segment_id')
-                    if isinstance(sid, str) and sid:
-                        self.clear_draft(owner, meeting, f'{LIVE_PARTIAL_GROUP_PREFIX}{sid}')
+                if live and (self._drafts or self._draft_attempted or self._draft_inflight):
+                    self.clear_draft(owner, meeting, group['group_id'])
+                    for member in group.get('members') or ():
+                        sid = member.get('segment_id')
+                        if isinstance(sid, str) and sid:
+                            self.clear_draft(owner, meeting, f'{LIVE_PARTIAL_GROUP_PREFIX}{sid}')
             elif not group['ready']:
                 status = 'waiting'
             elif (group['group_id'], digest) in running_phrases:
@@ -1364,16 +1376,28 @@ def register(
         except Exception:  # noqa: BLE001
             return False
 
+    _tail_limited_meetings: set[int] = set()
+
     def load(request, meeting_id, *, include_context: bool = True, include_partials: bool = False, target_store: TranslationStore | None = None):
         if meeting_id < 1:
             raise HTTPException(422, 'Invalid meeting')
         subject = subject_of(request)
         def _fetch_canonical():
+            with _known_live_lock:
+                use_tail = meeting_id in _tail_limited_meetings
+            if use_tail:
+                return meeting_get(
+                    meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}/canonical?tail_limit=2000',
+                )
             try:
                 return meeting_get(meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}/canonical')
             except HTTPException as exc:
                 if exc.status_code != 413:
                     raise
+                with _known_live_lock:
+                    if len(_tail_limited_meetings) > 512:
+                        _tail_limited_meetings.clear()
+                    _tail_limited_meetings.add(meeting_id)
                 return meeting_get(
                     meeting_api_url, subject, meeting_id, f'/transcripts/by-id/{meeting_id}/canonical?tail_limit=2000',
                 )
@@ -1651,7 +1675,12 @@ def register(
             finally:
                 lane_store.remove_watcher(subject, meeting_id, loop, wake)
                 if subscribed_redis and redis_hub is not None:
-                    await redis_hub.unsubscribe(meeting_id, wake, pending)
+                    try:
+                        import anyio
+                        with anyio.CancelScope(shield=True):
+                            await redis_hub.unsubscribe(meeting_id, wake, pending)
+                    except ImportError:
+                        await asyncio.shield(redis_hub.unsubscribe(meeting_id, wake, pending))
 
         return StreamingResponse(
             _events(),

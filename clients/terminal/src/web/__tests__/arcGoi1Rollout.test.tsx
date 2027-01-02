@@ -266,4 +266,72 @@ describe("Arc UI Gói 1 rollout across Meetings, Tasks, and Sources", () => {
       confirmSpy.mockRestore();
     }
   });
+
+  it("audit regressions: ConfirmMorph countdown cancel never fires onConfirm, editor [[ keeps priority over / and @, nested enrich JSON parses, and MeetingPrepWorkspace blocks javascript: URLs", async () => {
+    const { ConfirmMorph } = await import("../../ui-kit/arc/confirm-morph");
+    const { detectEditorTrigger } = await import("../okf-workspace/OkfEditorMenus");
+    const { parseEnrichResponse } = await import("../okf-workspace/okfEnrichColumn");
+    const { MeetingPrepWorkspace } = await import("../MeetingPrepWorkspace");
+
+    // 1. ConfirmMorph countdown cancel must NEVER invoke onConfirm when stopped mid-countdown
+    const onConfirm = vi.fn();
+    const { unmount } = render(
+      <ConfirmMorph
+        label="Delete"
+        confirmLabel="Delete now"
+        confirmMode="countdown"
+        countdown={5}
+        onConfirm={onConfirm}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete now" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(onConfirm).not.toHaveBeenCalled();
+    unmount();
+
+    // 2. [[ wikilink trigger is never hijacked by '/' or '@' typed inside it
+    const slashInsideWiki = detectEditorTrigger("See [[Q1 / Q2", "See [[Q1 / Q2".length);
+    expect(slashInsideWiki).toEqual({ kind: "mention", trigger: "[[", start: 4, query: "Q1 / Q2" });
+    const atInsideWiki = detectEditorTrigger("Link [[Alice @ Acme", "Link [[Alice @ Acme".length);
+    expect(atInsideWiki).toEqual({ kind: "mention", trigger: "[[", start: 5, query: "Alice @ Acme" });
+
+    // 3. Nested JSON object inside prefixed LLM enrich reply parses cleanly
+    const parsed = parseEnrichResponse(
+      'Here is the extracted result:\n{"value": "Enterprise SaaS", "source": {"label": "Pricing", "href": "https://stripe.com/pricing"}}',
+      "industry",
+    );
+    expect(parsed?.value).toBe("Enterprise SaaS");
+    expect(parsed?.source?.href).toBe("https://stripe.com/pricing");
+
+    // 4. MeetingPrepWorkspace refuses javascript: meeting_url links
+    render(
+      <MeetingPrepWorkspace
+        meeting={{
+          id: "plan-xss",
+          native_id: "xss-1",
+          title: "Security Check",
+          title_custom: "Security Check",
+          when: "Tomorrow · 10:00 AM",
+          status: "past",
+          live_status: "scheduled",
+          scheduled_at: "2027-01-05T10:00:00Z",
+          platform: "Google Meet",
+          meeting_url: "javascript:alert(1)",
+          start_time: "2027-01-05T10:00:00Z",
+          participants: [],
+          mentioned: [],
+          actions: [],
+          transcript: [],
+          insights: [],
+        }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: "Open meeting link" })).toBeNull();
+  });
 });

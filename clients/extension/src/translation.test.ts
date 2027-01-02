@@ -343,36 +343,51 @@ assert.equal(prioritized[127], 'seg-149');
   assert.equal(partialProjected[0].text, 'Phần một');
   assert.equal(partialProjected[0].translation, undefined);
 
-  // P1-1: Stale out-of-order GET resolving after newer POST/SSE snapshot must NOT regress finalized translation.
-  let resolveStaleGet!: (res: Response) => void;
-  let callNum = 0;
+  // P1-1: Genuinely overlapping GET(running) resolving AFTER authoritative POST(paused, service_error)
+  // must NOT overwrite paused/service_error or regress finalized translations.
+  let resolvePostAuth!: (res: Response) => void;
+  let resolveOverlapGet: ((res: Response) => void) | undefined;
+  let getIdx = 0;
   const snapshotsSeen: TranslationSnapshot[] = [];
   globalThis.fetch = (_input, init = {}) => {
-    callNum++;
-    if (callNum === 1 && (!init.method || init.method === 'GET')) {
-      return new Promise<Response>(resolve => { resolveStaleGet = resolve; });
+    const method = init.method ?? 'GET';
+    if (method === 'GET') {
+      getIdx++;
+      if (getIdx === 1) {
+        return Promise.resolve(Response.json({
+          version: 'meeting-translation.v2', meeting_id: 6, status: 'pending',
+          total: 1, completed: 0, retry_after: 0, can_advance: true,
+          groups: [{ ...phrase, status: 'pending', translated_text: null }],
+        }));
+      }
+      return new Promise<Response>(resolve => { resolveOverlapGet = resolve; });
     }
-    return Promise.resolve(Response.json({
-      version: 'meeting-translation.v2', meeting_id: 6, status: 'complete',
-      total: 1, completed: 1, retry_after: 0, can_advance: false,
-      groups: [{ ...phrase, status: 'complete' }],
-    }));
+    return new Promise<Response>(resolve => { resolvePostAuth = resolve; });
   };
   try {
     const stop = watchTranslation(connection, 6, snap => { snapshotsSeen.push(snap); }, () => {});
-    await new Promise(resolve => setTimeout(resolve, 15));
-    // Trigger a newer GET via nudge before the first slow GET resolves.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    // Trigger an overlapping GET while POST is in flight
     stop.nudge();
-    // Wait briefly, then resolve first stale GET with completed=0 after a newer snapshot.
-    resolveStaleGet(Response.json({
-      version: 'meeting-translation.v2', meeting_id: 6, status: 'pending',
-      total: 1, completed: 0, retry_after: 0, can_advance: true,
-      groups: [{ ...phrase, status: 'pending', translated_text: null }],
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.ok(resolveOverlapGet, 'overlapping GET must start while POST is in flight');
+    // Authoritative POST completes with paused + service_error='auth'
+    resolvePostAuth(Response.json({
+      version: 'meeting-translation.v2', meeting_id: 6, status: 'paused',
+      total: 1, completed: 0, retry_after: 30, can_advance: false, service_error: 'auth',
+      groups: [{ ...phrase, status: 'failed', translated_text: null }],
     }));
-    await new Promise(resolve => setTimeout(resolve, 40));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    // Slower non-authoritative GET(running) arrives after POST -> must not clobber paused/service_error
+    resolveOverlapGet!(Response.json({
+      version: 'meeting-translation.v2', meeting_id: 6, status: 'running',
+      total: 1, completed: 0, retry_after: 0, can_advance: false,
+      groups: [{ ...phrase, status: 'running', translated_text: null }],
+    }));
+    await new Promise(resolve => setTimeout(resolve, 25));
     stop();
     const lastSeen = snapshotsSeen[snapshotsSeen.length - 1];
-    assert.ok(lastSeen && lastSeen.completed === 1 && lastSeen.groups[0].translated_text === phrase.translated_text);
+    assert.ok(lastSeen && lastSeen.status === 'paused' && lastSeen.service_error === 'auth');
   } finally {
     globalThis.fetch = original;
   }

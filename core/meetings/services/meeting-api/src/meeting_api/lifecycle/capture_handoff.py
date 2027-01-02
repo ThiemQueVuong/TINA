@@ -489,6 +489,7 @@ def build_capture_handoff_router(
                         transcription_service_url=ctx.get('transcription_service_url'),
                         transcription_service_token=ctx.get('transcription_service_token'),
                         transcription_model=ctx.get('transcription_model'),
+                        transcription_backend=ctx.get('transcription_backend'),
                         audio_bridge=bool(ctx.get('audio_bridge')),
                         voice_agent_enabled=True,
                         voice_assistant_capable=True,

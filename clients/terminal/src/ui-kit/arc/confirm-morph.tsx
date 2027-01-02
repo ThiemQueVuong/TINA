@@ -344,12 +344,16 @@ export function ConfirmMorph({
   useMotionValueEvent(remaining, "change", (value) => setSeconds(Math.max(1, Math.ceil(value * countdown))));
   useEffect(() => {
     if (!counting) return;
+    let cancelled = false;
     remaining.jump(1);
     const control = animate(remaining, 0, { duration: countdown, ease: "linear" });
     control.then(() => {
-      void performRef.current("confirm");
+      if (!cancelled) void performRef.current("confirm");
     });
-    return () => control.stop();
+    return () => {
+      cancelled = true;
+      control.stop();
+    };
   }, [counting, countdown, remaining]);
 
   const hold = useMotionValue(0);
@@ -381,6 +385,10 @@ export function ConfirmMorph({
       holding.current = null;
       hold.jump(0);
     }
+    return () => {
+      holding.current?.stop();
+      holding.current = null;
+    };
   }, [hold, state]);
 
   const answer = (event?: ReactMouseEvent | ReactKeyboardEvent) => {
@@ -396,6 +404,25 @@ export function ConfirmMorph({
     }
     void perform("confirm");
   };
+
+  useEffect(() => {
+    if (state !== "confirming") return;
+    const onDocKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const root = rootRef.current;
+      const overlays = document.querySelectorAll(
+        '[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"], [data-testid="okf-enrich-editor"], [data-testid="okf-enrich-detail-popover"]',
+      );
+      for (const el of overlays) {
+        if (!root || (!el.contains(root) && !root.contains(el))) return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    };
+    document.addEventListener("keydown", onDocKeyDown, false);
+    return () => document.removeEventListener("keydown", onDocKeyDown, false);
+  }, [cancel, state]);
 
   useEffect(() => {
     if (state !== "confirming" || !cancelOnOutsidePress) return;

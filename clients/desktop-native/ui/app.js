@@ -324,9 +324,10 @@ function queueLiveTranslations(capture,snapshot){
   // surface its error/retry state directly instead of duplicating /dictation/translate calls from WKWebView.
   if(snapshot?.native_translator){
     const nativeErr=typeof snapshot.translation_error==='string'&&snapshot.translation_error.trim()?snapshot.translation_error.trim():'';
-    liveNativeError=nativeErr;
-    if(nativeErr){
-      $('live-translation-error').textContent=liveActionError||nativeErr;
+    const failedCount=Array.isArray(snapshot.failed_ids)?snapshot.failed_ids.length:0;
+    liveNativeError=nativeErr||(failedCount>0?`${failedCount} ${failedCount===1?'line':'lines'} could not be translated.`:'');
+    if(liveNativeError){
+      $('live-translation-error').textContent=liveActionError||liveNativeError;
       $('live-translation-error').hidden=false;
       $('live-translation-retry').hidden=false;
     }else{
@@ -632,6 +633,7 @@ window.addEventListener('focus',()=>void refreshPermissions(latestCapture));
 async function refresh(){
   if(polling)return;
   polling=true;
+  const targetEpoch=liveTargetEpoch;
   try{
     const s=await invoke('capture_status');
     latestCapture=s;
@@ -713,7 +715,7 @@ async function refresh(){
       ?'Stop the active Dictation or Meeting session before starting Live Translation.'
       :s.live_translation&&s.meeting?'Transcript is available in this session. Translation is a temporary display layer.'
         :'Choose an audio source and target language, then start a session.';
-    if(!liveTargetUpdating&&s.live_translation&&s.meeting&&s.running&&s.translation_target!==undefined){
+    if(!liveTargetUpdating&&targetEpoch===liveTargetEpoch&&s.live_translation&&s.meeting&&s.running&&s.translation_target!==undefined){
       const target=s.translation_target||'off';
       if($('live-target').value!==target){liveTarget=target;$('live-target').value=target;}
     }

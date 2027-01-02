@@ -76,25 +76,25 @@ html[data-theme="light"],
 html[data-theme="light"] .tina-web {
   --background: var(--tw-bg, #f7f9f8);
   --surface: var(--tw-chrome, #ffffff);
-  --surface-raised: #ffffff;
-  --surface-muted: #eef3f1;
+  --surface-raised: var(--tw-card, #ffffff);
+  --surface-muted: color-mix(in oklch, var(--tw-text, #111815) 5%, var(--tw-chrome, #ffffff));
   --foreground: var(--tw-text, #111815);
   --text-secondary: var(--tw-text-2, #3c4a44);
   --text-muted: var(--tw-text-3, #66756e);
-  --border: #d3ddd8;
-  --border-subtle: #e6ece9;
-  --border-strong: #b8c6bf;
-  --accent: #146353;
-  --accent-strong: #0f4e41;
-  --accent-soft: color-mix(in oklch, #146353 10%, #ffffff);
-  --accent-subtle: color-mix(in oklch, #146353 18%, #ffffff);
-  --accent-foreground: #ffffff;
-  --link-accent: #146353;
-  --danger: #c43c44;
-  --danger-strong: #a62b32;
-  --danger-foreground: #ffffff;
-  --success: #146353;
-  --focus-ring: color-mix(in oklch, #146353 20%, transparent);
+  --border: var(--tw-line, #d3ddd8);
+  --border-subtle: var(--tw-line-soft, #e6ece9);
+  --border-strong: var(--tw-line-strong, #b8c6bf);
+  --accent: var(--tw-teal, #146353);
+  --accent-strong: var(--tw-teal-hover, #0f4e41);
+  --accent-soft: color-mix(in oklch, var(--tw-teal, #146353) 10%, var(--surface));
+  --accent-subtle: color-mix(in oklch, var(--tw-teal, #146353) 18%, var(--surface));
+  --accent-foreground: var(--tw-on-teal, #ffffff);
+  --link-accent: var(--tw-teal, #146353);
+  --danger: var(--tw-danger, #c43c44);
+  --danger-strong: color-mix(in oklch, var(--tw-danger, #c43c44) 85%, #000000);
+  --danger-foreground: var(--tw-on-teal, #ffffff);
+  --success: var(--tw-teal, #146353);
+  --focus-ring: color-mix(in oklch, var(--tw-teal, #146353) 20%, transparent);
 
   --shadow-resting: 0 2px 8px rgba(17, 24, 21, 0.08);
   --shadow-raised:

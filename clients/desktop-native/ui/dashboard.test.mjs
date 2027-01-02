@@ -160,7 +160,7 @@ test("P1-5, P1-6 & P1-16: live translation queue clears queued keys on error, pr
 
   // 2. P1-6: Optimistic #live-target updates are guarded against stale 1s refresh() overwrites,
   //    and drainLiveTranslations tracks liveTranslationGen so target switches are not blocked by stale drains.
-  assert.match(appSrc, /if\(!liveTargetUpdating&&s\.live_translation&&s\.meeting&&s\.running&&s\.translation_target!==undefined\)/);
+  assert.match(appSrc, /if\(!liveTargetUpdating&&targetEpoch===liveTargetEpoch&&s\.live_translation&&s\.meeting&&s\.running&&s\.translation_target!==undefined\)/);
   assert.match(appSrc, /const gen=liveTranslationGen;/);
   assert.match(appSrc, /if\(liveTranslationGen!==gen\)return;/);
 
@@ -251,7 +251,7 @@ test("R2 P1-15/P1-16/P1-17/P2-4: live meter scales via transform, native error i
   assert.match(appSrc, /if\(liveTranslationGen===gen\)liveTranslationQueued\.delete\(item\.key\)/);
   assert.match(appSrc, /nativeFailedIds\.has\(segment\.id\)/);
   assert.match(subCss, /\.status-bar\s*\{[^}]*display:\s*flex/);
-  assert.match(subJs, /if\(retryBtn\)retryBtn\.hidden=Boolean\(error\)\|\|!translationError;/);
+  assert.match(subJs, /if\(retryBtn\)retryBtn\.hidden=Boolean\(error\)\|\|\(!translationError&&failedCount===0\);/);
   assert.match(overlayRs, /"captions"\s*=>[\s\S]{0,650}obj\.insert\("subtitles"\.into\(\),\s*json!\(next\)\)/);
   assert.match(mainRs, /"native_translator":\s*true[\s\S]{0,80}"failed_ids":\s*\[\]/);
 

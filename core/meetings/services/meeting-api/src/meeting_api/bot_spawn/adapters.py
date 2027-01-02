@@ -642,9 +642,11 @@ class SqlAlchemyMeetingRepo:
                 if capture_mode in ("bot_free_desktop", "bot_free_extension") or sid in dismissed:
                     continue
             u = upd if upd.tzinfo else upd.replace(tzinfo=timezone.utc)
-            grace = reconcile_grace_for_status(status, stop_grace, active_grace, preactive_grace)
+            stop_req = bool(isinstance(data, dict) and data.get("stop_requested"))
+            grace = reconcile_grace_for_status(
+                status, stop_grace, active_grace, preactive_grace, stop_requested=stop_req,
+            )
             if (now - u).total_seconds() >= grace:
-                stop_req = bool(isinstance(data, dict) and data.get("stop_requested"))
                 out[mid] = (status, sid, bcid, stop_req)
         return [(mid, st, sid, bcid, sr) for mid, (st, sid, bcid, sr) in out.items()]
 
@@ -1241,7 +1243,7 @@ class SqlAlchemyMeetingRepo:
 
     async def fail_meeting(
         self, *, meeting_id, reason, failure_stage="requested",
-        completion_reason="start_failed", data=None,
+        completion_reason="start_failed", data=None, expected_statuses=None,
     ) -> Optional[dict]:
         """Mark a meeting ``failed`` BY ID (no session needed) — the spawn-time failure path (#718).
 
@@ -1249,7 +1251,7 @@ class SqlAlchemyMeetingRepo:
         exists, so the session-keyed ``update_meeting_status`` cannot reach the row; this fails it
         directly, stamping the reason into ``data`` so ``GET /meetings`` and the terminal show WHY
         instead of leaving a ``requested`` row for the 5-minute reaper to flip reason-less. Row-locked;
-        a missing row is a no-op."""
+        a missing row (or a row whose current status is outside ``expected_statuses``) is a no-op."""
         from sqlalchemy import select
         from sqlalchemy.orm.attributes import flag_modified
 
@@ -1260,6 +1262,8 @@ class SqlAlchemyMeetingRepo:
                 await db.execute(select(Meeting).where(Meeting.id == meeting_id).with_for_update())
             ).scalars().first()
             if m is None:
+                return None
+            if expected_statuses is not None and m.status not in expected_statuses:
                 return None
             m.status = "failed"
             merged = dict(m.data) if isinstance(m.data, dict) else {}

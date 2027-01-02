@@ -50,9 +50,17 @@ export function readOkfSplitShare(key: string, defaultShare: number, minShare = 
 
 export function writeOkfSplitShare(key: string, share: number): void {
   if (typeof window === "undefined" || !Number.isFinite(share)) return;
+  let parsed: Record<string, number> = {};
   try {
     const raw = window.localStorage.getItem(PANEL_SHARES_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    const candidate = raw ? (JSON.parse(raw) as unknown) : {};
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      parsed = candidate as Record<string, number>;
+    }
+  } catch {
+    parsed = {};
+  }
+  try {
     parsed[key] = Math.round(share * 100) / 100;
     window.localStorage.setItem(PANEL_SHARES_STORAGE_KEY, JSON.stringify(parsed));
   } catch {
@@ -217,32 +225,33 @@ export function OkfResizeHandle({
     prevUserSelect: string;
   } | null>(null);
 
-  const finishDrag = useCallback(
-    (commit: boolean) => {
-      const drag = dragRef.current;
-      if (!drag) return;
-      dragRef.current = null;
-      if (typeof document !== "undefined") {
-        document.body.style.cursor = drag.prevCursor;
-        document.body.style.userSelect = drag.prevUserSelect;
-      }
-      if (commit) {
-        onResizeEnd(drag.lastWidth);
-      } else {
-        onResizeEnd(drag.startWidth);
-      }
-    },
-    [onResizeEnd],
-  );
+  const propsRef = useRef({ edge, minWidth, maxWidth, onResize, onResizeEnd });
+  propsRef.current = { edge, minWidth, maxWidth, onResize, onResizeEnd };
+
+  const finishDrag = useCallback((commit: boolean) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    dragRef.current = null;
+    if (typeof document !== "undefined") {
+      document.body.style.cursor = drag.prevCursor;
+      document.body.style.userSelect = drag.prevUserSelect;
+    }
+    if (commit) {
+      propsRef.current.onResizeEnd(drag.lastWidth);
+    } else {
+      propsRef.current.onResizeEnd(drag.startWidth);
+    }
+  }, []);
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
-      const delta = edge === "right" ? e.clientX - drag.startX : drag.startX - e.clientX;
-      const next = clampPanelWidth(drag.startWidth + delta, minWidth, maxWidth);
+      const { edge: curEdge, minWidth: curMin, maxWidth: curMax, onResize: curOnResize } = propsRef.current;
+      const delta = curEdge === "right" ? e.clientX - drag.startX : drag.startX - e.clientX;
+      const next = clampPanelWidth(drag.startWidth + delta, curMin, curMax);
       drag.lastWidth = next;
-      onResize(next);
+      curOnResize(next);
     };
     const onPointerUp = (e: PointerEvent) => {
       const drag = dragRef.current;
@@ -254,14 +263,19 @@ export function OkfResizeHandle({
       if (!drag || e.pointerId !== drag.pointerId) return;
       finishDrag(false);
     };
+    const onBlur = () => {
+      if (dragRef.current) finishDrag(true);
+    };
 
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("blur", onBlur);
       if (dragRef.current) {
         if (typeof document !== "undefined") {
           document.body.style.cursor = dragRef.current.prevCursor;
@@ -270,7 +284,7 @@ export function OkfResizeHandle({
         dragRef.current = null;
       }
     };
-  }, [edge, finishDrag, maxWidth, minWidth, onResize]);
+  }, [finishDrag]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;

@@ -60,6 +60,7 @@ class SyncState:
     branch: str = "main"
     has_routines: bool = False
     tar_files: frozenset[str] = frozenset()
+    bundle_key: Optional[str] = None
 
 
 def s3_prefix_for_mount(root: Path, path: Path) -> tuple[str, str]:
@@ -527,6 +528,7 @@ def pull_workspace(
         remotes=tuple(sorted(remotes_dict.items())),
         branch=str(head.get("branch") or "main"),
         has_routines=bool(head.get("has_routines", False)),
+        bundle_key=head.get("bundle_key"),
     )
     if current_state is not None and current_state.etag == etag and dest_dir.exists():
         if kind == "tar":
@@ -536,7 +538,7 @@ def pull_workspace(
                 etag=new_state.etag, head_sha=new_state.head_sha,
                 policy_sha=new_state.policy_sha, remotes=new_state.remotes,
                 branch=new_state.branch, has_routines=new_state.has_routines,
-                tar_files=tar_files,
+                tar_files=tar_files, bundle_key=new_state.bundle_key,
             )
         return new_state, False
 
@@ -571,6 +573,7 @@ def pull_workspace(
                 policy_sha=new_state.policy_sha, remotes=new_state.remotes,
                 branch=new_state.branch, has_routines=new_state.has_routines,
                 tar_files=_list_tar_rel_files(dest_dir),
+                bundle_key=new_state.bundle_key,
             )
     return new_state, True
 
@@ -945,6 +948,7 @@ def push_workspace(
                 head_sha=current_sha, policy_sha=new_policy_sha,
                 remotes=remotes_tuple, branch=branch, has_routines=has_rt,
                 tar_files=_list_tar_rel_files(work_dir) if kind == "tar" else frozenset(),
+                bundle_key=bundle_key,
             ), True
         except Exception as exc:
             if not _is_precondition_failed(exc) or attempt == _MAX_CAS_ATTEMPTS - 1:
@@ -971,6 +975,7 @@ def push_workspace(
                 policy_sha=remote_head.get("policy_sha"),
                 remotes=remote_remotes, branch=str(remote_head.get("branch") or "main"),
                 has_routines=bool(remote_head.get("has_routines", False)),
+                bundle_key=remote_head.get("bundle_key"),
             )
             force = True
             time.sleep(0.05 * (attempt + 1))

@@ -28,6 +28,7 @@ import { Select, type SelectOption, type SelectOptionGroup } from "../ui-kit/Sel
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { Button as ArcButton } from "../ui-kit/arc/button";
 import { ConfirmMorph } from "../ui-kit/arc/confirm-morph";
+import { safeExternalHttpUrl } from "./knowledgeFriendly";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import {
   briefNotePath,
@@ -2212,18 +2213,23 @@ export function MeetingPrepWorkspace({
                                 <WebIcon name={copiedMeetingLink ? "check" : "copy"} size={13.5} />
                               </button>
                             )}
-                            {meeting.meeting_url && (
-                              <a
-                                className={styles.linkOpenBtn}
-                                href={meeting.meeting_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                aria-label="Open meeting link"
-                              >
-                                <span>Open</span>
-                                <WebIcon name="externalLink" size={12} />
-                              </a>
-                            )}
+                            {(() => {
+                              const safeMeetingHref = meeting.meeting_url
+                                ? safeExternalHttpUrl(meeting.meeting_url)
+                                : null;
+                              return safeMeetingHref ? (
+                                <a
+                                  className={styles.linkOpenBtn}
+                                  href={safeMeetingHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label="Open meeting link"
+                                >
+                                  <span>Open</span>
+                                  <WebIcon name="externalLink" size={12} />
+                                </a>
+                              ) : null;
+                            })()}
                           </div>
                         )}
                       </div>

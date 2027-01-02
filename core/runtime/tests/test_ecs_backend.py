@@ -246,3 +246,74 @@ def test_cleanup_exited_only_reclaims_stopped_or_missing_ecs_tasks(backend):
     assert backend.cleanup_exited(handle) is True
     backend.ecs.stop_task.assert_not_called()
     backend.s3.delete_object.assert_called_once_with(Bucket="private-test", Key=backend._key("mtg-exited"))
+
+
+def test_discover_queries_running_and_stopped_and_missing_draft_cleans_s3_env(backend):
+    stopped_arn = "arn:aws:ecs:us-east-1:1:task/c/stopped-1"
+    running_arn = "arn:aws:ecs:us-east-1:1:task/c/running-1"
+
+    def _paginate(cluster, desiredStatus="RUNNING", **kw):
+        if desiredStatus == "RUNNING":
+            return [{"taskArns": [running_arn]}]
+        return [{"taskArns": [stopped_arn]}]
+
+    backend.ecs.get_paginator.return_value.paginate.side_effect = _paginate
+    backend.ecs.describe_tasks.side_effect = lambda cluster, tasks, **kw: {
+        "tasks": [
+            {
+                "taskArn": arn,
+                "lastStatus": "RUNNING" if arn == running_arn else "STOPPED",
+                "containers": [{"name": "bot", "exitCode": 0}] if arn == stopped_arn else [],
+                "tags": [{"key": "tina:runtime-workload", "value": "mtg-same" if arn == running_arn else "mtg-exited-only"}],
+            }
+            for arn in tasks
+        ],
+    }
+    discovered = backend.list_workload_containers()
+    by_id = {d["workload_id"]: d for d in discovered}
+    assert by_id["mtg-same"]["running"] is True
+    assert by_id["mtg-exited-only"]["running"] is False
+    assert by_id["mtg-exited-only"]["exit_code"] == 0
+
+    # Missing (ECS-pruned) post-meeting draft task still reclaims its deterministic draft S3 .env
+    backend.ecs.describe_tasks.side_effect = None
+    backend.ecs.describe_tasks.return_value = {"tasks": [], "failures": [{"reason": "MISSING"}]}
+    backend.s3.delete_object.reset_mock()
+    draft_wid = "agent-owner-chat-meeting-knowledge-" + ("a" * 32)
+    from runtime_kernel.backend import WorkloadHandle
+
+    assert backend.cleanup_exited(WorkloadHandle(draft_wid, "arn:aws:ecs:us-east-1:1:task/c/pruned")) is True
+    backend.s3.delete_object.assert_called_once_with(
+        Bucket="private-test", Key=backend._key(draft_wid, draft=True),
+    )
+
+
+def test_docker_backend_never_brokers_llm_credentials_into_meeting_or_discord_bots(monkeypatch):
+    from runtime_kernel import docker_backend
+
+    captured = []
+    class _FakeResp:
+        def __init__(self, status_code: int = 201):
+            self.status_code = status_code
+            self.text = ""
+        def json(self):
+            return {"Id": "cid-bot"}
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-host-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-oai-host-secret")
+    monkeypatch.setenv("HOST_CLAUDE_CREDENTIALS", "/host/.claude.json")
+    be = docker_backend.DockerBackend()
+    monkeypatch.setattr(
+        be,
+        "_req",
+        lambda m, p, **kw: (captured.append(kw["json"]) or _FakeResp(201)) if m == "POST" and p.startswith("/containers/create") else _FakeResp(204),
+    )
+    for wid in ("mtg-99-abc12345", "dc-99-abc12345"):
+        be.start(wid, Runnable(image="tina/bot:dev"), {"TINA_BOT_CONFIG": "{}"})
+    assert len(captured) == 2
+    for payload in captured:
+        env_text = "\n".join(payload.get("Env", []))
+        binds = payload.get("HostConfig", {}).get("Binds", [])
+        assert "sk-ant-host-secret" not in env_text
+        assert "sk-oai-host-secret" not in env_text
+        assert not any(".credentials.json" in b for b in binds)

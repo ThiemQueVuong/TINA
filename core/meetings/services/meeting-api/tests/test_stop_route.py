@@ -434,3 +434,64 @@ def test_stop_repeat_delete_hard_runtime_error_returns_502_not_404():
     r = TestClient(app).delete("/bots/google_meet/ecs-502", headers={"x-user-id": "7"})
     assert r.status_code == 502, r.text
     assert asyncio.run(repo.get_meeting(stuck["id"]))["status"] == "requested"
+
+
+def test_audit_stopped_booting_reconcile_grace_and_expected_status_guard():
+    """Audit regression:
+    1. A user-stopped booting row (`joining` + `stop_requested=True`) uses `stop_grace` (not
+       960s `preactive_grace`) and bypasses `_LIVENESS_GATED` so reconcile retries teardown.
+    2. `_teardown_and_terminalize_booting` never clobbers a row that transitioned to `active`
+       during the teardown window.
+    """
+    from datetime import datetime, timedelta, timezone
+    from meeting_api.bot_spawn.fakes import FakeRuntimeClient
+    from meeting_api.bot_spawn.ports import reconcile_grace_for_status
+    from meeting_api.lifecycle.reconcile import reconcile_stale_nonterminal_sweep
+
+    # 1. stop_requested booting row uses stop_grace (45s), not preactive_grace (960s)
+    assert reconcile_grace_for_status("joining", 45.0, 900.0, 960.0, stop_requested=False) == 960.0
+    assert reconcile_grace_for_status("joining", 45.0, 900.0, 960.0, stop_requested=True) == 45.0
+
+    repo = InMemoryMeetingRepo()
+    runtime = FakeRuntimeClient(workloads={"wl-rec": {"state": "stopping"}})
+    row = _seed(repo, user_id=7, platform="google_meet", native="ecs-rec", status="joining")
+    asyncio.run(repo.set_bot_container(meeting_id=row["id"], bot_container_id="wl-rec"))
+    asyncio.run(repo.merge_meeting_data(row["id"], {"stop_requested": True}))
+    # Age 60s (> stop_grace=45s, << preactive_grace=960s)
+    old_ts = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+    repo._meetings[row["id"]]["updated_at"] = old_ts
+    import logging
+    posted = []
+
+    async def _post_lifecycle(body):
+        posted.append(body)
+        return True
+
+    reconciled = asyncio.run(
+        reconcile_stale_nonterminal_sweep(
+            repo,
+            runtime,
+            _post_lifecycle,
+            stop_grace=45.0,
+            active_grace=900.0,
+            preactive_grace=960.0,
+            log=logging.getLogger("test_stop_route"),
+        )
+    )
+    assert reconciled == 1
+    assert "wl-rec" in runtime.deleted
+    assert posted and posted[0]["status"] == "failed"
+
+    # 2. fail_meeting with expected_statuses=_BOOTING_STATUSES must NOT clobber an active meeting
+    active_row = _seed(repo, user_id=7, platform="google_meet", native="race-active", status="active")
+    res = asyncio.run(
+        repo.fail_meeting(
+            meeting_id=active_row["id"],
+            reason="late booting teardown",
+            failure_stage="joining",
+            completion_reason="stopped",
+            expected_statuses=frozenset({"requested", "joining", "awaiting_admission"}),
+        )
+    )
+    assert res is None
+    assert asyncio.run(repo.get_meeting(active_row["id"]))["status"] == "active"

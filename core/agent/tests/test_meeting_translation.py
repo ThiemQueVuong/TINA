@@ -3092,10 +3092,10 @@ def test_p1_tinyasr_glossary_sync_canonical_tokens_and_negative_backoff(tmp_path
     # 1. Arrow mappings extract ONLY canonical non-colliding tokens (via origin/main's extract_canonical_kenlm_tokens).
     r = client.put('/api/translation-glossary', headers={'X-User-Id': '7'}, json={'terms': ['ku ber net -> Kubernetes', 'thai ni → TinyASR', 'Ti na -> TINA', 'kubernetes']})
     assert r.status_code == 200
-    for _ in range(40):
-        if posted:
-            break
-        real_time.sleep(0.02)
+    import threading
+    for th in list(threading.enumerate()):
+        if th.name == 'tina-asr-glossary-sync':
+            th.join(timeout=2.0)
     assert posted and posted[0][1]['words'] == ['kubernetes', 'tinyasr']
 
     # 2. Failed TinyASR sync sets negative backoff so lazy loads on POST do not spam TinyASR repeatedly.
@@ -3104,7 +3104,6 @@ def test_p1_tinyasr_glossary_sync_canonical_tokens_and_negative_backoff(tmp_path
     monkeypatch.setattr(real_time, 'sleep', lambda _s: None)
     assert client.put('/api/translation-glossary', headers={'X-User-Id': '8'}, json={'terms': ['Redis']}).status_code == 200
     # Wait briefly for the 2-attempt drain to finish and arm negative backoff.
-    import threading
     for th in list(threading.enumerate()):
         if th.name == 'tina-asr-glossary-sync':
             th.join(timeout=2.0)
@@ -3573,29 +3572,139 @@ def test_r2_p1_5_redis_hub_dying_pump_does_not_clobber_reconnected_pubsub():
 
     async def _scenario():
         hub = _RedisMeetingHub('redis://fake:6379/0')
-        events = []
+        hub._ensure_loop_lock(asyncio.get_running_loop())
 
         class _OldPubSub:
             async def listen(self):
                 raise RuntimeError('old socket died')
                 yield  # pragma: no cover
 
+            async def aclose(self):
+                pass
+
         class _NewPubSub:
             pass
 
         old_ps = _OldPubSub()
         new_ps = _NewPubSub()
-        # Simulate that a new pubsub + subscriber already replaced old_ps before old_ps's pump exits.
+        wake_new = asyncio.Event()
+        pending_new: dict[str, object] = {'redis_broken': False}
+        # 1. Stale pump exits AFTER a reconnect already swapped hub._pubsub to new_ps: must NOT clobber!
         hub._pubsub = new_ps
-        hub._subs[123] = {lambda ev: events.append(ev)}
+        hub._subs[123] = {wake_new: pending_new}
 
         await hub._pump(old_ps)
-        # Dying old_ps pump MUST NOT wipe hub._pubsub or hub._subs belonging to new_ps!
         assert hub._pubsub is new_ps
         assert 123 in hub._subs
-        assert events == []
+        assert pending_new['redis_broken'] is False
+        assert not wake_new.is_set()
+
+        # 2. Owning pump exits when hub._pubsub IS old_ps: must mark redis_broken and wake subscribers!
+        wake_old = asyncio.Event()
+        pending_old: dict[str, object] = {'redis_broken': False}
+        hub._pubsub = old_ps
+        hub._subs = {123: {wake_old: pending_old}}
+
+        await hub._pump(old_ps)
+        assert hub._pubsub is None
+        assert hub._subs == {}
+        assert pending_old['redis_broken'] is True
+        assert wake_old.is_set()
 
     asyncio.run(_scenario())
+
+
+def test_audit_multi_batch_s3_translation_persistence_preserves_prior_batches(tmp_path):
+    """Multi-batch finish_batch must retain batch-1 phrases in S3 when batch 2 writes with matching ETag."""
+    import threading
+    from types import SimpleNamespace
+    from control_plane import meeting_translation as mt
+    from control_plane.workspace_store import S3WorkspaceStore
+
+    class _MemS3:
+        def __init__(self):
+            self.objects: dict[str, bytes] = {}
+            self.etags: dict[str, str] = {}
+            self.rev = 0
+
+        def get_object(self, Bucket, Key, **kw):
+            if Key not in self.objects:
+                err = Exception('NoSuchKey')
+                err.response = {'Error': {'Code': 'NoSuchKey'}}
+                raise err
+            body = self.objects[Key]
+            return {'Body': SimpleNamespace(read=lambda: body), 'ETag': self.etags[Key]}
+
+        def put_object(self, Bucket, Key, Body, ContentType=None, **kw):
+            cur = self.etags.get(Key)
+            if kw.get('IfNoneMatch') == '*' and cur is not None:
+                err = Exception('PreconditionFailed')
+                err.response = {'Error': {'Code': 'PreconditionFailed'}}
+                raise err
+            if 'IfMatch' in kw and kw['IfMatch'] != cur:
+                err = Exception('PreconditionFailed')
+                err.response = {'Error': {'Code': 'PreconditionFailed'}}
+                raise err
+            self.rev += 1
+            self.objects[Key] = Body
+            self.etags[Key] = f'"etag-{self.rev}"'
+            return {'ETag': self.etags[Key]}
+
+    mem = _MemS3()
+    ws = S3WorkspaceStore.__new__(S3WorkspaceStore)
+    ws.s3 = mem
+    ws.bucket = 'test-bucket'
+    ws.kms_key_id = ''
+    ws._lock = threading.Lock()
+    ws._translation_etags = {}
+    ws._translation_key_locks = {}
+
+    store = mt.TranslationStore(tmp_path / 'multibatch.db', s3_store=ws)
+    g1 = {'group_id': 'p1', 'source_text': 'Xin chào một.', 'speaker': 'An', 'ready': True, 'members': []}
+    g2 = {'group_id': 'p2', 'source_text': 'Xin chào hai.', 'speaker': 'Bình', 'ready': True, 'members': []}
+    c1 = store.claim_batch('owner1', 55, [g1])
+    assert c1 is not None
+    t1, _ = c1
+    store.finish_batch('owner1', 55, t1, [(g1, 'Hello one.', None, True)])
+    c2 = store.claim_batch('owner1', 55, [g2])
+    assert c2 is not None
+    t2, _ = c2
+    store.finish_batch('owner1', 55, t2, [(g2, 'Hello two.', None, True)])
+
+    s3_key = ws._meeting_translation_key('owner1', 55, 'en')
+    persisted = json.loads(mem.objects[s3_key])['entries']
+    assert persisted['p1']['translated'] == 'Hello one.'
+    assert persisted['p2']['translated'] == 'Hello two.'
+
+
+def test_audit_gemini_byok_empty_key_isolation_and_runtime_409_client(monkeypatch):
+    """Audit regression:
+    1. GeminiCompletion(api_key='') must NOT fall back to host GEMINI_API_KEY / TINA_LLM_API_KEY.
+    2. RuntimeHttpClient maps HTTP 409 on spawn to WorkloadStoppingError and treats 409 on stop/destroy as idempotent.
+    """
+    import urllib.error
+    import urllib.request
+    from llm.gemini_api import GeminiCompletion
+    from shared.adapters import RuntimeHttpClient, WorkloadStoppingError
+
+    monkeypatch.setenv('GEMINI_API_KEY', 'host-gemini-secret')
+    monkeypatch.setenv('TINA_LLM_API_KEY', 'host-llm-secret')
+    gc_explicit_empty = GeminiCompletion(base_url='https://custom.example/v1beta', api_key='', model='')
+    assert gc_explicit_empty._key == ''
+    assert gc_explicit_empty._model == ''
+    gc_default = GeminiCompletion()
+    assert gc_default._key == 'host-gemini-secret'
+
+    def _raise_409(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 409, 'Conflict', {}, None)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', _raise_409)
+    client = RuntimeHttpClient('http://runtime:8090')
+    with pytest.raises(WorkloadStoppingError):
+        client.spawn('u1', 'agent', {})
+    # stop() and destroy() treat 409 as already-stopping / idempotent
+    client.stop('u1')
+    client.destroy('u1')
 
 
 

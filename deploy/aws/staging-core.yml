@@ -250,6 +250,7 @@ Resources:
           PortMappings: [{ContainerPort: 8001}]
           Environment:
             - {Name: DB_HOST, Value: !Ref PostgresHost}
+            - {Name: TINA_REQUIRE_GATEWAY_IDENTITY, Value: '1'}
             - !If
               - WithAsrControl
               - Name: TINA_TINYASR_URL

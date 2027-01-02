@@ -87,7 +87,7 @@ async function defaultStreamRewrite(
   let finalReply = "";
   let streamError: string | null = null;
 
-  await streamChatTurn(
+  const turnResult = await streamChatTurn(
     {
       prompt,
       session,
@@ -125,7 +125,15 @@ async function defaultStreamRewrite(
     { signal },
   );
 
+  if (turnResult.aborted || signal.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
   if (streamError) throw new Error(streamError);
+  if (!turnResult.terminal) {
+    throw new Error("Tina timed out before finishing this rewrite.");
+  }
   const resolved = stripRewriteWrapper(finalReply || accum);
   if (!resolved) throw new Error("Tina returned an empty rewrite.");
   return resolved;
@@ -156,7 +164,23 @@ export function OkfAiInlineEdit({
   const inputRef = useRef<HTMLInputElement>(null);
   const hunkRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const deltaRafRef = useRef<number | null>(null);
+  const pendingPartialRef = useRef<string | null>(null);
   const lastRequestRef = useRef<{ instruction: string; actionId?: AiInlineQuickAction["id"] } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (deltaRafRef.current !== null) {
+        window.cancelAnimationFrame(deltaRafRef.current);
+        deltaRafRef.current = null;
+      }
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   const [phase, setPhase] = useState<OkfAiInlineEditPhase>("prompt");
   const [instruction, setInstruction] = useState(initialInstruction);
@@ -170,6 +194,11 @@ export function OkfAiInlineEdit({
 
   // Reset state whenever modal opens for a new selection
   useEffect(() => {
+    if (deltaRafRef.current !== null) {
+      window.cancelAnimationFrame(deltaRafRef.current);
+      deltaRafRef.current = null;
+    }
+    pendingPartialRef.current = null;
     if (!open) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -189,6 +218,11 @@ export function OkfAiInlineEdit({
     });
     return () => {
       window.cancelAnimationFrame(raf);
+      if (deltaRafRef.current !== null) {
+        window.cancelAnimationFrame(deltaRafRef.current);
+        deltaRafRef.current = null;
+      }
+      pendingPartialRef.current = null;
       abortRef.current?.abort();
       abortRef.current = null;
     };
@@ -237,6 +271,11 @@ export function OkfAiInlineEdit({
       if (!trimmed || (!isInsertMode && !selectedText.trim())) return;
 
       abortRef.current?.abort();
+      if (deltaRafRef.current !== null) {
+        window.cancelAnimationFrame(deltaRafRef.current);
+        deltaRafRef.current = null;
+      }
+      pendingPartialRef.current = null;
       const controller = new AbortController();
       abortRef.current = controller;
       lastRequestRef.current = { instruction: trimmed, actionId };
@@ -249,6 +288,37 @@ export function OkfAiInlineEdit({
       setAnnouncement(isInsertMode ? "Drafting content…" : "Rewriting selection…");
 
       let latestPartial = "";
+      const schedulePartialUpdate = (partial: string) => {
+        latestPartial = partial;
+        if (controller.signal.aborted || !mountedRef.current || abortRef.current !== controller) return;
+        pendingPartialRef.current = partial;
+        if (deltaRafRef.current === null && typeof window !== "undefined") {
+          deltaRafRef.current = window.requestAnimationFrame(() => {
+            deltaRafRef.current = null;
+            if (!mountedRef.current || controller.signal.aborted || abortRef.current !== controller) return;
+            if (pendingPartialRef.current !== null) {
+              setStreamedText(pendingPartialRef.current);
+            }
+          });
+        }
+      };
+      const handleAbortedStop = () => {
+        if (!mountedRef.current || abortRef.current !== controller) return;
+        if (deltaRafRef.current !== null) {
+          window.cancelAnimationFrame(deltaRafRef.current);
+          deltaRafRef.current = null;
+        }
+        pendingPartialRef.current = null;
+        const partialClean = stripRewriteWrapper(latestPartial);
+        if (partialClean && partialClean !== selectedText) {
+          setFinalSuggestion(partialClean);
+          setPhase("review");
+          setAnnouncement("Stopped. Partial rewrite ready to review.");
+        } else {
+          setPhase("prompt");
+          setAnnouncement("Stopped.");
+        }
+      };
       try {
         const req: OkfAiInlineEditRequest = {
           selectedText,
@@ -259,22 +329,25 @@ export function OkfAiInlineEdit({
           slug,
         };
         const result = onRequestRewrite
-          ? await onRequestRewrite(req, controller.signal, (partial) => {
-              latestPartial = partial;
-              if (!controller.signal.aborted) setStreamedText(partial);
-            })
+          ? await onRequestRewrite(req, controller.signal, schedulePartialUpdate)
           : await defaultStreamRewrite(
               req,
               controller.signal,
-              (partial) => {
-                latestPartial = partial;
-                if (!controller.signal.aborted) setStreamedText(partial);
-              },
+              schedulePartialUpdate,
               surroundingBefore,
               surroundingAfter,
             );
 
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) {
+          handleAbortedStop();
+          return;
+        }
+        if (!mountedRef.current || abortRef.current !== controller) return;
+        if (deltaRafRef.current !== null) {
+          window.cancelAnimationFrame(deltaRafRef.current);
+          deltaRafRef.current = null;
+        }
+        pendingPartialRef.current = null;
         const clean = stripRewriteWrapper(result);
         setFinalSuggestion(clean);
         setPhase("review");
@@ -288,18 +361,15 @@ export function OkfAiInlineEdit({
         );
       } catch (err) {
         if (controller.signal.aborted) {
-          // If user hit Stop mid-stream and we already have partial text, let them review it!
-          const partialClean = stripRewriteWrapper(latestPartial);
-          if (partialClean && partialClean !== selectedText) {
-            setFinalSuggestion(partialClean);
-            setPhase("review");
-            setAnnouncement("Stopped. Partial rewrite ready to review.");
-          } else {
-            setPhase("prompt");
-            setAnnouncement("Stopped.");
-          }
+          handleAbortedStop();
           return;
         }
+        if (!mountedRef.current || abortRef.current !== controller) return;
+        if (deltaRafRef.current !== null) {
+          window.cancelAnimationFrame(deltaRafRef.current);
+          deltaRafRef.current = null;
+        }
+        pendingPartialRef.current = null;
         setErrorMsg(err instanceof Error ? err.message : "Could not rewrite this passage.");
         setPhase("error");
       } finally {

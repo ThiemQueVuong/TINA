@@ -1132,7 +1132,15 @@ class Dispatcher:
         guard = self._chat_config_guard(uid, env) if is_chat else nullcontext()
         with guard:
             delivery = self._predeliver(uid, invocation, nonce=chat_nonce, identity_token=token) if is_chat else None
-            acked = self._runtime.spawn(uid, profile, env)
+            try:
+                acked = self._runtime.spawn(uid, profile, env)
+            except Exception as exc:
+                from shared.adapters import WorkloadStoppingError
+                if isinstance(exc, WorkloadStoppingError):
+                    raise ModelConfigRefreshError(
+                        "The previous chat worker is still stopping. Retry shortly.", 409,
+                    ) from exc
+                raise
         if delivery is not None and not _ecs_retry:
             retry_cb = None
             if workspace_turn and env.get("TINA_WORKSPACE_ATTEMPT"):
@@ -1231,6 +1239,11 @@ class Dispatcher:
             stored = client.get(key)
             if isinstance(stored, bytes):
                 stored = stored.decode()
+            stop_wait = (
+                max(self._STOP_WAIT_SEC, self._ECS_STOP_WAIT_SEC)
+                if (env.get("TINA_WORKSPACE_ATTEMPT") and self._STOP_WAIT_SEC > 0)
+                else self._STOP_WAIT_SEC
+            )
             if stored != fingerprint:
                 state = self._runtime.await_done(uid, timeout_sec=0.0)
                 if state in ("starting", "running"):
@@ -1243,19 +1256,29 @@ class Dispatcher:
                     # Chat workers already support a cooperative stop input. Avoid Docker's
                     # meeting-bot SIGTERM grace (30s), and let any earlier queued turn drain.
                     self._xadd_chat(client, input_topic(uid), {"turn": json.dumps({"type": "stop"})})
-                    stop_wait = (
-                        max(self._STOP_WAIT_SEC, self._ECS_STOP_WAIT_SEC)
-                        if (env.get("TINA_WORKSPACE_ATTEMPT") and self._STOP_WAIT_SEC > 0)
-                        else self._STOP_WAIT_SEC
-                    )
                     stop_deadline = time.monotonic() + stop_wait
                     while self._runtime.await_done(uid, timeout_sec=0.0) in ("starting", "running", "stopping"):
                         if time.monotonic() >= stop_deadline:
                             raise ModelConfigRefreshError("The previous chat worker is finishing its queued messages. Retry shortly to use your new model.", 409)
                         time.sleep(0.05)
                     self._runtime.stop(uid)  # terminal already: reconcile state without a grace wait
+                elif state == "stopping":
+                    stop_deadline = time.monotonic() + stop_wait
+                    while self._runtime.await_done(uid, timeout_sec=0.0) == "stopping":
+                        if time.monotonic() >= stop_deadline:
+                            raise ModelConfigRefreshError("The previous chat worker is still stopping. Retry shortly.", 409)
+                        time.sleep(0.05)
                 # Only a keyed digest is stored; credentials never enter this Redis metadata.
                 client.set(key, fingerprint, ex=86400)
+            else:
+                # Even when model config is unchanged, wait out an async ECS stopping task so
+                # POST /workloads doesn't hit HTTP 409 WorkloadStopping right after reset/reap.
+                if self._runtime.await_done(uid, timeout_sec=0.0) == "stopping":
+                    stop_deadline = time.monotonic() + stop_wait
+                    while self._runtime.await_done(uid, timeout_sec=0.0) == "stopping":
+                        if time.monotonic() >= stop_deadline:
+                            raise ModelConfigRefreshError("The previous chat worker is still stopping. Retry shortly.", 409)
+                        time.sleep(0.05)
         except ModelConfigRefreshError:
             raise
         except Exception:

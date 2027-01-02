@@ -62,16 +62,22 @@ class GeminiCompletion:
         max_tokens: Optional[int] = None,
         disable_thinking: bool = False,
     ) -> None:
-        self._base = normalize_gemini_v1beta_base(
-            base_url or os.environ.get("TINA_LLM_BASE_URL") or _DEFAULT_GEMINI_BASE
+        resolved_base = (
+            os.environ.get("TINA_LLM_BASE_URL") or _DEFAULT_GEMINI_BASE
+            if base_url is None
+            else base_url
         )
+        self._base = normalize_gemini_v1beta_base(resolved_base)
+        # Never fall back to host env API keys when a caller explicitly passed api_key=""
+        # (e.g. BYOK/custom endpoint) — prevents exfiltrating host GEMINI_API_KEY / TINA_LLM_API_KEY.
         self._key = (
-            api_key
-            or os.environ.get("GEMINI_API_KEY")
-            or os.environ.get("TINA_LLM_API_KEY")
-            or ""
+            (os.environ.get("GEMINI_API_KEY") or os.environ.get("TINA_LLM_API_KEY") or "")
+            if api_key is None
+            else api_key
         ).strip()
-        self._model = (model or os.environ.get("TINA_LLM_MODEL") or "").strip()
+        self._model = (
+            (os.environ.get("TINA_LLM_MODEL") or "") if model is None else model
+        ).strip()
         self._owns_client = client is None
         self._timeout = timeout
         self._client = client if client is not None else httpx.Client(timeout=timeout, transport=transport)

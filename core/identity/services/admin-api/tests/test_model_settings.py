@@ -657,7 +657,7 @@ def test_r2_url_hardening_and_internal_transcription_resolve_asr_scope(client, m
     resolved = client.post(
         "/internal/transcription/resolve",
         headers=h,
-        json={"user_id": uid},
+        json={"token": tok},
     )
     assert resolved.status_code == 200, resolved.text
     expected_scope = "u-" + hashlib.sha256(str(uid).encode("utf-8")).hexdigest()[:16]
@@ -669,16 +669,15 @@ def test_r2_url_hardening_and_internal_transcription_resolve_asr_scope(client, m
         headers={"X-API-Key": tok},
         json={
             "backend": "custom",
-            "custom_url": "https://api.openai.com/v1/audio/transcriptions",
-            "custom_token": "sk-user-custom",
-            "custom_model": "whisper-1",
+            "url": "https://api.openai.com/v1/audio/transcriptions",
+            "token": "sk-user-custom",
         },
     )
     assert upd.status_code == 200, upd.text
     resolved_custom = client.post(
         "/internal/transcription/resolve",
         headers=h,
-        json={"user_id": uid},
+        json={"token": tok},
     )
     assert resolved_custom.status_code == 200, resolved_custom.text
     assert not resolved_custom.json().get("asr_scope")

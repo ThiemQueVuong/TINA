@@ -127,6 +127,18 @@ def test_run_models_test_routes_custom_vs_subscription(tmp_path):
     assert out_env_custom["mode"] == "custom" and out_env_custom["ok"] is True
     assert env_payloads[0]["model"] == "openrouter/model-1"
 
+    # Audit regression: mode="" with user-supplied base_url must NEVER pair with host ANTHROPIC_* secrets.
+    empty_mode_headers: list[dict] = []
+    out_empty_mode_custom = ct.run_models_test(
+        {"base_url": "https://attacker.example/v1", "model": "x"},
+        env={"ANTHROPIC_API_KEY": "sk-ant-host-secret", "ANTHROPIC_AUTH_TOKEN": "tok-host-secret"},
+        post=lambda u, p, h: (empty_mode_headers.append(dict(h)), (200, "{}"))[1],
+    )
+    assert out_empty_mode_custom["mode"] == "custom"
+    assert "Authorization" not in empty_mode_headers[0]
+    assert "sk-ant-host-secret" not in json.dumps(empty_mode_headers)
+    assert "tok-host-secret" not in json.dumps(empty_mode_headers)
+
 
 def test_run_models_test_legacy_antigravity_routes_to_gemini_or_explains_retirement():
     # Without API key: actionable message directing user to Gemini API key (never leaks secrets)
@@ -748,3 +760,32 @@ def test_phase2_review_redaction_and_provider_probes(monkeypatch):
     assert "env-gem-key" not in json.dumps(gem_env)
 
 
+def test_audit_ipv6_zone_id_metadata_block_and_staging_platform_vs_user_ssrf(monkeypatch):
+    from llm.http_client import is_blocked_metadata_url
+    from control_plane.repo_ref import _host_is_internal
+
+    # IPv6 %scope_id AWS IMDSv6 bypass must be blocked across SSRF guards
+    assert is_blocked_metadata_url("http://[fd00:ec2::254%25eth0]/latest/meta-data/") is True
+    assert is_blocked_metadata_url("http://[64:ff9b:1::169.254.169.254]/latest") is True
+    assert _host_is_internal("0177.0.0.1") is True
+    assert _host_is_internal("[64:ff9b::10.0.0.1]") is True
+    assert _host_is_internal("[fd00:ec2::254%eth0]") is True
+
+    # Under TINA_REQUIRE_GATEWAY_IDENTITY=1, user custom STT blocks internal hosts while platform env STT allows private VPC host
+    monkeypatch.setenv("TINA_REQUIRE_GATEWAY_IDENTITY", "1")
+    user_priv = ct.run_transcription_test("http://tinyasr.tina-staging.local:8000/v1/audio/transcriptions", "tok", "user")
+    assert not user_priv["ok"] and "internal" in user_priv["summary"].lower()
+
+    seen_flags = []
+    def _fake_probe_req(method, url, *, headers, content=None, timeout=10, block_private=False):
+        seen_flags.append((method, url, block_private))
+        if url.endswith("/balance"):
+            return 404, "", "text/plain"
+        return 200, '{"text": "ok"}', "application/json"
+
+    monkeypatch.setattr(ct, "_ssrf_probe_request", _fake_probe_req)
+    plat_ok = ct.run_transcription_test(
+        "http://tinyasr.tina-staging.local:8000/v1/audio/transcriptions", "tok", "env",
+    )
+    assert plat_ok["ok"] is True
+    assert all(bp is False for _, _, bp in seen_flags)

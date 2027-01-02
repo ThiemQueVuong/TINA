@@ -442,6 +442,12 @@ def create_app(
             await websocket.close(code=1013, reason='Too many streaming connections')
             return
 
+        try:
+            default_scope: str | None = _parse_scope(websocket.query_params.get('scope'))
+        except ValueError:
+            await websocket.accept(subprotocol=chosen_proto)
+            await websocket.close(code=1008)
+            return
         await websocket.accept(subprotocol=chosen_proto)
         app.state.ws_connections += 1
         app.state.ws_last_activity_ms = int(time.time() * 1000)
@@ -449,11 +455,6 @@ def create_app(
         default_language = 'auto'
         sticky_language: str | None = None
         default_context: dict[str, Any] | None = None
-        try:
-            default_scope: str | None = _parse_scope(websocket.query_params.get('scope'))
-        except ValueError:
-            await websocket.close(code=1008)
-            return
         started_mono = time.monotonic()
         chunks_received = 0
 

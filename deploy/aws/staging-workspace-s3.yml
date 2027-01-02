@@ -176,11 +176,14 @@ Resources:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Action: s3:ListBucket
+            Action: [s3:ListBucket, s3:ListBucketVersions]
             Resource: !GetAtt WorkspaceStoreBucket.Arn
           - Effect: Allow
             Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
             Resource: !Sub '${WorkspaceStoreBucket.Arn}/*'
+          - Effect: Allow
+            Action: s3:DeleteObjectVersion
+            Resource: !Sub '${WorkspaceStoreBucket.Arn}/*/snapshots/*'
           - Effect: Allow
             Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
             Resource:
@@ -574,8 +577,8 @@ Resources:
             - !If [WithEgressProxy, {Name: https_proxy, Value: 'http://egress-proxy.tina-staging.local:3128'}, !Ref 'AWS::NoValue']
             - !If [WithEgressProxy, {Name: HTTP_PROXY, Value: 'http://egress-proxy.tina-staging.local:3128'}, !Ref 'AWS::NoValue']
             - !If [WithEgressProxy, {Name: http_proxy, Value: 'http://egress-proxy.tina-staging.local:3128'}, !Ref 'AWS::NoValue']
-            - !If [WithEgressProxy, {Name: NO_PROXY, Value: '127.0.0.1,localhost,.tina-staging.local,.s3.us-east-1.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
-            - !If [WithEgressProxy, {Name: no_proxy, Value: '127.0.0.1,localhost,.tina-staging.local,.s3.us-east-1.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
+            - !If [WithEgressProxy, {Name: NO_PROXY, Value: !Sub '127.0.0.1,localhost,.tina-staging.local,.s3.${AWS::Region}.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
+            - !If [WithEgressProxy, {Name: no_proxy, Value: !Sub '127.0.0.1,localhost,.tina-staging.local,.s3.${AWS::Region}.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
           MountPoints:
             - {SourceVolume: workspaces, ContainerPath: /workspaces, ReadOnly: false}
             - {SourceVolume: worker-tmp, ContainerPath: /tmp, ReadOnly: false}
@@ -694,8 +697,8 @@ Resources:
             - !If [WithEgressProxy, {Name: https_proxy, Value: 'http://egress-proxy.tina-staging.local:3128'}, !Ref 'AWS::NoValue']
             - !If [WithEgressProxy, {Name: HTTP_PROXY, Value: 'http://egress-proxy.tina-staging.local:3128'}, !Ref 'AWS::NoValue']
             - !If [WithEgressProxy, {Name: http_proxy, Value: 'http://egress-proxy.tina-staging.local:3128'}, !Ref 'AWS::NoValue']
-            - !If [WithEgressProxy, {Name: NO_PROXY, Value: '127.0.0.1,localhost,.tina-staging.local,.s3.us-east-1.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
-            - !If [WithEgressProxy, {Name: no_proxy, Value: '127.0.0.1,localhost,.tina-staging.local,.s3.us-east-1.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
+            - !If [WithEgressProxy, {Name: NO_PROXY, Value: !Sub '127.0.0.1,localhost,.tina-staging.local,.s3.${AWS::Region}.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
+            - !If [WithEgressProxy, {Name: no_proxy, Value: !Sub '127.0.0.1,localhost,.tina-staging.local,.s3.${AWS::Region}.amazonaws.com,169.254.170.2,169.254.169.254'}, !Ref 'AWS::NoValue']
           MountPoints:
             - {SourceVolume: workspaces, ContainerPath: /workspaces, ReadOnly: false}
             - {SourceVolume: worker-tmp, ContainerPath: /tmp, ReadOnly: false}

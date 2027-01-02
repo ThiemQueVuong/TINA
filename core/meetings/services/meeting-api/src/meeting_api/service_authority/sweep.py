@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import uuid4
 
-from ..bot_spawn.ports import WorkloadUnknown
+from ..bot_spawn.ports import WorkloadStopping, WorkloadUnknown
 from .models import (
     AUTHORITY_VERSION,
     ServiceAuthorityDecision,
@@ -168,6 +168,9 @@ async def run_service_authority_sweep(
             continue
         try:
             await runtime.delete_workload(workload_id)
+        except WorkloadStopping:
+            # Async substrate confirmed teardown is in progress; re-check next sweep without fault noise.
+            continue
         except WorkloadUnknown:
             # Runtime 404 means UNTRACKED, not destroyed: a recreated runtime
             # can forget a still-live external workload.  Keep the durable stop

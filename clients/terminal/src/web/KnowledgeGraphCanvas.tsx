@@ -747,6 +747,7 @@ export function KnowledgeGraphCanvas({
     linkDistance,
     isLightTheme,
     okfByPath,
+    activeSpaceId,
   });
   renderStateRef.current = {
     visibleNodes,
@@ -760,11 +761,12 @@ export function KnowledgeGraphCanvas({
     linkDistance,
     isLightTheme,
     okfByPath,
+    activeSpaceId,
   };
 
   useEffect(() => {
     requestDrawRef.current();
-  }, [selectedId, hoveredId, needle, showLabels, isLightTheme, okfByPath, visibleNodes, visibleEdges]);
+  }, [selectedId, hoveredId, needle, showLabels, isLightTheme, okfByPath, activeSpaceId, visibleNodes, visibleEdges]);
 
   useEffect(() => {
     if (viewMode !== "graph" || loading || error || visibleNodes.length === 0) return;
@@ -801,12 +803,12 @@ export function KnowledgeGraphCanvas({
       return { w, h, dpr };
     };
 
-    syncCanvasSize();
+    let cachedSize = syncCanvasSize();
     let rafId = 0;
 
     const drawFrame = () => {
       rafId = 0;
-      const { w, h, dpr } = syncCanvasSize();
+      const { w, h, dpr } = cachedSize;
       const st = renderStateRef.current;
       const sim = simRef.current;
       const cam = cameraRef.current;
@@ -952,7 +954,8 @@ export function KnowledgeGraphCanvas({
           (focusId && !isNeighbor) || (st.needle && !st.matchingIds.has(node.id)),
         );
         const baseColor = palette[node.type] ?? palette.page;
-        const okfItem = !node.isTag && node.path ? st.okfByPath.get(node.path.replace(/^\/+/, "")) : undefined;
+        const sameSpaceAsOkf = !st.activeSpaceId || !node.wsId || node.wsId === st.activeSpaceId;
+        const okfItem = !node.isTag && node.path && sameSpaceAsOkf ? st.okfByPath.get(node.path.replace(/^\/+/, "")) : undefined;
         const isDeprecated = okfItem?.lifecycle_status === "deprecated";
         const alpha = isDimmed ? 0.16 : isDeprecated ? 0.42 : 1;
 
@@ -1154,7 +1157,7 @@ export function KnowledgeGraphCanvas({
 
     const ro = typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(() => {
-          syncCanvasSize();
+          cachedSize = syncCanvasSize();
           scheduleFrame();
         })
       : null;
@@ -1311,7 +1314,9 @@ export function KnowledgeGraphCanvas({
       : "Click a card to highlight links · Double-click to open page · Drag background to pan";
 
   const selectedOkf =
-    selected && !selected.isTag && selected.path ? okfByPath.get(selected.path.replace(/^\/+/, "")) : undefined;
+    selected && !selected.isTag && selected.path && (!activeSpaceId || !selected.wsId || selected.wsId === activeSpaceId)
+      ? okfByPath.get(selected.path.replace(/^\/+/, ""))
+      : undefined;
   const selectedOkfBadge = okfBadgeMeta(selectedOkf);
 
   return (
@@ -1788,11 +1793,9 @@ export function KnowledgeGraphCanvas({
                       className={`${styles.legendItem} ${activeType === type ? styles.legendItemActive : ""}`}
                       onClick={() => {
                         userPickedScopeRef.current = true;
-                        setActiveType((cur) => {
-                          const next = cur === type ? "all" : type;
-                          if (next !== "all") setScopeMode("all");
-                          return next;
-                        });
+                        const next = activeType === type ? "all" : type;
+                        setActiveType(next);
+                        if (next !== "all") setScopeMode("all");
                       }}
                     >
                       <span

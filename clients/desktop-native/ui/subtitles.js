@@ -84,6 +84,7 @@ function render(state){
     Boolean(state.connected),
     error,
     translationError,
+    Array.isArray(state.failed_ids)?state.failed_ids:[],
     state.target_language||'',
     segments.map(segment=>[
       segment.id,segment.speaker,segment.text,
@@ -109,7 +110,8 @@ function render(state){
   else container.scrollTop=previousTop;
   followTail=container.scrollHeight-container.scrollTop-container.clientHeight<32;
 
-  const notice=error||translationError;
+  const failedCount=Array.isArray(state.failed_ids)?state.failed_ids.length:0;
+  const notice=error||translationError||(failedCount>0?`${failedCount} ${failedCount===1?'line':'lines'} could not be translated`:'');
   const statusBar=$('statusBar');
   const status=$('status');
   const retryBtn=$('retrySub');
@@ -118,7 +120,7 @@ function render(state){
     status.hidden=!notice;
     status.textContent=notice;
   }
-  if(retryBtn)retryBtn.hidden=Boolean(error)||!translationError;
+  if(retryBtn)retryBtn.hidden=Boolean(error)||(!translationError&&failedCount===0);
 }
 
 async function poll(){

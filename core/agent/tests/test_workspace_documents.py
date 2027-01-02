@@ -1636,10 +1636,17 @@ def test_okf_object_workspace_review_p0_p1_hardening_regression(monkeypatch, tmp
     assert "[redacted]" in written
 
 
+def test_sanitize_source_resource_preview_handles_bad_ports_ipv6_and_non_http_userinfo():
+    from control_plane.workspace_documents import _sanitize_source_resource_preview
 
+    # Malformed or out-of-range ports must return None instead of crashing okf_status with 500
+    assert _sanitize_source_resource_preview("https://meet.google.com:99999/abc") is None
+    assert _sanitize_source_resource_preview("https://meet.google.com:abc/abc") is None
+    assert _sanitize_source_resource_preview("slack://bot:secret@team:99999/C123") is None
 
+    # IPv6 hosts preserve brackets when port is included
+    assert _sanitize_source_resource_preview("https://[2001:db8::1]:8443/room?secret=1#top") == "https://[2001:db8::1]:8443/room"
 
-
-
-
-
+    # Non-HTTP authority URIs strip userinfo, query, and fragment
+    assert _sanitize_source_resource_preview("slack://bot:xoxb-secret@workspace/C123?token=abc#frag") == "slack://workspace/C123"
+    assert _sanitize_source_resource_preview("tina-meeting://116?foo=bar#baz") == "tina-meeting://116"

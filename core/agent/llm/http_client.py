@@ -123,20 +123,37 @@ def url_bypasses_proxy(url: str) -> bool:
 
 def is_blocked_metadata_url(url: str) -> bool:
     """Return True if ``url`` targets a cloud metadata or link-local endpoint."""
+    import socket
+
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").strip().lower().rstrip(".")
     except ValueError:
         return True
-    if not host or host in _METADATA_HOSTS:
+    if not host or "%" in host or host in _METADATA_HOSTS:
         return True
+    ip = None
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return False
+    if getattr(ip, "scope_id", None):
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour is not None:
+            ip = ip.sixtofour
+        elif ip.teredo is not None:
+            ip = ip.teredo[1]
+        elif ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"):
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     if isinstance(ip, ipaddress.IPv4Address):
-        return ip.is_link_local or ip.is_unspecified
-    return ip.is_link_local or ip.is_unspecified or ip == _AWS_IMDS_IPV6
+        return ip.is_link_local or ip.is_unspecified or ip.is_multicast
+    return ip.is_link_local or ip.is_unspecified or ip.is_multicast or int(ip) == int(_AWS_IMDS_IPV6)
 
 
 def _no_proxy_mounts(proxy: str) -> Optional[dict[str, httpx.BaseTransport]]:

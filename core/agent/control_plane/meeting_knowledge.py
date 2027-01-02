@@ -286,7 +286,7 @@ def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_bod
                     raise HTTPException(413, 'Meeting is too large')
                 return json.loads(raw)
         except urllib.error.HTTPError as exc:
-            if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
+            if suffix.split('?', 1)[0].endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
                 raise HTTPException(413, 'The transcript exceeds the source size limit') from exc
             if suffix.endswith('/annotate') and exc.code == 413:
                 raise HTTPException(413, 'Meeting metadata exceeds size limit') from exc
@@ -300,7 +300,7 @@ def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_bod
         with _meeting_http_client().stream(method, url, headers=headers, content=data) as response:
             code = response.status_code
             if code >= 400:
-                if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and code in (413, 422):
+                if suffix.split('?', 1)[0].endswith(('/canonical', '/memory', '/canonical-selection')) and code in (413, 422):
                     raise HTTPException(413, 'The transcript exceeds the source size limit')
                 if suffix.endswith('/annotate') and code == 413:
                     raise HTTPException(413, 'Meeting metadata exceeds size limit')

@@ -34,39 +34,55 @@ import socket
 from typing import Any, Callable, List, Optional
 from urllib.parse import urlparse
 
-# Blocked IP ranges per OWASP (localhost, private, link-local, multicast).
+# Blocked IP ranges per OWASP (localhost, private, CGNAT, link-local, multicast, reserved).
 _BLOCKED_IPV4_NETWORKS = [
     ipaddress.ip_network("0.0.0.0/8"),       # current network
     ipaddress.ip_network("10.0.0.0/8"),      # private
+    ipaddress.ip_network("100.64.0.0/10"),   # shared address space (CGNAT / Alibaba metadata)
     ipaddress.ip_network("127.0.0.0/8"),     # loopback
     ipaddress.ip_network("169.254.0.0/16"),  # link-local (incl. cloud metadata 169.254.169.254)
     ipaddress.ip_network("172.16.0.0/12"),   # private
     ipaddress.ip_network("192.168.0.0/16"),  # private
     ipaddress.ip_network("224.0.0.0/4"),     # multicast
+    ipaddress.ip_network("240.0.0.0/4"),     # reserved / future use
 ]
 
 _BLOCKED_IPV6_NETWORKS = [
+    ipaddress.ip_network("::/128"),          # unspecified
     ipaddress.ip_network("::1/128"),         # loopback
-    ipaddress.ip_network("fc00::/7"),        # unique local
+    ipaddress.ip_network("fc00::/7"),        # unique local (incl. AWS IMDSv6 fd00:ec2::254)
     ipaddress.ip_network("fe80::/10"),       # link-local
     ipaddress.ip_network("ff00::/8"),        # multicast
 ]
+
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 
 # Internal hostnames (Docker services + cloud metadata).
 _BLOCKED_HOSTNAMES = frozenset([
     "localhost",
     "metadata.google.internal",
+    "metadata.goog",
     "metadata.amazonaws.com",
+    "metadata.azure.internal",
+    "instance-data",
     "metadata",
     "api-gateway",
+    "gateway",
     "admin-api",
+    "agent-api",
+    "agent-reach",
     "meeting-api",
+    "runtime",
     "runtime-api",
+    "flows-api",
+    "storage",
     "transcription-collector",
     "redis",
     "postgres",
     "mcp",
 ])
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost")
 
 
 class SSRFError(ValueError):
@@ -111,16 +127,34 @@ class PinnedURL:
 
 
 def _is_blocked_ip(ip_str: str) -> bool:
+    if "%" in ip_str:
+        return True
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return True  # not a valid IP — block
+    if getattr(ip, "scope_id", None):
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour is not None:
+            ip = ip.sixtofour
+        elif ip.teredo is not None:
+            ip = ip.teredo[1]
+        elif ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return True
     nets = _BLOCKED_IPV4_NETWORKS if ip.version == 4 else _BLOCKED_IPV6_NETWORKS
     return any(ip in net for net in nets)
 
 
 def _is_blocked_hostname(hostname: str) -> bool:
-    return hostname.lower() in _BLOCKED_HOSTNAMES
+    h = hostname.strip().lower().rstrip(".")
+    if not h or "%" in h or h in _BLOCKED_HOSTNAMES:
+        return True
+    return any(h.endswith(suffix) for suffix in _BLOCKED_HOST_SUFFIXES)
 
 
 def _resolve_host(hostname: str) -> List[str]:
@@ -144,6 +178,18 @@ def _validate_resolved_ips(ips: List[str]) -> None:
     for ip_str in ips:
         if _is_blocked_ip(ip_str):
             raise SSRFError("Webhook URL cannot target internal or private networks")
+
+
+def _parse_literal_ip(hostname: str) -> Optional[str]:
+    """Return canonical IP string if ``hostname`` is a literal IP (including octal/hex/short IPv4), else None."""
+    try:
+        return str(ipaddress.ip_address(hostname))
+    except ValueError:
+        pass
+    try:
+        return str(ipaddress.IPv4Address(socket.inet_aton(hostname)))
+    except OSError:
+        return None
 
 
 def validate_webhook_url(url: str, resolver: Callable[[str], List[str]] | None = None) -> PinnedURL:
@@ -171,15 +217,17 @@ def validate_webhook_url(url: str, resolver: Callable[[str], List[str]] | None =
     if _is_blocked_hostname(hostname):
         raise SSRFError("Webhook URL cannot target internal or private networks")
 
-    port = parsed.port
-    # Literal IP — check directly, no DNS. The "resolved" set is the literal itself.
     try:
-        ipaddress.ip_address(hostname)
-        if _is_blocked_ip(hostname):
-            raise SSRFError("Webhook URL cannot target internal or private networks")
-        return PinnedURL(url, host=hostname, port=port, scheme=parsed.scheme, pinned_ips=[hostname])
+        port = parsed.port
     except ValueError:
-        pass  # not a literal IP — resolve below
+        raise SSRFError("Webhook URL has an invalid port") from None
+    # Literal IP — check directly, no DNS. Keep raise OUTSIDE any `except ValueError` because
+    # SSRFError subclasses ValueError.
+    literal_ip = _parse_literal_ip(hostname)
+    if literal_ip is not None:
+        if _is_blocked_ip(literal_ip):
+            raise SSRFError("Webhook URL cannot target internal or private networks")
+        return PinnedURL(url, host=hostname, port=port, scheme=parsed.scheme, pinned_ips=[literal_ip])
 
     ips = (resolver or _resolve_host)(hostname)
     _validate_resolved_ips(ips)
@@ -195,13 +243,11 @@ def revalidate_at_connect(hostname: str, resolver: Callable[[str], List[str]] | 
     """
     if _is_blocked_hostname(hostname):
         raise SSRFError("Webhook URL cannot target internal or private networks")
-    try:
-        ipaddress.ip_address(hostname)
-        if _is_blocked_ip(hostname):
+    literal_ip = _parse_literal_ip(hostname)
+    if literal_ip is not None:
+        if _is_blocked_ip(literal_ip):
             raise SSRFError("Webhook URL cannot target internal or private networks")
-        return [hostname]
-    except ValueError:
-        pass
+        return [literal_ip]
     ips = (resolver or _resolve_host)(hostname)
     _validate_resolved_ips(ips)
     return ips

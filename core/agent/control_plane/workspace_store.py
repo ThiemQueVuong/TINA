@@ -75,6 +75,7 @@ class S3WorkspaceStore:
         self._state_snapshots: dict[str, dict[str, Any]] = {}
         self._draft_etags: dict[tuple[str, str], tuple[Optional[str], float]] = {}
         self._translation_etags: dict[str, tuple[Optional[str], float]] = {}
+        self._translation_key_locks: dict[str, threading.Lock] = {}
         self._version_delete_supported: Optional[bool] = None
         self._legacy_invites_scanned = False
         self.root.mkdir(parents=True, exist_ok=True)
@@ -559,7 +560,11 @@ class S3WorkspaceStore:
             subj = prefix.split("/", 2)[1]
             self.mark_routine_subject(subj)
         if changed:
-            self.prune_snapshots(prefix, active_rev=new_state.rev)
+            self.prune_snapshots(
+                prefix,
+                active_key=new_state.bundle_key,
+                active_rev=new_state.rev,
+            )
         return changed
 
     # ── snapshot retention housekeeping ───────────────────────────────────────
@@ -570,7 +575,7 @@ class S3WorkspaceStore:
         return int(match.group(1)) if match else None
 
     @classmethod
-    def _snapshot_sort_key(cls, obj: dict[str, Any]) -> tuple[float, int, str]:
+    def _snapshot_sort_key(cls, obj: dict[str, Any]) -> tuple[int, int, float, str]:
         lm = obj.get("LastModified")
         ts = 0.0
         if lm is not None:
@@ -580,7 +585,8 @@ class S3WorkspaceStore:
                 ts = 0.0
         key = str(obj.get("Key") or "")
         rev = cls._snapshot_rev(key)
-        return (ts, rev if rev is not None else -1, key)
+        # Prioritize CAS-enforced monotonic revision over S3 LastModified (1s granularity / clock skew / CopyObject).
+        return (1, rev, ts, key) if rev is not None else (0, -1, ts, key)
 
     @staticmethod
     def _is_version_access_or_unsupported(exc: BaseException) -> bool:
@@ -671,12 +677,19 @@ class S3WorkspaceStore:
         versioned_targets: list[dict[str, str]],
         *,
         keyless_keys: list[str],
+        allowed_keyless: Optional[set[str]] = None,
     ) -> int:
         if not versioned_targets and not keyless_keys:
             return 0
         delete_batch = getattr(self.s3, "delete_objects", None)
         deleted = 0
         pending_keyless: list[str] = list(keyless_keys)
+
+        def _append_keyless(keys_iter) -> None:
+            for k in keys_iter:
+                if k and (allowed_keyless is None or k in allowed_keyless):
+                    pending_keyless.append(k)
+
         for i in range(0, len(versioned_targets), 500):
             chunk = versioned_targets[i : i + 500]
             try:
@@ -695,8 +708,8 @@ class S3WorkspaceStore:
                         if denied_keys:
                             with self._lock:
                                 self._version_delete_supported = False
-                            pending_keyless.extend(denied_keys)
-                            pending_keyless.extend(t["Key"] for t in versioned_targets[i + 500 :])
+                            _append_keyless(denied_keys)
+                            _append_keyless(t["Key"] for t in versioned_targets[i + 500 :])
                             if other_errs:
                                 log.warning(
                                     "S3 snapshot retention partial delete errors (%d/%d), sample=%s",
@@ -717,7 +730,7 @@ class S3WorkspaceStore:
                             if self._is_version_access_or_unsupported(exc):
                                 with self._lock:
                                     self._version_delete_supported = False
-                                pending_keyless.extend(t["Key"] for t in versioned_targets[i + j :])
+                                _append_keyless(t["Key"] for t in versioned_targets[i + j :])
                                 return deleted + self._delete_keyless_targets(pending_keyless)
                             raise
             except Exception as exc:  # noqa: BLE001
@@ -725,7 +738,7 @@ class S3WorkspaceStore:
                     with self._lock:
                         self._version_delete_supported = False
                     log.debug("S3 versioned delete unavailable; falling back to delete_object by key")
-                    pending_keyless.extend(t["Key"] for t in versioned_targets[i:])
+                    _append_keyless(t["Key"] for t in versioned_targets[i:])
                     break
                 raise
         return deleted + self._delete_keyless_targets(pending_keyless)
@@ -795,6 +808,7 @@ class S3WorkspaceStore:
             if not del_keys:
                 return 0
 
+            del_keys_set = set(del_keys)
             listed_keys = {str(o["Key"]) for o in objs_sorted if o.get("Key")}
             kept_count = sum(1 for k in listed_keys if _is_protected(k)) + (0 if pinned_key in listed_keys else 1)
 
@@ -803,17 +817,29 @@ class S3WorkspaceStore:
             keyless_keys: list[str] = []
             if ver_info is not None:
                 versions, markers = ver_info
-                versioned_targets = [
-                    {"Key": str(entry["Key"]), "VersionId": str(entry["VersionId"])}
-                    for entry in (*versions, *markers)
-                    if entry.get("Key") and entry.get("VersionId") and not _is_protected(str(entry["Key"]))
-                ]
+                # Only target live keys in del_keys_set or noncurrent versions / delete markers
+                # for unprotected keys so a concurrent non-numeric upload after list_objects_v2 is never deleted.
+                for entry in versions:
+                    ek = str(entry.get("Key") or "")
+                    vid = str(entry.get("VersionId") or "")
+                    if not ek or not vid or _is_protected(ek):
+                        continue
+                    if ek in del_keys_set or entry.get("IsLatest") is False:
+                        versioned_targets.append({"Key": ek, "VersionId": vid})
+                for entry in markers:
+                    ek = str(entry.get("Key") or "")
+                    vid = str(entry.get("VersionId") or "")
+                    if not ek or not vid or _is_protected(ek):
+                        continue
+                    versioned_targets.append({"Key": ek, "VersionId": vid})
                 covered_keys = {t["Key"] for t in versioned_targets}
                 keyless_keys = [k for k in del_keys if k not in covered_keys]
             else:
                 keyless_keys = del_keys
 
-            deleted = self._delete_snapshot_targets(versioned_targets, keyless_keys=keyless_keys)
+            deleted = self._delete_snapshot_targets(
+                versioned_targets, keyless_keys=keyless_keys, allowed_keyless=del_keys_set,
+            )
             if deleted > 0:
                 log.info(
                     "S3 snapshot retention %s: deleted %d old snapshot entry(ies) (kept %d)",
@@ -1212,6 +1238,23 @@ class S3WorkspaceStore:
             log.warning("S3 translation glossary load skipped key=%s error=%s", s3_key, type(exc).__name__)
             return None
 
+    def _translation_lock(self, s3_key: str) -> threading.Lock:
+        import zlib
+
+        with self._lock:
+            stripes = getattr(self, "_translation_lock_stripes", None)
+            if stripes is None:
+                stripes = [threading.Lock() for _ in range(256)]
+                self._translation_lock_stripes = stripes
+        return stripes[zlib.crc32(s3_key.encode("utf-8")) & 255]
+
+    def _set_translation_etag_locked(self, s3_key: str, etag: Optional[str]) -> None:
+        if len(self._translation_etags) > 2048 and s3_key not in self._translation_etags:
+            oldest = sorted(self._translation_etags.items(), key=lambda kv: kv[1][1])[:512]
+            for k, _ in oldest:
+                self._translation_etags.pop(k, None)
+        self._translation_etags[s3_key] = (etag, time.monotonic())
+
     def save_translation_glossary(
         self,
         subject: str,
@@ -1231,53 +1274,54 @@ class S3WorkspaceStore:
         current_terms = normalize_glossary_terms(list(terms), max_terms=MAX_USER_GLOSSARY_TERMS)
         if s3_key is None:
             return current_terms
-        for attempt in range(_MAX_STATE_CAS):
-            with self._lock:
-                cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
-            payload = json.dumps(
-                {"version": 1, "terms": current_terms, "updated_at": float(updated_at)},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-            put_kwargs: dict[str, Any] = {
-                "Bucket": self.bucket,
-                "Key": s3_key,
-                "Body": payload,
-                "ContentType": "application/json",
-                **_kms_kwargs(self.kms_key_id),
-            }
-            if cached_etag is None:
-                put_kwargs["IfNoneMatch"] = "*"
-            else:
-                put_kwargs["IfMatch"] = cached_etag
-            try:
-                resp = self.s3.put_object(**put_kwargs)
+        with self._translation_lock(s3_key):
+            for attempt in range(_MAX_STATE_CAS):
                 with self._lock:
-                    self._translation_etags[s3_key] = (resp.get("ETag"), time.monotonic())
-                return current_terms
-            except Exception as exc:
-                if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
-                    log.warning("S3 translation glossary save skipped key=%s error=%s", s3_key, type(exc).__name__)
-                    return current_terms
+                    cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
+                payload = json.dumps(
+                    {"version": 1, "terms": current_terms, "updated_at": float(updated_at)},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                put_kwargs: dict[str, Any] = {
+                    "Bucket": self.bucket,
+                    "Key": s3_key,
+                    "Body": payload,
+                    "ContentType": "application/json",
+                    **_kms_kwargs(self.kms_key_id),
+                }
+                if cached_etag is None:
+                    put_kwargs["IfNoneMatch"] = "*"
+                else:
+                    put_kwargs["IfMatch"] = cached_etag
                 try:
-                    remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
-                    remote_etag = remote_resp.get("ETag")
-                    remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
-                    if merge_terms is not None and isinstance(remote_doc, dict) and isinstance(remote_doc.get("terms"), list):
-                        current_terms = normalize_glossary_terms(
-                            list(remote_doc["terms"]) + list(merge_terms),
-                            max_terms=MAX_USER_GLOSSARY_TERMS,
-                        )
+                    resp = self.s3.put_object(**put_kwargs)
                     with self._lock:
-                        self._translation_etags[s3_key] = (remote_etag, time.monotonic())
-                except Exception as merge_exc:
-                    if _is_not_found(merge_exc):
-                        with self._lock:
-                            self._translation_etags[s3_key] = (None, time.monotonic())
-                    else:
-                        log.warning("S3 translation glossary CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                        self._set_translation_etag_locked(s3_key, resp.get("ETag"))
+                    return current_terms
+                except Exception as exc:
+                    if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
+                        log.warning("S3 translation glossary save skipped key=%s error=%s", s3_key, type(exc).__name__)
                         return current_terms
-                time.sleep(0.03 * (attempt + 1))
+                    try:
+                        remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
+                        remote_etag = remote_resp.get("ETag")
+                        remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
+                        if merge_terms is not None and isinstance(remote_doc, dict) and isinstance(remote_doc.get("terms"), list):
+                            current_terms = normalize_glossary_terms(
+                                list(remote_doc["terms"]) + list(merge_terms),
+                                max_terms=MAX_USER_GLOSSARY_TERMS,
+                            )
+                        with self._lock:
+                            self._set_translation_etag_locked(s3_key, remote_etag)
+                    except Exception as merge_exc:
+                        if _is_not_found(merge_exc):
+                            with self._lock:
+                                self._set_translation_etag_locked(s3_key, None)
+                        else:
+                            log.warning("S3 translation glossary CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                            return current_terms
+                    time.sleep(0.03 * (attempt + 1))
         return current_terms
 
     def load_meeting_translations(
@@ -1361,50 +1405,54 @@ class S3WorkspaceStore:
         if not local_entries:
             return
         merged = dict(local_entries)
-        for attempt in range(_MAX_STATE_CAS):
-            with self._lock:
-                cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
-            payload = json.dumps(
-                {"version": 1, "lang": lang, "entries": merged, "updated_at": time.time()},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-            put_kwargs: dict[str, Any] = {
-                "Bucket": self.bucket,
-                "Key": s3_key,
-                "Body": payload,
-                "ContentType": "application/json",
-                **_kms_kwargs(self.kms_key_id),
-            }
-            if cached_etag is None:
-                put_kwargs["IfNoneMatch"] = "*"
-            else:
-                put_kwargs["IfMatch"] = cached_etag
-            try:
-                resp = self.s3.put_object(**put_kwargs)
+        with self._translation_lock(s3_key):
+            for attempt in range(_MAX_STATE_CAS):
                 with self._lock:
-                    self._translation_etags[s3_key] = (resp.get("ETag"), time.monotonic())
-                return
-            except Exception as exc:
-                if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
-                    log.warning("S3 meeting translations save skipped key=%s error=%s", s3_key, type(exc).__name__)
-                    return
+                    cached_etag, _ = self._translation_etags.get(s3_key, (None, 0.0))
+                payload = json.dumps(
+                    {"version": 1, "lang": lang, "entries": merged, "updated_at": time.time()},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                put_kwargs: dict[str, Any] = {
+                    "Bucket": self.bucket,
+                    "Key": s3_key,
+                    "Body": payload,
+                    "ContentType": "application/json",
+                    **_kms_kwargs(self.kms_key_id),
+                }
+                if cached_etag is None:
+                    put_kwargs["IfNoneMatch"] = "*"
+                else:
+                    put_kwargs["IfMatch"] = cached_etag
                 try:
-                    remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
-                    remote_etag = remote_resp.get("ETag")
-                    remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
-                    remote_entries = remote_doc.get("entries") if isinstance(remote_doc, dict) else None
-                    if isinstance(remote_entries, dict):
-                        combined = {
-                            str(k): v
-                            for k, v in remote_entries.items()
-                            if isinstance(v, dict) and v.get("source_hash") and v.get("translated")
-                        }
-                        combined.update(merged)
-                        merged = combined
+                    resp = self.s3.put_object(**put_kwargs)
                     with self._lock:
-                        self._translation_etags[s3_key] = (remote_etag, time.monotonic())
-                except Exception as merge_exc:
-                    log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                        self._set_translation_etag_locked(s3_key, resp.get("ETag"))
                     return
-                time.sleep(0.03 * (attempt + 1))
+                except Exception as exc:
+                    if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
+                        log.warning("S3 meeting translations save skipped key=%s error=%s", s3_key, type(exc).__name__)
+                        return
+                    try:
+                        remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
+                        remote_etag = remote_resp.get("ETag")
+                        remote_doc = json.loads(remote_resp["Body"].read().decode("utf-8"))
+                        remote_entries = remote_doc.get("entries") if isinstance(remote_doc, dict) else None
+                        if isinstance(remote_entries, dict):
+                            remote_norm: dict[str, dict[str, Any]] = {}
+                            for rk, rv in remote_entries.items():
+                                norm = _norm_entry(rv)
+                                if norm is not None:
+                                    remote_norm[str(rk)] = norm
+                            merged = _merge_maps(remote_norm, merged)
+                        with self._lock:
+                            self._set_translation_etag_locked(s3_key, remote_etag)
+                    except Exception as merge_exc:
+                        if _is_not_found(merge_exc):
+                            with self._lock:
+                                self._set_translation_etag_locked(s3_key, None)
+                        else:
+                            log.warning("S3 meeting translations CAS reload failed key=%s error=%s", s3_key, type(merge_exc).__name__)
+                            return
+                    time.sleep(0.03 * (attempt + 1))

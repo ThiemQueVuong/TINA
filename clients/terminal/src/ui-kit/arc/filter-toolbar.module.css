@@ -68,7 +68,7 @@
   .back:hover { background: var(--surface-muted); color: var(--foreground); }
 }
 /* In a column the frame must size from its height, not a zero flex basis, or its spring is ignored and a new line of chips snaps. */
-@media (max-width: 520px) { .toolbar { align-items: stretch; flex-direction: column; } .frame { flex: none; } .actions { justify-content: flex-end; } }
+@media (max-width: 520px) { .toolbar:not(.toolbarCompact) { align-items: stretch; flex-direction: column; } .toolbar:not(.toolbarCompact) .frame { flex: none; } .toolbar:not(.toolbarCompact) .actions { justify-content: flex-end; } }
 @media (prefers-reduced-motion: reduce) { .chip button, .clear, .surface, .back { transition: none; } .chip button:active, .clear:active { transform: none; } }
 
 :root .menu .trigger.trigger { border-color: transparent; background: transparent; box-shadow: none; border-radius: var(--radius-control); }
@@ -99,8 +99,9 @@
 .headReset:hover { background: var(--accent-soft); }
 
 @media (pointer: coarse), (max-width: 640px) {
-  :root .toolbar { --control-height-sm: 44px; }
+  :root .toolbar:not(.toolbarCompact) { --control-height-sm: 44px; }
   :root :is(.head, .back.back) { height: 44px; }
-  :root :is(.back.back, .chip button) { width: 44px; height: 44px; flex-basis: 44px; }
-  :root .chip { gap: 0; padding-right: 0; }
+  :root :is(.back.back) { width: 44px; height: 44px; flex-basis: 44px; }
+  :root .toolbar:not(.toolbarCompact) .chip button { width: 44px; height: 44px; flex-basis: 44px; }
+  :root .toolbar:not(.toolbarCompact) .chip { gap: 0; padding-right: 0; }
 }

@@ -40,6 +40,8 @@ export function LucianToastStack() {
   const pausedRef = useRef(false);
   const timersRef = useRef<Map<number, number>>(new Map());
   const leaveTimerRef = useRef<number | null>(null);
+  const rafIdsRef = useRef<Set<number>>(new Set());
+  const overflowTimersRef = useRef<Set<number>>(new Set());
   const elMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const rootRef = useRef<HTMLDivElement>(null);
   const regionRef = useRef<HTMLElement>(null);
@@ -139,26 +141,36 @@ export function LucianToastStack() {
         startedAt: Date.now(),
       };
 
-      setToasts((prev) => {
-        const next = [...prev, entry];
-        const active = next.filter((t) => !t.gone);
-        if (active.length > MAX_VISIBLE) {
-          const oldest = active[0];
-          window.setTimeout(() => dismiss(oldest.id, 0, true), 0);
-        }
-        return next;
-      });
+      const nextList = [...toastsRef.current, entry];
+      toastsRef.current = nextList;
+      setToasts(nextList);
 
       scheduleTimer(id, life);
 
       if (entry.entering) {
-        window.requestAnimationFrame(() => {
+        const rafId = window.requestAnimationFrame(() => {
+          rafIdsRef.current.delete(rafId);
           setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, entering: false } : t)));
         });
+        rafIdsRef.current.add(rafId);
       }
     },
-    [dismiss, scheduleTimer],
+    [scheduleTimer],
   );
+
+  useEffect(() => {
+    const active = toasts.filter((t) => !t.gone);
+    if (active.length <= MAX_VISIBLE) return;
+    const overflowCount = active.length - MAX_VISIBLE;
+    for (let i = 0; i < overflowCount; i += 1) {
+      const oldestId = active[i]!.id;
+      const t = window.setTimeout(() => {
+        overflowTimersRef.current.delete(t);
+        dismiss(oldestId, 0, true);
+      }, 0);
+      overflowTimersRef.current.add(t);
+    }
+  }, [toasts, dismiss]);
 
   useEffect(() => {
     const onEvent = (event: Event) => {
@@ -171,6 +183,10 @@ export function LucianToastStack() {
       if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
       timersRef.current.forEach((h) => window.clearTimeout(h));
       timersRef.current.clear();
+      overflowTimersRef.current.forEach((h) => window.clearTimeout(h));
+      overflowTimersRef.current.clear();
+      rafIdsRef.current.forEach((id) => window.cancelAnimationFrame(id));
+      rafIdsRef.current.clear();
     };
   }, [pushToast]);
 
@@ -180,15 +196,22 @@ export function LucianToastStack() {
       pausedRef.current = open;
       setFanned(open);
       const now = Date.now();
+      const snapshot = toastsRef.current;
+      for (const t of snapshot) {
+        if (t.gone) continue;
+        if (open) {
+          clearToastTimer(t.id);
+        } else {
+          scheduleTimer(t.id, t.leftMs);
+        }
+      }
       setToasts((prev) =>
         prev.map((t) => {
           if (t.gone) return t;
           if (open) {
-            clearToastTimer(t.id);
             const remaining = Math.max(500, t.leftMs - (now - t.startedAt));
             return { ...t, leftMs: remaining };
           }
-          scheduleTimer(t.id, t.leftMs);
           return { ...t, startedAt: now };
         }),
       );
@@ -215,6 +238,15 @@ export function LucianToastStack() {
 
   const liveToasts = toasts.filter((t) => !t.gone);
   const liveCount = liveToasts.length;
+
+  // Reset hover/focus pause state whenever the last live toast is dismissed so future
+  // toasts do not mount permanently paused when onBlur/onPointerLeave cannot fire on empty stack.
+  useEffect(() => {
+    if (liveCount === 0) {
+      pausedRef.current = false;
+      setFanned(false);
+    }
+  }, [liveCount]);
   const regionHeight =
     liveCount === 0
       ? 0

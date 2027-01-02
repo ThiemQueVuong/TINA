@@ -67,6 +67,7 @@ let lastConfirmedDigest = '';
 let activeMeeting: BotTarget | null = null;
 let sendBotState: { key: string; phase: 'sending' | 'sent' | 'retrying' | 'cancelling' | 'error'; message: string } | null = null;
 let autoRetryPoll: ReturnType<typeof setTimeout> | null = null;
+let autoRetryPollFailures = 0;
 let activeTabRead = 0;
 
 function renderTranslationControls(): void {
@@ -192,10 +193,12 @@ function syncFailedBotState(): void {
 function clearAutoRetryPoll(): void {
   if (autoRetryPoll) clearTimeout(autoRetryPoll);
   autoRetryPoll = null;
+  autoRetryPollFailures = 0;
 }
 
 function scheduleAutoRetryPoll(key: string): void {
   if (autoRetryPoll) return;
+  const delayMs = Math.min(60_000, 5000 * (2 ** Math.min(autoRetryPollFailures, 4)));
   autoRetryPoll = setTimeout(async () => {
     autoRetryPoll = null;
     if (!activeMeeting || botTargetKey(activeMeeting) !== key || sendBotState?.phase !== 'retrying') return;
@@ -204,12 +207,21 @@ function scheduleAutoRetryPoll(key: string): void {
       const rows = await listBotMeetings(connection);
       if (sendBotState !== current || config.botGatewayUrl !== connection.botGatewayUrl || config.account?.key !== connection.account?.key
           || !activeMeeting || botTargetKey(activeMeeting) !== key) return;
+      autoRetryPollFailures = 0;
       meetings = rows;
       syncFailedBotState();
       renderMeetings();
-    } catch { /* the next poll can recover a transient gateway error */ }
+    } catch (err) {
+      const status = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 0;
+      if (status === 401 || status === 403) {
+        clearAutoRetryPoll();
+        failBot(key, 'Session expired. Sign in again in Settings to check bot status.');
+        return;
+      }
+      autoRetryPollFailures = Math.min(autoRetryPollFailures + 1, 4);
+    }
     if (sendBotState?.key === key && sendBotState.phase === 'retrying') scheduleAutoRetryPoll(key);
-  }, 5000);
+  }, delayMs);
 }
 
 function renderSendBot(): void {
@@ -256,6 +268,7 @@ async function refreshActiveMeeting(): Promise<void> {
   } catch {
     if (read !== activeTabRead) return;
     activeMeeting = null; sendBotState = null;
+    clearAutoRetryPoll();
   }
   renderSendBot();
 }
@@ -764,7 +777,12 @@ function bindSettings(): void {
     applyTheme(next);
   });
   if (typeof window !== 'undefined') {
-    window.addEventListener('pagehide', () => { voiceActivityView.destroy(); }, { once: true });
+    window.addEventListener('pagehide', () => {
+      clearAutoRetryPoll();
+      stopCurrentWatch();
+      listRequest?.abort();
+      voiceActivityView.destroy();
+    }, { once: true });
   }
 }
 

@@ -293,16 +293,20 @@ export function KnowledgeDocEditor({
     return filterSlashCommands(activeTrigger.query, recentSlashIds, !isRawMode);
   }, [activeTrigger, isTriggerDismissed, recentSlashIds, isRawMode]);
 
+  const [editorFocused, setEditorFocused] = useState(false);
+
   // Keep `@` quiet when user continues typing multi-word prose with zero matches; `[[` always shows feedback
   const mentionMenuOpen = Boolean(
-    activeTrigger &&
+    editorFocused &&
+      activeTrigger &&
       activeTrigger.kind === "mention" &&
       !isTriggerDismissed &&
       (mentionMatches.length > 0 || activeTrigger.trigger === "[[" || !activeTrigger.query.includes(" ")),
   );
 
   const slashMenuOpen = Boolean(
-    activeTrigger &&
+    editorFocused &&
+      activeTrigger &&
       activeTrigger.kind === "slash" &&
       !isTriggerDismissed &&
       (slashFiltered.flat.length > 0 || !activeTrigger.query.includes(" ")),
@@ -584,9 +588,11 @@ export function KnowledgeDocEditor({
         saving={busy}
         onSave={onSave}
         onDiscard={() => {
+          setAiInlineState(null);
           onDraftChange(initialContent);
           setTitleInput(parseDocumentClean(initialContent, path).displayTitle);
           setSelectionRange({ start: 0, end: 0 });
+          setCursorPos(0);
         }}
       />
 
@@ -918,6 +924,7 @@ export function KnowledgeDocEditor({
                 type="button"
                 className={styles.tinyBtn}
                 onClick={() => {
+                  setAiInlineState(null);
                   onDraftChange(initialContent);
                   setTitleInput(parseDocumentClean(initialContent, path).displayTitle);
                   setSelectionRange({ start: 0, end: 0 });
@@ -987,14 +994,24 @@ export function KnowledgeDocEditor({
           surroundingBefore={editorValue.slice(0, aiInlineState.start)}
           surroundingAfter={editorValue.slice(aiInlineState.end)}
           onApply={(replacement) => {
-            const next = `${editorValue.slice(0, aiInlineState.start)}${replacement}${editorValue.slice(aiInlineState.end)}`;
-            const nextEnd = aiInlineState.start + replacement.length;
+            let applyStart = aiInlineState.start;
+            let applyEnd = aiInlineState.end;
+            if (aiInlineState.text && editorValue.slice(applyStart, applyEnd) !== aiInlineState.text) {
+              const relocated = editorValue.indexOf(aiInlineState.text);
+              if (relocated < 0) {
+                throw new Error("The selected passage changed while editing — close and retry ⌘K.");
+              }
+              applyStart = relocated;
+              applyEnd = relocated + aiInlineState.text.length;
+            }
+            const next = `${editorValue.slice(0, applyStart)}${replacement}${editorValue.slice(applyEnd)}`;
+            const nextEnd = applyStart + replacement.length;
             setEditorText(next);
             setCursorPos(nextEnd);
-            setSelectionRange({ start: aiInlineState.start, end: nextEnd });
+            setSelectionRange({ start: applyStart, end: nextEnd });
             window.requestAnimationFrame(() => {
               taRef.current?.focus({ preventScroll: true });
-              taRef.current?.setSelectionRange(aiInlineState.start, nextEnd);
+              taRef.current?.setSelectionRange(applyStart, nextEnd);
             });
           }}
           onUndoApplied={() => {
@@ -1040,7 +1057,9 @@ export function KnowledgeDocEditor({
                   : "Start writing… Type / for blocks, or [[ / @ to link a page."
               }
               value={editorValue}
+              onFocus={() => setEditorFocused(true)}
               onChange={(e) => {
+                setEditorFocused(true);
                 setEditorText(e.target.value);
                 syncSelection(e.currentTarget);
                 setAcIndex(0);
@@ -1048,11 +1067,15 @@ export function KnowledgeDocEditor({
               onScroll={handleEditorScroll}
               onSelect={(e) => syncSelection(e.currentTarget)}
               onMouseUp={(e) => syncSelection(e.currentTarget)}
-              onClick={(e) => syncSelection(e.currentTarget)}
+              onClick={(e) => {
+                setEditorFocused(true);
+                syncSelection(e.currentTarget);
+              }}
               onKeyUp={(e) => syncSelection(e.currentTarget)}
               onBlur={(e) => {
                 const next = e.relatedTarget as HTMLElement | null;
                 if (next?.closest?.(".u140-bar")) return;
+                setEditorFocused(false);
                 setSelectionRange({ start: 0, end: 0 });
               }}
               onKeyDown={handleKeyDown}

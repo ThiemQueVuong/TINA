@@ -937,6 +937,8 @@ export function MeetingDetailView({
     activeId: string | null;
   }>(() => ({ meetingId: resolvedId, cooldown: emptyLiveNudgeCooldown(), activeId: null }));
   const [lookupEntries, setLookupEntries] = useState<LiveLookupEntry[]>([]);
+  const lookupEntriesRef = useRef<LiveLookupEntry[]>(lookupEntries);
+  lookupEntriesRef.current = lookupEntries;
   const [webLookupPreview, setWebLookupPreview] = useState<WebLookupPreviewState | null>(null);
   const lookupAbortsRef = useRef<Map<string, AbortController>>(new Map());
   const evictedLookupIdsRef = useRef<Set<string>>(new Set());
@@ -1111,6 +1113,7 @@ export function MeetingDetailView({
 
     setPrefs(readMeetingPrefsWithFallback(resolvedId, meetingId));
     setNudgeState({ meetingId: resolvedId, cooldown: emptyLiveNudgeCooldown(), activeId: null });
+    lookupEntriesRef.current = [];
     setLookupEntries([]);
     setWebLookupPreview(null);
     setDocTab("notes");
@@ -2005,29 +2008,28 @@ export function MeetingDetailView({
       lookupAbortsRef.current.set(entryId, ctrl);
       evictedLookupIdsRef.current.delete(entryId);
 
-      setLookupEntries((cur) => {
-        const result = upsertLiveLookupEntry(cur, {
-          id: entryId,
-          itemId: item.id,
-          query: trimmed,
-          source,
-          status: "loading",
-          summary: "",
-          citations: [],
-          startMs: ev?.start_ms,
-          segmentId: ev?.segment_id,
-          createdAtMs: Date.now(),
-        });
-        for (const evictedId of result.evictedIds) {
-          evictedLookupIdsRef.current.add(evictedId);
-          const evictedCtrl = lookupAbortsRef.current.get(evictedId);
-          if (evictedCtrl) {
-            evictedCtrl.abort();
-            lookupAbortsRef.current.delete(evictedId);
-          }
-        }
-        return result.entries;
+      const startResult = upsertLiveLookupEntry(lookupEntriesRef.current, {
+        id: entryId,
+        itemId: item.id,
+        query: trimmed,
+        source,
+        status: "loading",
+        summary: "",
+        citations: [],
+        startMs: ev?.start_ms,
+        segmentId: ev?.segment_id,
+        createdAtMs: Date.now(),
       });
+      lookupEntriesRef.current = startResult.entries;
+      setLookupEntries(startResult.entries);
+      for (const evictedId of startResult.evictedIds) {
+        evictedLookupIdsRef.current.add(evictedId);
+        const evictedCtrl = lookupAbortsRef.current.get(evictedId);
+        if (evictedCtrl) {
+          evictedCtrl.abort();
+          lookupAbortsRef.current.delete(evictedId);
+        }
+      }
 
       const prompt =
         source === "web"
@@ -2073,31 +2075,30 @@ export function MeetingDetailView({
           body,
           workspaceSlug,
         );
-        setLookupEntries((cur) => {
-          if (evictedLookupIdsRef.current.has(entryId)) return cur;
-          const result = upsertLiveLookupEntry(cur, {
-            id: entryId,
-            itemId: item.id,
-            query: trimmed,
-            source,
-            status,
-            summary: status === "ready" ? body : "",
-            error: status === "error" ? settledError || "Lookup failed." : undefined,
-            citations: status === "ready" ? citations : [],
-            startMs: ev?.start_ms,
-            segmentId: ev?.segment_id,
-            createdAtMs: Date.now(),
-          });
-          for (const evictedId of result.evictedIds) {
-            evictedLookupIdsRef.current.add(evictedId);
-            const evictedCtrl = lookupAbortsRef.current.get(evictedId);
-            if (evictedCtrl) {
-              evictedCtrl.abort();
-              lookupAbortsRef.current.delete(evictedId);
-            }
-          }
-          return result.entries;
+        if (evictedLookupIdsRef.current.has(entryId)) return;
+        const patchResult = upsertLiveLookupEntry(lookupEntriesRef.current, {
+          id: entryId,
+          itemId: item.id,
+          query: trimmed,
+          source,
+          status,
+          summary: status === "ready" ? body : "",
+          error: status === "error" ? settledError || "Lookup failed." : undefined,
+          citations: status === "ready" ? citations : [],
+          startMs: ev?.start_ms,
+          segmentId: ev?.segment_id,
+          createdAtMs: Date.now(),
         });
+        lookupEntriesRef.current = patchResult.entries;
+        setLookupEntries(patchResult.entries);
+        for (const evictedId of patchResult.evictedIds) {
+          evictedLookupIdsRef.current.add(evictedId);
+          const evictedCtrl = lookupAbortsRef.current.get(evictedId);
+          if (evictedCtrl) {
+            evictedCtrl.abort();
+            lookupAbortsRef.current.delete(evictedId);
+          }
+        }
       };
 
       void streamChatTurn(
@@ -2241,7 +2242,9 @@ export function MeetingDetailView({
       ctrl.abort();
       lookupAbortsRef.current.delete(entryId);
     }
-    setLookupEntries((cur) => cur.filter((entry) => entry.id !== entryId));
+    const nextEntries = lookupEntriesRef.current.filter((entry) => entry.id !== entryId);
+    lookupEntriesRef.current = nextEntries;
+    setLookupEntries(nextEntries);
   }, []);
 
   const handleClearLookups = useCallback(() => {
@@ -2250,6 +2253,7 @@ export function MeetingDetailView({
       ctrl.abort();
     }
     lookupAbortsRef.current.clear();
+    lookupEntriesRef.current = [];
     setLookupEntries([]);
   }, []);
 
@@ -4253,6 +4257,7 @@ export function MeetingDetailView({
                         <div className={styles.docTitleGroup}>
                           {canRenameMeeting ? (
                             <InlineEdit
+                              key={resolvedId ?? meetingId}
                               as="h1"
                               variant="title"
                               label="Edit meeting title"

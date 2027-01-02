@@ -124,7 +124,7 @@ function coalesceTokens(raw: WordDiffToken[]): WordDiffToken[] {
 }
 
 /** Word-level LCS diff between `before` and `after`. Falls back safely on very large inputs. */
-export function computeWordDiff(before: string, after: string): WordDiffToken[] {
+export function computeWordDiff(before: string, after: string, maxDpCells = 400_000): WordDiffToken[] {
   if (before === after) {
     return before ? [{ kind: "equal", text: before }] : [];
   }
@@ -163,7 +163,7 @@ export function computeWordDiff(before: string, after: string): WordDiffToken[] 
     if (n > 0) result.push({ kind: "ins", text: bMid.join("") });
   } else if (n === 0) {
     result.push({ kind: "del", text: aMid.join("") });
-  } else if (m * n > 400_000) {
+  } else if (m * n > maxDpCells) {
     result.push({ kind: "del", text: aMid.join("") });
     result.push({ kind: "ins", text: bMid.join("") });
   } else {
@@ -229,7 +229,7 @@ export function computeStreamingWordDiff(before: string, partialAfter: string): 
   const reachedOriginal = origWords.slice(0, reachedWordCount).join("");
   const remainingOriginal = origWords.slice(reachedWordCount).join("");
   return {
-    tokens: computeWordDiff(reachedOriginal, cleanPartial),
+    tokens: computeWordDiff(reachedOriginal, cleanPartial, 80_000),
     remainingOriginal,
   };
 }

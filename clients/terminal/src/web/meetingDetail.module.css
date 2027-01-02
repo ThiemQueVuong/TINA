@@ -1498,7 +1498,7 @@
   --pad-x: 6px;
   --pad-y: 2px;
   --edit-target: 30px;
-  font-family: var(--mt-font-display);
+  font-family: var(--tw-font-display);
   max-width: 100%;
 }
 
@@ -5522,7 +5522,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--mt-ink-1);
+  color: var(--mt-ink);
   font-size: 12px;
   font-weight: 600;
 }
@@ -5537,7 +5537,7 @@
 .citePreviewTime {
   margin-inline-start: auto;
   flex: none;
-  font-family: var(--mt-font-mono);
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--mt-mint);
   font-variant-numeric: tabular-nums;

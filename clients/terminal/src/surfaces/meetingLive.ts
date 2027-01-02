@@ -34,7 +34,10 @@ export interface LiveState {
 
 interface Entry { state: LiveState; subs: Set<() => void>; es?: EventSource; refs: number; retry?: number; watchdog?: number; startEpochMs?: number; lastEventId?: string }
 const stores = new Map<string, Entry>();
-const EMPTY: LiveState = { transcript: [], retractedIds: [], notes: [], cards: [], errors: [], issues: [], note: "", ended: false, connected: false, reconnects: 0 };
+function emptyState(): LiveState {
+  return { transcript: [], retractedIds: [], notes: [], cards: [], errors: [], issues: [], note: "", ended: false, connected: false, reconnects: 0 };
+}
+const EMPTY: LiveState = emptyState();
 const RECONNECT_MS = 2500;
 // Active staleness watchdog. An EventSource can go SILENTLY half-open — the socket stays "open" but
 // no bytes flow, so `onerror` never fires and the existing reconnect path never triggers. We poll
@@ -53,7 +56,7 @@ export function shouldForceReconnect(lastEventAt: number | undefined, now: numbe
 
 function ensure(key: string): Entry {
   let e = stores.get(key);
-  if (!e) { e = { state: { ...EMPTY }, subs: new Set(), refs: 0 }; stores.set(key, e); }
+  if (!e) { e = { state: emptyState(), subs: new Set(), refs: 0 }; stores.set(key, e); }
   return e;
 }
 
@@ -128,8 +131,9 @@ function connect(e: Entry, meetingId: string, sessionUid: string): void {
   const resume = e.lastEventId ? `&lid=${encodeURIComponent(e.lastEventId)}` : "";
   const es = new EventSource(`/api/meeting/stream?meeting_id=${encodeURIComponent(meetingId)}&session_uid=${encodeURIComponent(sessionUid)}${resume}`);
   e.es = es;
-  es.onopen = () => { e.state.connected = true; e.state.lastEventAt = Date.now(); armWatchdog(); emit(); };
+  es.onopen = () => { if (e.es !== es) return; e.state.connected = true; e.state.lastEventAt = Date.now(); armWatchdog(); emit(); };
   es.onmessage = (m) => {
+    if (e.es !== es) return;
     let ev: { type?: string; speaker?: string; text?: string; t?: number; end?: number; tsMs?: number; endTsMs?: number; id?: string; speakerId?: string; speakerKey?: string; speakerStatus?: "unknown" | "observed" | "confirmed"; speakerRevision?: number; speakerAvatarUrl?: string; completed?: boolean; card?: LiveCard; note?: LiveNote; error?: LiveModelError | string; message?: string; status?: number; segment_ids?: string[]; revision?: number; role?: string };
     try { ev = JSON.parse(m.data); } catch {
       addIssue({ kind: "parse", message: "Could not parse meeting stream event" });
@@ -214,6 +218,7 @@ function connect(e: Entry, meetingId: string, sessionUid: string): void {
     emit();
   };
   es.onerror = () => {
+    if (e.es !== es) return;
     // Transient drop (agent-api restart / ECONNRESET on the proxy): reconnect while anyone still cares.
     forceReconnect("Meeting stream disconnected; reconnecting");
   };

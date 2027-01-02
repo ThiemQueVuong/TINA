@@ -40,11 +40,12 @@ export function detectEditorTrigger(text: string, caret: number): EditorTrigger 
 
   let best: EditorTrigger | null = null;
 
-  // 1. Wikilink `[[query` (cannot contain `[`, `]`, or newline)
+  // 1. Wikilink `[[query` (cannot contain `[`, `]`, or newline) — return immediately so `@` or `/`
+  //    typed inside an open wikilink (e.g. `[[Alice @ Acme` or `[[Q1 / Q2`) never hijacks it.
   const wikiMatch = beforeLine.match(/\[\[([^\[\]\n]{0,60})$/);
   if (wikiMatch) {
     const start = caret - wikiMatch[1]!.length - 2;
-    best = { kind: "mention", trigger: "[[", start, query: wikiMatch[1]! };
+    return { kind: "mention", trigger: "[[", start, query: wikiMatch[1]! };
   }
 
   // 2. `@query` mention (preceded by start of line or whitespace / opening punctuation; max 1 space in query)
@@ -52,10 +53,7 @@ export function detectEditorTrigger(text: string, caret: number): EditorTrigger 
   if (atMatch) {
     const query = atMatch[1]!;
     const start = caret - query.length - 1;
-    // Do not hijack `@` inside an already-open `[[...` trigger
-    if (!best || start > best.start) {
-      best = { kind: "mention", trigger: "@", start, query };
-    }
+    best = { kind: "mention", trigger: "@", start, query };
   }
 
   // 3. `/command` slash trigger (only at start of line or right after whitespace; never inside URLs/paths)
@@ -133,7 +131,7 @@ export function measureTextareaCaretAnchor(
   mirror.style.whiteSpace = "pre-wrap";
   mirror.style.wordWrap = "break-word";
   mirror.style.overflowWrap = "break-word";
-  mirror.style.width = `${textarea.offsetWidth}px`;
+  mirror.style.width = `${taWidth}px`;
   for (const prop of MIRROR_STYLE_PROPS) {
     mirror.style[prop] = cs[prop];
   }
@@ -144,11 +142,15 @@ export function measureTextareaCaretAnchor(
   marker.textContent = textarea.value.slice(clampedIdx, clampedIdx + 1) || "\u200b";
   mirror.appendChild(marker);
   document.body.appendChild(mirror);
-
-  const markerLeft = marker.offsetLeft;
-  const markerTop = marker.offsetTop;
+  let markerLeft = 0;
+  let markerTop = 0;
+  try {
+    markerLeft = marker.offsetLeft;
+    markerTop = marker.offsetTop;
+  } finally {
+    if (mirror.parentNode) mirror.parentNode.removeChild(mirror);
+  }
   const lineHeight = parseFloat(cs.lineHeight) || Math.round((parseFloat(cs.fontSize) || 14) * 1.55);
-  document.body.removeChild(mirror);
 
   const containerRect = container.getBoundingClientRect();
   const taRect = textarea.getBoundingClientRect();

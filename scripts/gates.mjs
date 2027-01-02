@@ -1241,6 +1241,7 @@ const liteEntrypointExports = () => {
 const CONFIG_LITE_UNADOPTED = {
   TINA_PUBLIC_API_URL: "clients/terminal — the browser-visible API base; terminal has not adopted config.v1",
   TERMINAL_PUBLIC_URL: "clients/terminal — its own public origin; same",
+  TINA_DISABLE_EXTERNAL_LOGOS: "clients/terminal — opt-out kill-switch for /api/company-logo external favicon lookups; same",
   NEXTAUTH_SECRET: "clients/terminal — NextAuth's signing secret; same",
   JWT_SECRET: "clients/terminal — the session secret; same",
   TINA_API_KEY: "the lite bootstrap's own key for the smoke calls it makes at start-up; belongs to no service's declaration",

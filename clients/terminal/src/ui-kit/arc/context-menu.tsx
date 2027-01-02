@@ -4,7 +4,7 @@
  *  plus controlled ContextMenuPortal for HTML table rows (<tr>) and rightClickOnly mode for interactive cards. */
 
 import { createPortal } from "react-dom";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FocusEvent, KeyboardEvent, ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { CheckIcon, CopyIcon, DotsThreeIcon, TrashIcon } from "@phosphor-icons/react/ssr";
@@ -207,7 +207,7 @@ export function ContextMenuPortal({
         <motion.div
           key={point.key}
           ref={(node) => {
-            if (node) menuRef.current = node;
+            menuRef.current = node;
           }}
           className={styles.menu}
           role="menu"
@@ -327,6 +327,7 @@ export function ContextMenu({
   const [anchor, setAnchor] = useState({ x: 0, y: 0, key: 0 });
   const targetRef = useRef<HTMLDivElement>(null);
   const pressedWhileOpen = useRef(false);
+  const handleClose = useCallback(() => setOpen(false), []);
 
   function showMenu(x: number, y: number) {
     setAnchor((cur) => ({ x, y, key: cur.key + 1 }));
@@ -385,7 +386,7 @@ export function ContextMenu({
         label={label}
         menuTestId={menuTestId}
         returnFocusEl={targetRef.current}
-        onClose={() => setOpen(false)}
+        onClose={handleClose}
       />
     </>
   );

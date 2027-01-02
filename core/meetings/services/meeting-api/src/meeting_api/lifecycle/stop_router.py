@@ -417,13 +417,16 @@ async def _teardown_and_terminalize_booting(
             _log_stop_teardown_failed(row["id"], container, e)
             return "failed"
 
-    await repo.fail_meeting(
+    failed_row = await repo.fail_meeting(
         meeting_id=row["id"],
         reason=reason,
         failure_stage=boot_stage,
         completion_reason=_CANCELLED_REASON,
         data={"stop_requested": True},
+        expected_statuses=_BOOTING_STATUSES,
     )
+    if failed_row is None:
+        return "terminalized"
     try:
         await publisher.publish(
             f"u:{user_id}:meetings",

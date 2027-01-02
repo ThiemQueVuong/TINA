@@ -183,7 +183,7 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
   const dialogMeetingId = meetingRecord?.id ?? meetingId ?? "";
   const voiceNavigation=useVoiceSourceNavigation(dialogMeetingId);
   useEffect(()=>{
-    const reveal=(event:Event)=>{if((event as CustomEvent).detail?.meetingId===dialogMeetingId){setOverride(false);setSearchQuery('');setSpeakerFilter('');}};
+    const reveal=(event:Event)=>{if((event as CustomEvent).detail?.meetingId===dialogMeetingId){followingTranscript.current=false;setOverride(false);setSearchQuery('');setSpeakerFilter('');}};
     window.addEventListener(VOICE_SOURCE_REVEAL,reveal);return()=>window.removeEventListener(VOICE_SOURCE_REVEAL,reveal);
   },[dialogMeetingId]);
   const [language, setLanguage] = useState<TranscriptLanguage>("bilingual");
@@ -371,8 +371,23 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
 
   useLayoutEffect(() => {
     if (!sourceJump) return;
-    const blocks = transcriptContentRef.current?.querySelectorAll<HTMLElement>('[data-segment-ids]') ?? [];
-    const block = Array.from(blocks).find(element => (element.dataset.segmentIds || '').split(/[\s,]+/).includes(sourceJump));
+    const root = transcriptContentRef.current;
+    let block: HTMLElement | undefined;
+    if (root) {
+      const jsonBlocks = root.querySelectorAll<HTMLElement>('[data-transcript-segments]');
+      block = Array.from(jsonBlocks).find(element => {
+        try {
+          const parsed = JSON.parse(element.dataset.transcriptSegments || '[]');
+          return Array.isArray(parsed) && parsed.includes(sourceJump);
+        } catch {
+          return false;
+        }
+      });
+      if (!block) {
+        const legacyBlocks = root.querySelectorAll<HTMLElement>('[data-segment-ids]');
+        block = Array.from(legacyBlocks).find(element => (element.dataset.segmentIds || '').split(/[\s,]+/).includes(sourceJump));
+      }
+    }
     if (block) {
       block.tabIndex = -1;
       block.focus({ preventScroll: true });

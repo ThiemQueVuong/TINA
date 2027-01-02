@@ -194,8 +194,21 @@ export function TaskDetailDrawer({
   useEffect(() => {
     if (!isOpen) return;
     closeBtnRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
+        if (confirmDelete && !deletingBusy) {
+          e.preventDefault();
+          onCancelDelete();
+          return;
+        }
+        if (confirmDelete && deletingBusy) {
+          e.preventDefault();
+          return;
+        }
         if (editingCommentIdx !== null) {
           e.preventDefault();
           setEditingCommentIdx(null);
@@ -222,7 +235,7 @@ export function TaskDetailDrawer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editingAssignee, editingCommentIdx, editingDue, isEditing, isOpen, onCancelEdit, onClose]);
+  }, [confirmDelete, deletingBusy, editingAssignee, editingCommentIdx, editingDue, isEditing, isOpen, onCancelDelete, onCancelEdit, onClose]);
 
   const handleCopy = async () => {
     if (!task) return;
@@ -532,6 +545,7 @@ export function TaskDetailDrawer({
                         )}
                         {task.workspaceWritable && onChangeTitle ? (
                           <InlineEdit
+                            key={task.key}
                             as="h2"
                             variant="title"
                             label="Task title"

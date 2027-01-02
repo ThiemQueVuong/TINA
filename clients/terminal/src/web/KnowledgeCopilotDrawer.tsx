@@ -8,6 +8,7 @@ import { KnowledgeIcon, type KnowledgeIconName } from "./okf-workspace/Knowledge
 import { OkfResizeHandle, useResizablePanel } from "./okf-workspace/OkfResizeHandle";
 import { OkfAiEditCard, type EditCardStatus } from "./okf-workspace/OkfAiEditCard";
 import {
+  applyDocumentSliceEdit,
   buildSidePanelEditPrompt,
   extractAiEditProposals,
   extractLeadParagraph,
@@ -122,6 +123,9 @@ interface CopilotMsg {
   error?: string;
   stopped?: boolean;
   mentions?: MentionTarget[];
+  /** Document path & space slug that were open when this message was authored. */
+  originDocPath?: string | null;
+  originSlug?: string;
 }
 
 interface QuickPromptItem {
@@ -260,7 +264,11 @@ export function KnowledgeCopilotDrawer({
     after: string;
     label: string;
   }) => Promise<{ previousContent: string } | null>;
-  onUndoProposedEdit?: (previousContent: string) => Promise<void>;
+  onUndoProposedEdit?: (target: {
+    path: string;
+    slug?: string;
+    previousContent: string;
+  }) => Promise<void>;
   isReadOnly: boolean;
   devView?: boolean;
   initialPrompt?: string | null;
@@ -283,11 +291,15 @@ export function KnowledgeCopilotDrawer({
   const [phase, setPhase] = useState<ChatPhase | null>(null);
   const [editStatuses, setEditStatuses] = useState<Record<string, EditCardStatus>>({});
   const [editErrors, setEditErrors] = useState<Record<string, string>>({});
-  const [appliedSnapshots, setAppliedSnapshots] = useState<Record<string, { label: string; previousContent: string }>>({});
+  const [appliedSnapshots, setAppliedSnapshots] = useState<
+    Record<string, { label: string; previousContent: string; docPath: string; slug?: string }>
+  >({});
   const [lastAppliedEdit, setLastAppliedEdit] = useState<{
     key: string;
     label: string;
     previousContent: string;
+    docPath: string;
+    slug?: string;
   } | null>(null);
   const [undoingEditKey, setUndoingEditKey] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<string | null>(null);
@@ -899,6 +911,10 @@ export function KnowledgeCopilotDrawer({
     setActiveTool(null);
     setSession(activeSessionId);
     setMessages([]);
+    setEditStatuses({});
+    setEditErrors({});
+    setAppliedSnapshots({});
+    setLastAppliedEdit(null);
     setOpenSourcesIds({});
     setActiveArtifactMsgId(null);
     artifactTriggerRef.current = null;
@@ -1084,6 +1100,10 @@ export function KnowledgeCopilotDrawer({
       abortRef.current = null;
       active?.abort();
       setMessages([]);
+      setEditStatuses({});
+      setEditErrors({});
+      setAppliedSnapshots({});
+      setLastAppliedEdit(null);
       setOpenSourcesIds({});
       setActiveArtifactMsgId(null);
       artifactTriggerRef.current = null;
@@ -1164,7 +1184,7 @@ export function KnowledgeCopilotDrawer({
           text: compiled.displayPrompt,
           mentions: opts?.mentions?.length ? opts.mentions : undefined,
         },
-        { id: agentId, role: "agent", text: "", ops: [] },
+        { id: agentId, role: "agent", text: "", ops: [], originDocPath: docPath, originSlug: slug },
       ]);
 
       const activeSelectionText =
@@ -1295,7 +1315,9 @@ export function KnowledgeCopilotDrawer({
 
   const handleApplyProposal = useCallback(
     async (msgId: string, proposal: OkfProposedEdit, mergedAfter: string) => {
-      if (!onApplyProposedEdit) return;
+      if (!onApplyProposedEdit || !docPath) return;
+      const targetDocPath = docPath;
+      const targetSlug = slug;
       const key = `${msgId}:${proposal.id}`;
       setEditStatuses((prev) => ({ ...prev, [key]: "applying" }));
       setEditErrors((prev) => {
@@ -1316,12 +1338,19 @@ export function KnowledgeCopilotDrawer({
         setEditStatuses((prev) => ({ ...prev, [key]: "applied" }));
         setAppliedSnapshots((prev) => ({
           ...prev,
-          [key]: { label: proposal.label, previousContent: res.previousContent },
+          [key]: {
+            label: proposal.label,
+            previousContent: res.previousContent,
+            docPath: targetDocPath,
+            slug: targetSlug,
+          },
         }));
         setLastAppliedEdit({
           key,
           label: proposal.label,
           previousContent: res.previousContent,
+          docPath: targetDocPath,
+          slug: targetSlug,
         });
       } catch (err) {
         setEditStatuses((prev) => ({ ...prev, [key]: "pending" }));
@@ -1331,7 +1360,7 @@ export function KnowledgeCopilotDrawer({
         }));
       }
     },
-    [onApplyProposedEdit],
+    [onApplyProposedEdit, docPath, slug],
   );
 
   const handleUndoAppliedProposal = useCallback(
@@ -1340,7 +1369,11 @@ export function KnowledgeCopilotDrawer({
       if (!snap || !onUndoProposedEdit || undoingEditKey) return;
       setUndoingEditKey(key);
       try {
-        await onUndoProposedEdit(snap.previousContent);
+        await onUndoProposedEdit({
+          path: snap.docPath,
+          slug: snap.slug,
+          previousContent: snap.previousContent,
+        });
         setEditStatuses((prev) => ({ ...prev, [key]: "undone" }));
         setLastAppliedEdit((cur) => (cur?.key === key ? null : cur));
       } catch (err) {
@@ -1804,10 +1837,23 @@ export function KnowledgeCopilotDrawer({
                     })()}
 
                     {m.text ? (() => {
-                      const extracted =
-                        !isStreamingThis && docPath
+                      const matchesOrigin =
+                        m.originDocPath !== undefined
+                          ? m.originDocPath === docPath && m.originSlug === slug
+                          : Boolean(docContent);
+                      const rawExtracted =
+                        !isStreamingThis && docPath && matchesOrigin
                           ? extractAiEditProposals(m.text, docContent ?? null, docPath, selectionContext?.text)
                           : { cleanReply: m.text, proposals: [] };
+                      const extracted =
+                        m.originDocPath === undefined && rawExtracted.proposals.length > 0 && docContent
+                          ? {
+                              ...rawExtracted,
+                              proposals: rawExtracted.proposals.filter((p) =>
+                                Boolean(applyDocumentSliceEdit(docContent, p.before, p.after)),
+                              ),
+                            }
+                          : rawExtracted;
                       return (
                         <>
                           {extracted.cleanReply && (
@@ -2057,7 +2103,10 @@ export function KnowledgeCopilotDrawer({
       </ScrollArea>
 
       <div className={styles.copilotDock}>
-        {lastAppliedEdit && onUndoProposedEdit && (
+        {lastAppliedEdit &&
+          onUndoProposedEdit &&
+          lastAppliedEdit.docPath === docPath &&
+          lastAppliedEdit.slug === slug && (
           <div className={okfStyles.aiPanelUndoPill} role="status" data-testid="copilot-undo-pill">
             <span className={okfStyles.aiPanelUndoText}>
               Applied “{lastAppliedEdit.label}”
