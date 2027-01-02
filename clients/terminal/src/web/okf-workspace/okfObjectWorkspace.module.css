@@ -464,6 +464,15 @@
   gap: 8px;
 }
 
+.viewTabsScrollWrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 38px;
+  display: flex;
+  align-items: stretch;
+}
+
 .viewTabsBar {
   flex: 0 1 auto;
   min-width: 0;
@@ -474,6 +483,33 @@
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+}
+
+.viewTabsScrollWrap[data-fade-right="true"]:not([data-fade-left="true"]) .viewTabsBar {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}
+
+.viewTabsScrollWrap[data-fade-left="true"]:not([data-fade-right="true"]) .viewTabsBar {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 28px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 28px, #000 100%);
+}
+
+.viewTabsScrollWrap[data-fade-left="true"][data-fade-right="true"] .viewTabsBar {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
 }
 
 .viewTabsBar::-webkit-scrollbar {
@@ -843,8 +879,13 @@
     row-gap: 4px;
   }
 
-  .viewTabsBar {
+  .viewTabsGroup {
     flex: 1 0 100%;
+    height: 34px;
+  }
+
+  .viewTabsScrollWrap,
+  .viewTabsBar {
     height: 34px;
   }
 
@@ -1172,38 +1213,119 @@
   cursor: pointer;
 }
 
-/* ── Bulk Action Bar ────────────────────────────────────────────────── */
-.bulkBar {
-  flex: 0 0 auto;
-  padding: 7px 18px;
-  border-bottom: 1px solid var(--tw-line);
-  background: var(--tw-chrome);
+/* ── Floating Bottom Bulk Action Pill (Zero Layout Shift) ─────────────── */
+@keyframes bulkDockEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.bulkDock {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: calc(100% - 28px);
+  pointer-events: none;
   display: flex;
+  justify-content: center;
+}
+
+.bulkBar {
+  pointer-events: auto;
+  padding: 6px 8px 6px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--tw-line-strong);
+  background: color-mix(in oklch, var(--okf-pane-sub, var(--tw-chrome)) 92%, var(--tw-bg));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.42),
+    0 2px 8px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  max-width: 100%;
+  flex-wrap: wrap;
+  animation: bulkDockEnter 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bulkBarStatusOnly {
+  padding: 7px 14px;
 }
 
 .bulkMeta {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 12.5px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
   color: var(--tw-text);
+  white-space: nowrap;
+}
+
+.bulkSelectionDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--tw-mint);
+  flex: none;
+}
+
+.bulkStatusIcon {
+  color: var(--tw-mint);
+  flex: none;
+}
+
+.bulkDivider {
+  width: 1px;
+  height: 16px;
+  background: var(--tw-line);
+  flex: none;
 }
 
 .bulkActions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bulkActionBtn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.bulkClearBtn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+  border-radius: 8px;
+  color: var(--tw-text-3);
+}
+
+.bulkClearBtn:hover {
+  color: var(--tw-text);
 }
 
 .bulkStatusNote {
   font-size: 12px;
-  color: var(--tw-text-3);
+  color: var(--tw-text-2);
   font-weight: 450;
+}
+
+.table[data-bulk="true"] {
+  margin-bottom: 58px;
 }
 
 /* ── Dense Twenty-Style Spreadsheet Table ───────────────────────────── */
@@ -4457,9 +4579,24 @@
   background: transparent;
 }
 
-:global(html[data-theme="light"]) .bulkBar,
 :global(html[data-theme="light"]) .upgradeStrip {
   background: #f7f9f8;
+}
+
+:global(html[data-theme="light"]) .bulkBar {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: #d2dcd7;
+  box-shadow:
+    0 12px 28px rgba(17, 24, 21, 0.12),
+    0 2px 6px rgba(17, 24, 21, 0.06);
+}
+
+:global(html[data-theme="light"]) .bulkDivider {
+  background: #dce5e0;
+}
+
+:global(html[data-theme="light"]) .bulkStatusIcon {
+  color: #1b7462;
 }
 
 :global(html[data-theme="light"]) .memoryListPane,
@@ -4937,7 +5074,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drawerBackdrop {
+  .drawerBackdrop,
+  .bulkBar {
     animation: none;
   }
 

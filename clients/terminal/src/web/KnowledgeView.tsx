@@ -20,7 +20,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { WebIcon } from "./Icons";
+import { WebIcon, type WebIconName } from "./Icons";
 import { resolveWorkspaceIcon } from "./workspaceIcons";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
@@ -32,6 +32,10 @@ import type { OkfCellPatch } from "./okf-workspace/OkfObjectTable";
 import { OkfRecordDrawer, type OkfPropertyPatch } from "./okf-workspace/OkfRecordDrawer";
 import { OkfMemoryInbox } from "./okf-workspace/OkfMemoryInbox";
 import {
+  getDrawerEditableFields,
+  getObjectDisplayMeta,
+  getPersonAvatarTone,
+  getRecordMonogram,
   inferEntityTypeFromPath,
   type OkfObjectDef,
   type OkfObjectId,
@@ -66,6 +70,7 @@ import {
   formatOkfDateInput,
   formatShortIsoDate,
   friendlyPageTitle,
+  humanizeSlug,
   inferSourceMeetingId,
   isOkfConceptPath,
   needsNoteTitleHydration,
@@ -74,6 +79,7 @@ import {
   isUploadedOrNonMarkdown,
   parseDocumentClean,
   patchFrontmatterField,
+  safeExternalHttpUrl,
   sectionFromPath,
   upsertFrontmatterField,
   upsertFrontmatterList,
@@ -149,6 +155,7 @@ import {
   type WorkspaceMember,
   type WorkspaceMemoryList,
   type WorkspaceOkfStatus,
+  type WorkspaceOkfValidationIssue,
   type WorkspaceOkfValidationResult,
   type WorkspaceSearchHit,
 } from "../surfaces/workspaceApi";
@@ -470,18 +477,238 @@ const NEW_PAGE_CARDS: ReadonlyArray<{
   kind: NewPageKind;
   title: string;
   desc: string;
-  icon: "fileText" | "edit" | "layers" | "user" | "building" | "shield" | "hash" | "checkSquare" | "video";
+  placeholder: string;
+  icon: WebIconName;
 }> = [
-  { kind: "company", title: "Company", desc: "Account, partner, or vendor", icon: "building" },
-  { kind: "person", title: "Person", desc: "Profile, role & meeting links", icon: "user" },
-  { kind: "decision", title: "Decision", desc: "Tracked OKF decision record", icon: "shield" },
-  { kind: "project", title: "Project", desc: "Goals, milestones & decisions", icon: "layers" },
-  { kind: "task", title: "Task", desc: "Action item & checklist", icon: "checkSquare" },
-  { kind: "meeting", title: "Meeting", desc: "Meeting summary & notes", icon: "video" },
-  { kind: "concept", title: "Concept", desc: "Playbook, convention, or spec", icon: "hash" },
-  { kind: "notes", title: "Quick Note", desc: "Scratchpad, ideas, or draft", icon: "edit" },
-  { kind: "wiki", title: "Wiki Page", desc: "General guide or doc", icon: "fileText" },
+  { kind: "company", title: "Company", desc: "Account, partner, or vendor", placeholder: "Company name (e.g., Acme Corp)", icon: "building" },
+  { kind: "person", title: "Person", desc: "Contact, teammate, or decision maker", placeholder: "Full name (e.g., Jane Liu)", icon: "user" },
+  { kind: "research", title: "Research", desc: "Deep dive, benchmark, or synthesis note", placeholder: "Research topic (e.g., Strands Agent Comparison)", icon: "bookOpen" },
+  { kind: "meeting", title: "Meeting", desc: "Meeting summary, attendees, and action items", placeholder: "Meeting title (e.g., Q1 Roadmap Sync)", icon: "video" },
+  { kind: "task", title: "Task", desc: "Action item with priority, owner, and due date", placeholder: "Task title (e.g., Send pilot proposal)", icon: "checkSquare" },
+  { kind: "project", title: "Project", desc: "Initiative with goals, phase, and milestones", placeholder: "Project name (e.g., Mobile Checkout v2)", icon: "layers" },
+  { kind: "decision", title: "Decision", desc: "Recorded decision with owner and rationale", placeholder: "Decision title (e.g., Adopt Postgres for analytics)", icon: "shield" },
+  { kind: "concept", title: "Concept", desc: "Playbook, convention, or technical spec", placeholder: "Concept name (e.g., Release Checklist)", icon: "hash" },
+  { kind: "notes", title: "Quick Note", desc: "Scratchpad, ideas, or working draft", placeholder: "Note title (e.g., Onboarding Ideas)", icon: "edit" },
+  { kind: "wiki", title: "Wiki Page", desc: "General guide or team documentation", placeholder: "Page title (e.g., Q4 Product Plan)", icon: "fileText" },
 ];
+
+interface NewDocQuickFieldDef {
+  key: string;
+  label: string;
+  kind: "text" | "date" | "email" | "select";
+  placeholder: string;
+  options?: readonly string[];
+}
+
+const NEW_DOC_QUICK_FIELDS: Readonly<Record<NewPageKind, readonly NewDocQuickFieldDef[]>> = {
+  company: [
+    { key: "domain", label: "Domain", kind: "text", placeholder: "acme.io" },
+    { key: "industry", label: "Industry", kind: "text", placeholder: "Logistics" },
+    { key: "owner", label: "Owner", kind: "text", placeholder: "Jane Liu" },
+    { key: "tags", label: "Tags", kind: "text", placeholder: "prospect, enterprise" },
+  ],
+  person: [
+    { key: "role", label: "Role", kind: "text", placeholder: "VP Engineering" },
+    { key: "company", label: "Company", kind: "text", placeholder: "Acme Corp" },
+    { key: "email", label: "Email", kind: "email", placeholder: "jane@acme.io" },
+    { key: "tags", label: "Tags", kind: "text", placeholder: "decision-maker" },
+  ],
+  research: [
+    { key: "owner", label: "Owner", kind: "text", placeholder: "Your name" },
+    { key: "tags", label: "Tags", kind: "text", placeholder: "research, ai" },
+  ],
+  meeting: [
+    { key: "date", label: "Date", kind: "date", placeholder: "" },
+    { key: "participants", label: "Participants", kind: "text", placeholder: "Jane, Ryan" },
+  ],
+  task: [
+    { key: "priority", label: "Priority", kind: "select", placeholder: "None", options: ["high", "medium", "low"] },
+    { key: "due", label: "Due date", kind: "date", placeholder: "" },
+    { key: "assignee", label: "Assignee", kind: "text", placeholder: "Jane Liu" },
+    { key: "tags", label: "Tags", kind: "text", placeholder: "followup, q1" },
+  ],
+  project: [
+    { key: "phase", label: "Phase", kind: "text", placeholder: "Planning" },
+    { key: "owner", label: "Owner", kind: "text", placeholder: "Ryan" },
+  ],
+  decision: [
+    { key: "owner", label: "Owner", kind: "text", placeholder: "Ryan" },
+    { key: "phase", label: "Phase", kind: "text", placeholder: "Proposal" },
+  ],
+  concept: [
+    { key: "owner", label: "Owner", kind: "text", placeholder: "Ryan" },
+    { key: "tags", label: "Tags", kind: "text", placeholder: "playbook, spec" },
+  ],
+  notes: [
+    { key: "tags", label: "Tags", kind: "text", placeholder: "draft, ideas" },
+  ],
+  wiki: [
+    { key: "tags", label: "Tags", kind: "text", placeholder: "guide, team" },
+  ],
+};
+
+const CUSTOM_OBJECT_QUICK_FIELDS: readonly NewDocQuickFieldDef[] = [
+  { key: "owner", label: "Owner", kind: "text", placeholder: "Assign owner" },
+  { key: "tags", label: "Tags", kind: "text", placeholder: "tag1, tag2" },
+];
+
+const FULL_PAGE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface FullPagePropertyRow {
+  key: string;
+  label: string;
+  value: string;
+  href?: string;
+  external?: boolean;
+  warn?: boolean;
+}
+
+function normalizeFullPageDomainHref(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return safeExternalHttpUrl(candidate);
+}
+
+const HEALTH_ISSUE_META: Readonly<Record<string, { title: string; summary: string }>> = {
+  invalid_yaml: {
+    title: "Formatting error in page header",
+    summary: "Metadata at the top of these pages could not be parsed.",
+  },
+  missing_type: {
+    title: "Missing object type",
+    summary: "Pages in the knowledge folder need a type such as Company, Person, or Task.",
+  },
+  missing_title: {
+    title: "Missing page title",
+    summary: "Add a title so these pages show cleanly in tables and search.",
+  },
+  broken_superseded_by: {
+    title: "Broken replacement link",
+    summary: "These deprecated pages point to a replacement that is missing or invalid.",
+  },
+  supersession_cycle: {
+    title: "Circular replacement link",
+    summary: "Replacement links loop back to an earlier page.",
+  },
+  superseded_without_deprecated: {
+    title: "Replacement set on active page",
+    summary: "A replacement page is linked, but the status is not marked deprecated.",
+  },
+  malformed_stale_after: {
+    title: "Invalid review date",
+    summary: "Review date could not be read and is treated as overdue.",
+  },
+  stale_document: {
+    title: "Overdue for review",
+    summary: "Scheduled review date has passed — open and re-verify.",
+  },
+  contested_decision: {
+    title: "Conflicting decision",
+    summary: "Conflicting statements were detected across meetings — review sources to resolve.",
+  },
+  bundle_legacy_version: {
+    title: "Space metadata upgrade available",
+    summary: "Upgrade once so Obsidian, Claude Code, and external tools recognize this space.",
+  },
+  index_forbidden_type: {
+    title: "Unexpected field in index file",
+    summary: "Reserved index files should not declare an entity type.",
+  },
+  log_forbidden_type: {
+    title: "Unexpected field in log file",
+    summary: "Reserved log files should not declare an entity type.",
+  },
+  malformed_generated: {
+    title: "Invalid creation timestamp",
+    summary: "Generated metadata has an unreadable date or actor.",
+  },
+  malformed_verified: {
+    title: "Invalid verification entry",
+    summary: "One or more verification records are missing an actor or valid date.",
+  },
+  unsafe_source_uri: {
+    title: "Unsafe source link",
+    summary: "Remove unsupported link protocols from cited sources.",
+  },
+  invalid_source: {
+    title: "Incomplete source citation",
+    summary: "A listed source entry is missing its resource link.",
+  },
+  broken_source_link: {
+    title: "Missing cited source",
+    summary: "A cited source file could not be found in this space.",
+  },
+  non_okf_status: {
+    title: "Legacy status labels",
+    summary: "Uses older status values (such as open or active) instead of draft, stable, or deprecated.",
+  },
+  unknown_status: {
+    title: "Unrecognized status value",
+    summary: "Expected draft, stable, or deprecated.",
+  },
+  needs_reverification: {
+    title: "Edited since last review",
+    summary: "Re-verify these pages to restore Human-reviewed trust.",
+  },
+};
+
+interface HealthIssueGroup {
+  key: string;
+  code: string;
+  severity: WorkspaceOkfValidationIssue["severity"];
+  title: string;
+  summary: string;
+  defaultOpen: boolean;
+  allSameMessage: boolean;
+  items: WorkspaceOkfValidationIssue[];
+}
+
+const HEALTH_GROUP_INITIAL_LIMIT = 5;
+
+const HEALTH_SEVERITY_RANK: Readonly<Record<WorkspaceOkfValidationIssue["severity"], number>> = {
+  error: 0,
+  warning: 1,
+  info: 2,
+};
+
+function groupHealthIssues(issues: readonly WorkspaceOkfValidationIssue[]): HealthIssueGroup[] {
+  const byKey = new Map<string, HealthIssueGroup>();
+  for (const issue of issues) {
+    const code = issue.code || "unknown";
+    const key = `${issue.severity}:${code}`;
+    let group = byKey.get(key);
+    if (!group) {
+      const meta = HEALTH_ISSUE_META[code];
+      group = {
+        key,
+        code,
+        severity: issue.severity,
+        title: meta?.title ?? humanizeSlug(code),
+        summary: meta?.summary ?? "",
+        defaultOpen: issue.severity !== "info",
+        allSameMessage: true,
+        items: [],
+      };
+      byKey.set(key, group);
+    }
+    group.items.push(issue);
+  }
+  const groups = Array.from(byKey.values());
+  for (const g of groups) {
+    if (g.severity === "info" && g.items.length < 2) {
+      g.defaultOpen = true;
+    }
+    const firstMsg = g.items[0]?.message.trim() ?? "";
+    g.allSameMessage = g.items.length > 1 && Boolean(g.summary) && g.items.every((it) => it.message.trim() === firstMsg);
+  }
+  groups.sort((a, b) => {
+    const sevDiff = HEALTH_SEVERITY_RANK[a.severity] - HEALTH_SEVERITY_RANK[b.severity];
+    if (sevDiff !== 0) return sevDiff;
+    return b.items.length - a.items.length;
+  });
+  return groups;
+}
 
 export function KnowledgeView({
   onAskTina,
@@ -608,6 +835,12 @@ export function KnowledgeView({
   // ── Main pane navigation, Document, Copilot & History state ──────────
   const [activeTab, setActiveTab] = useState<KnowledgeTab>(bootLink.tab ?? "documents");
   const [selectedPath, setSelectedPath] = useState<string | null>(bootLink.doc ?? null);
+  // Reset fullPageReader cleanly whenever selectedPath clears (delete, space switch, etc.)
+  useEffect(() => {
+    if (!selectedPath && fullPageReader) {
+      setFullPageReader(false);
+    }
+  }, [selectedPath, fullPageReader]);
   const [documentValue, setDoc] = useState<WorkspaceDocument | null>(null);
   const [loadedDocKey, setLoadedDocKey] = useState<string | null>(null);
   const docRequest = useRef(0);
@@ -693,6 +926,7 @@ export function KnowledgeView({
   const [newDocOpen, setNewDocOpen] = useState(false);
   const [newDocKind, setNewDocKind] = useState<NewPageKind>("wiki");
   const [newDocTitle, setNewDocTitle] = useState("");
+  const [newDocFields, setNewDocFields] = useState<Record<string, string>>({});
   const [newDocCustomPath, setNewDocCustomPath] = useState("");
   const [newDocError, setNewDocError] = useState<string | null>(null);
 
@@ -762,6 +996,9 @@ export function KnowledgeView({
   const [okfValidation, setOkfValidation] = useState<WorkspaceOkfValidationResult | null>(null);
   const [okfValidationLoading, setOkfValidationLoading] = useState(false);
   const [okfValidationError, setOkfValidationError] = useState<string | null>(null);
+  const [healthSeverityFilter, setHealthSeverityFilter] = useState<"all" | "error" | "warning" | "info">("all");
+  const [healthGroupOverrides, setHealthGroupOverrides] = useState<Record<string, boolean>>({});
+  const [healthGroupShowAll, setHealthGroupShowAll] = useState<Record<string, boolean>>({});
   const okfValidateReqRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; tone: "warn" | "info" | "success" } | null>(null);
@@ -781,16 +1018,27 @@ export function KnowledgeView({
     if (devView) setAdvancedSyncOpen(true);
   }, [devView]);
 
-  // Reset modal-local errors whenever a modal opens or closes
+  // Reset modal-local errors and quick fields whenever Create modal opens or closes
   useEffect(() => {
     setNewDocError(null);
-    if (!newDocOpen) setNewDocCustomEntityType(null);
+    if (!newDocOpen) {
+      setNewDocCustomEntityType(null);
+      setNewDocFields({});
+    }
   }, [newDocOpen]);
   useEffect(() => {
     setBulkOkfStatus(null);
     setQuickVerifyingPath(null);
+    setHealthSeverityFilter("all");
+    setHealthGroupOverrides({});
+    setHealthGroupShowAll({});
     pendingSupersedePathRef.current = null;
   }, [selectedWsId]);
+  useEffect(() => {
+    if (!bulkOkfStatus) return;
+    const timer = window.setTimeout(() => setBulkOkfStatus(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [bulkOkfStatus]);
   useEffect(() => {
     setMoveError(null);
   }, [moveOpen]);
@@ -2058,7 +2306,7 @@ export function KnowledgeView({
   const handleCreateDoc = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeWs || activeWs.readOnly) return;
-    const tpl = buildNewPageTemplate(newDocKind, newDocTitle, newDocCustomEntityType);
+    const tpl = buildNewPageTemplate(newDocKind, newDocTitle, newDocCustomEntityType, newDocFields);
     const targetPath = (devView && newDocCustomPath.trim() ? newDocCustomPath.trim() : tpl.path).replace(/^\/+/, "");
     if (!targetPath.endsWith(".md")) {
       setNewDocError("Page path must end with .md");
@@ -2089,6 +2337,7 @@ export function KnowledgeView({
       setGraphRefreshKey((k) => k + 1);
       setNewDocOpen(false);
       setNewDocTitle("");
+      setNewDocFields({});
       setNewDocCustomPath("");
       setNewDocCustomEntityType(null);
       setNewDocError(null);
@@ -2739,6 +2988,10 @@ export function KnowledgeView({
     overviewScrollRef,
     `${activeWs?.id ?? ""}:${overview}`,
   );
+  const { progress: docFadeProgress, syncScrollFade: syncDocScrollFade } = useScrollFade(
+    docScrollRef,
+    `${activeWs?.id ?? ""}:${selectedPath ?? ""}:${editing}:${fullPageReader}`,
+  );
   const libraryLoading = wsLoading || treeLoading || loadedTreeId !== activeWs?.id;
   const meetingTitles = useMemo(() => new Map(meetings?.map(({ id, title }) => [id, title])), [meetings]);
   const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
@@ -3235,6 +3488,112 @@ export function KnowledgeView({
     privateSpaces,
     teamSpaces,
   ]);
+
+  const openPageEntityType = useMemo(() => {
+    if (!selectedPath || isUploadedOrNonMarkdown(selectedPath)) return null;
+    const fmType = parsedDoc?.fieldMap.type?.trim().toLowerCase();
+    if (fmType) return fmType === "organization" ? "company" : fmType;
+    if (isOkfConceptPath(selectedPath)) return inferEntityTypeFromPath(selectedPath);
+    return null;
+  }, [parsedDoc?.fieldMap.type, selectedPath]);
+
+  const openPageObjectMeta = useMemo(
+    () => (openPageEntityType ? getObjectDisplayMeta(openPageEntityType) : null),
+    [openPageEntityType],
+  );
+
+  const docProperties = useMemo<FullPagePropertyRow[]>(() => {
+    if (!parsedDoc) return [];
+    const rows: FullPagePropertyRow[] = [];
+    const seenLabels = new Set<string>();
+    const editableDefs = getDrawerEditableFields(openPageEntityType ?? "note");
+
+    for (const field of editableDefs) {
+      const raw = parsedDoc.fieldMap[field.key]?.trim() ?? "";
+      if (!raw) continue;
+      seenLabels.add(field.label.toLowerCase());
+      const href =
+        field.kind === "url"
+          ? normalizeFullPageDomainHref(raw) ?? undefined
+          : field.kind === "email" && FULL_PAGE_EMAIL_RE.test(raw)
+            ? `mailto:${raw}`
+            : undefined;
+      rows.push({
+        key: field.key,
+        label: field.label,
+        value: field.kind === "select" ? humanizeSlug(raw) : raw,
+        href,
+        external: field.kind === "url" && Boolean(href),
+      });
+    }
+
+    if (parsedDoc.okf.staleAfter && !parsedDoc.okf.staleMalformed) {
+      seenLabels.add("review by");
+      rows.push({
+        key: "stale_after",
+        label: "Review by",
+        value: formatOkfDateInput(parsedDoc.okf.staleAfter) || parsedDoc.okf.staleAfter,
+        warn: parsedDoc.okf.isStale,
+      });
+    }
+
+    const lifecycleStatuses = new Set(["draft", "stable", "deprecated", "contested"]);
+    for (const meta of humanMeta) {
+      const labelLower = meta.label.toLowerCase();
+      if (seenLabels.has(labelLower)) continue;
+      if (labelLower === "status" && lifecycleStatuses.has(meta.value.trim().toLowerCase())) {
+        continue;
+      }
+      seenLabels.add(labelLower);
+      rows.push({
+        key: `meta:${labelLower}`,
+        label: meta.label,
+        value: meta.value,
+      });
+    }
+
+    return rows;
+  }, [humanMeta, openPageEntityType, parsedDoc]);
+
+  const cleanBacklinks = useMemo(() => {
+    if (!selectedPath) return [];
+    const selfClean = selectedPath.replace(/^\/+/, "");
+    const seen = new Set<string>();
+    const rows: Array<{
+      path: string;
+      title: string;
+      entityType: string;
+      singular: string;
+      icon: WebIconName;
+    }> = [];
+    for (const bl of backlinks) {
+      const clean = (bl.path || "").replace(/^\/+/, "");
+      if (!clean || clean === selfClean || seen.has(clean)) continue;
+      if (categorizePath(clean) === "system") continue;
+      const base = clean.split("/").pop()?.toLowerCase() ?? "";
+      if (base === "index.md" || base === "log.md") continue;
+      seen.add(clean);
+      const entityType = inferEntityTypeFromPath(clean);
+      const meta = getObjectDisplayMeta(entityType);
+      rows.push({
+        path: clean,
+        title: libraryPageTitle(clean) || friendlyPageTitle(clean),
+        entityType,
+        singular: meta.singular,
+        icon: meta.icon,
+      });
+    }
+    return rows;
+  }, [backlinks, libraryPageTitle, selectedPath]);
+
+  const exitFullPageReader = useCallback((): boolean => {
+    if (!confirmDiscardDraft()) return false;
+    setEditing(false);
+    setFullPageReader(false);
+    setActiveTab("documents");
+    setSelectedPath(null);
+    return true;
+  }, [confirmDiscardDraft]);
 
   const breadcrumbSteps = useMemo<BreadcrumbStep[]>(() => {
     const goHome = () => {
@@ -3773,22 +4132,22 @@ export function KnowledgeView({
                 )}
               </section>
 
-              {/* Section 3B: OKF v0.3 Knowledge Health & Audit Log */}
+              {/* Section 3B: Knowledge Health & Portable Backup */}
               <section className={styles.card} aria-label="Knowledge Health">
                 <div className={styles.cardHead}>
                   <div>
                     <h3 className={styles.cardTitle}>
                       <WebIcon name="shield" size={15} />
-                      <span>Knowledge Health (OKF v0.3)</span>
+                      <span>Knowledge Health</span>
                     </h3>
                     <div className={styles.cardSub}>
                       {okfValidationLoading && !okfValidation
-                        ? "Checking OKF v0.3 conformance…"
+                        ? "Checking knowledge pages…"
                         : okfValidationError && !okfValidation
-                          ? "Could not validate knowledge bundle"
+                          ? "Could not check knowledge health"
                           : okfValidation
                             ? `${okfValidation.bundle_version ? `OKF v${okfValidation.bundle_version}` : "Legacy bundle"} · ${okfValidation.files_checked} page(s) checked · ${okfValidation.summary.errors} error(s) · ${okfValidation.summary.warnings} warning(s)`
-                            : "Validate YAML metadata, lifecycle links, and sources."}
+                            : "Check page formatting, links, review dates, and sources."}
                     </div>
                   </div>
                   <div className={styles.inlineForm} style={{ gap: 6 }}>
@@ -3817,7 +4176,7 @@ export function KnowledgeView({
                 {okfValidationError && (
                   <div className={styles.activityErrorBox} role="alert">
                     <div className={styles.activityErrorCopy}>
-                      <div className={styles.dangerRowTitle}>Validation check failed</div>
+                      <div className={styles.dangerRowTitle}>Health check failed</div>
                       <p className={styles.cardSub}>{okfValidationError}</p>
                     </div>
                     <button
@@ -3830,157 +4189,378 @@ export function KnowledgeView({
                   </div>
                 )}
 
-                {okfValidation && (
-                  <>
-                    <div className={styles.okfHealthSummary}>
-                      {okfValidation.ok &&
-                        !okfValidation.truncated &&
-                        okfValidation.summary.errors === 0 &&
-                        okfValidation.summary.warnings === 0 && (
-                          <span className={styles.okfPillHuman}>OKF v0.3 Valid</span>
-                        )}
-                      {okfValidation.truncated && (
-                        <span className={styles.okfSevWarn}>Partial check (scan limit reached)</span>
-                      )}
-                      {okfValidation.summary.errors > 0 && (
-                        <span className={styles.okfSevError}>
-                          {okfValidation.summary.errors} error{okfValidation.summary.errors === 1 ? "" : "s"}
-                        </span>
-                      )}
-                      {okfValidation.summary.warnings > 0 && (
-                        <span className={styles.okfSevWarn}>
-                          {okfValidation.summary.warnings} warning{okfValidation.summary.warnings === 1 ? "" : "s"}
-                        </span>
-                      )}
-                      {okfValidation.summary.info > 0 && (
-                        <span className={styles.okfSevInfo}>{okfValidation.summary.info} info</span>
-                      )}
-                      {okfValidation.needs_bundle_upgrade && okfValidation.writable && !activeWs.readOnly && (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnPrimary}`}
-                          disabled={upgradingCurrentBundle}
-                          onClick={() => void handleUpgradeOkfBundle()}
-                        >
-                          {upgradingCurrentBundle ? "Upgrading…" : "Upgrade to OKF v0.3"}
-                        </button>
-                      )}
-                    </div>
+                {okfValidation && (() => {
+                  const issueGroups = groupHealthIssues(okfValidation.issues);
+                  const presentSeverities = new Set(issueGroups.map((g) => g.severity));
+                  const canFilterBySeverity = presentSeverities.size > 1;
+                  const effectiveSevFilter =
+                    healthSeverityFilter !== "all" && presentSeverities.has(healthSeverityFilter)
+                      ? healthSeverityFilter
+                      : "all";
+                  const visibleGroups =
+                    effectiveSevFilter === "all"
+                      ? issueGroups
+                      : issueGroups.filter((g) => g.severity === effectiveSevFilter);
+                  const isClean =
+                    okfValidation.ok &&
+                    !okfValidation.truncated &&
+                    okfValidation.summary.errors === 0 &&
+                    okfValidation.summary.warnings === 0;
 
-                    {okfValidation.issues.length === 0 ? (
-                      <p className={styles.cardSub}>
-                        {okfValidation.truncated
-                          ? `Checked the first ${okfValidation.files_checked} knowledge page(s) with no issues found; remaining files were skipped due to scan limits.`
-                          : `All ${okfValidation.files_checked} checked knowledge page(s) conform to OKF v0.3.`}
-                      </p>
-                    ) : (
-                      <>
-                        <ScrollArea
-                          maxHeight={280}
-                          className={styles.okfIssueList}
-                          contentClassName={styles.okfIssueListContent}
-                          viewportProps={{ role: "list", "aria-label": "OKF conformance issues" }}
-                        >
-                          {okfValidation.issues.map((issue, idx) => {
-                            const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
-                            const issueLabel = issue.path
-                              ? devView
-                                ? issue.path
-                                : libraryPageTitle(issue.path)
-                              : "Workspace";
-                            return (
-                              <div
-                                key={`${issue.path}-${issue.code}-${idx}`}
-                                className={styles.okfIssueRow}
-                                role="listitem"
-                              >
-                                <div className={styles.okfIssueBody}>
-                                  <div className={styles.okfIssueHead}>
-                                    <span
-                                      className={
-                                        issue.severity === "error"
-                                          ? styles.okfSevError
-                                          : issue.severity === "warning"
-                                            ? styles.okfSevWarn
-                                            : styles.okfSevInfo
-                                      }
-                                    >
-                                      {issue.severity}
-                                    </span>
-                                    {canOpenIssue ? (
-                                      <button
-                                        type="button"
-                                        className={styles.okfSourceLink}
-                                        title={issue.path}
-                                        onClick={() => openPage(issue.path)}
-                                      >
-                                        {issueLabel}
-                                      </button>
-                                    ) : (
-                                      <span className={styles.okfSourcePlain} title={issue.path || undefined}>
-                                        {issueLabel}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className={styles.okfIssueMsg}>{issue.message}</span>
-                                </div>
-                                {issue.fix_action === "upgrade_bundle" &&
-                                okfValidation.writable &&
-                                !activeWs.readOnly ? (
-                                  <button
-                                    type="button"
-                                    className={styles.tinyBtn}
-                                    disabled={upgradingCurrentBundle}
-                                    onClick={() => void handleUpgradeOkfBundle()}
-                                  >
-                                    Fix
-                                  </button>
-                                ) : canOpenIssue ? (
-                                  <button
-                                    type="button"
-                                    className={styles.tinyBtn}
-                                    onClick={() => openPage(issue.path)}
-                                  >
-                                    {issue.fix_action === "verify_page" ? "Review" : "Open"}
-                                  </button>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </ScrollArea>
-                        {okfValidation.issues_truncated && (
-                          <p className={styles.cardSub}>
-                            Showing the first {okfValidation.issues.length} issues. Resolve top issues and click
-                            Re-check to inspect the rest.
-                          </p>
+                  const toggleSevFilter = (sev: "error" | "warning" | "info") => {
+                    setHealthSeverityFilter((prev) => (prev === sev ? "all" : sev));
+                  };
+
+                  return (
+                    <>
+                      <div className={styles.okfHealthSummary} data-testid="okf-health-summary">
+                        {isClean && <span className={styles.okfPillHuman}>OKF v0.3 Valid</span>}
+                        {okfValidation.truncated && (
+                          <span className={styles.okfSevWarn}>Partial check (scan limit reached)</span>
                         )}
-                      </>
-                    )}
-                  </>
-                )}
+                        {okfValidation.summary.errors > 0 &&
+                          (canFilterBySeverity ? (
+                            <button
+                              type="button"
+                              className={`${styles.okfSevFilterBtn} ${styles.okfSevFilterError} ${effectiveSevFilter === "error" ? styles.okfSevFilterActive : ""}`}
+                              aria-pressed={effectiveSevFilter === "error"}
+                              onClick={() => toggleSevFilter("error")}
+                              data-testid="okf-health-filter-error"
+                            >
+                              <span className={`${styles.healthDot} ${styles.healthDotError}`} aria-hidden="true" />
+                              <span>
+                                {okfValidation.summary.errors} error{okfValidation.summary.errors === 1 ? "" : "s"}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className={styles.okfSevError}>
+                              {okfValidation.summary.errors} error{okfValidation.summary.errors === 1 ? "" : "s"}
+                            </span>
+                          ))}
+                        {okfValidation.summary.warnings > 0 &&
+                          (canFilterBySeverity ? (
+                            <button
+                              type="button"
+                              className={`${styles.okfSevFilterBtn} ${styles.okfSevFilterWarn} ${effectiveSevFilter === "warning" ? styles.okfSevFilterActive : ""}`}
+                              aria-pressed={effectiveSevFilter === "warning"}
+                              onClick={() => toggleSevFilter("warning")}
+                              data-testid="okf-health-filter-warning"
+                            >
+                              <span className={`${styles.healthDot} ${styles.healthDotWarn}`} aria-hidden="true" />
+                              <span>
+                                {okfValidation.summary.warnings} warning{okfValidation.summary.warnings === 1 ? "" : "s"}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className={styles.okfSevWarn}>
+                              {okfValidation.summary.warnings} warning{okfValidation.summary.warnings === 1 ? "" : "s"}
+                            </span>
+                          ))}
+                        {okfValidation.summary.info > 0 &&
+                          (canFilterBySeverity ? (
+                            <button
+                              type="button"
+                              className={`${styles.okfSevFilterBtn} ${styles.okfSevFilterInfo} ${effectiveSevFilter === "info" ? styles.okfSevFilterActive : ""}`}
+                              aria-pressed={effectiveSevFilter === "info"}
+                              onClick={() => toggleSevFilter("info")}
+                              data-testid="okf-health-filter-info"
+                            >
+                              <span className={`${styles.healthDot} ${styles.healthDotInfo}`} aria-hidden="true" />
+                              <span>{okfValidation.summary.info} info</span>
+                            </button>
+                          ) : (
+                            <span className={styles.okfSevInfo}>{okfValidation.summary.info} info</span>
+                          ))}
+                        {effectiveSevFilter !== "all" && (
+                          <button
+                            type="button"
+                            className={styles.healthClearFilterBtn}
+                            onClick={() => setHealthSeverityFilter("all")}
+                            data-testid="okf-health-filter-reset"
+                          >
+                            Show all
+                          </button>
+                        )}
+                        {okfValidation.needs_bundle_upgrade && okfValidation.writable && !activeWs.readOnly && (
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnPrimary}`}
+                            disabled={upgradingCurrentBundle}
+                            onClick={() => void handleUpgradeOkfBundle()}
+                          >
+                            {upgradingCurrentBundle ? "Upgrading…" : "Upgrade to OKF v0.3"}
+                          </button>
+                        )}
+                      </div>
+
+                      {okfValidation.issues.length === 0 ? (
+                        <p className={styles.cardSub}>
+                          {okfValidation.truncated
+                            ? `Checked the first ${okfValidation.files_checked} knowledge page(s) with no issues found; remaining files were skipped due to scan limits.`
+                            : `All ${okfValidation.files_checked} checked knowledge page(s) look healthy and ready to share.`}
+                        </p>
+                      ) : (
+                        <>
+                          <div
+                            className={styles.okfIssueListContent}
+                            role="list"
+                            aria-label="Knowledge health issues"
+                          >
+                            {visibleGroups.map((group) => {
+                              const isOpen = healthGroupOverrides[group.key] ?? group.defaultOpen;
+                              const showAllRows = Boolean(healthGroupShowAll[group.key]);
+                              const displayedItems =
+                                !showAllRows && group.items.length > HEALTH_GROUP_INITIAL_LIMIT
+                                  ? group.items.slice(0, HEALTH_GROUP_INITIAL_LIMIT)
+                                  : group.items;
+                              const hiddenCount = group.items.length - displayedItems.length;
+                              const showRowMsg = devView || !group.allSameMessage;
+                              const sevLabel =
+                                group.severity === "error"
+                                  ? "Error"
+                                  : group.severity === "warning"
+                                    ? "Warning"
+                                    : "Advisory";
+                              const dotClass =
+                                group.severity === "error"
+                                  ? styles.healthDotError
+                                  : group.severity === "warning"
+                                    ? styles.healthDotWarn
+                                    : styles.healthDotInfo;
+                              return (
+                                <div
+                                  key={group.key}
+                                  className={styles.healthGroup}
+                                  data-severity={group.severity}
+                                  data-testid={`okf-health-group-${group.code}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className={styles.healthGroupHead}
+                                    aria-expanded={isOpen}
+                                    onClick={() =>
+                                      setHealthGroupOverrides((prev) => ({
+                                        ...prev,
+                                        [group.key]: !isOpen,
+                                      }))
+                                    }
+                                  >
+                                    <span className={styles.healthGroupLead}>
+                                      <span
+                                        className={`${styles.healthDot} ${dotClass}`}
+                                        title={sevLabel}
+                                        aria-hidden="true"
+                                      />
+                                      <span className={styles.healthGroupTitles}>
+                                        <span className={styles.healthGroupTitle}>{group.title}</span>
+                                        {group.summary && (
+                                          <span className={styles.healthGroupDesc}>{group.summary}</span>
+                                        )}
+                                      </span>
+                                    </span>
+                                    <span className={styles.healthGroupMeta}>
+                                      <span className={styles.healthGroupCount}>
+                                        {group.items.length} {group.items.length === 1 ? "page" : "pages"}
+                                      </span>
+                                      <WebIcon
+                                        name={isOpen ? "chevronUp" : "chevronDown"}
+                                        size={13}
+                                      />
+                                    </span>
+                                  </button>
+
+                                  {isOpen && (
+                                    <div className={styles.healthGroupRows}>
+                                      {displayedItems.map((issue, idx) => {
+                                        const canOpenIssue = Boolean(issue.path && files.includes(issue.path));
+                                        const issueLabel = issue.path
+                                          ? devView
+                                            ? issue.path
+                                            : libraryPageTitle(issue.path)
+                                          : "Workspace";
+                                        const issueEntityType = issue.path
+                                          ? inferEntityTypeFromPath(issue.path)
+                                          : "note";
+                                        const issueMeta = getObjectDisplayMeta(issueEntityType);
+                                        return (
+                                          <div
+                                            key={`${issue.path}-${issue.code}-${idx}`}
+                                            className={`${styles.healthItemRow} ${!showRowMsg ? styles.healthItemRowCompact : ""}`}
+                                            role="listitem"
+                                          >
+                                            <div className={styles.healthItemLead}>
+                                              {issue.path && issueEntityType === "person" ? (
+                                                <span
+                                                  className={`${styles.inspectorOrb} ${styles.inspectorOrbRow}`}
+                                                  aria-hidden="true"
+                                                  data-lead-shape="circle"
+                                                  data-avatar-style="orb"
+                                                  data-person-tone={getPersonAvatarTone(issueLabel)}
+                                                >
+                                                  <span className={styles.inspectorOrbSr}>
+                                                    {getRecordMonogram(issueLabel)}
+                                                  </span>
+                                                </span>
+                                              ) : issue.path && issueEntityType === "company" ? (
+                                                <span
+                                                  className={styles.inspectorAvatarCompanyRow}
+                                                  aria-hidden="true"
+                                                  data-lead-shape="square"
+                                                >
+                                                  {getRecordMonogram(issueLabel)}
+                                                </span>
+                                              ) : (
+                                                <span className={styles.inspectorRowIcon} aria-hidden="true">
+                                                  <WebIcon
+                                                    name={issue.path ? issueMeta.icon : "sliders"}
+                                                    size={13}
+                                                  />
+                                                </span>
+                                              )}
+                                              <div className={styles.healthItemCopy}>
+                                                <div className={styles.healthItemTitleLine}>
+                                                  {canOpenIssue ? (
+                                                    <button
+                                                      type="button"
+                                                      className={styles.okfSourceLink}
+                                                      title={issue.path}
+                                                      onClick={() => openPage(issue.path)}
+                                                    >
+                                                      {issueLabel}
+                                                    </button>
+                                                  ) : (
+                                                    <span
+                                                      className={styles.okfSourcePlain}
+                                                      title={issue.path || undefined}
+                                                    >
+                                                      {issueLabel}
+                                                    </span>
+                                                  )}
+                                                  {issue.path && !devView && (
+                                                    <span className={styles.healthItemObject}>
+                                                      {issueMeta.singular}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                {showRowMsg && (
+                                                  <span className={styles.okfIssueMsg}>{issue.message}</span>
+                                                )}
+                                              </div>
+                                            </div>
+                                            {issue.fix_action === "upgrade_bundle" &&
+                                            okfValidation.writable &&
+                                            !activeWs.readOnly ? (
+                                              <button
+                                                type="button"
+                                                className={styles.tinyBtn}
+                                                disabled={upgradingCurrentBundle}
+                                                onClick={() => void handleUpgradeOkfBundle()}
+                                              >
+                                                Fix
+                                              </button>
+                                            ) : canOpenIssue ? (
+                                              <button
+                                                type="button"
+                                                className={styles.tinyBtn}
+                                                onClick={() => openPage(issue.path)}
+                                              >
+                                                {issue.fix_action === "verify_page" ? "Review" : "Open"}
+                                              </button>
+                                            ) : null}
+                                          </div>
+                                        );
+                                      })}
+                                      {group.items.length > HEALTH_GROUP_INITIAL_LIMIT && (
+                                        <button
+                                          type="button"
+                                          className={styles.healthGroupMoreBtn}
+                                          onClick={() =>
+                                            setHealthGroupShowAll((prev) => ({
+                                              ...prev,
+                                              [group.key]: !showAllRows,
+                                            }))
+                                          }
+                                          data-testid={`okf-health-more-${group.code}`}
+                                        >
+                                          {showAllRows
+                                            ? "Show fewer"
+                                            : `Show ${hiddenCount} more ${hiddenCount === 1 ? "page" : "pages"}`}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {okfValidation.issues_truncated && (
+                            <p className={styles.cardSub}>
+                              Showing the first {okfValidation.issues.length} issues. Resolve top issues and click
+                              Re-check to inspect the rest.
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {activeWs.kind !== "global" && (
-                  <div className={styles.okfBundleBox}>
-                    <div className={styles.okfBundleHead}>
-                      <div>
-                        <h4 className={styles.okfBundleTitle}>Portable OKF v0.3 Bundle</h4>
-                        <div className={styles.cardSub}>
-                          Export or import .zip bundles compatible with Obsidian, Claude Code, and OKF tools.
+                  <div className={styles.okfBundleBox} data-testid="okf-portability-section">
+                    <div className={styles.okfPortabilityHead}>
+                      <h4 className={styles.okfBundleTitle}>Backup &amp; Portability</h4>
+                      <p className={styles.cardSub}>
+                        Download a portable .zip backup of this space, or bring in Markdown notes from Obsidian and
+                        other tools.
+                      </p>
+                    </div>
+                    <div
+                      className={`${styles.okfPortabilityGrid} ${!canImportOkfBundle ? styles.okfPortabilityGridSingle : ""}`}
+                    >
+                      <div className={styles.okfPortabilityPane}>
+                        <div className={styles.okfPortabilityPaneHead}>
+                          <span className={styles.okfPortabilityPaneTitle}>Export backup</span>
+                          <span className={styles.okfPortabilityPaneCopy}>
+                            Save your structured knowledge pages as standard Markdown files.
+                          </span>
+                        </div>
+                        <div className={styles.okfPortabilityControls}>
+                          <LucianCheckbox
+                            checked={okfExportAll}
+                            disabled={exportingCurrentBundle || importingCurrentBundle}
+                            onChange={(e) => setOkfExportAll(e.target.checked)}
+                          >
+                            Include all space pages
+                          </LucianCheckbox>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            disabled={exportingCurrentBundle || importingCurrentBundle}
+                            aria-busy={exportingCurrentBundle}
+                            onClick={() => void handleExportOkfBundle()}
+                          >
+                            <WebIcon name="download" size={13} />
+                            <span>{exportingCurrentBundle ? "Exporting…" : "Export OKF (.zip)"}</span>
+                          </button>
                         </div>
                       </div>
-                      <div className={styles.okfBundleBar}>
-                        <button
-                          type="button"
-                          className={styles.btn}
-                          disabled={exportingCurrentBundle || importingCurrentBundle}
-                          aria-busy={exportingCurrentBundle}
-                          onClick={() => void handleExportOkfBundle()}
-                        >
-                          <WebIcon name="download" size={13} />
-                          <span>{exportingCurrentBundle ? "Exporting…" : "Export OKF (.zip)"}</span>
-                        </button>
-                        {canImportOkfBundle && (
-                          <>
+
+                      {canImportOkfBundle && (
+                        <div className={styles.okfPortabilityPane}>
+                          <div className={styles.okfPortabilityPaneHead}>
+                            <span className={styles.okfPortabilityPaneTitle}>Import archive</span>
+                            <span className={styles.okfPortabilityPaneCopy}>
+                              Add pages from a .zip archive. Existing pages stay safe unless overwrite is enabled.
+                            </span>
+                          </div>
+                          <div className={styles.okfPortabilityControls}>
+                            <LucianCheckbox
+                              checked={okfImportOverwrite}
+                              disabled={importingCurrentBundle}
+                              onChange={(e) => setOkfImportOverwrite(e.target.checked)}
+                            >
+                              Overwrite existing pages on import
+                            </LucianCheckbox>
                             <input
                               ref={okfImportInputRef}
                               type="file"
@@ -4000,26 +4580,8 @@ export function KnowledgeView({
                               <WebIcon name="upload" size={13} />
                               <span>{importingCurrentBundle ? "Importing…" : "Import OKF (.zip)"}</span>
                             </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div className={styles.okfBundleOptions}>
-                      <LucianCheckbox
-                        checked={okfExportAll}
-                        disabled={exportingCurrentBundle || importingCurrentBundle}
-                        onChange={(e) => setOkfExportAll(e.target.checked)}
-                      >
-                        Include all space pages
-                      </LucianCheckbox>
-                      {canImportOkfBundle && (
-                        <LucianCheckbox
-                          checked={okfImportOverwrite}
-                          disabled={importingCurrentBundle}
-                          onChange={(e) => setOkfImportOverwrite(e.target.checked)}
-                        >
-                          Overwrite existing pages on import
-                        </LucianCheckbox>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -4448,6 +5010,798 @@ export function KnowledgeView({
           </ScrollArea>
         );
 
+  const renderPageActionButtons = () => (
+    <>
+      {activeTab === "documents" &&
+        selectedPath &&
+        doc?.writable &&
+        Boolean(doc.sha256) &&
+        !editing &&
+        !isFilePreview &&
+        parsedDoc &&
+        isOkfConceptPath(selectedPath) &&
+        parsedDoc.okf.lifecycleStatus !== "deprecated" &&
+        (parsedDoc.okf.trustTier !== "human-reviewed" ||
+          parsedDoc.okf.isStale ||
+          parsedDoc.okf.isContested) && (
+          <button
+            type="button"
+            className={styles.btn}
+            disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
+            data-u437-tip={
+              parsedDoc.okf.isContested
+                ? "Verify and resolve contested decision back to stable"
+                : parsedDoc.okf.isStale
+                  ? "Re-verify and clear expired review date"
+                  : "Mark as human-reviewed"
+            }
+            onClick={() => void handleVerifyDoc()}
+          >
+            <WebIcon name="check" size={13} />
+            <span>
+              {verifyingCurrentDoc
+                ? "Verifying…"
+                : parsedDoc.okf.verifiedBeforeLastChange ||
+                    (parsedDoc.okf.isStale && parsedDoc.okf.verifiedEvents.length > 0)
+                  ? "Re-verify"
+                  : "Verify"}
+            </span>
+          </button>
+        )}
+
+      {activeTab === "documents" && selectedPath && doc?.writable && !editing && !isFilePreview && (
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.btnPrimary}`}
+          disabled={verifyingCurrentDoc || supersedingCurrentDoc}
+          data-u437-tip="Edit page"
+          onClick={() => {
+            setDraft(doc.content);
+            setEditing(true);
+          }}
+        >
+          <WebIcon name="edit" size={13} />
+          <span>Edit</span>
+        </button>
+      )}
+
+      {activeTab === "documents" && selectedPath && (
+        <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className={styles.iconGhostBtn}
+            aria-label="Page actions"
+            aria-haspopup="menu"
+            aria-expanded={pageMenuOpen}
+            data-u437-tip={pageMenuOpen ? undefined : "Page options"}
+            onClick={() => setPageMenuOpen((v) => !v)}
+          >
+            <WebIcon name="moreHorizontal" size={16} />
+          </button>
+          {pageMenuOpen && (
+            <div className={styles.pageMenu} role="menu" aria-label="Page options">
+              {doc?.writable && !isFilePreview && (
+                <button type="button" role="menuitem" className={styles.pageMenuItem} onClick={openMoveDialog}>
+                  <WebIcon name="folder" size={13} />
+                  <span>Rename or move</span>
+                </button>
+              )}
+              {doc?.writable &&
+                Boolean(doc.sha256) &&
+                !editing &&
+                !isFilePreview &&
+                parsedDoc &&
+                isOkfConceptPath(selectedPath) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.pageMenuItem}
+                    disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
+                    onClick={openSupersedeDialog}
+                  >
+                    <WebIcon name="alertTriangle" size={13} />
+                    <span>
+                      {parsedDoc.okf.lifecycleStatus === "deprecated"
+                        ? "Update replacement page"
+                        : "Deprecate or supersede"}
+                    </span>
+                  </button>
+                )}
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.pageMenuItem}
+                onClick={() => {
+                  setPageMenuOpen(false);
+                  if (typeof window !== "undefined") {
+                    void navigator.clipboard?.writeText(window.location.href);
+                    notifySuccess("Copied page link to clipboard");
+                  }
+                }}
+              >
+                <WebIcon name="copy" size={13} />
+                <span>Copy link</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.pageMenuItem}
+                onClick={() => {
+                  setPageMenuOpen(false);
+                  setFullPageReader(false);
+                  setActiveTab("sync");
+                }}
+              >
+                <WebIcon name="clock" size={13} />
+                <span>View version history</span>
+              </button>
+              {doc?.writable && (
+                <>
+                  <div className={styles.wsDropdownDivider} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`${styles.pageMenuItem} ${styles.pageMenuDanger}`}
+                    onClick={() => void handleDeleteDoc()}
+                  >
+                    <WebIcon name="trash" size={13} />
+                    <span>Delete page</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  const docReaderPane = selectedPath ? (
+    <div className={styles.docBodySplit}>
+      <ScrollArea
+        orientation="vertical"
+        className={styles.docScrollWrap}
+        viewportRef={docScrollRef}
+        viewportClassName={styles.docScroll}
+        overlaySlot={<ScrollFade progress={docFadeProgress} />}
+        onScroll={syncDocScrollFade}
+      >
+        <div className={styles.docInner} style={editing ? { maxWidth: 960 } : undefined}>
+          {docLoading || loadedDocKey !== `${activeWs?.slug ?? ""}/${selectedPath}` ? (
+            <LucianSkeletonList count={4} variant="chat" label="Opening page…" />
+          ) : isFilePreview ? (
+            <div className={styles.fileCard}>
+              <div className={styles.fileCardHead}>
+                <div className={styles.fileExtBadge}>{fileExtensionBadge(selectedPath)}</div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <h1 className={styles.pageTitle} style={{ fontSize: 24, margin: 0 }}>
+                    {friendlyPageTitle(selectedPath)}
+                  </h1>
+                  <p className={styles.cardSub} style={{ marginTop: 4 }}>
+                    Uploaded to {activeWs?.name}. Tina can read this file to answer questions or write
+                    summaries for you.
+                  </p>
+                  {devView && <div className={styles.devPathLine}>{selectedPath}</div>}
+                </div>
+              </div>
+              <div className={styles.inlineForm}>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary}`}
+                  onClick={() => {
+                    setCopilotSeedPrompt(
+                      `Summarize the uploaded file "${friendlyPageTitle(selectedPath)}" (${selectedPath}) and list its key takeaways.`,
+                    );
+                    setCopilotOpen(true);
+                  }}
+                >
+                  <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
+                  <span>Ask Tina to summarize this file</span>
+                </button>
+              </div>
+              {doc?.content && (
+                <div className={styles.filePreviewBox}>
+                  <div className={styles.outlineHead}>File preview</div>
+                  <ScrollArea maxHeight={420} className={styles.filePreviewPre}>
+                    <pre className={styles.filePreviewPreCode}>{doc.content.slice(0, 8000)}</pre>
+                  </ScrollArea>
+                </div>
+              )}
+            </div>
+          ) : editing && doc ? (
+            <KnowledgeDocEditor
+              path={selectedPath}
+              slug={activeWs?.slug}
+              initialContent={doc.content}
+              draft={draft}
+              onDraftChange={setDraft}
+              files={files}
+              busy={busy}
+              devView={devView}
+              commitOnSave={commitOnSave}
+              onCommitOnSaveChange={setCommitOnSave}
+              commitMsg={commitMsg}
+              onCommitMsgChange={setCommitMsg}
+              onSave={() => void handleSaveDoc()}
+              onCancel={() => {
+                if (!confirmDiscardDraft()) return;
+                setEditing(false);
+                setDraft(doc.content);
+              }}
+              onNavigateDoc={handleDocNavigate}
+              resolveTitle={libraryPageTitle}
+            />
+          ) : doc && parsedDoc ? (
+            <>
+              {/* Calm Entity Hero Header + Hairline Properties Strip */}
+              <div className={styles.pageHeader} data-testid="knowledge-page-header">
+                <div className={styles.pageHeroRow}>
+                  {openPageEntityType === "person" ? (
+                    <span
+                      className={`${styles.inspectorOrb} ${styles.pageHeroOrb}`}
+                      aria-hidden="true"
+                      data-lead-shape="circle"
+                      data-avatar-style="orb"
+                      data-person-tone={getPersonAvatarTone(parsedDoc.displayTitle)}
+                    >
+                      <span className={styles.inspectorOrbSr}>{getRecordMonogram(parsedDoc.displayTitle)}</span>
+                    </span>
+                  ) : openPageEntityType === "company" ? (
+                    <span
+                      className={styles.pageHeroCompany}
+                      aria-hidden="true"
+                      data-lead-shape="square"
+                    >
+                      {getRecordMonogram(parsedDoc.displayTitle)}
+                    </span>
+                  ) : (
+                    <span className={styles.pageHeroTile} aria-hidden="true" data-lead-shape="tile">
+                      <WebIcon
+                        name={openPageObjectMeta?.icon ?? openPageCategory?.icon ?? "fileText"}
+                        size={18}
+                      />
+                    </span>
+                  )}
+
+                  <div className={styles.pageHeroText}>
+                    <h1 className={styles.pageTitle}>{parsedDoc.displayTitle}</h1>
+                    <div className={styles.pageSubtitleRow}>
+                      <span className={styles.pageEntityLabel} data-testid="knowledge-page-entity-label">
+                        {openPageObjectMeta?.singular ?? openPageCategory?.singular ?? "Page"}
+                      </span>
+                      {parsedDoc.okf.hasOkfFields &&
+                        (parsedDoc.okf.generatedBy || parsedDoc.okf.verifiedEvents.length > 0) && (
+                          <>
+                            <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                            <span
+                              className={
+                                parsedDoc.okf.trustTier === "human-reviewed"
+                                  ? styles.pageStatusVerified
+                                  : parsedDoc.okf.trustTier === "machine-confirmed"
+                                    ? styles.pageStatusNeutral
+                                    : parsedDoc.okf.verifiedBeforeLastChange
+                                      ? styles.pageStatusWarn
+                                      : styles.pageStatusMuted
+                              }
+                              title={
+                                parsedDoc.okf.trustTier === "human-reviewed" &&
+                                parsedDoc.okf.latestHumanVerification
+                                  ? `Verified by ${parsedDoc.okf.latestHumanVerification.by} at ${parsedDoc.okf.latestHumanVerification.at}`
+                                  : parsedDoc.okf.latestVerification
+                                    ? `Verified by ${parsedDoc.okf.latestVerification.by} at ${parsedDoc.okf.latestVerification.at}`
+                                    : parsedDoc.okf.verifiedBeforeLastChange
+                                      ? parsedDoc.okf.hadHumanVerification
+                                        ? "Edited after last human review — needs re-verification"
+                                        : "Edited after last verification — needs re-verification"
+                                      : parsedDoc.okf.generatedBy
+                                        ? `Generated by ${parsedDoc.okf.generatedBy}${parsedDoc.okf.generatedAt ? ` at ${parsedDoc.okf.generatedAt}` : ""}`
+                                        : undefined
+                              }
+                            >
+                              {parsedDoc.okf.trustTier === "human-reviewed"
+                                ? "Human-reviewed"
+                                : parsedDoc.okf.trustTier === "machine-confirmed"
+                                  ? "Machine-confirmed"
+                                  : parsedDoc.okf.verifiedBeforeLastChange
+                                    ? "Needs re-review"
+                                    : "Unverified"}
+                            </span>
+                          </>
+                        )}
+                      {parsedDoc.okf.isStale && (
+                        <>
+                          <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                          <span
+                            className={styles.pageStatusWarn}
+                            title={
+                              parsedDoc.okf.staleMalformed
+                                ? parsedDoc.okf.staleAfter
+                                  ? `Malformed review date: ${parsedDoc.okf.staleAfter}`
+                                  : "Malformed review date"
+                                : `Review due since ${parsedDoc.okf.staleAfter ?? ""}`
+                            }
+                          >
+                            {parsedDoc.okf.staleMalformed ? "Invalid review date" : "Stale"}
+                          </span>
+                        </>
+                      )}
+                      {parsedDoc.okf.lifecycleStatus === "deprecated" && (
+                        <>
+                          <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                          <span className={styles.pageStatusWarn}>Deprecated</span>
+                        </>
+                      )}
+                      {parsedDoc.okf.isContested && (
+                        <>
+                          <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                          <span
+                            className={styles.pageStatusWarn}
+                            title="Conflicting statements detected across meetings — review sources to resolve"
+                          >
+                            Contested
+                          </span>
+                        </>
+                      )}
+                      {parsedDoc.okf.lifecycleStatus === "draft" && (
+                        <>
+                          <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                          <span className={styles.pageStatusMuted}>Draft</span>
+                        </>
+                      )}
+                      {!doc.writable && (
+                        <>
+                          <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                          <span className={styles.pageStatusMuted}>View only</span>
+                        </>
+                      )}
+                      {parsedDoc.okf.sources.length > 0 && (
+                        <>
+                          <span className={styles.pageMetaDot} aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            className={styles.pageSourceLink}
+                            onClick={() => {
+                              setContextView("sources");
+                              setCopilotOpen(false);
+                              requestAnimationFrame(() => {
+                                contextRef.current?.focus({ preventScroll: true });
+                                contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                              });
+                            }}
+                          >
+                            <WebIcon name="link" size={11} />
+                            <span>
+                              {parsedDoc.okf.sources.length}{" "}
+                              {parsedDoc.okf.sources.length === 1 ? "source" : "sources"}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {(docProperties.length > 0 || parsedDoc.tags.length > 0) && (
+                  <dl className={styles.pagePropsStrip} data-testid="knowledge-page-properties">
+                    {docProperties.map((prop) => (
+                      <div key={prop.key} className={styles.pagePropRow}>
+                        <dt className={styles.pagePropLabel}>{prop.label}</dt>
+                        <dd className={`${styles.pagePropValue} ${prop.warn ? styles.pagePropValueWarn : ""}`}>
+                          {prop.href ? (
+                            <a
+                              href={prop.href}
+                              target={prop.external ? "_blank" : undefined}
+                              rel={prop.external ? "noopener noreferrer" : undefined}
+                              className={styles.pagePropLink}
+                            >
+                              <span>{prop.value}</span>
+                              <WebIcon name="externalLink" size={11} />
+                            </a>
+                          ) : (
+                            <span>{prop.value}</span>
+                          )}
+                        </dd>
+                      </div>
+                    ))}
+                    {parsedDoc.tags.length > 0 && (
+                      <div className={`${styles.pagePropRow} ${styles.pagePropRowFull}`}>
+                        <dt className={styles.pagePropLabel}>Tags</dt>
+                        <dd className={styles.pagePropTags}>
+                          {parsedDoc.tags.map((tag) => (
+                            <span key={tag} className={styles.inspectorTagPill}>#{tag}</span>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
+
+                {devView && (
+                  <div className={styles.devMetaBar} aria-label="Developer metadata">
+                    <span className={styles.devPathLine}>{selectedPath}</span>
+                    {parsedDoc.fields.map(([k, v], i) => (
+                      <span key={`${k}-${i}`} className={styles.fmItem}>
+                        <span className={styles.fmKey}>{k}</span>
+                        <span className={styles.fmVal}>{v}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {parsedDoc.okf.lifecycleStatus === "deprecated" && (() => {
+                const replacementPath = parsedDoc.okf.supersededByPath;
+                const replacementExists = Boolean(replacementPath && files.includes(replacementPath));
+                const replacementLabel = replacementPath
+                  ? devView
+                    ? replacementPath
+                    : friendlyPageTitle(replacementPath)
+                  : null;
+                return (
+                  <div className={styles.okfNoticeBanner} role="status">
+                    <div>
+                      <strong>Deprecated concept</strong>
+                      <span title={replacementPath ?? undefined}>
+                        {replacementLabel
+                          ? replacementExists
+                            ? `Replaced by ${replacementLabel}`
+                            : `Replaced by ${replacementLabel} (not found in this space)`
+                          : "Kept for history and links — not current."}
+                      </span>
+                    </div>
+                    {replacementPath && replacementExists && (
+                      <button
+                        type="button"
+                        className={styles.knowledgeLink}
+                        onClick={() => handleDocNavigate({ path: replacementPath })}
+                      >
+                        Open replacement
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {parsedDoc.okf.isContested && (
+                <div className={styles.okfNoticeBanner} role="status">
+                  <div>
+                    <strong>Contested decision</strong>
+                    <span>
+                      Conflicting statements were detected across meetings — review provenance sources, then Verify or Deprecate &amp; supersede.
+                    </span>
+                  </div>
+                  <div className={styles.libraryActions}>
+                    {parsedDoc.okf.sources.length > 0 && (
+                      <button
+                        type="button"
+                        className={styles.knowledgeLink}
+                        onClick={() => {
+                          setContextView("sources");
+                          setCopilotOpen(false);
+                          requestAnimationFrame(() => {
+                            contextRef.current?.focus({ preventScroll: true });
+                            contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                          });
+                        }}
+                      >
+                        View sources
+                      </button>
+                    )}
+                    {doc?.writable &&
+                      Boolean(doc.sha256) &&
+                      !editing &&
+                      !isFilePreview &&
+                      selectedPath &&
+                      isOkfConceptPath(selectedPath) && (
+                        <button
+                          type="button"
+                          className={styles.knowledgeLink}
+                          disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
+                          onClick={openSupersedeDialog}
+                        >
+                          Deprecate &amp; supersede
+                        </button>
+                      )}
+                  </div>
+                </div>
+              )}
+
+              {selectedSource?.meeting && (
+                <div className={styles.meetingProvenance}>
+                  <div>
+                    <span>Source meeting</span>
+                    <strong>{meetingTitles.get(selectedSource.meeting) || "Linked meeting"}</strong>
+                  </div>
+                  <div className={styles.libraryActions}>
+                    {!(parsedDoc.okf.isContested && parsedDoc.okf.sources.length > 0) && (
+                      <button
+                        type="button"
+                        className={styles.knowledgeLink}
+                        onClick={() => {
+                          setContextView("sources");
+                          setCopilotOpen(false);
+                          requestAnimationFrame(() => {
+                            contextRef.current?.focus({ preventScroll: true });
+                            contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                          });
+                        }}
+                      >
+                        View sources
+                      </button>
+                    )}
+                    {selectedSource.answer ? (
+                      <a
+                        className={styles.knowledgeLink}
+                        href={"/meetings/" + selectedSource.meeting + "?answer=" + selectedSource.answer}
+                      >
+                        Open source meeting
+                      </a>
+                    ) : onOpenMeeting && (
+                      <button
+                        type="button"
+                        className={styles.knowledgeLink}
+                        onClick={() => onOpenMeeting(selectedSource.meeting!)}
+                      >
+                        Open source meeting
+                      </button>
+                    )}
+                  </div>
+                  {selectedSource.answer && checkedSource?.state !== "verified" && (
+                    <p role="status" className={styles.sourceHint}>
+                      {checkedSource?.state === "stale" ? "Meeting sources have changed. Check before using this note."
+                        : checkedSource?.state === "unavailable" ? "Could not verify the meeting sources."
+                        : "Checking meeting sources…"}
+                    </p>
+                  )}
+                </div>
+              )}
+              <div ref={docProseRef} className={styles.docProse}>
+                <DocNavContext.Provider value={handleDocNavigate}>
+                  <DocMetaContext.Provider value={{ path: selectedPath, slug: activeWs?.slug }}>
+                    <MdxDoc>{parsedDoc.bodyWithoutLeadingH1}</MdxDoc>
+                  </DocMetaContext.Provider>
+                </DocNavContext.Provider>
+              </div>
+              <LucianSelectionTooltip
+                containerRef={docProseRef}
+                onAskQuote={(quote) => {
+                  setCopilotSeedPrompt(
+                    `About "${parsedDoc.displayTitle}":\n> ${quote}\n\nExplain or summarize the context around this excerpt.`,
+                  );
+                  setCopilotOpen(true);
+                }}
+              />
+            </>
+          ) : (
+            <p className={styles.cardSub}>This page could not be opened.</p>
+          )}
+        </div>
+      </ScrollArea>
+
+      {showOutlineRail && (() => {
+        const okfSources = parsedDoc?.okf.sources ?? [];
+        const hasContextSources = Boolean(selectedSource?.meeting || okfSources.length > 0);
+        const effectiveContextView =
+          contextView === "sources" && !hasContextSources ? "outline" : contextView;
+        return (
+          <ScrollArea
+            orientation="vertical"
+            ref={contextRef}
+            className={styles.outlineRail}
+            viewportClassName={styles.outlineRailViewport}
+            contentClassName={styles.outlineRailContent}
+            viewportProps={{ role: "complementary", tabIndex: -1, "aria-label": "Page context" }}
+          >
+            <div className={styles.contextActions}>
+              {hasContextSources ? (
+                <div className={styles.contextTabs}>
+                  <LucianSlidingTabs<"outline" | "sources">
+                    ariaLabel="Page context view"
+                    value={effectiveContextView === "sources" ? "sources" : "outline"}
+                    onChange={(next) => setContextView(next)}
+                    tabs={CONTEXT_RAIL_TABS}
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={styles.contextButton}
+                  aria-pressed={effectiveContextView === "outline"}
+                  onClick={() => setContextView(effectiveContextView === "outline" ? null : "outline")}
+                >
+                  Outline
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.contextButton}
+                aria-label="Ask Tina about this page"
+                onClick={() => setCopilotOpen(true)}
+              >
+                Ask Tina
+              </button>
+            </div>
+            {effectiveContextView === "sources" && hasContextSources && (
+              <div className={styles.contextContent}>
+                {selectedSource?.meeting && (
+                  <section className={styles.outlineSection} aria-label="Transcript sources">
+                    {selectedSource.answer
+                      ? <MeetingSourceList meeting={selectedSource.meeting} check={checkedSource} />
+                      : <p className={styles.sourceHint}>Open the source meeting to browse its transcript.</p>}
+                  </section>
+                )}
+                {okfSources.length > 0 && (
+                  <section className={styles.outlineSection} aria-label="Document sources">
+                    <div className={styles.outlineHead}>Document sources ({okfSources.length})</div>
+                    <div className={styles.okfSourceList}>
+                      {okfSources.map((src, idx) => {
+                        const bundleExists = Boolean(src.bundlePath && files.includes(src.bundlePath));
+                        const metaBits = [
+                          src.author,
+                          src.lastModified
+                            ? formatOkfDateInput(src.lastModified) || src.lastModified
+                            : null,
+                        ].filter(Boolean);
+                        const showRawUri =
+                          !src.externalHref &&
+                          !src.audioUrl &&
+                          !src.meetingId &&
+                          (!src.bundlePath || !bundleExists) &&
+                          (Boolean(src.bundlePath) || src.resource !== src.label);
+                        return (
+                          <div key={`${src.id ?? src.resource}-${idx}`} className={styles.okfSourceCard}>
+                            <div className={styles.okfSourceHead}>
+                              {src.id && <span className={styles.okfSourceId}>{src.id}</span>}
+                              {src.externalHref ? (
+                                <a
+                                  href={src.externalHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={styles.okfSourceLink}
+                                  title={src.externalHref}
+                                >
+                                  <span>{src.label}</span>
+                                  <WebIcon name="externalLink" size={11} />
+                                </a>
+                              ) : src.bundlePath && bundleExists ? (
+                                <button
+                                  type="button"
+                                  className={styles.okfSourceLink}
+                                  title={src.bundlePath}
+                                  onClick={() => handleDocNavigate({ path: src.bundlePath! })}
+                                >
+                                  <WebIcon name="link" size={11} />
+                                  <span>{src.title || libraryPageTitle(src.bundlePath)}</span>
+                                </button>
+                              ) : src.meetingId ? (
+                                onOpenMeeting ? (
+                                  <button
+                                    type="button"
+                                    className={styles.okfSourceLink}
+                                    title={`Open Meeting #${src.meetingId}`}
+                                    onClick={() => onOpenMeeting(src.meetingId!)}
+                                  >
+                                    <WebIcon name="link" size={11} />
+                                    <span>{src.label}</span>
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={`/meetings/${src.meetingId}`}
+                                    className={styles.okfSourceLink}
+                                    title={`Open Meeting #${src.meetingId}`}
+                                  >
+                                    <WebIcon name="link" size={11} />
+                                    <span>{src.label}</span>
+                                  </a>
+                                )
+                              ) : (
+                                <span className={styles.okfSourcePlain}>
+                                  {src.label}
+                                </span>
+                              )}
+                            </div>
+                            {metaBits.length > 0 && (
+                              <div className={styles.okfSourceMeta}>
+                                {metaBits.map((bit, bIdx) => (
+                                  <span key={bIdx}>{bit}</span>
+                                ))}
+                              </div>
+                            )}
+                            {src.description && <p className={styles.okfSourceDesc}>{src.description}</p>}
+                            {src.audioUrl && (
+                              <audio
+                                controls
+                                preload="none"
+                                aria-label={`Play source audio: ${src.label}`}
+                                src={src.audioUrl}
+                                style={{ width: "100%", marginTop: 4 }}
+                              />
+                            )}
+                            {showRawUri && (
+                              <span className={styles.okfSourceUri}>
+                                {src.resource}
+                                {src.bundlePath && !bundleExists ? " (not found)" : ""}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
+            {(effectiveContextView === "outline" || (hasContextSources && effectiveContextView !== "sources")) && (
+              <div className={styles.contextContent}>
+                {outlineHeadings.length > 0 && (
+                  <div className={styles.outlineSection}>
+                    <LucianScrollToc
+                      headings={outlineHeadings}
+                      scrollContainerRef={docScrollRef}
+                      contentRef={docProseRef}
+                      docKey={!docLoading && loadedDocKey === `${activeWs?.slug ?? ""}/${selectedPath}` ? loadedDocKey : null}
+                      onSelectHeading={scrollToHeading}
+                    />
+                  </div>
+                )}
+
+                <div className={styles.outlineSection} data-testid="knowledge-backlinks-section">
+                  <div className={styles.inspectorGroupTitle}>
+                    <span>Mentioned in</span>
+                    <span className={styles.inspectorGroupCount}>{cleanBacklinks.length}</span>
+                  </div>
+                  {backlinksLoading ? (
+                    <span className={styles.cardSub}>Checking links…</span>
+                  ) : cleanBacklinks.length === 0 ? (
+                    <span className={styles.cardSub}>No other pages link here yet.</span>
+                  ) : (
+                    <div className={styles.inspectorLinkList}>
+                      {cleanBacklinks.map((bl) => (
+                        <button
+                          key={bl.path}
+                          type="button"
+                          className={styles.inspectorLinkRow}
+                          onClick={() => openPage(bl.path)}
+                          data-testid={`knowledge-backlink-${bl.path}`}
+                        >
+                          {bl.entityType === "person" ? (
+                            <span
+                              className={`${styles.inspectorOrb} ${styles.inspectorOrbRow}`}
+                              aria-hidden="true"
+                              data-lead-shape="circle"
+                              data-avatar-style="orb"
+                              data-person-tone={getPersonAvatarTone(bl.title)}
+                            >
+                              <span className={styles.inspectorOrbSr}>{getRecordMonogram(bl.title)}</span>
+                            </span>
+                          ) : bl.entityType === "company" ? (
+                            <span
+                              className={styles.inspectorAvatarCompanyRow}
+                              aria-hidden="true"
+                              data-lead-shape="square"
+                            >
+                              {getRecordMonogram(bl.title)}
+                            </span>
+                          ) : (
+                            <span className={styles.inspectorRowIcon} aria-hidden="true">
+                              <WebIcon name={bl.icon} size={13} />
+                            </span>
+                          )}
+                          <span className={styles.treeLabel}>{bl.title}</span>
+                          <span className={styles.inspectorLinkMeta}>{bl.singular}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </ScrollArea>
+        );
+      })()}
+    </div>
+  ) : null;
+
   return (
     <div
       className={`${styles.shell} ${dragActive ? styles.dropActive : ""}`}
@@ -4469,7 +5823,7 @@ export function KnowledgeView({
         <LucianUploadDropOverlay workspaceName={activeWs.name} />
       )}
 
-      {layoutMode === "objects" && !fullPageReader && activeWs ? (
+      {layoutMode === "objects" && activeWs ? (
         <OkfObjectWorkspace
           workspaceKey={`${activeWs.id}:${activeWs.slug ?? ""}`}
           okfStatus={okfStatus}
@@ -4477,7 +5831,15 @@ export function KnowledgeView({
           titleOverrides={workspaceTitleOverrides}
           writable={!activeWs.readOnly && activeWs.kind !== "global"}
           activeRecordPath={selectedPath}
-          activeMode={activeTab === "graph" ? "graph" : activeTab === "sync" ? "sync" : "objects"}
+          activeMode={
+            activeTab === "graph"
+              ? "graph"
+              : activeTab === "sync"
+                ? "sync"
+                : fullPageReader && selectedPath
+                  ? "document"
+                  : "objects"
+          }
           initialObjectId={activeObjectId}
           memoryTopicCount={memoryData?.total_topics ?? 0}
           healthIssueCount={okfValidation?.summary.errors ?? 0}
@@ -4488,7 +5850,18 @@ export function KnowledgeView({
           verifyingPath={quickVerifyingPath}
           isLoading={libraryLoading}
           onObjectChange={setActiveObjectId}
-          onReturnToObjects={() => setActiveTab("documents")}
+          onReturnToObjects={() => {
+            if (!confirmDiscardDraft()) return false;
+            setEditing(false);
+            if (fullPageReader) {
+              setFullPageReader(false);
+              setSelectedPath(null);
+            } else {
+              setSelectedPath((prev) => (prev && isUploadedOrNonMarkdown(prev) ? null : prev));
+            }
+            setActiveTab("documents");
+            return true;
+          }}
           sidebarHeaderSlot={
             <LucianSpaceSwitcher
               open={wsMenuOpen}
@@ -4614,15 +5987,21 @@ export function KnowledgeView({
               task: "task",
               meeting: "meeting",
               concept: "concept",
+              research: "research",
               note: "notes",
             };
-            if (obj.isCustom) {
+            const mappedKind = kindMap[obj.id];
+            if (mappedKind) {
+              setNewDocCustomEntityType(null);
+              setNewDocKind(mappedKind);
+            } else if (obj.isCustom) {
               setNewDocCustomEntityType(obj.id);
               setNewDocKind("wiki");
             } else {
               setNewDocCustomEntityType(null);
-              setNewDocKind(kindMap[obj.id] ?? "wiki");
+              setNewDocKind("wiki");
             }
+            setNewDocFields({});
             setNewDocOpen(true);
           }}
           onBulkVerify={async (paths) => {
@@ -4855,16 +6234,138 @@ export function KnowledgeView({
           onOpenGraph={() => {
             if (!confirmDiscardDraft()) return;
             setEditing(false);
+            setFullPageReader(false);
             setSelectedPath(null);
             setActiveTab("graph");
           }}
           onOpenSync={() => {
             if (!confirmDiscardDraft()) return;
             setEditing(false);
+            setFullPageReader(false);
             setSelectedPath(null);
             setActiveTab("sync");
           }}
           onToggleDevView={() => switchLayoutMode("classic")}
+          renderDocument={({ onOpenMobileSidebar, onSelectObject, activeObject }) => {
+            const docCrumbs: BreadcrumbStep[] = [];
+            if (selectedPath) {
+              if (devView) {
+                const segs = selectedPath.split("/").filter(Boolean);
+                segs.forEach((seg, idx) => {
+                  const isLast = idx === segs.length - 1;
+                  const dirPath = segs.slice(0, idx + 1).join("/");
+                  docCrumbs.push({
+                    id: `path:${dirPath}`,
+                    label: seg,
+                    title: isLast ? selectedPath : dirPath,
+                  });
+                });
+              } else {
+                const groupLabel = openPageObjectMeta?.label ?? openPageCategory?.label;
+                if (groupLabel) {
+                  docCrumbs.push({
+                    id: openPageEntityType ? `obj:${openPageEntityType}` : `cat:${openPageCategory?.id ?? "page"}`,
+                    label: groupLabel,
+                    onClick: openPageEntityType
+                      ? () => onSelectObject(openPageEntityType as OkfObjectId)
+                      : () => {
+                          void exitFullPageReader();
+                        },
+                  });
+                }
+                docCrumbs.push({
+                  id: `doc:${selectedPath}`,
+                  label: openPageTitle || friendlyPageTitle(selectedPath),
+                  title: openPageTitle || selectedPath,
+                });
+              }
+            }
+            return (
+              <div
+                className={`${okfWsStyles.surfaceWrap} ${styles.docEmbeddedSurface}`}
+                data-testid="okf-document-view"
+              >
+                <header className={`${styles.topBar} ${styles.docEmbeddedTopBar}`}>
+                  <div className={styles.topBarLeft}>
+                    <button
+                      type="button"
+                      className={`${okfWsStyles.ghostBtn} ${okfWsStyles.mobileMenuBtn}`}
+                      onClick={onOpenMobileSidebar}
+                      aria-label="Open objects navigation"
+                    >
+                      <WebIcon name="sidebar" size={14} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={styles.backToObjectBtn}
+                      aria-label={`Back to ${activeObject.label}`}
+                      title={`Back to ${activeObject.label}`}
+                      onClick={() => void exitFullPageReader()}
+                      data-testid="knowledge-back-to-objects"
+                    >
+                      <WebIcon name="arrowLeft" size={13} />
+                      <span>Back</span>
+                    </button>
+
+                    <span className={okfWsStyles.headDivider} aria-hidden="true" />
+
+                    {(canGoBack || canGoForward) && (
+                      <LucianGlidingTooltipGroup
+                        className={styles.historyBtns}
+                        placement="bottom"
+                        testId="knowledge-history-tooltips"
+                      >
+                        <button
+                          type="button"
+                          className={styles.iconGhostBtn}
+                          aria-label="Back in reading history"
+                          data-u437-tip="Back"
+                          data-u437-keys="Alt|←"
+                          disabled={!canGoBack}
+                          onClick={() => goHistory(-1)}
+                        >
+                          <WebIcon name="arrowLeft" size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.iconGhostBtn}
+                          aria-label="Forward in reading history"
+                          data-u437-tip="Forward"
+                          data-u437-keys="Alt|→"
+                          disabled={!canGoForward}
+                          onClick={() => goHistory(1)}
+                        >
+                          <WebIcon name="chevronRight" size={13} />
+                        </button>
+                      </LucianGlidingTooltipGroup>
+                    )}
+
+                    <LucianBreadcrumb ariaLabel="Location" items={docCrumbs} />
+                  </div>
+
+                  <LucianGlidingTooltipGroup
+                    className={styles.topBarActions}
+                    placement="bottom"
+                    testId="knowledge-action-tooltips"
+                  >
+                    <button
+                      type="button"
+                      className={`${styles.btn} ${copilotOpen ? styles.btnPrimary : ""}`}
+                      aria-pressed={copilotOpen}
+                      data-u437-tip={copilotOpen ? "Hide Ask Tina" : "Ask Tina about this page"}
+                      onClick={() => setCopilotOpen((v) => !v)}
+                    >
+                      <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
+                      <span>Ask Tina</span>
+                    </button>
+                    {renderPageActionButtons()}
+                  </LucianGlidingTooltipGroup>
+                </header>
+                <div className={styles.docPane}>{docReaderPane}</div>
+              </div>
+            );
+          }}
           renderGraph={({ onOpenMobileSidebar }) => (
             <div className={okfWsStyles.surfaceWrap} data-testid="okf-graph-view">
               <div className={okfWsStyles.toolbar}>
@@ -5450,146 +6951,7 @@ export function KnowledgeView({
               <span>Ask Tina</span>
             </button>
 
-            {activeTab === "documents" &&
-              selectedPath &&
-              doc?.writable &&
-              Boolean(doc.sha256) &&
-              !editing &&
-              !isFilePreview &&
-              parsedDoc &&
-              isOkfConceptPath(selectedPath) &&
-              parsedDoc.okf.lifecycleStatus !== "deprecated" &&
-              (parsedDoc.okf.trustTier !== "human-reviewed" ||
-                parsedDoc.okf.isStale ||
-                parsedDoc.okf.isContested) && (
-                <button
-                  type="button"
-                  className={styles.btn}
-                  disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
-                  data-u437-tip={
-                    parsedDoc.okf.isContested
-                      ? "Verify and resolve contested decision back to stable (OKF v0.3)"
-                      : parsedDoc.okf.isStale
-                        ? "Re-verify and clear expired review date (OKF v0.3)"
-                        : "Mark as human-reviewed (OKF v0.3)"
-                  }
-                  onClick={() => void handleVerifyDoc()}
-                >
-                  <WebIcon name="check" size={13} />
-                  <span>
-                    {verifyingCurrentDoc
-                      ? "Verifying…"
-                      : parsedDoc.okf.verifiedBeforeLastChange ||
-                          (parsedDoc.okf.isStale && parsedDoc.okf.verifiedEvents.length > 0)
-                        ? "Re-verify"
-                        : "Verify"}
-                  </span>
-                </button>
-              )}
-
-            {activeTab === "documents" && selectedPath && doc?.writable && !editing && !isFilePreview && (
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={verifyingCurrentDoc || supersedingCurrentDoc}
-                data-u437-tip="Edit page"
-                onClick={() => {
-                  setDraft(doc.content);
-                  setEditing(true);
-                }}
-              >
-                <WebIcon name="edit" size={13} />
-                <span>Edit</span>
-              </button>
-            )}
-
-            {activeTab === "documents" && selectedPath && (
-              <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  className={styles.iconGhostBtn}
-                  aria-label="Page actions"
-                  aria-haspopup="menu"
-                  aria-expanded={pageMenuOpen}
-                  data-u437-tip={pageMenuOpen ? undefined : "Page options"}
-                  onClick={() => setPageMenuOpen((v) => !v)}
-                >
-                  <WebIcon name="moreHorizontal" size={16} />
-                </button>
-                {pageMenuOpen && (
-                  <div className={styles.pageMenu} role="menu" aria-label="Page options">
-                    {doc?.writable && !isFilePreview && (
-                      <button type="button" role="menuitem" className={styles.pageMenuItem} onClick={openMoveDialog}>
-                        <WebIcon name="folder" size={13} />
-                        <span>Rename or move</span>
-                      </button>
-                    )}
-                    {doc?.writable &&
-                      Boolean(doc.sha256) &&
-                      !editing &&
-                      !isFilePreview &&
-                      parsedDoc &&
-                      isOkfConceptPath(selectedPath) && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={styles.pageMenuItem}
-                          disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
-                          onClick={openSupersedeDialog}
-                        >
-                          <WebIcon name="alertTriangle" size={13} />
-                          <span>
-                            {parsedDoc.okf.lifecycleStatus === "deprecated"
-                              ? "Update replacement page"
-                              : "Deprecate or supersede"}
-                          </span>
-                        </button>
-                      )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.pageMenuItem}
-                      onClick={() => {
-                        setPageMenuOpen(false);
-                        if (typeof window !== "undefined") {
-                          void navigator.clipboard?.writeText(window.location.href);
-                          notifySuccess("Copied page link to clipboard");
-                        }
-                      }}
-                    >
-                      <WebIcon name="copy" size={13} />
-                      <span>Copy link</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.pageMenuItem}
-                      onClick={() => {
-                        setPageMenuOpen(false);
-                        setActiveTab("sync");
-                      }}
-                    >
-                      <WebIcon name="clock" size={13} />
-                      <span>View version history</span>
-                    </button>
-                    {doc?.writable && (
-                      <>
-                        <div className={styles.wsDropdownDivider} />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={`${styles.pageMenuItem} ${styles.pageMenuDanger}`}
-                          onClick={() => void handleDeleteDoc()}
-                        >
-                          <WebIcon name="trash" size={13} />
-                          <span>Delete page</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            {renderPageActionButtons()}
           </LucianGlidingTooltipGroup>
         </header>
 
@@ -5840,541 +7202,7 @@ export function KnowledgeView({
                 </div>
               </ScrollArea>
             ) : (
-              /* ── CLEAN PAGE READER / EDITOR / UPLOADED FILE VIEW ── */
-              <div className={styles.docBodySplit}>
-                <ScrollArea
-                  orientation="vertical"
-                  className={styles.docScrollWrap}
-                  viewportRef={docScrollRef}
-                  viewportClassName={styles.docScroll}
-                >
-                  <div className={styles.docInner} style={editing ? { maxWidth: 960 } : undefined}>
-                    {docLoading || loadedDocKey !== `${activeWs.slug ?? ""}/${selectedPath}` ? (
-                      <LucianSkeletonList count={4} variant="chat" label="Opening page…" />
-                    ) : isFilePreview ? (
-                      <div className={styles.fileCard}>
-                        <div className={styles.fileCardHead}>
-                          <div className={styles.fileExtBadge}>{fileExtensionBadge(selectedPath)}</div>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <h1 className={styles.pageTitle} style={{ fontSize: 24, margin: 0 }}>
-                              {friendlyPageTitle(selectedPath)}
-                            </h1>
-                            <p className={styles.cardSub} style={{ marginTop: 4 }}>
-                              Uploaded to {activeWs?.name}. Tina can read this file to answer questions or write
-                              summaries for you.
-                            </p>
-                            {devView && <div className={styles.devPathLine}>{selectedPath}</div>}
-                          </div>
-                        </div>
-                        <div className={styles.inlineForm}>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            onClick={() => {
-                              setCopilotSeedPrompt(
-                                `Summarize the uploaded file "${friendlyPageTitle(selectedPath)}" (${selectedPath}) and list its key takeaways.`,
-                              );
-                              setCopilotOpen(true);
-                            }}
-                          >
-                            <TinaPetAvatar size={16} state="idle" animated={false} interactive={false} />
-                            <span>Ask Tina to summarize this file</span>
-                          </button>
-                        </div>
-                        {doc?.content && (
-                          <div className={styles.filePreviewBox}>
-                            <div className={styles.outlineHead}>File preview</div>
-                            <ScrollArea maxHeight={420} className={styles.filePreviewPre}>
-                              <pre className={styles.filePreviewPreCode}>{doc.content.slice(0, 8000)}</pre>
-                            </ScrollArea>
-                          </div>
-                        )}
-                      </div>
-                    ) : editing && doc ? (
-                      <KnowledgeDocEditor
-                        path={selectedPath}
-                        slug={activeWs?.slug}
-                        initialContent={doc.content}
-                        draft={draft}
-                        onDraftChange={setDraft}
-                        files={files}
-                        busy={busy}
-                        devView={devView}
-                        commitOnSave={commitOnSave}
-                        onCommitOnSaveChange={setCommitOnSave}
-                        commitMsg={commitMsg}
-                        onCommitMsgChange={setCommitMsg}
-                        onSave={() => void handleSaveDoc()}
-                        onCancel={() => {
-                          if (!confirmDiscardDraft()) return;
-                          setEditing(false);
-                          setDraft(doc.content);
-                        }}
-                        onNavigateDoc={handleDocNavigate}
-                        resolveTitle={libraryPageTitle}
-                      />
-                    ) : doc && parsedDoc ? (
-                      <>
-                        {/* Clean Notion-Style Page Header */}
-                        <div className={styles.pageHeader}>
-                          <div className={styles.pageMetaRow}>
-                            {openPageCategory && (
-                              <span className={styles.categoryPill}>
-                                <WebIcon name={openPageCategory.icon} size={12} />
-                                <span>{openPageCategory.singular}</span>
-                              </span>
-                            )}
-                            {!doc.writable && <span className={styles.wsTag}>View only</span>}
-                            {parsedDoc.okf.hasOkfFields && (parsedDoc.okf.generatedBy || parsedDoc.okf.verifiedEvents.length > 0) && (
-                              <span
-                                className={
-                                  parsedDoc.okf.trustTier === "human-reviewed"
-                                    ? styles.okfPillHuman
-                                    : parsedDoc.okf.trustTier === "machine-confirmed"
-                                      ? styles.okfPillMachine
-                                      : parsedDoc.okf.verifiedBeforeLastChange
-                                        ? styles.okfPillWarn
-                                        : styles.okfPillMuted
-                                }
-                                title={
-                                  parsedDoc.okf.trustTier === "human-reviewed" && parsedDoc.okf.latestHumanVerification
-                                    ? `Verified by ${parsedDoc.okf.latestHumanVerification.by} at ${parsedDoc.okf.latestHumanVerification.at}`
-                                    : parsedDoc.okf.latestVerification
-                                      ? `Verified by ${parsedDoc.okf.latestVerification.by} at ${parsedDoc.okf.latestVerification.at}`
-                                      : parsedDoc.okf.verifiedBeforeLastChange
-                                        ? parsedDoc.okf.hadHumanVerification
-                                          ? "Edited after last human review — needs re-verification"
-                                          : "Edited after last verification — needs re-verification"
-                                        : parsedDoc.okf.generatedBy
-                                          ? `Generated by ${parsedDoc.okf.generatedBy}${parsedDoc.okf.generatedAt ? ` at ${parsedDoc.okf.generatedAt}` : ""}`
-                                          : undefined
-                                }
-                              >
-                                {parsedDoc.okf.trustTier === "human-reviewed"
-                                  ? "Human-reviewed"
-                                  : parsedDoc.okf.trustTier === "machine-confirmed"
-                                    ? "Machine-confirmed"
-                                    : parsedDoc.okf.verifiedBeforeLastChange
-                                      ? "Needs re-review"
-                                      : "Unverified"}
-                              </span>
-                            )}
-                            {parsedDoc.okf.isStale && (
-                              <span
-                                className={styles.okfPillWarn}
-                                title={
-                                  parsedDoc.okf.staleMalformed
-                                    ? parsedDoc.okf.staleAfter
-                                      ? `Malformed stale_after value: ${parsedDoc.okf.staleAfter}`
-                                      : "Malformed stale_after value"
-                                    : `Review due since ${parsedDoc.okf.staleAfter ?? ""}`
-                                }
-                              >
-                                {parsedDoc.okf.staleMalformed ? "Invalid review date" : "Stale"}
-                              </span>
-                            )}
-                            {parsedDoc.okf.lifecycleStatus === "deprecated" && (
-                              <span className={styles.okfPillWarn}>Deprecated</span>
-                            )}
-                            {parsedDoc.okf.isContested && (
-                              <span
-                                className={styles.okfPillWarn}
-                                title="Conflicting statements detected across meetings — resolve or supersede"
-                              >
-                                Contested
-                              </span>
-                            )}
-                            {parsedDoc.okf.lifecycleStatus === "draft" && (
-                              <span className={styles.okfPillMuted}>Draft</span>
-                            )}
-                            {parsedDoc.okf.staleAfter && !parsedDoc.okf.isStale && !parsedDoc.okf.staleMalformed && (
-                              <span
-                                className={styles.humanMetaPill}
-                                title={`Scheduled OKF review date: ${parsedDoc.okf.staleAfter}`}
-                              >
-                                <span className={styles.humanMetaLabel}>Review by</span>
-                                <span>{formatOkfDateInput(parsedDoc.okf.staleAfter) || parsedDoc.okf.staleAfter}</span>
-                              </span>
-                            )}
-                            {parsedDoc.okf.sources.length > 0 && (
-                              <button
-                                type="button"
-                                className={styles.okfSourceBtnPill}
-                                onClick={() => {
-                                  setContextView("sources");
-                                  setCopilotOpen(false);
-                                  requestAnimationFrame(() => {
-                                    contextRef.current?.focus({ preventScroll: true });
-                                    contextRef.current?.scrollIntoView?.({ block: "nearest" });
-                                  });
-                                }}
-                              >
-                                <WebIcon name="link" size={11} />
-                                <span>
-                                  {parsedDoc.okf.sources.length}{" "}
-                                  {parsedDoc.okf.sources.length === 1 ? "source" : "sources"}
-                                </span>
-                              </button>
-                            )}
-                            {humanMeta
-                              .filter((m) => !(
-                                m.label === "Status" &&
-                                (parsedDoc.okf.lifecycleStatus === "deprecated" ||
-                                  parsedDoc.okf.lifecycleStatus === "draft" ||
-                                  parsedDoc.okf.isContested)
-                              ))
-                              .map((m) => (
-                                <span key={m.label} className={styles.humanMetaPill}>
-                                  <span className={styles.humanMetaLabel}>{m.label}</span>
-                                  <span>{m.value}</span>
-                                </span>
-                              ))}
-                          </div>
-
-                          <h1 className={styles.pageTitle}>{parsedDoc.displayTitle}</h1>
-
-                          {devView && (
-                            <div className={styles.devMetaBar} aria-label="Developer metadata">
-                              <span className={styles.devPathLine}>{selectedPath}</span>
-                              {parsedDoc.fields.map(([k, v], i) => (
-                                <span key={`${k}-${i}`} className={styles.fmItem}>
-                                  <span className={styles.fmKey}>{k}</span>
-                                  <span className={styles.fmVal}>{v}</span>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        {parsedDoc.okf.lifecycleStatus === "deprecated" && (() => {
-                          const replacementPath = parsedDoc.okf.supersededByPath;
-                          const replacementExists = Boolean(replacementPath && files.includes(replacementPath));
-                          const replacementLabel = replacementPath
-                            ? devView
-                              ? replacementPath
-                              : friendlyPageTitle(replacementPath)
-                            : null;
-                          return (
-                            <div className={styles.okfNoticeBanner} role="status">
-                              <div>
-                                <strong>Deprecated concept</strong>
-                                <span title={replacementPath ?? undefined}>
-                                  {replacementLabel
-                                    ? replacementExists
-                                      ? `Replaced by ${replacementLabel}`
-                                      : `Replaced by ${replacementLabel} (not found in this space)`
-                                    : "Kept for history and links — not current."}
-                                </span>
-                              </div>
-                              {replacementPath && replacementExists && (
-                                <button
-                                  type="button"
-                                  className={styles.knowledgeLink}
-                                  onClick={() => handleDocNavigate({ path: replacementPath })}
-                                >
-                                  Open replacement
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                        {parsedDoc.okf.isContested && (
-                          <div className={styles.okfNoticeBanner} role="status">
-                            <div>
-                              <strong>Contested decision</strong>
-                              <span>
-                                Conflicting statements were detected across meetings — review provenance sources, then Verify or Deprecate &amp; supersede.
-                              </span>
-                            </div>
-                            <div className={styles.libraryActions}>
-                              {parsedDoc.okf.sources.length > 0 && (
-                                <button
-                                  type="button"
-                                  className={styles.knowledgeLink}
-                                  onClick={() => {
-                                    setContextView("sources");
-                                    setCopilotOpen(false);
-                                    requestAnimationFrame(() => {
-                                      contextRef.current?.focus({ preventScroll: true });
-                                      contextRef.current?.scrollIntoView?.({ block: "nearest" });
-                                    });
-                                  }}
-                                >
-                                  View sources
-                                </button>
-                              )}
-                              {doc?.writable &&
-                                Boolean(doc.sha256) &&
-                                !editing &&
-                                !isFilePreview &&
-                                selectedPath &&
-                                isOkfConceptPath(selectedPath) && (
-                                  <button
-                                    type="button"
-                                    className={styles.knowledgeLink}
-                                    disabled={busy || verifyingCurrentDoc || supersedingCurrentDoc}
-                                    onClick={openSupersedeDialog}
-                                  >
-                                    Deprecate &amp; supersede
-                                  </button>
-                                )}
-                            </div>
-                          </div>
-                        )}
-
-                        {selectedSource?.meeting && (
-                          <div className={styles.meetingProvenance}>
-                            <div>
-                              <span>Source meeting</span>
-                              <strong>{meetingTitles.get(selectedSource.meeting) || "Linked meeting"}</strong>
-                            </div>
-                            <div className={styles.libraryActions}>
-                              {!(parsedDoc.okf.isContested && parsedDoc.okf.sources.length > 0) && (
-                                <button type="button" className={styles.knowledgeLink} onClick={() => {
-                                  setContextView("sources");
-                                  setCopilotOpen(false);
-                                  requestAnimationFrame(() => {
-                                    contextRef.current?.focus({ preventScroll: true });
-                                    contextRef.current?.scrollIntoView?.({ block: "nearest" });
-                                  });
-                                }}>View sources</button>
-                              )}
-                              {selectedSource.answer ? (
-                                <a className={styles.knowledgeLink}
-                                  href={"/meetings/" + selectedSource.meeting + "?answer=" + selectedSource.answer}>
-                                  Open source meeting
-                                </a>
-                              ) : onOpenMeeting && (
-                                <button type="button" className={styles.knowledgeLink}
-                                  onClick={() => onOpenMeeting(selectedSource.meeting!)}>Open source meeting</button>
-                              )}
-                            </div>
-                            {selectedSource.answer && checkedSource?.state !== "verified" && (
-                              <p role="status" className={styles.sourceHint}>
-                                {checkedSource?.state === "stale" ? "Meeting sources have changed. Check before using this note."
-                                  : checkedSource?.state === "unavailable" ? "Could not verify the meeting sources."
-                                  : "Checking meeting sources…"}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                        <div ref={docProseRef} className={styles.docProse}>
-                          <DocNavContext.Provider value={handleDocNavigate}>
-                            <DocMetaContext.Provider value={{ path: selectedPath, slug: activeWs?.slug }}>
-                              <MdxDoc>{parsedDoc.bodyWithoutLeadingH1}</MdxDoc>
-                            </DocMetaContext.Provider>
-                          </DocNavContext.Provider>
-                        </div>
-                        <LucianSelectionTooltip
-                          containerRef={docProseRef}
-                          onAskQuote={(quote) => {
-                            setCopilotSeedPrompt(
-                              `About "${parsedDoc.displayTitle}":\n> ${quote}\n\nExplain or summarize the context around this excerpt.`,
-                            );
-                            setCopilotOpen(true);
-                          }}
-                        />
-                      </>
-                    ) : (
-                      <p className={styles.cardSub}>This page could not be opened.</p>
-                    )}
-                  </div>
-                </ScrollArea>
-
-                {showOutlineRail && (() => {
-                  const okfSources = parsedDoc?.okf.sources ?? [];
-                  const hasContextSources = Boolean(selectedSource?.meeting || okfSources.length > 0);
-                  const effectiveContextView =
-                    contextView === "sources" && !hasContextSources ? "outline" : contextView;
-                  return (
-                  <ScrollArea
-                    orientation="vertical"
-                    ref={contextRef}
-                    className={styles.outlineRail}
-                    viewportClassName={styles.outlineRailViewport}
-                    contentClassName={styles.outlineRailContent}
-                    viewportProps={{ role: "complementary", tabIndex: -1, "aria-label": "Page context" }}
-                  >
-                    <div className={styles.contextActions}>
-                      {hasContextSources ? (
-                        <div className={styles.contextTabs}>
-                          <LucianSlidingTabs<"outline" | "sources">
-                            ariaLabel="Page context view"
-                            value={effectiveContextView === "sources" ? "sources" : "outline"}
-                            onChange={(next) => setContextView(next)}
-                            tabs={CONTEXT_RAIL_TABS}
-                          />
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className={styles.contextButton}
-                          aria-pressed={effectiveContextView === "outline"}
-                          onClick={() => setContextView(effectiveContextView === "outline" ? null : "outline")}
-                        >
-                          Outline
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={styles.contextButton}
-                        aria-label="Ask Tina about this page"
-                        onClick={() => setCopilotOpen(true)}
-                      >
-                        Ask Tina
-                      </button>
-                    </div>
-                    {effectiveContextView === "sources" && hasContextSources && (
-                      <div className={styles.contextContent}>
-                        {selectedSource?.meeting && (
-                          <section className={styles.outlineSection} aria-label="Transcript sources">
-                            {selectedSource.answer
-                              ? <MeetingSourceList meeting={selectedSource.meeting} check={checkedSource} />
-                              : <p className={styles.sourceHint}>Open the source meeting to browse its transcript.</p>}
-                          </section>
-                        )}
-                        {okfSources.length > 0 && (
-                          <section className={styles.outlineSection} aria-label="Document sources">
-                            <div className={styles.outlineHead}>Document sources ({okfSources.length})</div>
-                            <div className={styles.okfSourceList}>
-                              {okfSources.map((src, idx) => {
-                                const bundleExists = Boolean(src.bundlePath && files.includes(src.bundlePath));
-                                const metaBits = [
-                                  src.author,
-                                  src.lastModified
-                                    ? formatOkfDateInput(src.lastModified) || src.lastModified
-                                    : null,
-                                ].filter(Boolean);
-                                const showRawUri =
-                                  !src.externalHref &&
-                                  !src.audioUrl &&
-                                  !src.meetingId &&
-                                  (!src.bundlePath || !bundleExists) &&
-                                  (Boolean(src.bundlePath) || src.resource !== src.label);
-                                return (
-                                  <div key={`${src.id ?? src.resource}-${idx}`} className={styles.okfSourceCard}>
-                                    <div className={styles.okfSourceHead}>
-                                      {src.id && <span className={styles.okfSourceId}>{src.id}</span>}
-                                      {src.externalHref ? (
-                                        <a
-                                          href={src.externalHref}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className={styles.okfSourceLink}
-                                          title={src.externalHref}
-                                        >
-                                          <span>{src.label}</span>
-                                          <WebIcon name="externalLink" size={11} />
-                                        </a>
-                                      ) : src.bundlePath && bundleExists ? (
-                                        <button
-                                          type="button"
-                                          className={styles.okfSourceLink}
-                                          title={src.bundlePath}
-                                          onClick={() => handleDocNavigate({ path: src.bundlePath! })}
-                                        >
-                                          <WebIcon name="link" size={11} />
-                                          <span>{src.title || libraryPageTitle(src.bundlePath)}</span>
-                                        </button>
-                                      ) : src.meetingId ? (
-                                        onOpenMeeting ? (
-                                          <button
-                                            type="button"
-                                            className={styles.okfSourceLink}
-                                            title={`Open Meeting #${src.meetingId}`}
-                                            onClick={() => onOpenMeeting(src.meetingId!)}
-                                          >
-                                            <WebIcon name="link" size={11} />
-                                            <span>{src.label}</span>
-                                          </button>
-                                        ) : (
-                                          <a
-                                            href={`/meetings/${src.meetingId}`}
-                                            className={styles.okfSourceLink}
-                                            title={`Open Meeting #${src.meetingId}`}
-                                          >
-                                            <WebIcon name="link" size={11} />
-                                            <span>{src.label}</span>
-                                          </a>
-                                        )
-                                      ) : (
-                                        <span className={styles.okfSourcePlain}>
-                                          {src.label}
-                                        </span>
-                                      )}
-                                    </div>
-                                    {metaBits.length > 0 && (
-                                      <div className={styles.okfSourceMeta}>
-                                        {metaBits.map((bit, bIdx) => (
-                                          <span key={bIdx}>{bit}</span>
-                                        ))}
-                                      </div>
-                                    )}
-                                    {src.description && <p className={styles.okfSourceDesc}>{src.description}</p>}
-                                    {src.audioUrl && (
-                                      <audio
-                                        controls
-                                        preload="none"
-                                        aria-label={`Play source audio: ${src.label}`}
-                                        src={src.audioUrl}
-                                        style={{ width: "100%", marginTop: 4 }}
-                                      />
-                                    )}
-                                    {showRawUri && (
-                                      <span className={styles.okfSourceUri}>
-                                        {src.resource}
-                                        {src.bundlePath && !bundleExists ? " (not found)" : ""}
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </section>
-                        )}
-                      </div>
-                    )}
-                    {(effectiveContextView === "outline" || (hasContextSources && effectiveContextView !== "sources")) && (
-                      <div className={styles.contextContent}>
-                        {outlineHeadings.length > 0 && (
-                          <div className={styles.outlineSection}>
-                            <LucianScrollToc
-                              headings={outlineHeadings}
-                              scrollContainerRef={docScrollRef}
-                              contentRef={docProseRef}
-                              docKey={!docLoading && loadedDocKey === `${activeWs.slug ?? ""}/${selectedPath}` ? loadedDocKey : null}
-                              onSelectHeading={scrollToHeading}
-                            />
-                          </div>
-                        )}
-
-                        <div className={styles.outlineSection}>
-                          <div className={styles.outlineHead}>Mentioned in ({backlinks.length})</div>
-                          {backlinksLoading ? (
-                            <span className={styles.cardSub}>Checking links…</span>
-                          ) : backlinks.length === 0 ? (
-                            <span className={styles.cardSub}>No other pages link here yet.</span>
-                          ) : (
-                            backlinks.map((bl) => (
-                              <button
-                                key={`${bl.path}:${bl.line}`}
-                                type="button"
-                                className={styles.inspectorLinkRow}
-                                onClick={() => openPage(bl.path)}
-                              >
-                                <WebIcon name="link" size={12} />
-                                <span className={styles.treeLabel}>{libraryPageTitle(bl.path)}</span>
-                              </button>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </ScrollArea>
-                  );
-                })()}
-              </div>
+              docReaderPane
             )}
           </div>
         )}
@@ -6418,89 +7246,190 @@ export function KnowledgeView({
       )}
 
       {/* ── Modal 1: Create New Page ── */}
-      {newDocOpen && (
-        <div
-          className={styles.modalBackdrop}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Create new page"
-          onClick={() => setNewDocOpen(false)}
-        >
-          <form className={styles.modalCard} onClick={(e) => e.stopPropagation()} onSubmit={handleCreateDoc}>
-            <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
-            <h3 className={styles.modalTitle}>
-              {newDocCustomEntityType ? `Create a new ${newDocCustomEntityType}` : "Create a new page"}
-            </h3>
-            <p className={styles.cardSub}>
-              {newDocCustomEntityType
-                ? `Creates a structured OKF entity under kg/entities/${newDocCustomEntityType}/.`
-                : "Choose a template and give your page a clear name."}
-            </p>
-            {!newDocCustomEntityType && (
-              <div className={styles.templateCardGrid}>
-                {NEW_PAGE_CARDS.map((card) => (
+      {newDocOpen && (() => {
+        const activeCard = NEW_PAGE_CARDS.find((c) => c.kind === newDocKind) ?? NEW_PAGE_CARDS[NEW_PAGE_CARDS.length - 1];
+        const quickFields = newDocCustomEntityType
+          ? CUSTOM_OBJECT_QUICK_FIELDS
+          : NEW_DOC_QUICK_FIELDS[newDocKind] ?? [];
+        const customLabel = newDocCustomEntityType ? humanizeSlug(newDocCustomEntityType) : null;
+        return (
+          <div
+            className={styles.modalBackdrop}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create new page"
+            onClick={() => setNewDocOpen(false)}
+          >
+            <form
+              className={`${styles.modalCard} ${styles.modalCardNewPage}`}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleCreateDoc}
+            >
+              <ScrollArea className={styles.modalCardScroll} contentClassName={styles.modalCardContent}>
+                <div className={styles.modalHeaderRow}>
+                  <div className={styles.modalHeaderLead}>
+                    <span className={styles.modalHeaderIcon} aria-hidden="true">
+                      <WebIcon name={newDocCustomEntityType ? "folder" : activeCard.icon} size={15} />
+                    </span>
+                    <div className={styles.modalHeaderText}>
+                      <h3 className={styles.modalTitle}>
+                        {customLabel ? `New ${customLabel}` : `New ${activeCard.title}`}
+                      </h3>
+                      <p className={styles.modalSubtitle}>
+                        {customLabel
+                          ? `Add a ${customLabel.toLowerCase()} record to ${activeWs?.name || "this space"}.`
+                          : activeCard.desc}
+                      </p>
+                    </div>
+                  </div>
                   <button
-                    key={card.kind}
                     type="button"
-                    className={`${styles.templateCard} ${newDocKind === card.kind ? styles.templateCardActive : ""}`}
-                    onClick={() => {
-                      setNewDocKind(card.kind);
+                    className={styles.modalCloseBtn}
+                    aria-label="Close dialog"
+                    onClick={() => setNewDocOpen(false)}
+                  >
+                    <WebIcon name="close" size={14} />
+                  </button>
+                </div>
+
+                {!newDocCustomEntityType && (
+                  <div
+                    className={styles.templateChipGrid}
+                    role="group"
+                    aria-label="Page type"
+                    data-testid="knowledge-new-page-types"
+                  >
+                    {NEW_PAGE_CARDS.map((card) => {
+                      const isActive = newDocKind === card.kind;
+                      return (
+                        <button
+                          key={card.kind}
+                          type="button"
+                          aria-pressed={isActive}
+                          className={`${styles.templateCard} ${isActive ? styles.templateCardActive : ""}`}
+                          data-testid={`knowledge-new-kind-${card.kind}`}
+                          onClick={() => {
+                            setNewDocKind(card.kind);
+                            setNewDocFields({});
+                            setNewDocError(null);
+                          }}
+                        >
+                          <WebIcon name={card.icon} size={13} />
+                          <span className={styles.templateCardTitle}>{card.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className={styles.newDocTitleField}>
+                  <input
+                    type="text"
+                    className={`${styles.input} ${styles.newDocTitleInput}`}
+                    placeholder={
+                      customLabel
+                        ? `${customLabel} name`
+                        : activeCard.placeholder
+                    }
+                    aria-label="Page title"
+                    value={newDocTitle}
+                    onChange={(e) => {
+                      setNewDocTitle(e.target.value);
                       setNewDocError(null);
                     }}
-                  >
-                    <WebIcon name={card.icon} size={16} />
-                    <span className={styles.templateCardTitle}>{card.title}</span>
-                    <span className={styles.templateCardDesc}>{card.desc}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <input
-              type="text"
-              className={styles.input}
-              placeholder="Page title (e.g., Q4 Product Plan)"
-              aria-label="Page title"
-              value={newDocTitle}
-              onChange={(e) => {
-                setNewDocTitle(e.target.value);
-                setNewDocError(null);
-              }}
-              autoFocus
-            />
-            {devView && (
-              <input
-                type="text"
-                className={styles.input}
-                placeholder={buildNewPageTemplate(newDocKind, newDocTitle || "untitled", newDocCustomEntityType).path}
-                aria-label="Custom file path"
-                value={newDocCustomPath}
-                onChange={(e) => {
-                  setNewDocCustomPath(e.target.value);
-                  setNewDocError(null);
-                }}
-              />
-            )}
-            {newDocError && (
-              <div className={`${styles.alert} ${styles.alertDanger}`} role="alert">
-                <span>{newDocError}</span>
-              </div>
-            )}
-            <div className={styles.inlineForm} style={{ justifyContent: "flex-end" }}>
-              <button type="button" className={styles.btn} onClick={() => setNewDocOpen(false)}>
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={busy || !newDocTitle.trim()}
-              >
-                {busy ? "Creating…" : "Create page"}
-              </button>
-            </div>
-            </ScrollArea>
-          </form>
-        </div>
-      )}
+                    autoFocus
+                  />
+                </div>
+
+                {quickFields.length > 0 && (
+                  <div className={styles.newDocQuickSection} data-testid="knowledge-new-quick-fields">
+                    <div className={styles.newDocQuickHeading}>Optional details</div>
+                    <div className={styles.newDocQuickGrid}>
+                      {quickFields.map((field) => {
+                        const fieldId = `new-doc-field-${field.key}`;
+                        const val = newDocFields[field.key] ?? "";
+                        return (
+                          <label key={field.key} htmlFor={fieldId} className={styles.newDocField}>
+                            <span className={styles.newDocFieldLabel}>{field.label}</span>
+                            {field.kind === "select" ? (
+                              <select
+                                id={fieldId}
+                                className={`${styles.input} ${styles.newDocFieldInput}`}
+                                value={val}
+                                onChange={(e) =>
+                                  setNewDocFields((prev) => ({ ...prev, [field.key]: e.target.value }))
+                                }
+                                data-testid={`knowledge-new-field-${field.key}`}
+                              >
+                                <option value="">None</option>
+                                {(field.options ?? []).map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {humanizeSlug(opt)}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                id={fieldId}
+                                type={field.kind}
+                                className={`${styles.input} ${styles.newDocFieldInput}`}
+                                placeholder={field.placeholder}
+                                value={val}
+                                onChange={(e) =>
+                                  setNewDocFields((prev) => ({ ...prev, [field.key]: e.target.value }))
+                                }
+                                data-testid={`knowledge-new-field-${field.key}`}
+                              />
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {devView && (
+                  <input
+                    type="text"
+                    className={styles.input}
+                    placeholder={buildNewPageTemplate(newDocKind, newDocTitle || "untitled", newDocCustomEntityType).path}
+                    aria-label="Custom file path"
+                    value={newDocCustomPath}
+                    onChange={(e) => {
+                      setNewDocCustomPath(e.target.value);
+                      setNewDocError(null);
+                    }}
+                  />
+                )}
+
+                {newDocError && (
+                  <div className={`${styles.alert} ${styles.alertDanger}`} role="alert">
+                    <span>{newDocError}</span>
+                  </div>
+                )}
+
+                <div className={styles.newDocFooter}>
+                  <span className={styles.newDocFooterHint}>
+                    Saved to {activeWs?.name || "My Space"}
+                  </span>
+                  <div className={styles.inlineForm}>
+                    <button type="button" className={styles.btn} onClick={() => setNewDocOpen(false)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className={`${styles.btn} ${styles.btnPrimary}`}
+                      disabled={busy || !newDocTitle.trim()}
+                    >
+                      {busy ? "Creating…" : "Create page"}
+                    </button>
+                  </div>
+                </div>
+              </ScrollArea>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* ── Modal 2: Rename or Move Page ── */}
       {moveOpen && selectedPath && (

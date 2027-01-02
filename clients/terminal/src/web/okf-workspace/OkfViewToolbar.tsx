@@ -2,7 +2,7 @@
 /** OkfViewToolbar — Calm 2-row Object header (Identity + Primary Actions on Row 1,
  *  borderless 1-click Saved View tabs + quiet Search/Filter/Sort/Columns/Layout controls on Row 2,
  *  and a conditional active-filter strip that stays invisible when unfiltered). */
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { WebIcon } from "../Icons";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import {
@@ -97,9 +97,67 @@ export function OkfViewToolbar({
 }: OkfViewToolbarProps) {
   const [openMenu, setOpenMenu] = useState<"filter" | "sort" | "columns" | "save-view" | null>(null);
   const [newViewName, setNewViewName] = useState("");
+  const [tabsScrollEdge, setTabsScrollEdge] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const tabsBarRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const saveTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const syncTabsScrollEdge = useCallback(() => {
+    const el = tabsBarRef.current;
+    if (!el) return;
+    const nextLeft = el.scrollLeft > 4;
+    const nextRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setTabsScrollEdge((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight },
+    );
+  }, []);
+
+  useEffect(() => {
+    const el = tabsBarRef.current;
+    if (!el) return;
+    syncTabsScrollEdge();
+    const rafId = typeof requestAnimationFrame !== "undefined" ? requestAnimationFrame(syncTabsScrollEdge) : null;
+    el.addEventListener("scroll", syncTabsScrollEdge, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncTabsScrollEdge) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", syncTabsScrollEdge, { passive: true });
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(rafId);
+      el.removeEventListener("scroll", syncTabsScrollEdge);
+      ro?.disconnect();
+      window.removeEventListener("resize", syncTabsScrollEdge);
+    };
+  }, [syncTabsScrollEdge, savedViews.length, activeObject.id, activeViewId, panelOpen]);
+
+  // Keep the active Saved View tab scrolled into view when newly saved, switched, or restored
+  useEffect(() => {
+    const activeIdx = savedViews.findIndex((v) => v.id === activeViewId);
+    if (activeIdx < 0) return;
+    const activeBtn = tabRefs.current[activeIdx];
+    const bar = tabsBarRef.current;
+    if (!activeBtn || !bar) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({
+        behavior: reducedMotion ? "auto" : "smooth",
+        block: "nearest",
+        inline: "nearest",
+      });
+    }
+    const rafId = typeof requestAnimationFrame !== "undefined" ? requestAnimationFrame(syncTabsScrollEdge) : null;
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(rafId);
+    };
+  }, [activeViewId, savedViews, syncTabsScrollEdge]);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -154,7 +212,17 @@ export function OkfViewToolbar({
     if (nextIdx < 0) return;
     e.preventDefault();
     onSelectView(savedViews[nextIdx]);
-    tabRefs.current[nextIdx]?.focus();
+    const nextBtn = tabRefs.current[nextIdx];
+    nextBtn?.focus();
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    nextBtn?.scrollIntoView?.({
+      behavior: reducedMotion ? "auto" : "smooth",
+      block: "nearest",
+      inline: "nearest",
+    });
   };
 
   const activeFilterChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
@@ -280,64 +348,81 @@ export function OkfViewToolbar({
         {savedViews.length > 1 || onSaveCustomView ? (
           <div className={styles.viewTabsGroup}>
             <div
-              className={styles.viewTabsBar}
-              role="tablist"
-              aria-label="Saved views"
-              data-testid="okf-view-switcher"
+              className={styles.viewTabsScrollWrap}
+              data-fade-left={tabsScrollEdge.left ? "true" : undefined}
+              data-fade-right={tabsScrollEdge.right ? "true" : undefined}
+              data-testid="okf-view-tabs-wrap"
             >
-              {savedViews.map((view, idx) => {
-                const selected = view.id === activeView?.id;
-                const tabCount = viewCounts ? viewCounts[view.id] : undefined;
-                const isFirstCustom = view.isCustom && (idx === 0 || !savedViews[idx - 1]?.isCustom);
-                return (
-                  <div
-                    key={view.id}
-                    className={`${styles.viewTabWrap} ${view.isCustom ? styles.viewTabCustomWrap : ""} ${selected ? styles.viewTabWrapActive : ""}`}
-                  >
-                    {isFirstCustom && <span className={styles.viewTabDivider} aria-hidden="true" />}
-                    <button
-                      ref={(el) => {
-                        tabRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      tabIndex={selected ? 0 : -1}
-                      className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onSelectView(view);
-                      }}
-                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                      data-testid={`okf-saved-view-${view.id}`}
+              <div
+                ref={tabsBarRef}
+                className={styles.viewTabsBar}
+                role="tablist"
+                aria-label="Saved views"
+                data-testid="okf-view-switcher"
+              >
+                {savedViews.map((view, idx) => {
+                  const selected = view.id === activeView?.id;
+                  const tabCount = viewCounts ? viewCounts[view.id] : undefined;
+                  const isFirstCustom = view.isCustom && (idx === 0 || !savedViews[idx - 1]?.isCustom);
+                  return (
+                    <div
+                      key={view.id}
+                      className={`${styles.viewTabWrap} ${view.isCustom ? styles.viewTabCustomWrap : ""} ${selected ? styles.viewTabWrapActive : ""}`}
                     >
-                      <span>{view.label}</span>
-                      {selected && view.isCustom && isActiveCustomViewDirty && (
-                        <span
-                          className={styles.viewTabDirtyDot}
-                          title="Unsaved view changes"
-                          aria-label="Unsaved changes"
-                        />
-                      )}
-                      {typeof tabCount === "number" && (
-                        <span className={styles.viewTabCount}>{tabCount}</span>
-                      )}
-                    </button>
-                    {view.isCustom && onDeleteCustomView && (
+                      {isFirstCustom && <span className={styles.viewTabDivider} aria-hidden="true" />}
                       <button
+                        ref={(el) => {
+                          tabRefs.current[idx] = el;
+                        }}
                         type="button"
-                        className={styles.viewTabDeleteBtn}
-                        aria-label={`Delete saved view ${view.label}`}
-                        title={`Delete ${view.label}`}
-                        onClick={() => onDeleteCustomView(view.id)}
-                        data-testid={`okf-delete-view-${view.id}`}
+                        role="tab"
+                        aria-selected={selected}
+                        tabIndex={selected ? 0 : -1}
+                        className={`${styles.viewTab} ${selected ? styles.viewTabActive : ""}`}
+                        onClick={(e) => {
+                          setOpenMenu(null);
+                          onSelectView(view);
+                          const reducedMotion =
+                            typeof window !== "undefined" &&
+                            typeof window.matchMedia === "function" &&
+                            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                          e.currentTarget.scrollIntoView?.({
+                            behavior: reducedMotion ? "auto" : "smooth",
+                            block: "nearest",
+                            inline: "nearest",
+                          });
+                        }}
+                        onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                        data-testid={`okf-saved-view-${view.id}`}
                       >
-                        <WebIcon name="close" size={11} />
+                        <span>{view.label}</span>
+                        {selected && view.isCustom && isActiveCustomViewDirty && (
+                          <span
+                            className={styles.viewTabDirtyDot}
+                            title="Unsaved view changes"
+                            aria-label="Unsaved changes"
+                          />
+                        )}
+                        {typeof tabCount === "number" && (
+                          <span className={styles.viewTabCount}>{tabCount}</span>
+                        )}
                       </button>
-                    )}
-                  </div>
-                );
-              })}
+                      {view.isCustom && onDeleteCustomView && (
+                        <button
+                          type="button"
+                          className={styles.viewTabDeleteBtn}
+                          aria-label={`Delete saved view ${view.label}`}
+                          title={`Delete ${view.label}`}
+                          onClick={() => onDeleteCustomView(view.id)}
+                          data-testid={`okf-delete-view-${view.id}`}
+                        >
+                          <WebIcon name="close" size={11} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {onSaveCustomView && (

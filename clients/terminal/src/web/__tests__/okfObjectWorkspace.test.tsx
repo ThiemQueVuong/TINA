@@ -2592,4 +2592,437 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
     window.localStorage.removeItem("tina.okfWorkspace.customViews.v1");
     window.localStorage.removeItem("tina.okfWorkspace.prefs.v1");
   });
+
+  it("keeps Full-page Record View inside OkfObjectWorkspace with Object breadcrumb, hero avatar, Properties strip, and filtered Mentioned in backlinks", async () => {
+    window.localStorage.clear();
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+    const acmeDoc = [
+      "---",
+      "type: company",
+      "id: company/acme",
+      "title: Acme Corp",
+      "domain: acme.io",
+      "industry: Logistics",
+      "owner: Jane Liu",
+      "stale_after: 2099-05-01T00:00:00Z",
+      "tags:",
+      "  - prospect",
+      "  - logistics",
+      "generated:",
+      "  by: agent:tina",
+      "  at: 2026-12-30T10:00:00Z",
+      "---",
+      "",
+      "# Acme Corp",
+      "",
+      "## Summary",
+      "Enterprise logistics partner.",
+    ].join("\n");
+
+    const janeDoc = [
+      "---",
+      "type: person",
+      "id: person/jane",
+      "title: Jane Liu",
+      "role: VP Operations",
+      "company: Acme Corp",
+      "email: jane@acme.io",
+      "---",
+      "",
+      "# Jane Liu",
+      "",
+      "Key decision maker at [[Acme Corp]].",
+    ].join("\n");
+
+    const testFiles = [
+      ...SAMPLE_FILES,
+      "kg/entities/person/jane.md",
+      "kg/entities/meeting/acme-intro.md",
+      "kg/index.md",
+      "kg/entities/index.md",
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/attached")) return json({ active: null, slots: {} });
+        if (url.includes("/api/workspace/active")) {
+          return json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          });
+        }
+        if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+        if (url.includes("/api/workspace/tree")) return json({ files: testFiles });
+        if (url.includes("/api/workspace/okf/status")) return json(SAMPLE_OKF_STATUS);
+        if (url.includes("/api/workspace/okf/memory")) {
+          return json({ available: true, store_scope: "_system", total_topics: 0, total_bullets: 0, truncated: false, topics: [] });
+        }
+        if (url.includes("/api/workspace/search")) {
+          return json({
+            bounded: false,
+            hits: [
+              { path: "kg/index.md", line: 12, text: "Acme Corp" },
+              { path: "kg/entities/index.md", line: 4, text: "Acme Corp" },
+              { path: "kg/log.md", line: 2, text: "Acme Corp" },
+              { path: "kg/entities/company/acme.md", line: 1, text: "Acme Corp" },
+              { path: "kg/entities/person/jane.md", line: 9, text: "[[Acme Corp]]" },
+              { path: "kg/entities/person/jane.md", line: 15, text: "Acme Corp" },
+              { path: "kg/entities/meeting/acme-intro.md", line: 5, text: "Acme Corp" },
+            ],
+          });
+        }
+        if (url.includes("/api/workspace/document")) {
+          const isJane = url.includes("jane.md");
+          return json({
+            content: isJane ? janeDoc : acmeDoc,
+            sha256: (isJane ? "d" : "c").repeat(64),
+            writable: true,
+          });
+        }
+        if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+        if (url.includes("/api/meetings")) return json({ meetings: [] });
+        return json({});
+      }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+
+    // Open Companies -> Acme Corp -> Full page
+    fireEvent.click(screen.getByTestId("okf-nav-object-company"));
+    fireEvent.click(await screen.findByTestId("okf-row-kg/entities/company/acme.md"));
+    expect(await screen.findByTestId("okf-record-drawer")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("okf-drawer-expand"));
+
+    // Stays INSIDE OkfObjectWorkspace with pinned Objects sidebar & renders embedded document view
+    expect(await screen.findByTestId("okf-document-view")).toBeTruthy();
+    expect(screen.getByTestId("okf-object-workspace")).toBeTruthy();
+    expect(screen.getByTestId("okf-nav-object-company").getAttribute("aria-current")).toBe("page");
+    expect(screen.queryByTestId("okf-record-drawer")).toBeNull();
+
+    // True Object breadcrumb ("Companies", NOT "Topics & Orgs") & hero entity header ("Company", monogram "AC")
+    const crumb = screen.getByTestId("lucian-breadcrumb");
+    expect(within(crumb).getByRole("button", { name: "Companies" })).toBeTruthy();
+    expect(within(crumb).queryByText("Topics & Orgs")).toBeNull();
+
+    const header = screen.getByTestId("knowledge-page-header");
+    expect(within(header).getByTestId("knowledge-page-entity-label").textContent).toBe("Company");
+    expect(header.querySelector('[data-lead-shape="square"]')?.textContent).toBe("AC");
+
+    // Hairline Properties strip displays populated fields, clickable external domain link, Review by, and Tags
+    const propsStrip = screen.getByTestId("knowledge-page-properties");
+    const domainLink = within(propsStrip).getByRole("link", { name: /acme\.io/i });
+    expect(domainLink.getAttribute("href")).toBe("https://acme.io/");
+    expect(within(propsStrip).getByText("Logistics")).toBeTruthy();
+    expect(within(propsStrip).getByText("Jane Liu")).toBeTruthy();
+    expect(within(propsStrip).getByText("2099-05-01")).toBeTruthy();
+    expect(within(propsStrip).getByText("#prospect")).toBeTruthy();
+
+    // Mentioned in rail filters out kg/index.md, kg/entities/index.md, kg/log.md, self, and duplicates -> shows 2 real items
+    const backlinksSection = await screen.findByTestId("knowledge-backlinks-section");
+    await waitFor(() => {
+      expect(within(backlinksSection).getByTestId("knowledge-backlink-kg/entities/person/jane.md")).toBeTruthy();
+    });
+    expect(within(backlinksSection).getByTestId("knowledge-backlink-kg/entities/meeting/acme-intro.md")).toBeTruthy();
+    expect(within(backlinksSection).queryByText("Index")).toBeNull();
+    expect(backlinksSection.textContent).toContain("Mentioned in");
+    expect(backlinksSection.textContent).toContain("2");
+
+    // Click Person backlink -> stays in Full-page Record View with 3D pearl orb & Person entity header
+    fireEvent.click(within(backlinksSection).getByTestId("knowledge-backlink-kg/entities/person/jane.md"));
+    await waitFor(() => {
+      expect(screen.getByTestId("knowledge-page-entity-label").textContent).toBe("Person");
+    });
+    const personHeader = screen.getByTestId("knowledge-page-header");
+    expect(personHeader.querySelector('[data-avatar-style="orb"]')).toBeTruthy();
+    expect(within(screen.getByTestId("knowledge-page-properties")).getByText("VP Operations")).toBeTruthy();
+
+    // Back button returns cleanly to Companies table with no stray drawer
+    fireEvent.click(screen.getByTestId("knowledge-back-to-objects"));
+    expect(screen.queryByTestId("okf-document-view")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Companies" })).toBeTruthy();
+    expect(screen.queryByTestId("okf-record-drawer")).toBeNull();
+
+    window.localStorage.clear();
+  });
+
+  it("floats the bulk action bar with Escape cancel/clear and dynamically fades overflowing Saved Views tabs", () => {
+    window.localStorage.clear();
+    const onBulkDeprecate = vi.fn();
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-pkg7"
+        okfStatus={SAMPLE_OKF_STATUS}
+        workspaceFiles={SAMPLE_FILES}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+        onBulkVerify={vi.fn()}
+        onBulkDeprecate={onBulkDeprecate}
+      />,
+    );
+
+    // Select two records -> floating bottom pill mounts with data-floating="true"
+    fireEvent.click(screen.getByTestId("okf-select-kg/entities/company/acme.md"));
+    fireEvent.click(screen.getByTestId("okf-select-kg/entities/company/beta.md"));
+    const bulkBar = screen.getByTestId("okf-bulk-bar");
+    expect(bulkBar.getAttribute("data-floating")).toBe("true");
+    expect(bulkBar.textContent).toContain("2 selected");
+
+    // Enter 2-step deprecate confirm -> first Escape cancels confirmation while keeping selection
+    fireEvent.click(screen.getByTestId("okf-bulk-deprecate"));
+    expect(screen.getByTestId("okf-bulk-confirm-deprecate")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("okf-bulk-confirm-deprecate")).toBeNull();
+    expect(screen.getByTestId("okf-bulk-bar").textContent).toContain("2 selected");
+
+    // Second Escape clears selection and dismisses the floating pill
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("okf-bulk-bar")).toBeNull();
+    expect(onBulkDeprecate).not.toHaveBeenCalled();
+
+    // Simulate horizontal overflow on Saved Views tablist -> toggles data-fade-right / data-fade-left dynamically
+    const tabsWrap = screen.getByTestId("okf-view-tabs-wrap");
+    const tablist = screen.getByTestId("okf-view-switcher");
+    let scrollLeftVal = 0;
+    Object.defineProperty(tablist, "clientWidth", { configurable: true, get: () => 220 });
+    Object.defineProperty(tablist, "scrollWidth", { configurable: true, get: () => 460 });
+    Object.defineProperty(tablist, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeftVal,
+      set: (v: number) => {
+        scrollLeftVal = v;
+      },
+    });
+
+    fireEvent.scroll(tablist);
+    expect(tabsWrap.getAttribute("data-fade-left")).toBeNull();
+    expect(tabsWrap.getAttribute("data-fade-right")).toBe("true");
+
+    scrollLeftVal = 80;
+    fireEvent.scroll(tablist);
+    expect(tabsWrap.getAttribute("data-fade-left")).toBe("true");
+    expect(tabsWrap.getAttribute("data-fade-right")).toBe("true");
+
+    scrollLeftVal = 240;
+    fireEvent.scroll(tablist);
+    expect(tabsWrap.getAttribute("data-fade-left")).toBe("true");
+    expect(tabsWrap.getAttribute("data-fade-right")).toBeNull();
+  });
+
+  it("supports upgraded + New Page modal with Research template, tailored quick fields, and plain-language custom objects", async () => {
+    window.localStorage.clear();
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    const savedPayloads: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/attached")) return json({ active: null, slots: {} });
+        if (url.includes("/api/workspace/active")) {
+          return json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          });
+        }
+        if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+        if (url.includes("/api/workspace/tree")) return json({ files: SAMPLE_FILES });
+        if (url.includes("/api/workspace/okf/status")) return json(SAMPLE_OKF_STATUS);
+        if (url.includes("/api/workspace/okf/memory")) {
+          return json({ available: true, store_scope: "_system", total_topics: 0, total_bullets: 0, truncated: false, topics: [] });
+        }
+        if (url.includes("/api/workspace/document") && init?.method === "PUT") {
+          const body = JSON.parse(String(init.body || "{}")) as Record<string, unknown>;
+          savedPayloads.push(body);
+          return json({ sha256: "e".repeat(64) });
+        }
+        if (url.includes("/api/workspace/document")) {
+          return json({ content: "# Saved\n", sha256: "e".repeat(64), writable: true });
+        }
+        if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+        if (url.includes("/api/meetings")) return json({ meetings: [] });
+        return json({});
+      }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+
+    // Custom Object (Vendors) uses plain-language copy (no raw kg/entities/ path jargon)
+    fireEvent.click(screen.getByTestId("okf-nav-object-vendor"));
+    fireEvent.click(screen.getByTestId("okf-new-record-btn"));
+    const vendorDialog = await screen.findByRole("dialog", { name: /Create new page/i });
+    expect(vendorDialog.textContent).toContain("New Vendor");
+    expect(vendorDialog.textContent).not.toContain("kg/entities/vendor");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Create new page/i })).toBeNull();
+    });
+
+    // All Knowledge -> New Page shows 10 compact chips including Research + tailored quick fields
+    fireEvent.click(screen.getByTestId("okf-nav-object-all"));
+    fireEvent.click(screen.getByTestId("okf-new-record-btn"));
+    const dialog = await screen.findByRole("dialog", { name: /Create new page/i });
+
+    // Switch to Company -> fill Domain -> switch to Research -> clears stale Domain & shows Owner/Tags
+    fireEvent.click(within(dialog).getByTestId("knowledge-new-kind-company"));
+    expect((within(dialog).getByLabelText("Page title") as HTMLInputElement).placeholder).toContain("Acme Corp");
+    fireEvent.change(within(dialog).getByTestId("knowledge-new-field-domain"), { target: { value: "temp.io" } });
+
+    fireEvent.click(within(dialog).getByTestId("knowledge-new-kind-research"));
+    expect(within(dialog).queryByTestId("knowledge-new-field-domain")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Page title"), { target: { value: "JEPA Architecture Notes" } });
+    fireEvent.change(within(dialog).getByTestId("knowledge-new-field-owner"), { target: { value: "Jane Liu" } });
+    fireEvent.change(within(dialog).getByTestId("knowledge-new-field-tags"), { target: { value: "ai, #jepa, AI" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Create page/i }));
+
+    await waitFor(() => {
+      expect(savedPayloads).toHaveLength(1);
+    });
+    expect(savedPayloads[0].path).toBe("kg/entities/research/jepa-architecture-notes.md");
+    const savedContent = String(savedPayloads[0].content);
+    expect(savedContent).toContain("type: research");
+    expect(savedContent).toContain("owner: Jane Liu");
+    expect(savedContent).toContain("- ai");
+    expect(savedContent).toContain("- jepa");
+    expect(savedContent).not.toContain("temp.io");
+
+    window.localStorage.clear();
+  });
+
+  it("groups Knowledge Health issues by type with collapsed multi-item info groups, severity filtering, and plain-language Backup & Portability panes", async () => {
+    window.localStorage.clear();
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+    const testFiles = [
+      ...SAMPLE_FILES,
+      "kg/entities/task/t1.md",
+      "kg/entities/task/t2.md",
+      "kg/entities/task/t3.md",
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/workspace/attached")) return json({ active: null, slots: {} });
+        if (url.includes("/api/workspace/active")) {
+          return json({
+            subject: "7",
+            active: [{ slug: "seed", repo: null, ref: null, role: "private", path: "/w/7", write: true, primary: true, name: "Personal" }],
+          });
+        }
+        if (url.includes("/api/workspace/shared")) return json({ memberships: [] });
+        if (url.includes("/api/workspace/tree")) return json({ files: testFiles });
+        if (url.includes("/api/workspace/okf/status")) return json(SAMPLE_OKF_STATUS);
+        if (url.includes("/api/workspace/okf/memory")) {
+          return json({ available: true, store_scope: "_system", total_topics: 0, total_bullets: 0, truncated: false, topics: [] });
+        }
+        if (url.includes("/api/workspace/okf/validate")) {
+          return json({
+            ok: false,
+            bundle_version: "0.3",
+            needs_bundle_upgrade: false,
+            writable: true,
+            files_checked: 10,
+            truncated: false,
+            issues_truncated: false,
+            summary: { errors: 1, warnings: 1, info: 3 },
+            issues: [
+              {
+                severity: "info",
+                code: "non_okf_status",
+                path: "kg/entities/task/t1.md",
+                message: "Uses workspace status `open`.",
+                fix_action: "open_page",
+              },
+              {
+                severity: "info",
+                code: "non_okf_status",
+                path: "kg/entities/task/t2.md",
+                message: "Uses workspace status `open`.",
+                fix_action: "open_page",
+              },
+              {
+                severity: "info",
+                code: "non_okf_status",
+                path: "kg/entities/task/t3.md",
+                message: "Uses workspace status `open`.",
+                fix_action: "open_page",
+              },
+              {
+                severity: "warning",
+                code: "stale_document",
+                path: "kg/entities/company/beta.md",
+                message: "Review due since 2025-01-01.",
+                fix_action: "verify_page",
+              },
+              {
+                severity: "error",
+                code: "broken_superseded_by",
+                path: "kg/entities/decision/pricing-v1.md",
+                message: "Replacement target missing.",
+                fix_action: "open_page",
+              },
+            ],
+          });
+        }
+        if (url.includes("/api/workspace/git-remote-status")) return json({ configured: false, remote: null });
+        if (url.includes("/api/workspace/git-token")) return json({ set: false, masked: null });
+        if (url.includes("/api/workspace/git")) return json({ branch: "main", commits: [], changes: [] });
+        if (url.includes("/api/workspace/purpose")) return json({ purpose: "Personal" });
+        if (url.includes("/api/meetings")) return json({ meetings: [] });
+        return json({});
+      }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    expect(await screen.findByTestId("okf-object-workspace")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("okf-nav-sync"));
+    const healthCard = await screen.findByRole("region", { name: "Knowledge Health" });
+
+    // Error & Warning groups start expanded, while multi-item Info group starts collapsed
+    const errGroup = await within(healthCard).findByTestId("okf-health-group-broken_superseded_by");
+    const warnGroup = within(healthCard).getByTestId("okf-health-group-stale_document");
+    const infoGroup = within(healthCard).getByTestId("okf-health-group-non_okf_status");
+
+    expect(within(errGroup).getByRole("button", { name: /Broken replacement link/i }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(warnGroup).getByRole("button", { name: /Overdue for review/i }).getAttribute("aria-expanded")).toBe("true");
+    const infoToggle = within(infoGroup).getByRole("button", { name: /Legacy status labels/i });
+    expect(infoToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(infoGroup.textContent).toContain("3 pages");
+    expect(within(infoGroup).queryByText("Uses workspace status `open`.")).toBeNull();
+
+    // Expanding the collapsed Info group reveals all 3 task rows
+    fireEvent.click(infoToggle);
+    expect(infoToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(infoGroup).getAllByRole("listitem")).toHaveLength(3);
+
+    // Clicking severity filter pill filters visible groups and "Show all" restores all 3 groups
+    fireEvent.click(within(healthCard).getByTestId("okf-health-filter-error"));
+    expect(within(healthCard).getByTestId("okf-health-group-broken_superseded_by")).toBeTruthy();
+    expect(within(healthCard).queryByTestId("okf-health-group-stale_document")).toBeNull();
+    expect(within(healthCard).queryByTestId("okf-health-group-non_okf_status")).toBeNull();
+
+    fireEvent.click(within(healthCard).getByTestId("okf-health-filter-reset"));
+    expect(within(healthCard).getByTestId("okf-health-group-stale_document")).toBeTruthy();
+    expect(within(healthCard).getByTestId("okf-health-group-non_okf_status")).toBeTruthy();
+
+    // Backup & Portability renders paired Export backup and Import archive panes cleanly
+    const portability = within(healthCard).getByTestId("okf-portability-section");
+    expect(portability.textContent).toContain("Backup & Portability");
+    expect(portability.textContent).toContain("Export backup");
+    expect(portability.textContent).toContain("Import archive");
+
+    window.localStorage.clear();
+  });
 });

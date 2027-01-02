@@ -794,6 +794,40 @@ export function OkfObjectTable({
     setConfirmBulkDeprecate(false);
   }, [activeObject.id, selectedInView.length]);
 
+  // Escape cancels pending deprecate confirmation first, then clears active bulk selection
+  useEffect(() => {
+    if (selectedInView.length === 0) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (activeEditorRef.current) return;
+      if (activeRecordPath && !confirmBulkDeprecate) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          (target.tagName === "INPUT" && target.getAttribute("type") !== "checkbox"))
+      ) {
+        return;
+      }
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]')
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (confirmBulkDeprecate) {
+        setConfirmBulkDeprecate(false);
+      } else {
+        onClearSelection();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [selectedInView.length, activeRecordPath, confirmBulkDeprecate, onClearSelection]);
+
   const summary = useMemo(() => computeTableSummary(rows), [rows]);
 
   const getColWidth = (colId: OkfColumnId): number => {
@@ -980,77 +1014,6 @@ export function OkfObjectTable({
 
   return (
     <div className={styles.surfaceWrap} aria-busy={isLoading || undefined}>
-      {(selectedInView.length > 0 || bulkStatusMessage) && (
-        <div className={styles.bulkBar} data-testid="okf-bulk-bar" role="region" aria-label="Selected record actions">
-          <div className={styles.bulkMeta}>
-            {selectedInView.length > 0 && <span>{selectedInView.length} selected</span>}
-            {bulkStatusMessage && <span className={styles.bulkStatusNote}>{bulkStatusMessage}</span>}
-          </div>
-          {selectedInView.length > 0 && (
-            <div className={styles.bulkActions}>
-              {onBulkVerify && !confirmBulkDeprecate && (
-                <button
-                  type="button"
-                  className={styles.primaryBtn}
-                  disabled={!writable || bulkBusy || verifiableSelected.length === 0}
-                  onClick={() => onBulkVerify(verifiableSelected)}
-                  data-testid="okf-bulk-verify"
-                >
-                  <WebIcon name="check" size={13} />
-                  <span>{bulkBusy ? "Updating…" : `Verify (${verifiableSelected.length})`}</span>
-                </button>
-              )}
-              {onBulkDeprecate &&
-                (confirmBulkDeprecate ? (
-                  <>
-                    <button
-                      type="button"
-                      className={styles.dangerBtn}
-                      disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
-                      onClick={() => {
-                        setConfirmBulkDeprecate(false);
-                        onBulkDeprecate(deprecatableSelected);
-                      }}
-                      data-testid="okf-bulk-confirm-deprecate"
-                    >
-                      <span>{bulkBusy ? "Updating…" : `Confirm deprecate (${deprecatableSelected.length})`}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.ghostBtn}
-                      disabled={bulkBusy}
-                      onClick={() => setConfirmBulkDeprecate(false)}
-                      data-testid="okf-bulk-cancel-deprecate"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className={styles.ghostBtn}
-                    disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
-                    onClick={() => setConfirmBulkDeprecate(true)}
-                    data-testid="okf-bulk-deprecate"
-                  >
-                    <span>Deprecate ({deprecatableSelected.length})</span>
-                  </button>
-                ))}
-              {!confirmBulkDeprecate && (
-                <button
-                  type="button"
-                  className={styles.ghostBtn}
-                  onClick={onClearSelection}
-                  data-testid="okf-bulk-clear"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       <div ref={edgeWrapRef} className={styles.tableEdgeWrap}>
       <ScrollArea
         orientation="both"
@@ -1289,6 +1252,95 @@ export function OkfObjectTable({
           </table>
       </ScrollArea>
       <div className={styles.tableRightFade} aria-hidden="true" />
+      {(selectedInView.length > 0 || bulkStatusMessage) && (
+        <div className={styles.bulkDock}>
+          <div
+            className={`${styles.bulkBar} ${selectedInView.length === 0 ? styles.bulkBarStatusOnly : ""}`}
+            data-testid="okf-bulk-bar"
+            data-floating="true"
+            role={selectedInView.length > 0 ? "region" : "status"}
+            aria-label="Selected record actions"
+          >
+            <div className={styles.bulkMeta}>
+              {selectedInView.length > 0 ? (
+                <>
+                  <span className={styles.bulkSelectionDot} aria-hidden="true" />
+                  <span>{selectedInView.length} selected</span>
+                </>
+              ) : (
+                <WebIcon name="check" size={13} className={styles.bulkStatusIcon} />
+              )}
+              {bulkStatusMessage && <span className={styles.bulkStatusNote}>{bulkStatusMessage}</span>}
+            </div>
+            {selectedInView.length > 0 && (
+              <>
+                <span className={styles.bulkDivider} aria-hidden="true" />
+                <div className={styles.bulkActions}>
+                  {onBulkVerify && !confirmBulkDeprecate && (
+                    <button
+                      type="button"
+                      className={`${styles.primaryBtn} ${styles.bulkActionBtn}`}
+                      disabled={!writable || bulkBusy || verifiableSelected.length === 0}
+                      onClick={() => onBulkVerify(verifiableSelected)}
+                      data-testid="okf-bulk-verify"
+                    >
+                      <WebIcon name="check" size={13} />
+                      <span>{bulkBusy ? "Updating…" : `Verify (${verifiableSelected.length})`}</span>
+                    </button>
+                  )}
+                  {onBulkDeprecate &&
+                    (confirmBulkDeprecate ? (
+                      <>
+                        <button
+                          type="button"
+                          className={`${styles.dangerBtn} ${styles.bulkActionBtn}`}
+                          disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
+                          onClick={() => {
+                            setConfirmBulkDeprecate(false);
+                            onBulkDeprecate(deprecatableSelected);
+                          }}
+                          data-testid="okf-bulk-confirm-deprecate"
+                        >
+                          <span>{bulkBusy ? "Updating…" : `Confirm deprecate (${deprecatableSelected.length})`}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.ghostBtn} ${styles.bulkActionBtn}`}
+                          disabled={bulkBusy}
+                          onClick={() => setConfirmBulkDeprecate(false)}
+                          data-testid="okf-bulk-cancel-deprecate"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`${styles.ghostBtn} ${styles.bulkActionBtn}`}
+                        disabled={!writable || bulkBusy || deprecatableSelected.length === 0}
+                        onClick={() => setConfirmBulkDeprecate(true)}
+                        data-testid="okf-bulk-deprecate"
+                      >
+                        <span>Deprecate ({deprecatableSelected.length})</span>
+                      </button>
+                    ))}
+                  {!confirmBulkDeprecate && (
+                    <button
+                      type="button"
+                      className={`${styles.ghostBtn} ${styles.bulkClearBtn}`}
+                      onClick={onClearSelection}
+                      title="Clear selection (Esc)"
+                      data-testid="okf-bulk-clear"
+                    >
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       </div>
 
       <footer className={styles.tableFooter} data-testid="okf-table-footer" aria-label="Table summary">

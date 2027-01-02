@@ -1108,77 +1108,114 @@ export function updateCleanDocumentBody(raw: string, path: string, nextBody: str
   return nextBody;
 }
 
-export type NewPageKind = "wiki" | "notes" | "project" | "person" | "task" | "company" | "decision" | "concept" | "meeting";
+export type NewPageKind =
+  | "wiki"
+  | "notes"
+  | "project"
+  | "person"
+  | "task"
+  | "company"
+  | "decision"
+  | "concept"
+  | "meeting"
+  | "research";
+
+const NEW_PAGE_RESERVED_KEYS = new Set(["id", "type", "title", "updated"]);
 
 export function buildNewPageTemplate(
   kind: NewPageKind,
   title: string,
   customEntityType?: string | null,
+  initialFields?: Readonly<Record<string, string>>,
 ): { path: string; content: string } {
   const cleanTitle = title.trim() || "Untitled";
   const slug = slugifyTitle(cleanTitle);
   const nowIso = formatYamlScalar(new Date().toISOString());
 
+  let base: { path: string; content: string };
   const cleanCustom = (customEntityType || "").trim().toLowerCase();
   if (cleanCustom && /^[a-z][a-z0-9_-]{0,31}$/.test(cleanCustom)) {
-    return {
+    base = {
       path: `kg/entities/${cleanCustom}/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`${cleanCustom}/${slug}`)}\ntype: ${formatYamlScalar(cleanCustom)}\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Overview\n`,
     };
-  }
-
-  if (kind === "company") {
-    return {
+  } else if (kind === "company") {
+    base = {
       path: `kg/entities/company/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`company/${slug}`)}\ntype: company\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Overview\n\n## Key Contacts\n`,
     };
-  }
-  if (kind === "decision") {
-    return {
+  } else if (kind === "decision") {
+    base = {
       path: `kg/entities/decision/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`decision/${slug}`)}\ntype: decision\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Decision\n\n## Context & Rationale\n`,
     };
-  }
-  if (kind === "concept") {
-    return {
+  } else if (kind === "concept") {
+    base = {
       path: `kg/concepts/${slug}.md`,
       content: `---\ntype: concept\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Summary\n`,
     };
-  }
-  if (kind === "meeting") {
-    return {
+  } else if (kind === "research") {
+    base = {
+      path: `kg/entities/research/${slug}.md`,
+      content: `---\nid: ${formatYamlScalar(`research/${slug}`)}\ntype: research\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Key Findings\n\n## Sources & References\n`,
+    };
+  } else if (kind === "meeting") {
+    base = {
       path: `kg/entities/meeting/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`meeting/${slug}`)}\ntype: meeting\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: draft\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Summary\n\n## Action Items\n- [ ] \n`,
     };
-  }
-  if (kind === "person") {
-    return {
+  } else if (kind === "person") {
+    base = {
       path: `kg/entities/person/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`person/${slug}`)}\ntype: person\ntitle: ${formatYamlScalar(cleanTitle)}\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Role & Team\n\n## Notes & Context\n`,
     };
-  }
-  if (kind === "project") {
-    return {
+  } else if (kind === "project") {
+    base = {
       path: `kg/entities/project/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`project/${slug}`)}\ntype: project\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: active\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Goals\n\n## Key Decisions\n\n## Next Steps\n- [ ] \n`,
     };
-  }
-  if (kind === "task") {
-    return {
+  } else if (kind === "task") {
+    base = {
       path: `kg/entities/task/${slug}.md`,
       content: `---\nid: ${formatYamlScalar(`task/${slug}`)}\ntype: task\ntitle: ${formatYamlScalar(cleanTitle)}\nstatus: open\nupdated: ${nowIso}\n---\n\n# ${cleanTitle}\n\n## Details\n\n## Checklist\n- [ ] \n`,
     };
-  }
-  if (kind === "notes") {
-    return {
+  } else if (kind === "notes") {
+    base = {
       path: `notes/${slug}.md`,
       content: `# ${cleanTitle}\n\n`,
     };
+  } else {
+    base = {
+      path: `wiki/${slug}.md`,
+      content: `# ${cleanTitle}\n\n`,
+    };
   }
-  return {
-    path: `wiki/${slug}.md`,
-    content: `# ${cleanTitle}\n\n`,
-  };
+
+  if (!initialFields) return base;
+  let content = base.content;
+  for (const [rawKey, rawVal] of Object.entries(initialFields)) {
+    const key = rawKey.trim().toLowerCase();
+    const val = (rawVal ?? "").trim();
+    if (!key || !val || NEW_PAGE_RESERVED_KEYS.has(key)) continue;
+    if (key === "tags") {
+      const seen = new Set<string>();
+      const tagList: string[] = [];
+      for (const piece of val.split(",")) {
+        const cleanTag = piece.trim().replace(/^#+/, "").trim();
+        if (!cleanTag) continue;
+        const lower = cleanTag.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        tagList.push(cleanTag);
+      }
+      if (tagList.length > 0) {
+        content = upsertFrontmatterList(content, base.path, "tags", tagList);
+      }
+    } else {
+      content = upsertFrontmatterField(content, base.path, key, val);
+    }
+  }
+  return { path: base.path, content };
 }
 
 /** Ensure any document moving into `kg/entities/<type>/<slug>.md` carries valid workspace.v1 frontmatter

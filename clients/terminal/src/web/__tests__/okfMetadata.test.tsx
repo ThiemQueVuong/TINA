@@ -1459,84 +1459,108 @@ describe("KnowledgeView OKF v0.3 badges and superseded_by navigation", () => {
       return json({});
     });
 
-    render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
+    const toasts: Array<{ message?: string; tone?: string }> = [];
+    const onToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; tone?: string }>).detail;
+      if (detail) toasts.push(detail);
+    };
+    window.addEventListener("tina:web-toast", onToast);
+    try {
+      render(<KnowledgeView onAskTina={vi.fn()} initialLayoutMode="classic" />);
 
-    // Open Alpha first so we can prove overwrite import reloads the open document (P0-7)
-    fireEvent.click(await screen.findByRole("treeitem", { name: /Alpha/i }));
-    await screen.findByRole("heading", { name: "Alpha" });
+      // Open Alpha first so we can prove overwrite import reloads the open document (P0-7)
+      fireEvent.click(await screen.findByRole("treeitem", { name: /Alpha/i }));
+      await screen.findByRole("heading", { name: "Alpha" });
 
-    fireEvent.click(await screen.findByRole("button", { name: /Activity & Settings/i }));
-    const healthCard = await screen.findByRole("region", { name: "Knowledge Health" });
+      fireEvent.click(await screen.findByRole("button", { name: /Activity & Settings/i }));
+      const healthCard = await screen.findByRole("region", { name: "Knowledge Health" });
 
-    // 1. Default export hits scope=kg and triggers browser zip download
-    fireEvent.click(within(healthCard).getByRole("button", { name: /Export OKF \(\.zip\)/i }));
-    await waitFor(() => {
-      expect(exportUrls).toHaveLength(1);
-      expect(exportUrls[0]).toContain("scope=kg");
-      expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
-      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
-      expect(screen.getByText(/Exported 2 file\(s\) as tina-okf-personal-20261230\.zip\./i)).toBeTruthy();
-    });
+      // 1. Default export hits scope=kg and triggers browser zip download
+      fireEvent.click(within(healthCard).getByRole("button", { name: /Export OKF \(\.zip\)/i }));
+      await waitFor(() => {
+        expect(exportUrls).toHaveLength(1);
+        expect(exportUrls[0]).toContain("scope=kg");
+        expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+        expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+        expect(
+          toasts.some(
+            (t) => t.tone === "success" && /Exported 2 files as tina-okf-personal-20261230\.zip/i.test(t.message ?? ""),
+          ),
+        ).toBe(true);
+      });
 
-    // 2. Toggle "Include all space pages" -> scope=all
-    fireEvent.click(within(healthCard).getByRole("checkbox", { name: /Include all space pages/i }));
-    fireEvent.click(within(healthCard).getByRole("button", { name: /Export OKF \(\.zip\)/i }));
-    await waitFor(() => {
-      expect(exportUrls).toHaveLength(2);
-      expect(exportUrls[1]).toContain("scope=all");
-    });
+      // 2. Toggle "Include all space pages" -> scope=all
+      fireEvent.click(within(healthCard).getByRole("checkbox", { name: /Include all space pages/i }));
+      fireEvent.click(within(healthCard).getByRole("button", { name: /Export OKF \(\.zip\)/i }));
+      await waitFor(() => {
+        expect(exportUrls).toHaveLength(2);
+        expect(exportUrls[1]).toContain("scope=all");
+      });
 
-    // 3. Import OKF (.zip) in default merge mode -> uploads FormData, refreshes tree, shows summary notice
-    const fileInput = within(healthCard).getByLabelText("Import OKF zip bundle") as HTMLInputElement;
-    const fakeZip = new File([new Uint8Array([0x50, 0x4b, 0x05, 0x06])], "obsidian-okf.zip", {
-      type: "application/zip",
-    });
-    fireEvent.change(fileInput, { target: { files: [fakeZip] } });
+      // 3. Import OKF (.zip) in default merge mode -> uploads FormData, refreshes tree, shows summary notice
+      const fileInput = within(healthCard).getByLabelText("Import OKF zip bundle") as HTMLInputElement;
+      const fakeZip = new File([new Uint8Array([0x50, 0x4b, 0x05, 0x06])], "obsidian-okf.zip", {
+        type: "application/zip",
+      });
+      fireEvent.change(fileInput, { target: { files: [fakeZip] } });
 
-    await waitFor(() => {
+      await waitFor(() => {
+        expect(importUrls).toHaveLength(1);
+        expect(importUrls[0]).toContain("mode=merge");
+        expect(importBodies[0]).toBeInstanceOf(FormData);
+        expect(
+          toasts.some(
+            (t) => t.tone === "success" && /Imported 1 new page\(s\) \(1 already existed\)/i.test(t.message ?? ""),
+          ),
+        ).toBe(true);
+      });
+
+      // 4. P1-10 + P0-7 + P2-4: Overwrite requires confirm; cancelling skips POST; confirming overwrites, resets toggle, surfaces invalid detail & reloads open Alpha page
+      const overwriteBox = within(healthCard).getByRole("checkbox", { name: /Overwrite existing pages on import/i }) as HTMLInputElement;
+      fireEvent.click(overwriteBox);
+      expect(overwriteBox.checked).toBe(true);
+
+      confirmSpy.mockReturnValueOnce(false);
+      fireEvent.change(fileInput, { target: { files: [fakeZip] } });
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
       expect(importUrls).toHaveLength(1);
-      expect(importUrls[0]).toContain("mode=merge");
-      expect(importBodies[0]).toBeInstanceOf(FormData);
-      expect(screen.getByText(/Imported 1 new page\(s\) \(1 already existed\)\./i)).toBeTruthy();
-    });
 
-    // 4. P1-10 + P0-7 + P2-4: Overwrite requires confirm; cancelling skips POST; confirming overwrites, resets toggle, surfaces invalid detail & reloads open Alpha page
-    const overwriteBox = within(healthCard).getByRole("checkbox", { name: /Overwrite existing pages on import/i }) as HTMLInputElement;
-    fireEvent.click(overwriteBox);
-    expect(overwriteBox.checked).toBe(true);
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.change(fileInput, { target: { files: [fakeZip] } });
+      await waitFor(() => {
+        expect(importUrls).toHaveLength(2);
+        expect(importUrls[1]).toContain("mode=overwrite");
+        expect(overwriteBox.checked).toBe(false);
+        expect(
+          toasts.some(
+            (t) =>
+              t.tone === "success" &&
+              /Imported 1 overwritten page\(s\).*bad\.md: Missing frontmatter/i.test(t.message ?? ""),
+          ),
+        ).toBe(true);
+      });
 
-    confirmSpy.mockReturnValueOnce(false);
-    fireEvent.change(fileInput, { target: { files: [fakeZip] } });
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(importUrls).toHaveLength(1);
+      // Return to Alpha -> open document MUST already show reloaded post-import content (P0-7)
+      fireEvent.click(screen.getByRole("treeitem", { name: /Alpha/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Alpha Replaced" })).toBeTruthy();
+        expect(screen.getByTestId("mdx-doc").textContent).toContain("Fresh overwritten body.");
+      });
 
-    confirmSpy.mockReturnValueOnce(true);
-    fireEvent.change(fileInput, { target: { files: [fakeZip] } });
-    await waitFor(() => {
-      expect(importUrls).toHaveLength(2);
-      expect(importUrls[1]).toContain("mode=overwrite");
-      expect(overwriteBox.checked).toBe(false);
-      expect(screen.getByText(/Imported 1 overwritten page\(s\).*bad\.md: Missing frontmatter/i)).toBeTruthy();
-    });
-
-    // Return to Alpha -> open document MUST already show reloaded post-import content (P0-7)
-    fireEvent.click(screen.getByRole("treeitem", { name: /Alpha/i }));
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Alpha Replaced" })).toBeTruthy();
-      expect(screen.getByTestId("mdx-doc").textContent).toContain("Fresh overwritten body.");
-    });
-
-    // 5. P2-5: >15 MB file fails client-side and clears previous notice
-    fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
-    const healthCard2 = await screen.findByRole("region", { name: "Knowledge Health" });
-    const fileInput2 = within(healthCard2).getByLabelText("Import OKF zip bundle") as HTMLInputElement;
-    const hugeZip = new File([new Uint8Array([0x50, 0x4b])], "huge.zip", { type: "application/zip" });
-    Object.defineProperty(hugeZip, "size", { value: 16 * 1024 * 1024 });
-    fireEvent.change(fileInput2, { target: { files: [hugeZip] } });
-    await waitFor(() => {
-      expect(screen.getByText(/OKF bundle archive exceeds 15 MB limit\./i)).toBeTruthy();
-      expect(screen.queryByText(/Imported 1 overwritten/i)).toBeNull();
-    });
+      // 5. P2-5: >15 MB file fails client-side and clears previous notice
+      fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
+      const healthCard2 = await screen.findByRole("region", { name: "Knowledge Health" });
+      const fileInput2 = within(healthCard2).getByLabelText("Import OKF zip bundle") as HTMLInputElement;
+      const hugeZip = new File([new Uint8Array([0x50, 0x4b])], "huge.zip", { type: "application/zip" });
+      Object.defineProperty(hugeZip, "size", { value: 16 * 1024 * 1024 });
+      fireEvent.change(fileInput2, { target: { files: [hugeZip] } });
+      await waitFor(() => {
+        expect(screen.getByText(/OKF bundle archive exceeds 15 MB limit\./i)).toBeTruthy();
+        expect(screen.queryByText(/Imported 1 overwritten/i)).toBeNull();
+      });
+    } finally {
+      window.removeEventListener("tina:web-toast", onToast);
+    }
   });
 
   it("supports Phase 4C: renders Contested decision badge and banner with View sources CTA in KnowledgeView", async () => {

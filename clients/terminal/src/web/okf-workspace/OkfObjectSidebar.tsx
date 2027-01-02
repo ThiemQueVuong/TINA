@@ -17,7 +17,7 @@ export interface OkfObjectSidebarProps {
   objects: readonly OkfObjectDef[];
   counts: Readonly<Record<string, number>>;
   activeObjectId: OkfObjectId;
-  activeMode: "objects" | "graph" | "sync";
+  activeMode: "objects" | "graph" | "sync" | "document";
   memoryTopicCount?: number;
   healthIssueCount?: number;
   devView?: boolean;
@@ -61,7 +61,7 @@ export function OkfObjectSidebar({
     const collapsed: OkfObjectDef[] = [];
     for (const obj of matchedEntities) {
       const count = counts[obj.id] ?? 0;
-      const isActive = activeMode === "objects" && activeObjectId === obj.id;
+      const isActive = (activeMode === "objects" || activeMode === "document") && activeObjectId === obj.id;
       if (query || count > 0 || (isActive && !moreExpanded)) {
         primary.push(obj);
       } else {
@@ -85,7 +85,7 @@ export function OkfObjectSidebar({
   };
 
   const renderObjectButton = (obj: OkfObjectDef) => {
-    const isActive = activeMode === "objects" && activeObjectId === obj.id;
+    const isActive = (activeMode === "objects" || activeMode === "document") && activeObjectId === obj.id;
     const count = obj.id === "memory" ? memoryTopicCount : (counts[obj.id] ?? 0);
     const attention = (obj.id === "needs_review" || obj.id === "memory") && count > 0;
     return (

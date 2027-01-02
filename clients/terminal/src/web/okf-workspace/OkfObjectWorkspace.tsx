@@ -41,7 +41,7 @@ export interface OkfObjectWorkspaceProps {
   titleOverrides?: Readonly<Record<string, string>>;
   writable: boolean;
   activeRecordPath: string | null;
-  activeMode?: "objects" | "graph" | "sync";
+  activeMode?: "objects" | "graph" | "sync" | "document";
   initialObjectId?: OkfObjectId;
   memoryTopicCount?: number;
   healthIssueCount?: number;
@@ -62,6 +62,11 @@ export interface OkfObjectWorkspaceProps {
   }) => ReactNode;
   renderGraph?: (opts: { onOpenMobileSidebar: () => void }) => ReactNode;
   renderSync?: (opts: { onOpenMobileSidebar: () => void }) => ReactNode;
+  renderDocument?: (opts: {
+    onOpenMobileSidebar: () => void;
+    onSelectObject: (objectId: OkfObjectId) => void;
+    activeObject: OkfObjectDef;
+  }) => ReactNode;
   drawerSlot?: ReactNode;
   renderDrawer?: (nav: {
     prevPath: string | null;
@@ -78,7 +83,7 @@ export interface OkfObjectWorkspaceProps {
   onRequestDeprecate?: (path: string) => void;
   onSetDraftStatus?: (path: string) => void;
   onQuickPatchCell?: (patch: OkfCellPatch) => Promise<boolean>;
-  onReturnToObjects?: () => void;
+  onReturnToObjects?: () => boolean | void;
   onOpenGraph?: () => void;
   onOpenSync?: () => void;
   onToggleDevView?: (next: boolean) => void;
@@ -154,6 +159,7 @@ export function OkfObjectWorkspace({
   renderMemoryInbox,
   renderGraph,
   renderSync,
+  renderDocument,
   drawerSlot,
   renderDrawer,
   onOpenRecord,
@@ -272,12 +278,12 @@ export function OkfObjectWorkspace({
   // Restore saved preferences when switching Objects
   const applyObjectSelection = useCallback(
     (nextId: OkfObjectId) => {
+      if (onReturnToObjects?.() === false) return;
       const nextObj = catalog.objects.find((o) => o.id === nextId) ?? catalog.objects[0];
       const resolvedId = nextObj.id;
       setActiveObjectId(resolvedId);
       setSelectedPaths(new Set());
       setMobileSidebarOpen(false);
-      onReturnToObjects?.();
       onObjectChange?.(resolvedId);
 
       const loadedCustom = readOkfCustomViews(workspaceKey, resolvedId);
@@ -743,7 +749,9 @@ export function OkfObjectWorkspace({
             ? "Graph workspace"
             : activeMode === "sync"
               ? "Activity & Settings workspace"
-              : `${activeObject.label} workspace`
+              : activeMode === "document"
+                ? `${activeObject.label} document`
+                : `${activeObject.label} workspace`
         }
       >
         {alertBannerSlot}
@@ -752,6 +760,12 @@ export function OkfObjectWorkspace({
           renderGraph({ onOpenMobileSidebar: () => setMobileSidebarOpen(true) })
         ) : activeMode === "sync" && renderSync ? (
           renderSync({ onOpenMobileSidebar: () => setMobileSidebarOpen(true) })
+        ) : activeMode === "document" && renderDocument ? (
+          renderDocument({
+            onOpenMobileSidebar: () => setMobileSidebarOpen(true),
+            onSelectObject: applyObjectSelection,
+            activeObject,
+          })
         ) : activeObject.id === "memory" ? (
           (renderMemoryInbox
             ? renderMemoryInbox({
