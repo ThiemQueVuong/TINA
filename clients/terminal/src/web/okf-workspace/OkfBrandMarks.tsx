@@ -4,7 +4,11 @@
  *  Slack, GitHub, Discord, Jitsi, Notion, Linear, Calendar). */
 import { useEffect, useState, type CSSProperties } from "react";
 import { KnowledgeIcon, type KnowledgeIconName } from "./KnowledgeIcon";
-import { getRecordMonogram } from "./okfWorkspaceModel";
+import {
+  extractMeetingIdFromRecord,
+  getRecordMonogram,
+  type OkfMeetingPlatformRef,
+} from "./okfWorkspaceModel";
 import styles from "./okfBrandMarks.module.css";
 
 const PUBLIC_HOSTNAME_RE =
@@ -225,6 +229,43 @@ export interface SourceBrandHint {
   label?: string | null;
   title?: string | null;
   description?: string | null;
+  meetingId?: string | null;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
+}
+
+const SOURCE_MEETING_URI_RE = /^(?:tina-meeting:\/\/|meeting:|\/meetings\/)(\d+)/i;
+
+function extractMeetingIdFromSourceResource(raw?: string | null): string | null {
+  const s = (raw || "").trim();
+  if (!s) return null;
+  const m = SOURCE_MEETING_URI_RE.exec(s);
+  return m?.[1] ?? null;
+}
+
+/** Resolve a Meeting record's platform brand from frontmatter fields or live meeting lookup by meeting_id. */
+export function resolveMeetingBrand(opts: {
+  path?: string | null;
+  properties?: Readonly<Record<string, string>> | null;
+  title?: string | null;
+  meetingId?: string | null;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
+}): SourceBrandId | null {
+  const props = opts.properties ?? undefined;
+  const direct = detectSourceBrand({
+    url: props?.meeting_url || props?.url || props?.source_url,
+    platform: props?.platform,
+    title: opts.title,
+    description: props?.summary,
+  });
+  if (direct) return direct;
+
+  const lookup = opts.meetingLookup;
+  if (!lookup || lookup.size === 0) return null;
+  const mId = (opts.meetingId || "").trim() || extractMeetingIdFromRecord(opts.path, props);
+  if (!mId) return null;
+  const ref = lookup.get(mId);
+  if (!ref) return null;
+  return detectSourceBrand({ url: ref.meeting_url, platform: ref.platform });
 }
 
 function matchBrandByHost(rawUrl: string): SourceBrandId | null {
@@ -303,6 +344,21 @@ export function detectSourceBrand(hint: SourceBrandHint): SourceBrandId | null {
     if (platformKey === "calendar" || platformKey === "googlecalendar") return "calendar";
   }
 
+  // Resolve meeting references (`tina-meeting://116`, `/meetings/116`, or explicit `meetingId`) via live meetingLookup
+  if (hint.meetingLookup && hint.meetingLookup.size > 0) {
+    const mId =
+      (hint.meetingId || "").trim() ||
+      extractMeetingIdFromSourceResource(hint.resource) ||
+      extractMeetingIdFromSourceResource(hint.url);
+    if (mId) {
+      const ref = hint.meetingLookup.get(mId);
+      if (ref) {
+        const byMeeting = detectSourceBrand({ url: ref.meeting_url, platform: ref.platform });
+        if (byMeeting) return byMeeting;
+      }
+    }
+  }
+
   for (const text of [hint.resource, hint.label, hint.title, hint.description]) {
     if (!text) continue;
     const byText = matchBrandByText(text);
@@ -310,6 +366,25 @@ export function detectSourceBrand(hint: SourceBrandHint): SourceBrandId | null {
   }
 
   return null;
+}
+
+/** Collect up to `maxIcons` unique detected source brands from a list of OKF source resource URIs. */
+export function collectSourceBrands(
+  resources: readonly string[],
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null,
+  maxIcons = 3,
+): SourceBrandId[] {
+  const seen = new Set<SourceBrandId>();
+  const out: SourceBrandId[] = [];
+  for (const res of resources) {
+    const brand = detectSourceBrand({ resource: res, meetingLookup });
+    if (brand && !seen.has(brand)) {
+      seen.add(brand);
+      out.push(brand);
+      if (out.length >= maxIcons) break;
+    }
+  }
+  return out;
 }
 
 function renderBrandSvg(brand: SourceBrandId, size: number, cls: string) {
@@ -591,4 +666,57 @@ export function SourceBrandMark({
     .filter(Boolean)
     .join(" ");
   return renderBrandSvg(resolved, size, cls);
+}
+
+export interface SourceBrandStackProps {
+  resources: readonly string[];
+  count: number;
+  size?: number;
+  showLabel?: boolean;
+  /** Optional linked meeting ID for non-meeting records (e.g. meeting-extracted Tasks) whose frontmatter has `meeting_id` without explicit `sources:`. */
+  meetingId?: string | null;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
+  testId?: string;
+}
+
+/** Compact inline brand SVG stack + count for OKF Table `Sources` cells and Board card footers. */
+export function SourceBrandStack({
+  resources,
+  count,
+  size = 12,
+  showLabel = false,
+  meetingId,
+  meetingLookup,
+  testId,
+}: SourceBrandStackProps) {
+  const cleanMeetingId = (meetingId || "").trim();
+  const effectiveResources = cleanMeetingId
+    ? [...resources, `tina-meeting://${cleanMeetingId}`]
+    : resources;
+  const brands = collectSourceBrands(effectiveResources, meetingLookup, 3);
+  const inferredFromMeeting = count === 0 && Boolean(cleanMeetingId) && brands.length > 0;
+  const labelText = inferredFromMeeting
+    ? `#${cleanMeetingId}`
+    : showLabel
+      ? `${count} ${count === 1 ? "source" : "sources"}`
+      : String(count);
+
+  if (brands.length === 0) {
+    return <span className={styles.sourceBrandCount} data-testid={testId}>{labelText}</span>;
+  }
+
+  const brandNames = brands.map((b) => SOURCE_BRAND_LABELS[b]).join(", ");
+  const title = inferredFromMeeting
+    ? `From ${brandNames} · Meeting #${cleanMeetingId}`
+    : `Sources: ${brandNames}`;
+  return (
+    <span className={styles.sourceBrandStack} title={title} data-testid={testId}>
+      <span className={styles.sourceBrandIcons} aria-hidden="true">
+        {brands.map((b) => (
+          <SourceBrandMark key={b} brand={b} size={size} />
+        ))}
+      </span>
+      <span className={styles.sourceBrandCount}>{labelText}</span>
+    </span>
+  );
 }

@@ -34,6 +34,7 @@ export interface ConstellationNode {
   logo?: string;
   platform?: string;
   meetingUrl?: string;
+  meetingId?: string;
   isTag?: boolean;
   degree: number;
 }
@@ -198,6 +199,7 @@ export function buildConstellationGraph(
         logo: clean.fieldMap.logo || undefined,
         platform: clean.fieldMap.platform || undefined,
         meetingUrl: clean.fieldMap.meeting_url || clean.fieldMap.url || undefined,
+        meetingId: clean.fieldMap.meeting_id || undefined,
         degree: 0,
       },
       fmId,

@@ -13,6 +13,7 @@ import zlib
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Query, Request
 from fastapi.responses import Response
@@ -54,6 +55,7 @@ _CREDENTIAL_TOKEN_RE = re.compile(
 _OBJECT_PROPERTY_KEYS = (
     'domain',
     'website',
+    'logo',
     'industry',
     'company',
     'organization',
@@ -67,12 +69,37 @@ _OBJECT_PROPERTY_KEYS = (
     'date',
     'phase',
     'stage',
+    'platform',
+    'meeting_url',
+    'meeting_id',
     'x-tina-decision-status',
     'task_status',
     'status',
     'participants',
     'summary',
 )
+
+
+def _sanitize_source_resource_preview(raw_resource: str) -> str | None:
+    """Project one OKF source resource into a compact, secret-free preview URI for table brand marks."""
+    val = _clean_ui_scalar(raw_resource, max_len=300)
+    if not val:
+        return None
+    lower = val.lower()
+    if lower.startswith(('http://', 'https://')):
+        try:
+            parts = urlsplit(val)
+        except ValueError:
+            return None
+        host = parts.hostname or ''
+        if not host:
+            return None
+        netloc = f'{host}:{parts.port}' if parts.port else host
+        rebuilt = urlunsplit((parts.scheme.lower(), netloc, parts.path, '', ''))
+        return rebuilt[:200]
+    # Strip query/fragment on non-HTTP schemes too (e.g. tina-meeting://116?foo=bar -> tina-meeting://116)
+    base = val.split('#', 1)[0].split('?', 1)[0].strip()
+    return base[:200] if base else None
 
 
 def _clean_ui_scalar(raw: Any, *, max_len: int = 120) -> str | None:
@@ -186,9 +213,21 @@ def _extract_object_item_fields(
                     preview = f'{preview} +{len(names) - 3}'
                 props[key] = preview[:120]
             continue
-        val = _clean_ui_scalar(raw_val, max_len=240 if key == 'summary' else 120)
+        val = _clean_ui_scalar(raw_val, max_len=240 if key in ('summary', 'meeting_url') else 120)
         if val is not None:
-            props[key] = val
+            if key == 'meeting_url':
+                if val.lower().startswith(('http://', 'https://')):
+                    safe_url = _sanitize_source_resource_preview(val)
+                    if safe_url:
+                        props[key] = safe_url
+            else:
+                props[key] = val
+
+    source_resources: list[str] = []
+    for src_entry in project_okf_sources(meta.sources, max_items=4):
+        preview = _sanitize_source_resource_preview(src_entry.get('resource', ''))
+        if preview and preview not in source_resources:
+            source_resources.append(preview)
 
     return {
         'title': title,
@@ -196,6 +235,7 @@ def _extract_object_item_fields(
         'stale_after': meta.stale_after,
         'updated_at': updated_at,
         'sources_count': len(meta.sources),
+        'source_resources': source_resources,
         'verified_by': verified_by,
         'generated_by': _clean_ui_scalar(meta.generated_by, max_len=80),
         'tags': tags,

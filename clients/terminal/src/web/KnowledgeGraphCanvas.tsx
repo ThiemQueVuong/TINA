@@ -16,7 +16,8 @@ import {
   type WheelEvent,
 } from "react";
 import { KnowledgeIcon, type KnowledgeIconName } from "./okf-workspace/KnowledgeIcon";
-import { CompanyLogo, SourceBrandMark } from "./okf-workspace/OkfBrandMarks";
+import { CompanyLogo, SourceBrandMark, resolveMeetingBrand } from "./okf-workspace/OkfBrandMarks";
+import type { OkfMeetingPlatformRef } from "./okf-workspace/okfWorkspaceModel";
 import { ScrollArea } from "../ui-kit/ScrollArea";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { LucianCheckbox } from "./lucian/LucianFormControls";
@@ -87,7 +88,11 @@ function directionMeta(direction: GraphConnectionDirection): { glyph: string; la
   return { glyph: "←", label: "Mentioned in" };
 }
 
-function renderNodeLeadAvatar(node: ConstellationNode, size: "hero" | "row" | "mini") {
+function renderNodeLeadAvatar(
+  node: ConstellationNode,
+  size: "hero" | "row" | "mini",
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null,
+) {
   if (node.type === "person") {
     const sizeClass =
       size === "hero"
@@ -124,15 +129,25 @@ function renderNodeLeadAvatar(node: ConstellationNode, size: "hero" | "row" | "m
       />
     );
   }
+  const meetingBrand =
+    node.type === "meeting"
+      ? resolveMeetingBrand({
+          path: node.path,
+          properties: {
+            ...(node.meetingUrl ? { meeting_url: node.meetingUrl } : {}),
+            ...(node.platform ? { platform: node.platform } : {}),
+            ...(node.meetingId ? { meeting_id: node.meetingId } : {}),
+          },
+          title: node.title,
+          meetingId: node.meetingId,
+          meetingLookup,
+        })
+      : null;
   if (size === "hero") {
     return (
       <span className={styles.inspectorAvatarTile} aria-hidden="true" data-lead-shape="tile">
-        {node.type === "meeting" ? (
-          <SourceBrandMark
-            hint={{ url: node.meetingUrl, platform: node.platform, title: node.title }}
-            size={17}
-            fallbackIcon={nodeLeadIconName(node.type)}
-          />
+        {meetingBrand ? (
+          <SourceBrandMark brand={meetingBrand} size={17} />
         ) : (
           <KnowledgeIcon name={nodeLeadIconName(node.type)} size={17} weight="duotone" />
         )}
@@ -142,12 +157,8 @@ function renderNodeLeadAvatar(node: ConstellationNode, size: "hero" | "row" | "m
   if (size === "row") {
     return (
       <span className={styles.inspectorRowIcon} aria-hidden="true">
-        {node.type === "meeting" ? (
-          <SourceBrandMark
-            hint={{ url: node.meetingUrl, platform: node.platform, title: node.title }}
-            size={13}
-            fallbackIcon={nodeLeadIconName(node.type)}
-          />
+        {meetingBrand ? (
+          <SourceBrandMark brand={meetingBrand} size={13} />
         ) : (
           <KnowledgeIcon name={nodeLeadIconName(node.type)} size={13} />
         )}
@@ -271,6 +282,7 @@ export function KnowledgeGraphCanvas({
   workspaceName,
   availableSpaces,
   okfStatus = null,
+  meetingLookup = null,
   isReadOnly,
   devView = false,
   copilotOpen = false,
@@ -284,6 +296,7 @@ export function KnowledgeGraphCanvas({
   workspaceName: string;
   availableSpaces?: GraphSpaceOption[];
   okfStatus?: WorkspaceOkfStatus | null;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
   isReadOnly: boolean;
   devView?: boolean;
   copilotOpen?: boolean;
@@ -1878,7 +1891,7 @@ export function KnowledgeGraphCanvas({
             {selected ? (
               <>
                 <div className={styles.graphInspectorHead}>
-                  {renderNodeLeadAvatar(selected, "hero")}
+                  {renderNodeLeadAvatar(selected, "hero", meetingLookup)}
                   <div className={styles.graphInspectorHeadMain}>
                     <h3 className={styles.inspectorTitle}>{selected.title}</h3>
                     <div className={styles.inspectorMetaLine}>
@@ -1980,7 +1993,7 @@ export function KnowledgeGraphCanvas({
                               setSelectedId(node.id);
                             }}
                           >
-                            {renderNodeLeadAvatar(node, "row")}
+                            {renderNodeLeadAvatar(node, "row", meetingLookup)}
                             <span className={styles.treeLabel}>{node.title}</span>
                             <span className={styles.inspectorLinkMeta}>
                               <span className={styles.inspectorLinkType}>{friendlyEntityType(node.type)}</span>

@@ -4,7 +4,14 @@
  *  tags, Draft quick-add, and reconciled bottom summary bar. */
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { KnowledgeIcon } from "./KnowledgeIcon";
-import { CompanyLogo, SourceBrandMark, detectSourceBrand, resolveCompanyDomain } from "./OkfBrandMarks";
+import {
+  CompanyLogo,
+  SourceBrandMark,
+  SourceBrandStack,
+  detectSourceBrand,
+  resolveCompanyDomain,
+  resolveMeetingBrand,
+} from "./OkfBrandMarks";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
 import {
@@ -20,6 +27,7 @@ import {
   type OkfBoardColumnId,
   type OkfBoardGroupBy,
   type OkfBoardLane,
+  type OkfMeetingPlatformRef,
   type OkfObjectDef,
   type OkfRecord,
 } from "./okfWorkspaceModel";
@@ -35,6 +43,7 @@ export interface OkfObjectBoardProps {
   activeFilterCount: number;
   writable: boolean;
   verifyingPath?: string | null;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
   onOpenRecord: (path: string) => void;
   onQuickVerify?: (path: string) => void;
   onRequestDeprecate?: (path: string) => void;
@@ -92,6 +101,7 @@ export function OkfObjectBoard({
   activeFilterCount,
   writable,
   verifyingPath = null,
+  meetingLookup = null,
   onOpenRecord,
   onQuickVerify,
   onRequestDeprecate,
@@ -377,6 +387,20 @@ export function OkfObjectBoard({
                         const isDragging = draggingPath === rec.path;
                         const isDraggable =
                           isTrustMode && writable && rec.lifecycleStatus !== "deprecated" && !isVerifying;
+                        const cardMeetingBrand =
+                          rec.entityType === "meeting" && !objMeta
+                            ? resolveMeetingBrand({
+                                path: rec.path,
+                                properties: rec.properties,
+                                title: rec.title,
+                                meetingLookup,
+                              })
+                            : null;
+                        const linkedMeetingId =
+                          rec.entityType !== "meeting" ? (rec.properties.meeting_id || "").trim() || null : null;
+                        const hasLinkedMeetingBrand = Boolean(
+                          linkedMeetingId && detectSourceBrand({ meetingId: linkedMeetingId, meetingLookup }),
+                        );
 
                         return (
                           <article
@@ -405,11 +429,12 @@ export function OkfObjectBoard({
                                 <div className={styles.boardCardTypeRow}>
                                   {rec.entityType === "meeting" ? (
                                     <SourceBrandMark
-                                      hint={{
-                                        url: rec.properties.meeting_url || rec.properties.url || rec.properties.source_url,
-                                        platform: rec.properties.platform,
+                                      brand={resolveMeetingBrand({
+                                        path: rec.path,
+                                        properties: rec.properties,
                                         title: rec.title,
-                                      }}
+                                        meetingLookup,
+                                      })}
                                       size={11}
                                       fallbackIcon={objMeta.icon}
                                     />
@@ -421,7 +446,7 @@ export function OkfObjectBoard({
                               )}
 
                               <div
-                                className={`${styles.boardCardTitle} ${rec.entityType === "person" || rec.entityType === "company" ? styles.boardCardTitlePerson : ""} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
+                                className={`${styles.boardCardTitle} ${rec.entityType === "person" || rec.entityType === "company" || cardMeetingBrand ? styles.boardCardTitlePerson : ""} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
                               >
                                 {rec.entityType === "person" && (
                                   <span
@@ -442,6 +467,7 @@ export function OkfObjectBoard({
                                     size="xs"
                                   />
                                 )}
+                                {cardMeetingBrand && <SourceBrandMark brand={cardMeetingBrand} size={14} />}
                                 <span className={styles.boardCardTitleText} title={rec.title}>
                                   {rec.title}
                                 </span>
@@ -508,10 +534,16 @@ export function OkfObjectBoard({
                                     />
                                     <span>{trustBadgeLabel(rec)}</span>
                                   </span>
-                                ) : rec.sourcesCount > 0 ? (
-                                  <span>
-                                    {rec.sourcesCount} {rec.sourcesCount === 1 ? "source" : "sources"}
-                                  </span>
+                                ) : rec.sourcesCount > 0 || hasLinkedMeetingBrand ? (
+                                  <SourceBrandStack
+                                    resources={rec.sourceResources}
+                                    count={rec.sourcesCount}
+                                    size={11}
+                                    showLabel
+                                    meetingId={linkedMeetingId}
+                                    meetingLookup={meetingLookup}
+                                    testId={`okf-board-sources-${rec.path}`}
+                                  />
                                 ) : null}
                               </div>
                             </button>

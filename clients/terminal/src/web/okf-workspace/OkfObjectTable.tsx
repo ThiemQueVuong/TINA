@@ -21,7 +21,13 @@ import {
   type SortingState,
 } from "@tanstack/react-table";
 import { KnowledgeIcon } from "./KnowledgeIcon";
-import { CompanyLogo, SourceBrandMark, detectSourceBrand, resolveCompanyDomain } from "./OkfBrandMarks";
+import {
+  CompanyLogo,
+  SourceBrandMark,
+  SourceBrandStack,
+  resolveCompanyDomain,
+  resolveMeetingBrand,
+} from "./OkfBrandMarks";
 import { safeExternalHttpUrl } from "../knowledgeFriendly";
 import { ScrollArea } from "../../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../../ui-kit/ScrollFade";
@@ -48,6 +54,7 @@ import {
   writeOkfTableDensity,
   writeOkfTablePageSize,
   type OkfColumnId,
+  type OkfMeetingPlatformRef,
   type OkfObjectDef,
   type OkfRecord,
   type OkfSortField,
@@ -146,6 +153,7 @@ export interface OkfObjectTableProps {
   verifyingPath?: string | null;
   bulkBusy?: boolean;
   bulkStatusMessage?: string | null;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
   onToggleSort: (field: OkfSortField) => void;
   onResizeColumn?: (colId: OkfColumnId, width: number) => void;
   onResetColumnWidth?: (colId: OkfColumnId) => void;
@@ -286,7 +294,10 @@ function renderSemanticCellContent(colId: OkfColumnId, rawVal: string) {
   return <span className={styles.cellEditValue}>{rawVal}</span>;
 }
 
-function renderNameLead(rec: OkfRecord) {
+function renderNameLead(
+  rec: OkfRecord,
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null,
+) {
   if (rec.entityType === "person") {
     return (
       <span
@@ -312,11 +323,11 @@ function renderNameLead(rec: OkfRecord) {
     );
   }
   if (rec.entityType === "meeting") {
-    const meetingBrand = detectSourceBrand({
-      url: rec.properties.meeting_url || rec.properties.url || rec.properties.source_url,
-      platform: rec.properties.platform,
+    const meetingBrand = resolveMeetingBrand({
+      path: rec.path,
+      properties: rec.properties,
       title: rec.title,
-      description: rec.properties.summary,
+      meetingLookup,
     });
     if (meetingBrand) {
       return (
@@ -366,6 +377,7 @@ export function OkfObjectTable({
   verifyingPath = null,
   bulkBusy = false,
   bulkStatusMessage = null,
+  meetingLookup = null,
   onToggleSort,
   onResizeColumn,
   onResetColumnWidth,
@@ -653,6 +665,7 @@ export function OkfObjectTable({
           const meta = tbl.options.meta as {
             writable: boolean;
             verifyingPath: string | null;
+            meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
             activeEditor: { path: string; colId: OkfColumnId } | null;
             savingCellKey: string | null;
             openCellEditor: (e: ReactMouseEvent<HTMLButtonElement>, r: OkfRecord, c: OkfColumnId) => void;
@@ -679,7 +692,7 @@ export function OkfObjectTable({
                   suppressIfActive
                   className={styles.nameCellLeadTitle}
                 >
-                  {renderNameLead(rec)}
+                  {renderNameLead(rec, meta.meetingLookup)}
                   <span
                     className={`${styles.nameCellTitle} ${rec.lifecycleStatus === "deprecated" ? styles.nameCellDeprecated : ""}`}
                   >
@@ -772,7 +785,16 @@ export function OkfObjectTable({
             );
           }
           if (colId === "sources") {
-            return rec.sourcesCount;
+            return (
+              <SourceBrandStack
+                resources={rec.sourceResources}
+                count={rec.sourcesCount}
+                size={12}
+                meetingId={rec.entityType !== "meeting" ? rec.properties.meeting_id : null}
+                meetingLookup={meta.meetingLookup}
+                testId={`okf-sources-cell-${rec.path}`}
+              />
+            );
           }
           if (colId === "tags") {
             return rec.tags.length > 0 ? (
@@ -880,6 +902,7 @@ export function OkfObjectTable({
     meta: {
       writable,
       verifyingPath,
+      meetingLookup,
       activeEditor,
       savingCellKey,
       openCellEditor,
@@ -1565,7 +1588,10 @@ export function OkfObjectTable({
                         } else if (colId === "stale_after") {
                           tdClass = `${styles.td} ${styles.tdTabular} ${rec.stale || rec.staleMalformed ? styles.staleText : rec.staleAfter ? "" : styles.tdMuted}`;
                         } else if (colId === "sources") {
-                          tdClass = `${styles.td} ${styles.tdTabular} ${styles.tdAlignRight} ${rec.sourcesCount === 0 ? styles.tdMuted : ""}`;
+                          const hasMeetingSource =
+                            rec.entityType !== "meeting" &&
+                            Boolean(rec.properties.meeting_id && meetingLookup?.has(rec.properties.meeting_id));
+                          tdClass = `${styles.td} ${styles.tdTabular} ${styles.tdAlignRight} ${rec.sourcesCount === 0 && !hasMeetingSource ? styles.tdMuted : ""}`;
                         } else if (colId === "domain" || colId === "email") {
                           const raw = formatRecordCellValue(rec, colId);
                           tdClass = `${styles.td} ${raw === "—" ? styles.tdMuted : ""}`;

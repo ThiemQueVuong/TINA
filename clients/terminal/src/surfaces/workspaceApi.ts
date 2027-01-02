@@ -599,6 +599,7 @@ export interface WorkspaceOkfStatusItem {
   stale_after?: string | null;
   updated_at?: string | null;
   sources_count?: number;
+  source_resources?: string[];
   verified_by?: string | null;
   generated_by?: string | null;
   tags?: string[];

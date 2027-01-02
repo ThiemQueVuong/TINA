@@ -116,3 +116,22 @@
   font-weight: 500;
   line-height: 1.2;
 }
+
+.sourceBrandStack {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sourceBrandIcons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.sourceBrandCount {
+  font-variant-numeric: tabular-nums;
+}

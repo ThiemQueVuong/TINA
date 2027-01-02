@@ -31,6 +31,7 @@ import {
   SourceBrandMark,
   detectSourceBrand,
   resolveCompanyDomain,
+  resolveMeetingBrand,
 } from "./okf-workspace/OkfBrandMarks";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
@@ -62,6 +63,7 @@ import {
   getPersonAvatarTone,
   getRecordMonogram,
   inferEntityTypeFromPath,
+  type OkfMeetingPlatformRef,
   type OkfObjectDef,
   type OkfObjectId,
 } from "./okf-workspace/okfWorkspaceModel";
@@ -749,7 +751,8 @@ export function KnowledgeView({
   onAskTina: (prompt: string, mode?: "send" | "draft") => void;
   onOpenGitHubSettings?: () => void;
   onOpenMeeting?: (meetingId: string) => void;
-  meetings?: readonly Pick<MeetingMock, "id" | "title">[];
+  meetings?: readonly (Pick<MeetingMock, "id" | "title"> &
+    Partial<Pick<MeetingMock, "platform" | "meeting_url">>)[];
   initialTarget?: KnowledgeDeepLink | null;
   onConsumeInitialTarget?: () => void;
   onActiveWorkspaceChange?: (wsSlug: string) => void;
@@ -3486,6 +3489,17 @@ export function KnowledgeView({
   );
   const libraryLoading = wsLoading || treeLoading || loadedTreeId !== activeWs?.id;
   const meetingTitles = useMemo(() => new Map(meetings?.map(({ id, title }) => [id, title])), [meetings]);
+  const meetingMetaById = useMemo(() => {
+    const map = new Map<string, OkfMeetingPlatformRef>();
+    for (const m of meetings ?? []) {
+      const idStr = String(m.id ?? "").trim();
+      if (!idStr) continue;
+      if (m.platform || m.meeting_url) {
+        map.set(idStr, { id: idStr, platform: m.platform, meeting_url: m.meeting_url });
+      }
+    }
+    return map;
+  }, [meetings]);
   const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
   const [resolvedMeetingIds, setResolvedMeetingIds] = useState<Record<string, string>>({});
   const [resolvedDates, setResolvedDates] = useState<Record<string, string>>({});
@@ -4258,6 +4272,7 @@ export function KnowledgeView({
             workspaceName={activeWs.name}
             availableSpaces={workspaces.map((w) => ({ id: w.id, slug: w.slug, name: w.name }))}
             okfStatus={okfStatus}
+            meetingLookup={meetingMetaById}
             isReadOnly={activeWs.readOnly}
             devView={devView}
             copilotOpen={copilotOpen}
@@ -5704,8 +5719,11 @@ export function KnowledgeView({
   );
 
   const classicPreviewRecords = useMemo(
-    () => (layoutMode === "classic" ? buildOkfWorkspaceRecords(okfStatus, files, workspaceTitleOverrides) : []),
-    [layoutMode, okfStatus, files, workspaceTitleOverrides],
+    () =>
+      layoutMode === "classic"
+        ? buildOkfWorkspaceRecords(okfStatus, files, workspaceTitleOverrides, meetingMetaById)
+        : [],
+    [layoutMode, okfStatus, files, workspaceTitleOverrides, meetingMetaById],
   );
 
   const docScrollContent = selectedPath ? (
@@ -5812,14 +5830,12 @@ export function KnowledgeView({
                     <span className={styles.pageHeroTile} aria-hidden="true" data-lead-shape="tile">
                       {openPageEntityType === "meeting" ? (
                         <SourceBrandMark
-                          hint={{
-                            url:
-                              parsedDoc.fieldMap.meeting_url ||
-                              parsedDoc.fieldMap.url ||
-                              parsedDoc.fieldMap.source_url,
-                            platform: parsedDoc.fieldMap.platform,
+                          brand={resolveMeetingBrand({
+                            path: selectedPath,
+                            properties: parsedDoc.fieldMap,
                             title: parsedDoc.displayTitle,
-                          }}
+                            meetingLookup: meetingMetaById,
+                          })}
                           size={18}
                           fallbackIcon={openPageObjectMeta?.icon ?? openPageCategory?.icon ?? "video"}
                         />
@@ -6275,6 +6291,8 @@ export function KnowledgeView({
                           label: src.label,
                           title: src.title,
                           description: src.description,
+                          meetingId: src.meetingId,
+                          meetingLookup: meetingMetaById,
                         });
                         const metaBits = [
                           src.author,
@@ -6518,6 +6536,7 @@ export function KnowledgeView({
           okfStatus={okfStatus}
           workspaceFiles={files}
           titleOverrides={workspaceTitleOverrides}
+          meetingLookup={meetingMetaById}
           writable={!activeWs.readOnly && activeWs.kind !== "global"}
           activeRecordPath={selectedPath}
           activeMode={
@@ -7242,6 +7261,7 @@ export function KnowledgeView({
                 files={files}
                 backlinks={backlinks}
                 backlinksLoading={backlinksLoading}
+                meetingLookup={meetingMetaById}
                 prevPath={prevPath}
                 nextPath={nextPath}
                 recordIndex={index}

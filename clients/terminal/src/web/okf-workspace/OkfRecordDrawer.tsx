@@ -4,7 +4,14 @@
  *  segmented section tabs, Relations, Sources, and time-grouped History feed. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { KnowledgeIcon } from "./KnowledgeIcon";
-import { CompanyLogo, SourceBrandMark, detectSourceBrand, resolveCompanyDomain } from "./OkfBrandMarks";
+import {
+  CompanyLogo,
+  SOURCE_BRAND_LABELS,
+  SourceBrandMark,
+  detectSourceBrand,
+  resolveCompanyDomain,
+  resolveMeetingBrand,
+} from "./OkfBrandMarks";
 import { KnowledgeDocEditor } from "../KnowledgeDocEditor";
 import {
   formatOkfDateInput,
@@ -28,6 +35,7 @@ import {
   getRecordMonogram,
   inferEntityTypeFromPath,
   type OkfDrawerFieldDef,
+  type OkfMeetingPlatformRef,
 } from "./okfWorkspaceModel";
 import styles from "./okfObjectWorkspace.module.css";
 
@@ -63,6 +71,7 @@ export interface OkfRecordDrawerProps {
   files: string[];
   backlinks?: readonly OkfDrawerBacklink[];
   backlinksLoading?: boolean;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
   prevPath?: string | null;
   nextPath?: string | null;
   recordIndex?: number;
@@ -203,6 +212,7 @@ export function OkfRecordDrawer({
   files,
   backlinks = [],
   backlinksLoading = false,
+  meetingLookup = null,
   prevPath = null,
   nextPath = null,
   recordIndex = -1,
@@ -449,6 +459,32 @@ export function OkfRecordDrawer({
   }, [backlinks, path, resolveTitle]);
 
   const totalRelationsCount = outgoingRelations.length + cleanBacklinks.length;
+
+  const linkedMeetingSource = useMemo(() => {
+    if (entityType === "meeting") return null;
+    const rawId = (parsed?.fieldMap?.meeting_id || "").trim();
+    if (!rawId) return null;
+    if (
+      okf?.sources.some(
+        (src) =>
+          src.meetingId === rawId ||
+          src.resource.trim().toLowerCase() === `tina-meeting://${rawId.toLowerCase()}`,
+      )
+    ) {
+      return null;
+    }
+    const brand = detectSourceBrand({ meetingId: rawId, meetingLookup });
+    const title = (parsed?.fieldMap?.meeting_title || "").trim() || `Meeting #${rawId}`;
+    return {
+      meetingId: rawId,
+      title,
+      brand,
+      brandLabel: brand ? SOURCE_BRAND_LABELS[brand] : null,
+      resource: `tina-meeting://${rawId}`,
+    };
+  }, [entityType, parsed?.fieldMap?.meeting_id, parsed?.fieldMap?.meeting_title, okf?.sources, meetingLookup]);
+
+  const totalSourcesCount = (okf?.sources.length ?? 0) + (linkedMeetingSource ? 1 : 0);
 
   const docMetaValue = useMemo(() => ({ path, slug }), [path, slug]);
 
@@ -766,11 +802,12 @@ export function OkfRecordDrawer({
                       <span className={styles.personOrbSr}>{getRecordMonogram(title)}</span>
                     ) : entityType === "meeting" ? (
                       <SourceBrandMark
-                        hint={{
-                          url: parsed.fieldMap.meeting_url || parsed.fieldMap.url || parsed.fieldMap.source_url,
-                          platform: parsed.fieldMap.platform,
+                        brand={resolveMeetingBrand({
+                          path,
+                          properties: parsed.fieldMap,
                           title,
-                        }}
+                          meetingLookup,
+                        })}
                         size={18}
                         fallbackIcon={objectMeta.icon}
                       />
@@ -1164,7 +1201,7 @@ export function OkfRecordDrawer({
                       data-testid="okf-drawer-tab-sources"
                     >
                       <span>Sources</span>{" "}
-                      <span className={styles.drawerTabCount}>{okf?.sources.length ?? 0}</span>
+                      <span className={styles.drawerTabCount}>{totalSourcesCount}</span>
                     </button>
                     <button
                       type="button"
@@ -1266,15 +1303,17 @@ export function OkfRecordDrawer({
 
                   {activeTab === "sources" && (
                     <div data-testid="okf-drawer-sources">
-                      {okf && okf.sources.length > 0 ? (
+                      {totalSourcesCount > 0 ? (
                         <ul className={styles.sourceList}>
-                          {okf.sources.map((src, idx) => {
+                          {okf?.sources.map((src, idx) => {
                             const sourceBrand = detectSourceBrand({
                               url: src.externalHref,
                               resource: src.resource,
                               label: src.label,
                               title: src.title,
                               description: src.description,
+                              meetingId: src.meetingId,
+                              meetingLookup,
                             });
                             return (
                               <li key={`${src.resource}-${idx}`} className={styles.sourceItem}>
@@ -1326,6 +1365,34 @@ export function OkfRecordDrawer({
                               </li>
                             );
                           })}
+                          {linkedMeetingSource && (
+                            <li
+                              key={linkedMeetingSource.resource}
+                              className={styles.sourceItem}
+                              data-testid="okf-drawer-linked-meeting-source"
+                            >
+                              <span
+                                style={{
+                                  fontWeight: 550,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                }}
+                              >
+                                <SourceBrandMark
+                                  brand={linkedMeetingSource.brand}
+                                  size={13}
+                                  fallbackIcon="video"
+                                />
+                                <span>{linkedMeetingSource.title}</span>
+                              </span>
+                              <span className={styles.sourceMeta}>
+                                {linkedMeetingSource.brandLabel
+                                  ? `${linkedMeetingSource.brandLabel} · Meeting #${linkedMeetingSource.meetingId}`
+                                  : `Meeting #${linkedMeetingSource.meetingId}`}
+                              </span>
+                            </li>
+                          )}
                         </ul>
                       ) : (
                         <p className={styles.emptyCopy}>No OKF sources recorded on this page yet.</p>

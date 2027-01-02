@@ -29,6 +29,7 @@ import {
   writeOkfWorkspacePrefs,
   type OkfColumnId,
   type OkfFilterState,
+  type OkfMeetingPlatformRef,
   type OkfObjectDef,
   type OkfObjectId,
   type OkfSavedView,
@@ -45,6 +46,7 @@ export interface OkfObjectWorkspaceProps {
   okfStatus: WorkspaceOkfStatus | null;
   workspaceFiles: readonly string[];
   titleOverrides?: Readonly<Record<string, string>>;
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
   writable: boolean;
   activeRecordPath: string | null;
   activeMode?: "objects" | "graph" | "sync" | "document";
@@ -149,6 +151,7 @@ export function OkfObjectWorkspace({
   okfStatus,
   workspaceFiles,
   titleOverrides,
+  meetingLookup,
   writable,
   activeRecordPath,
   activeMode = "objects",
@@ -280,8 +283,8 @@ export function OkfObjectWorkspace({
   }, [activeRecordPath]);
 
   const records = useMemo(
-    () => buildOkfWorkspaceRecords(okfStatus, workspaceFiles, titleOverrides),
-    [okfStatus, workspaceFiles, titleOverrides],
+    () => buildOkfWorkspaceRecords(okfStatus, workspaceFiles, titleOverrides, meetingLookup),
+    [okfStatus, workspaceFiles, titleOverrides, meetingLookup],
   );
 
   const catalog = useMemo(() => buildOkfObjectCatalog(records), [records]);
@@ -880,6 +883,7 @@ export function OkfObjectWorkspace({
                 activeFilterCount={filtered.activeFilterCount}
                 writable={writable}
                 verifyingPath={verifyingPath}
+                meetingLookup={meetingLookup}
                 onOpenRecord={handleOpenRecordWithFocus}
                 onQuickVerify={onQuickVerify}
                 onRequestDeprecate={onRequestDeprecate}
@@ -903,6 +907,7 @@ export function OkfObjectWorkspace({
                 verifyingPath={verifyingPath}
                 bulkBusy={bulkBusy}
                 bulkStatusMessage={bulkStatusMessage}
+                meetingLookup={meetingLookup}
                 onToggleSort={handleToggleSort}
                 onResizeColumn={handleResizeColumn}
                 onResetColumnWidth={handleResetColumnWidth}

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   CompanyLogo,
   SourceBrandMark,
+  SourceBrandStack,
   detectSourceBrand,
   normalizeCompanyDomain,
   resetCompanyLogoFailureCache,
@@ -11,6 +12,8 @@ import {
 } from "../okf-workspace/OkfBrandMarks";
 import { OkfRecordDrawer } from "../okf-workspace/OkfRecordDrawer";
 import { OkfMemoryInbox } from "../okf-workspace/OkfMemoryInbox";
+import { OkfObjectWorkspace } from "../okf-workspace/OkfObjectWorkspace";
+import type { OkfMeetingPlatformRef } from "../okf-workspace/okfWorkspaceModel";
 
 afterEach(() => {
   cleanup();
@@ -195,5 +198,148 @@ describe("OkfBrandMarks — Company logos & Meet/Zoom/Teams/Slack/GitHub source 
     const detail = screen.getByTestId("okf-memory-detail");
     expect(detail.querySelector('[data-source-brand="slack"]')).toBeTruthy();
     expect(detail.querySelector('[data-source-brand="google_meet"]')).toBeTruthy();
+  });
+
+  it("wires Table/Board source brand stacks and resolves Meeting platform SVGs from meeting_id lookup", () => {
+    const meetingLookup = new Map<string, OkfMeetingPlatformRef>([
+      ["116", { id: "116", platform: "google_meet", meeting_url: "https://meet.google.com/abc-defg-hij" }],
+      ["46", { id: "46", platform: "zoom", meeting_url: "https://zoom.us/j/123456789" }],
+    ]);
+
+    render(
+      <OkfObjectWorkspace
+        workspaceKey="ws-source-brands-live"
+        okfStatus={{
+          bundle_version: "0.3",
+          needs_bundle_upgrade: false,
+          writable: true,
+          truncated: false,
+          counts: {
+            total_concepts: 2,
+            human_reviewed: 2,
+            machine_confirmed: 0,
+            needs_review: 0,
+            unverified: 0,
+            stale: 0,
+            deprecated: 0,
+            draft: 0,
+          },
+          counts_by_type: { meeting: 1, company: 1 },
+          items: [
+            {
+              path: "kg/entities/meeting/brief-row-116.md",
+              title: "Sprint Planning",
+              entity_type: "meeting",
+              trust_tier: "human-reviewed",
+              lifecycle_status: "stable",
+              stale: false,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: false,
+              superseded_by: null,
+              stale_after: null,
+              updated_at: "2027-01-02T10:00:00Z",
+              sources_count: 2,
+              source_resources: [
+                "https://github.com/ThiemQueVuong/TINA",
+                "https://acme.slack.com/archives/C1/p2",
+              ],
+              tags: [],
+              properties: { meeting_id: "116" },
+            },
+            {
+              path: "kg/entities/company/stripe.md",
+              title: "Stripe",
+              entity_type: "company",
+              trust_tier: "human-reviewed",
+              lifecycle_status: "stable",
+              stale: false,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: false,
+              superseded_by: null,
+              stale_after: null,
+              updated_at: "2027-01-02T09:00:00Z",
+              sources_count: 1,
+              source_resources: ["tina-meeting://46"],
+              tags: [],
+              properties: { domain: "stripe.com" },
+            },
+            {
+              path: "kg/entities/task/meeting-116-action.md",
+              title: "Prepare sprint backlog",
+              entity_type: "task",
+              trust_tier: "unverified",
+              lifecycle_status: "stable",
+              stale: false,
+              stale_malformed: false,
+              verified_before_last_change: false,
+              needs_review: true,
+              superseded_by: null,
+              stale_after: null,
+              updated_at: "2027-01-02T08:00:00Z",
+              sources_count: 0,
+              source_resources: [],
+              tags: [],
+              properties: { meeting_id: "116", status: "open" },
+            },
+          ],
+        }}
+        workspaceFiles={[
+          "kg/entities/meeting/brief-row-116.md",
+          "kg/entities/company/stripe.md",
+          "kg/entities/task/meeting-116-action.md",
+        ]}
+        meetingLookup={meetingLookup}
+        writable={true}
+        activeRecordPath={null}
+        onOpenRecord={vi.fn()}
+      />,
+    );
+
+    // Table view: Meeting row resolves Google Meet logo from meetingLookup, Sources cell shows GitHub + Slack SVGs
+    const meetingRow = screen.getByTestId("okf-row-kg/entities/meeting/brief-row-116.md");
+    expect(meetingRow.querySelector('[data-source-brand="google_meet"]')).toBeTruthy();
+
+    const meetingSourcesCell = screen.getByTestId("okf-sources-cell-kg/entities/meeting/brief-row-116.md");
+    expect(meetingSourcesCell.querySelector('[data-source-brand="github"]')).toBeTruthy();
+    expect(meetingSourcesCell.querySelector('[data-source-brand="slack"]')).toBeTruthy();
+    expect(meetingSourcesCell.textContent).toContain("2");
+
+    // Company row source `tina-meeting://46` resolves Zoom SVG via meetingLookup
+    const companySourcesCell = screen.getByTestId("okf-sources-cell-kg/entities/company/stripe.md");
+    expect(companySourcesCell.querySelector('[data-source-brand="zoom"]')).toBeTruthy();
+    expect(companySourcesCell.textContent).toContain("1");
+
+    // Meeting-extracted Task (`sources_count: 0`, `meeting_id: "116"`) resolves Google Meet SVG + `#116`
+    const taskSourcesCell = screen.getByTestId("okf-sources-cell-kg/entities/task/meeting-116-action.md");
+    expect(taskSourcesCell.querySelector('[data-source-brand="google_meet"]')).toBeTruthy();
+    expect(taskSourcesCell.textContent).toBe("#116");
+
+    // Board view (All Knowledge): Meeting badge + Task footer brand SVG both render
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    const meetingCard = screen.getByTestId("okf-board-card-kg/entities/meeting/brief-row-116.md");
+    expect(meetingCard.querySelector('[data-source-brand="google_meet"]')).toBeTruthy();
+    const boardSources = screen.getByTestId("okf-board-sources-kg/entities/meeting/brief-row-116.md");
+    expect(boardSources.querySelector('[data-source-brand="github"]')).toBeTruthy();
+    expect(boardSources.querySelector('[data-source-brand="slack"]')).toBeTruthy();
+    expect(boardSources.textContent).toContain("2 sources");
+
+    const taskBoardSources = screen.getByTestId("okf-board-sources-kg/entities/task/meeting-116-action.md");
+    expect(taskBoardSources.querySelector('[data-source-brand="google_meet"]')).toBeTruthy();
+    expect(taskBoardSources.textContent).toBe("#116");
+
+    // Meetings-scoped Board view (without object type badge) still displays Google Meet SVG beside title
+    fireEvent.click(screen.getByTestId("okf-nav-object-meeting"));
+    fireEvent.click(screen.getByTestId("okf-layout-board"));
+    const scopedMeetingCard = screen.getByTestId("okf-board-card-kg/entities/meeting/brief-row-116.md");
+    expect(scopedMeetingCard.querySelector('[data-source-brand="google_meet"]')).toBeTruthy();
+
+    // Standalone SourceBrandStack without external brands stays clean numeric text
+    const { container } = render(
+      <SourceBrandStack resources={["tina-memory://workspace-memory/team.md"]} count={1} />,
+    );
+    expect(container.querySelector("[data-source-brand]")).toBeNull();
+    expect(container.textContent).toBe("1");
   });
 });

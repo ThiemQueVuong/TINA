@@ -1319,6 +1319,7 @@ def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_pa
         subprocess.run(["git", "-C", str(d), "config", "user.name", "Owner"], check=True)
 
     (personal / "kg" / "entities" / "company").mkdir(parents=True)
+    (personal / "kg" / "entities" / "meeting").mkdir(parents=True)
     (personal / "kg" / "entities" / "vendor").mkdir(parents=True)  # custom entity folder!
     (personal / "kg" / "index.md").write_text('---\nokf_version: "0.3"\ntitle: KG\n---\n', encoding="utf-8")
     (shared_ws / "kg").mkdir(parents=True)
@@ -1330,6 +1331,7 @@ def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_pa
         "id: acme-corp\n"
         "title: Acme Corp\n"
         "domain: acme.io\n"
+        "logo: /provider-logos/tina-mark-inverse.svg\n"
         "industry: SaaS\n"
         "owner: Alice\n"
         "summary: Enterprise B2B workflow automation platform targeting mid-market teams with OKF governance.\n"
@@ -1339,8 +1341,24 @@ def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_pa
         "stale_after: 2027-06-01\n"
         "generated:\n  by: tina-agent/v1\n  at: 2026-12-20T10:00:00Z\n"
         "verified:\n  - by: human/owner\n    at: 2026-12-21T10:00:00Z\n"
-        "sources:\n  - resource: https://acme.io\n    title: Homepage\n"
+        "sources:\n"
+        "  - resource: https://user:secret@github.com/acme/repo?token=topsecret#frag\n"
+        "    title: GitHub Repo\n"
         "---\n\n# Acme Corp\n",
+        encoding="utf-8",
+    )
+    (personal / "kg" / "entities" / "meeting" / "brief-row-116.md").write_text(
+        "---\n"
+        "type: meeting\n"
+        "id: brief-row-116\n"
+        "title: Weekly Sync\n"
+        "meeting_id: 116\n"
+        "platform: google_meet\n"
+        "meeting_url: https://meet.google.com/abc-defg-hij?authuser=1\n"
+        "sources:\n"
+        "  - resource: https://acme.slack.com/archives/C123/p999?thread_ts=1\n"
+        "  - resource: javascript:alert(1)\n"
+        "---\n\n# Weekly Sync\n",
         encoding="utf-8",
     )
     (personal / "kg" / "entities" / "vendor" / "floci-cloud.md").write_text(
@@ -1385,24 +1403,31 @@ def test_okf_object_workspace_phase1_enriched_status_and_memory_inbox_api(tmp_pa
     st_res = client.get("/api/workspace/okf/status")
     assert st_res.status_code == 200
     st = st_res.json()
-    assert st["counts"]["total_concepts"] == 2
-    assert st["counts_by_type"] == {"company": 1, "vendor": 1}
+    assert st["counts"]["total_concepts"] == 3
+    assert st["counts_by_type"] == {"company": 1, "meeting": 1, "vendor": 1}
     by_path = {item["path"]: item for item in st["items"]}
     acme = by_path["kg/entities/company/acme.md"]
     assert acme["title"] == "Acme Corp"
     assert acme["entity_type"] == "company"
     assert acme["stale_after"] == "2027-06-01"
     assert acme["sources_count"] == 1
+    assert acme["source_resources"] == ["https://github.com/acme/repo"]
     assert acme["verified_by"] == "human/owner"
     assert acme["generated_by"] == "tina-agent/v1"
     assert acme["tags"] == ["enterprise", "strategic"]
     assert acme["properties"]["domain"] == "acme.io"
+    assert acme["properties"]["logo"] == "/provider-logos/tina-mark-inverse.svg"
     assert acme["properties"]["industry"] == "SaaS"
     assert acme["properties"]["owner"] == "Alice"
     assert acme["properties"]["summary"] == (
         "Enterprise B2B workflow automation platform targeting mid-market teams with OKF governance."
     )
     assert "api_secret" not in acme["properties"]
+    meeting_item = by_path["kg/entities/meeting/brief-row-116.md"]
+    assert meeting_item["properties"]["meeting_id"] == "116"
+    assert meeting_item["properties"]["platform"] == "google_meet"
+    assert meeting_item["properties"]["meeting_url"] == "https://meet.google.com/abc-defg-hij"
+    assert meeting_item["source_resources"] == ["https://acme.slack.com/archives/C123/p999"]
     assert by_path["kg/entities/vendor/floci-cloud.md"]["entity_type"] == "vendor"
 
     # 2. Empty Memory Inbox before any memory files exist

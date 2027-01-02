@@ -107,6 +107,31 @@ export interface OkfSavedView {
   isCustom?: boolean;
 }
 
+export interface OkfMeetingPlatformRef {
+  id: string;
+  platform?: string | null;
+  meeting_url?: string | null;
+}
+
+const BRIEF_ROW_MEETING_ID_RE = /(?:^|\/)brief-row-(\d+)\.md$/i;
+const ENTITY_MEETING_ID_RE = /(?:^|\/)meeting-(\d+)(?:-[^/]+)?\.md$/i;
+
+/** Extract a meeting ID from OKF properties (`meeting_id`) or canonical brief/entity filenames. */
+export function extractMeetingIdFromRecord(
+  path?: string | null,
+  properties?: Readonly<Record<string, string>> | null,
+): string | null {
+  const propId = (properties?.meeting_id ?? "").trim();
+  if (propId) return propId;
+  if (!path) return null;
+  const clean = path.replace(/^\/+/, "");
+  const briefMatch = BRIEF_ROW_MEETING_ID_RE.exec(clean);
+  if (briefMatch?.[1]) return briefMatch[1];
+  const entityMatch = ENTITY_MEETING_ID_RE.exec(clean);
+  if (entityMatch?.[1]) return entityMatch[1];
+  return null;
+}
+
 export interface OkfRecord {
   path: string;
   title: string;
@@ -122,6 +147,7 @@ export interface OkfRecord {
   staleAfter: string | null;
   updatedAt: string | null;
   sourcesCount: number;
+  sourceResources: readonly string[];
   verifiedBy: string | null;
   generatedBy: string | null;
   supersededBy: string | null;
@@ -157,7 +183,7 @@ export const OKF_COLUMNS: Record<OkfColumnId, OkfColumnDef> = {
   trust: { id: "trust", label: "Trust", width: 148, sortable: "trust" },
   lifecycle: { id: "lifecycle", label: "Lifecycle", width: 100, sortable: "lifecycle" },
   stale_after: { id: "stale_after", label: "Review by", width: 118, sortable: "stale_after" },
-  sources: { id: "sources", label: "Sources", width: 84, sortable: "sources", align: "right" },
+  sources: { id: "sources", label: "Sources", width: 98, sortable: "sources", align: "right" },
   updated: { id: "updated", label: "Updated", width: 120, sortable: "updated" },
   tags: { id: "tags", label: "Tags", width: 152 },
   folder: { id: "folder", label: "Location", width: 138 },
@@ -354,6 +380,7 @@ export function buildOkfWorkspaceRecords(
   okfStatus: WorkspaceOkfStatus | null | undefined,
   workspaceFiles: readonly string[],
   titleOverrides?: Readonly<Record<string, string>>,
+  meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null,
 ): OkfRecord[] {
   const statusByPath = new Map<string, WorkspaceOkfStatusItem>();
   for (const item of okfStatus?.items ?? []) {
@@ -379,6 +406,19 @@ export function buildOkfWorkspaceRecords(
     const title = rawTitle || friendlyPageTitle(path);
     const trustTier: OkfTrustTier = item?.trust_tier ?? "unverified";
     const lifecycleStatus: OkfLifecycleStatus = item?.lifecycle_status ?? "stable";
+    const baseProps: Record<string, string> =
+      item?.properties && typeof item.properties === "object" ? { ...item.properties } : {};
+    if (entityType === "meeting" && meetingLookup && meetingLookup.size > 0 && !baseProps.platform && !baseProps.meeting_url) {
+      const mId = extractMeetingIdFromRecord(path, baseProps);
+      const matched = mId ? meetingLookup.get(mId) : undefined;
+      if (matched) {
+        if (matched.platform) baseProps.platform = matched.platform;
+        if (matched.meeting_url) baseProps.meeting_url = matched.meeting_url;
+      }
+    }
+    const sourceResources = Array.isArray(item?.source_resources)
+      ? item.source_resources.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      : [];
     records.push({
       path,
       title,
@@ -394,11 +434,12 @@ export function buildOkfWorkspaceRecords(
       staleAfter: item?.stale_after ?? null,
       updatedAt: item?.updated_at ?? null,
       sourcesCount: Number.isFinite(Number(item?.sources_count)) ? Math.max(0, Math.floor(Number(item?.sources_count))) : 0,
+      sourceResources,
       verifiedBy: item?.verified_by ?? null,
       generatedBy: item?.generated_by ?? null,
       supersededBy: item?.superseded_by ?? null,
       tags: Array.isArray(item?.tags) ? item.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0) : [],
-      properties: item?.properties && typeof item.properties === "object" ? item.properties : {},
+      properties: baseProps,
       isOkfConcept: Boolean(item),
     });
   }
