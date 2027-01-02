@@ -36,6 +36,7 @@ import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentComposerBeam } from "../ui-kit/AgentComposerBeam";
 import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
+import { ResizablePanel, ResizablePanels } from "../ui-kit/arc/resizable-panels";
 import { AskGrainBackdrop } from "./AskGrainBackdrop";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { SelectionActionsToolbar, formatSelectionQuote } from "./SelectionActionsToolbar";
@@ -333,6 +334,29 @@ function conversationTitle(title?: string | null): string {
 
 export type AskActivityStatus = "idle" | "busy" | "approval";
 
+const ASK_ARTIFACT_SPLIT_STORAGE_KEY = "tina.web.askArtifactSplit.v1";
+
+function readAskArtifactSplitShare(): number {
+  if (typeof window === "undefined") return 58;
+  try {
+    const raw = window.localStorage.getItem(ASK_ARTIFACT_SPLIT_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 38 && parsed <= 74) return parsed;
+  } catch {
+    /* ignore storage failures */
+  }
+  return 58;
+}
+
+function writeAskArtifactSplitShare(chatShare: number) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ASK_ARTIFACT_SPLIT_STORAGE_KEY, String(Math.round(chatShare)));
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
 export function AskTinaView({
   meetings,
   initialPrompt,
@@ -503,6 +527,7 @@ export function AskTinaView({
   const [mentionedTargets, setMentionedTargets] = useState<MentionTarget[]>([]);
   const [routineRequest, setRoutineRequest] = useState<string | null>(null);
   const [activeArtifactMsgId, setActiveArtifactMsgId] = useState<string | null>(null);
+  const [initialArtifactSplit] = useState<number>(() => readAskArtifactSplitShare());
   const artifactTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const historyRef = useRef<AbortController | null>(null);
@@ -2824,6 +2849,25 @@ export function AskTinaView({
         onDelete={stageDeleteSession}
       />
 
+      <ResizablePanels
+        label="Chat and artifact workspace"
+        className={`tina-web-ask-split ${activeArtifact && !inHomePanel ? "has-artifact" : "no-artifact"}`}
+        handleTestIds={["ask-artifact-split-handle"]}
+        onLayoutChange={(next) => {
+          if (!activeArtifact || inHomePanel) return;
+          const chatShare = next[0];
+          if (typeof chatShare === "number" && Number.isFinite(chatShare) && chatShare >= 38 && chatShare <= 74) {
+            writeAskArtifactSplitShare(chatShare);
+          }
+        }}
+      >
+      <ResizablePanel
+        id="ask-chat-main"
+        label="Ask Tina conversation"
+        defaultSize={initialArtifactSplit}
+        minSize={360}
+        className="tina-web-ask-split-main"
+      >
       <section
         className="tina-web-ask-main"
         data-empty={emptyConversation || undefined}
@@ -3943,11 +3987,42 @@ export function AskTinaView({
           </div>
         )}
       </section>
-      {activeArtifact && (
+      </ResizablePanel>
+      <ResizablePanel
+        id="ask-artifact-pane"
+        label="Artifact preview"
+        defaultSize={100 - initialArtifactSplit}
+        minSize={340}
+        maxSize={720}
+        className="tina-web-ask-split-artifact"
+      >
+        {activeArtifact && !inHomePanel && (
+          <ArtifactPane
+            artifact={activeArtifact}
+            artifacts={artifactList}
+            variant="docked"
+            active={isActive && !historyOverlay}
+            saving={Boolean(savingMsgIds[activeArtifact.messageId])}
+            saved={actionFeedback[activeArtifact.messageId] === "Saved"}
+            onSelectArtifact={(msgId) => setActiveArtifactMsgId(msgId)}
+            onSaveToKnowledge={(art) => void saveMessageToKnowledge(art.content, art.messageId, art.title)}
+            onCopyResult={(ok) =>
+              emitWebToast(
+                ok
+                  ? "Copied artifact Markdown to clipboard"
+                  : { message: "Copy unavailable", tone: "error" },
+              )
+            }
+            onClose={closeArtifactPane}
+          />
+        )}
+      </ResizablePanel>
+      </ResizablePanels>
+      {activeArtifact && inHomePanel && (
         <ArtifactPane
           artifact={activeArtifact}
           artifacts={artifactList}
-          variant={inHomePanel ? "overlay" : "docked"}
+          variant="overlay"
           active={isActive && !historyOverlay}
           saving={Boolean(savingMsgIds[activeArtifact.messageId])}
           saved={actionFeedback[activeArtifact.messageId] === "Saved"}

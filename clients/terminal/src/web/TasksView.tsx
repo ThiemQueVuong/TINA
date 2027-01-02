@@ -909,6 +909,78 @@ export function TasksView({
     setEditBody(stripMarkdownCommentsSection(task.body ?? ""));
   };
 
+  const handleInlineTitleChange = useCallback(
+    async (task: WorkspaceTaskItem, nextTitle: string): Promise<void> => {
+      const cleanTitle = nextTitle.trim();
+      if (!task.workspaceWritable || !cleanTitle || cleanTitle === task.title.trim()) return;
+      if (writeInProgress.current) {
+        throw new Error("Another task update is in progress.");
+      }
+      const reqWorkspace = workspace;
+      const targetSlug = task.workspaceSlug;
+      const prevTitle = task.title;
+      writeInProgress.current = true;
+      setTogglingKey(task.key);
+      setError(null);
+      setTasks((cur) => cur.map((item) => (item.key === task.key ? { ...item, title: cleanTitle } : item)));
+      try {
+        const doc = targetSlug
+          ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+          : await readWorkspaceDocument(task.path);
+        const docBody = doc.content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+        const patched = applyTaskDocumentEdits(doc.content, {
+          title: cleanTitle,
+          state: task.state,
+          assignee: task.assignee,
+          due: task.due,
+          priority: task.priority,
+          body: docBody,
+        });
+        await saveWorkspaceDocument({
+          path: task.path,
+          ...(targetSlug ? { slug: targetSlug } : {}),
+          content: patched,
+          expected_sha256: doc.sha256,
+          commit: false,
+          commit_message: `Rename task to ${cleanTitle.slice(0, 120)}`,
+        });
+        const updated = parseWorkspaceTaskFile(task.path, patched, meetingsByIdRef.current, {
+          slug: task.workspaceSlug,
+          label: task.workspaceLabel,
+          kind: task.workspaceKind,
+          writable: task.workspaceWritable,
+        });
+        window.dispatchEvent(
+          new CustomEvent("tina:tasks-changed", {
+            detail: {
+              source: "tasks-view",
+              path: task.path,
+              workspace: targetSlug || "personal",
+              done: updated.done,
+            },
+          }),
+        );
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          loadVersion.current += 1;
+          setTasks((cur) => cur.map((item) => (item.key === task.key ? updated : item)));
+        }
+        emitWebToast({ message: `Renamed to “${updated.title}”`, tone: "success" });
+      } catch (err) {
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          setTasks((cur) => cur.map((item) => (item.key === task.key ? { ...item, title: prevTitle } : item)));
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+        throw err;
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setTogglingKey((cur) => (cur === task.key ? null : cur));
+      }
+    },
+    [workspace],
+  );
+
   const handleSaveEdit = async (e: FormEvent, task: WorkspaceTaskItem) => {
     e.preventDefault();
     const cleanTitle = editTitle.trim();
@@ -2081,8 +2153,9 @@ export function TasksView({
           onSaveEdit={(e, task) => void handleSaveEdit(e, task)}
           onRequestDelete={(key) => setConfirmDeleteKey(key)}
           onCancelDelete={() => setConfirmDeleteKey(null)}
-          onConfirmDelete={(task) => void handleDeleteTask(task)}
+          onConfirmDelete={(task) => handleDeleteTask(task)}
           onConfirmDraft={(task) => void handleConfirmDraft(task)}
+          onChangeTitle={handleInlineTitleChange}
           onChangeStatus={(task, next) => void handleInlineStatusChange(task, next)}
           onChangePriority={(task, next) => void handleInlinePriorityChange(task, next)}
           workspaces={writableWorkspaces}

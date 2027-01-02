@@ -1492,6 +1492,64 @@
   flex: 1 1 260px;
 }
 
+.docTitleInlineEdit {
+  --v2-text-heading: clamp(20px, 2.2vw, 24px);
+  --text-xl: clamp(20px, 2.2vw, 24px);
+  --pad-x: 6px;
+  --pad-y: 2px;
+  --edit-target: 30px;
+  font-family: var(--mt-font-display);
+  max-width: 100%;
+}
+
+.deleteConfirmBar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 18px;
+  border-bottom: var(--mt-hairline) solid color-mix(in srgb, var(--mt-danger) 35%, transparent);
+  background: color-mix(in srgb, var(--mt-danger) 8%, var(--mt-surface));
+}
+
+.splitMain {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.splitCenterPane,
+.splitSidePane {
+  min-height: 0;
+}
+
+.splitSidePane .sidePanel {
+  flex: 1 1 auto;
+  width: 100%;
+  border-left: 0;
+}
+
+.splitDocFull > [role="separator"],
+.splitDocFull > .splitSidePane {
+  display: none;
+}
+
+.splitDocFull > .splitCenterPane {
+  flex: 1 1 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
+.splitSideFull > [role="separator"],
+.splitSideFull > .splitCenterPane {
+  display: none;
+}
+
+.splitSideFull > .splitSidePane {
+  flex: 1 1 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
 .docTitleActions {
   display: inline-flex;
   align-items: center;
@@ -4948,6 +5006,28 @@
     overflow-y: auto;
   }
 
+  .splitMain {
+    flex-direction: column;
+    height: auto;
+    overflow: visible;
+  }
+
+  .splitMain > [role="separator"] {
+    display: none;
+  }
+
+  .splitCenterPane,
+  .splitSidePane {
+    flex: none !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+
+  .splitSidePane .sidePanel {
+    border-top: var(--mt-hairline) solid var(--mt-line-soft);
+  }
+
   .smartRail {
     width: 100%;
     flex: none;
@@ -5429,6 +5509,61 @@
 .citeChip:hover {
   border-color: var(--mt-accent);
   background: color-mix(in oklch, var(--mt-accent) 22%, var(--mt-surface));
+}
+
+.citePreview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 280px;
+}
+
+.citePreviewHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mt-ink-1);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.citePreviewKind {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.citePreviewTime {
+  margin-inline-start: auto;
+  flex: none;
+  font-family: var(--mt-font-mono);
+  font-size: 11px;
+  color: var(--mt-mint);
+  font-variant-numeric: tabular-nums;
+}
+
+.citePreviewMeta {
+  font-size: 11.5px;
+  color: var(--mt-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.citePreviewQuote {
+  margin: 0;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--mt-accent-line);
+  color: var(--mt-ink-2);
+  font-size: 12px;
+  line-height: 1.48;
+  overflow-wrap: break-word;
+}
+
+.citePreviewFoot {
+  font-size: 11px;
+  color: var(--mt-ink-4);
 }
 
 .citedConfirmBox {

@@ -221,6 +221,7 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
     fireEvent.click(within(card).getByRole("button", { name: /Open meeting brief: Weekly Sync Brief/i }));
     const pane = await screen.findByTestId("artifact-pane");
     expect(pane.getAttribute("data-variant")).toBe("docked");
+    expect(screen.getByTestId("ask-artifact-split-handle").getAttribute("role")).toBe("separator");
 
     // Left Chat sessions sidebar auto-collapses when opening the note/artifact, and can still re-open normally.
     const sessionsAside = screen.getByLabelText("Chat sessions");

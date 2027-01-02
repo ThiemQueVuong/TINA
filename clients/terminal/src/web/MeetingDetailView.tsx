@@ -40,6 +40,10 @@ import { WebAvatar, resolveSpeakerAvatarImage } from "./Avatar";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { Markdown } from "../ui-kit/Markdown";
 import { Select, type SelectOption } from "../ui-kit/Select";
+import { Button as ArcButton } from "../ui-kit/arc/button";
+import { ConfirmMorph } from "../ui-kit/arc/confirm-morph";
+import { InlineEdit } from "../ui-kit/arc/inline-edit";
+import { ResizablePanel, ResizablePanels } from "../ui-kit/arc/resizable-panels";
 import { computeSpeakerStats, formatTalkDuration } from "./SpeakerTalkTime";
 import { MeetingSmartSearch, type DiscussionSignalSummary } from "./MeetingSmartSearch";
 import { buildSmartFilterMatches, buildSmartTopics, isRealChapterTitle, SMART_FILTER_LABELS, type SmartFilter } from "./meetingSmartFilters";
@@ -799,6 +803,29 @@ const MEETING_TYPE_SELECT_OPTIONS: ReadonlyArray<SelectOption> = MEETING_TYPE_PR
   }),
 );
 
+const MEETING_SPLIT_STORAGE_KEY = "tina.web.meetingSplit.v1";
+
+function readMeetingSplitShare(): number {
+  if (typeof window === "undefined") return 64;
+  try {
+    const raw = window.localStorage.getItem(MEETING_SPLIT_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 38 && parsed <= 80) return parsed;
+  } catch {
+    /* ignore storage failures */
+  }
+  return 64;
+}
+
+function writeMeetingSplitShare(centerShare: number) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(MEETING_SPLIT_STORAGE_KEY, String(Math.round(centerShare)));
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
 export function MeetingDetailView({
   meetingId,
   meetings,
@@ -922,18 +949,15 @@ export function MeetingDetailView({
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [titleOverride, setTitleOverride] = useState<{ id: string; title: string } | null>(null);
-  const [inlineRenameOpen, setInlineRenameOpen] = useState(false);
-  const [inlineRenameDraft, setInlineRenameDraft] = useState("");
-  const [inlineRenameBusy, setInlineRenameBusy] = useState(false);
-  const [inlineRenameError, setInlineRenameError] = useState<string | null>(null);
   const inlineRenameAbortRef = useRef<AbortController | null>(null);
-  const inlineTitleBtnRef = useRef<HTMLButtonElement | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [copiedFullNotes, setCopiedFullNotes] = useState(false);
   const copyFullNotesTimerRef = useRef<number | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [initialMeetingSplit] = useState<number>(() => readMeetingSplitShare());
   const [summaryOverride, setSummaryOverride] = useState<{ id: string; text: string } | null>(null);
   const [personalNotesOverride, setPersonalNotesOverride] = useState<{ id: string; text: string } | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
@@ -1090,6 +1114,7 @@ export function MeetingDetailView({
     setLookupEntries([]);
     setWebLookupPreview(null);
     setDocTab("notes");
+    setDeleteConfirmOpen(false);
     userPickedSideTabRef.current = false;
     initialPhaseResolvedRef.current = m ? resolvedId : null;
     setSpeakerFilter("");
@@ -1100,10 +1125,6 @@ export function MeetingDetailView({
     setProcessingBusy(false);
     setSavingMeetingType(false);
     setTemplateChangedPrompt(null);
-    setInlineRenameOpen(false);
-    setInlineRenameDraft("");
-    setInlineRenameBusy(false);
-    setInlineRenameError(null);
     setExportMenuOpen(false);
     setCopiedFullNotes(false);
     setNewTaskDraft("");
@@ -1285,7 +1306,7 @@ export function MeetingDetailView({
   useEffect(() => {
     if (!fullscreenSide && !fullscreenDoc) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || renameOpen || inlineRenameOpen || moreMenuOpen || exportMenuOpen) return;
+      if (e.key !== "Escape" || e.defaultPrevented || renameOpen || deleteConfirmOpen || moreMenuOpen || exportMenuOpen) return;
       const hasVisibleDialog = Array.from(document.querySelectorAll("dialog[open]")).some(
         (dialog) => !dialog.closest('[aria-hidden="true"]'),
       );
@@ -1297,7 +1318,7 @@ export function MeetingDetailView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreenSide, fullscreenDoc, renameOpen, inlineRenameOpen, moreMenuOpen, exportMenuOpen]);
+  }, [fullscreenSide, fullscreenDoc, renameOpen, deleteConfirmOpen, moreMenuOpen, exportMenuOpen]);
 
   // Fetch single meeting detail if not yet in live meetings list
   useEffect(() => {
@@ -3372,40 +3393,15 @@ export function MeetingDetailView({
     }
   };
 
-  const openInlineRename = () => {
-    if (!canRenameMeeting) return;
-    setInlineRenameDraft(title);
-    setInlineRenameError(null);
-    setInlineRenameOpen(true);
-  };
-
-  const cancelInlineRename = () => {
-    if (inlineRenameBusy) return;
-    setInlineRenameOpen(false);
-    setInlineRenameError(null);
-    window.setTimeout(() => inlineTitleBtnRef.current?.focus(), 0);
-  };
-
-  const submitInlineRename = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!m || !canRenameMeeting || inlineRenameBusy || inlineRenameAbortRef.current) return;
-    const clean = inlineRenameDraft.trim();
-    if (!clean) {
-      setInlineRenameError("Meeting title cannot be empty.");
-      return;
-    }
-    if (clean === title.trim()) {
-      setInlineRenameOpen(false);
-      setInlineRenameError(null);
-      window.setTimeout(() => inlineTitleBtnRef.current?.focus(), 0);
-      return;
-    }
+  const saveInlineTitle = async (nextTitle: string): Promise<void> => {
+    if (!m || !canRenameMeeting) return;
+    const clean = nextTitle.trim();
+    if (!clean || clean === title.trim()) return;
+    inlineRenameAbortRef.current?.abort();
     const targetId = m.id;
     const targetResolvedId = resolvedId;
     const controller = new AbortController();
     inlineRenameAbortRef.current = controller;
-    setInlineRenameBusy(true);
-    setInlineRenameError(null);
     try {
       const res = await fetch(`/api/meetings/${encodeURIComponent(targetId)}/annotate`, {
         method: "POST",
@@ -3417,19 +3413,15 @@ export function MeetingDetailView({
       refreshMeetings();
       if (controller.signal.aborted || !mountedRef.current || activeResolvedIdRef.current !== targetResolvedId) return;
       setTitleOverride({ id: targetResolvedId, title: clean });
-      setInlineRenameOpen(false);
       emitWebToast({ message: "Meeting title updated.", tone: "success" });
       if (needsDetail) setDetailAttempt((a) => a + 1);
-      window.setTimeout(() => inlineTitleBtnRef.current?.focus(), 0);
     } catch (err) {
       if (controller.signal.aborted || !mountedRef.current || activeResolvedIdRef.current !== targetResolvedId) return;
-      setInlineRenameError(presentMeetingActionFailure(err));
+      emitWebToast({ message: presentMeetingActionFailure(err), tone: "error" });
+      throw err;
     } finally {
       if (inlineRenameAbortRef.current === controller) {
         inlineRenameAbortRef.current = null;
-        if (mountedRef.current && activeResolvedIdRef.current === targetResolvedId) {
-          setInlineRenameBusy(false);
-        }
       }
     }
   };
@@ -3514,21 +3506,19 @@ export function MeetingDetailView({
 
   const deleteMeeting = async () => {
     if (!m || !canDelete || deleting) return;
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm("Delete this meeting? This removes its transcript and notes permanently.")
-    ) {
-      return;
-    }
     const targetId = m.id;
     setDeleting(true);
     try {
       const response = await fetch(`/api/meetings/${encodeURIComponent(targetId)}`, { method: "DELETE" });
       if (!response.ok) throw await readApiFailure(response);
       refreshMeetings();
-      if (mountedRef.current) onBack();
+      if (mountedRef.current) {
+        setDeleteConfirmOpen(false);
+        onBack();
+      }
     } catch (err) {
       emitWebToast({ message: presentMeetingActionFailure(err), tone: "error" });
+      throw err;
     } finally {
       if (mountedRef.current) setDeleting(false);
     }
@@ -3801,7 +3791,7 @@ export function MeetingDetailView({
                       disabled={deleting}
                       onClick={() => {
                         setMoreMenuOpen(false);
-                        void deleteMeeting();
+                        setDeleteConfirmOpen(true);
                       }}
                     >
                       <WebIcon name="trash" size={14} />
@@ -3816,15 +3806,17 @@ export function MeetingDetailView({
 
         <div className={styles.topBarRight}>
           {isLive && liveAssistState?.can_configure && !liveAssistState.enabled && (
-            <button
+            <ArcButton
               type="button"
-              className={styles.primaryBtn}
+              variant="primary"
+              size="sm"
+              loading={liveAssistBusy}
               disabled={liveAssistBusy}
               onClick={() => void enableLiveAssist()}
             >
               <WebIcon name="fileText" size={14} />
               <span>{liveAssistBusy ? "Enabling…" : "Enable live assist"}</span>
-            </button>
+            </ArcButton>
           )}
 
           {m && phase !== "prep" && <BotControls m={m} connected={wsConnected} onOpenMeeting={onOpenMeeting} />}
@@ -3849,6 +3841,36 @@ export function MeetingDetailView({
           )}
         </div>
       </header>
+
+      {deleteConfirmOpen && canDelete && (
+        <div
+          className={styles.deleteConfirmBar}
+          role="alertdialog"
+          aria-label="Confirm meeting deletion"
+          data-testid="meeting-delete-confirm-bar"
+        >
+          <ConfirmMorph
+            label="Delete meeting"
+            prompt="Delete this meeting, transcript, and notes permanently?"
+            confirmLabel="Delete meeting"
+            cancelLabel="Cancel"
+            pendingLabel="Deleting…"
+            doneLabel="Deleted"
+            tone="danger"
+            state={deleting ? "pending" : "confirming"}
+            confirmTimeout={0}
+            cancelOnOutsidePress={false}
+            disabled={deleting}
+            onConfirm={deleteMeeting}
+            onCancel={() => setDeleteConfirmOpen(false)}
+            onStateChange={(next) => {
+              if (next === "idle") setDeleteConfirmOpen(false);
+            }}
+            confirmTestId="meeting-delete-confirm"
+            cancelTestId="meeting-delete-cancel"
+          />
+        </div>
+      )}
 
       {chatgptPlanIssue && <div className={styles.bannerAlert}><ChatGPTPlanNotice issue={chatgptPlanIssue} /></div>}
       {liveAssistError && !liveAssistEnabled && (
@@ -3968,7 +3990,26 @@ export function MeetingDetailView({
               />
             )}
 
-            {/* Zone 2: Center Structured Meeting Document */}
+            {/* Zone 2 & 3: Resizable Center Structured Meeting Document + Right Ask Tina & Transcript Panel */}
+            <ResizablePanels
+              label="Meeting notes and assistant workspace"
+              className={`${styles.splitMain} ${fullscreenDoc ? styles.splitDocFull : ""} ${fullscreenSide ? styles.splitSideFull : ""}`}
+              handleTestIds={["meeting-split-handle"]}
+              onLayoutChange={(next) => {
+                if (fullscreenDoc || fullscreenSide) return;
+                const centerShare = next[0];
+                if (typeof centerShare === "number" && Number.isFinite(centerShare) && centerShare >= 38 && centerShare <= 80) {
+                  writeMeetingSplitShare(centerShare);
+                }
+              }}
+            >
+            <ResizablePanel
+              id="meeting-center"
+              label="Meeting notes"
+              defaultSize={initialMeetingSplit}
+              minSize={380}
+              className={styles.splitCenterPane}
+            >
             {!fullscreenSide && (
             <section className={styles.centerMain} aria-label="Meeting notes workspace">
               <div className={styles.centerTabsRow}>
@@ -4210,74 +4251,26 @@ export function MeetingDetailView({
                     <div>
                       <div className={styles.docTitleRow}>
                         <div className={styles.docTitleGroup}>
-                          {inlineRenameOpen && canRenameMeeting ? (
-                            <form
-                              className={styles.inlineTitleForm}
-                              onSubmit={(e) => void submitInlineRename(e)}
-                            >
-                              <div className={styles.inlineTitleRow}>
-                                <input
-                                  type="text"
-                                  className={styles.inlineTitleInput}
-                                  aria-label="Edit meeting title"
-                                  maxLength={200}
-                                  value={inlineRenameDraft}
-                                  disabled={inlineRenameBusy}
-                                  autoFocus
-                                  onChange={(e) => {
-                                    setInlineRenameDraft(e.target.value);
-                                    if (inlineRenameError) setInlineRenameError(null);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      cancelInlineRename();
-                                    }
-                                  }}
-                                />
-                                <div className={styles.inlineTitleActions}>
-                                  <button
-                                    type="submit"
-                                    className={styles.primaryBtn}
-                                    disabled={inlineRenameBusy || !inlineRenameDraft.trim()}
-                                  >
-                                    {inlineRenameBusy ? "Saving…" : "Save"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={styles.ghostBtn}
-                                    disabled={inlineRenameBusy}
-                                    onClick={cancelInlineRename}
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              </div>
-                              {inlineRenameError && (
-                                <p role="alert" className={styles.inlineTitleError}>
-                                  {inlineRenameError}
-                                </p>
-                              )}
-                            </form>
+                          {canRenameMeeting ? (
+                            <InlineEdit
+                              as="h1"
+                              variant="title"
+                              label="Edit meeting title"
+                              value={title}
+                              placeholder="Untitled meeting"
+                              validate={(next) =>
+                                !next
+                                  ? "Meeting title cannot be empty."
+                                  : next.length > 200
+                                    ? "Meeting title must be 200 characters or fewer."
+                                    : null
+                              }
+                              onSave={saveInlineTitle}
+                              className={styles.docTitleInlineEdit}
+                              testId="meeting-title-inline-edit"
+                            />
                           ) : (
-                            <h1 className={styles.docTitle}>
-                              {canRenameMeeting ? (
-                                <button
-                                  ref={inlineTitleBtnRef}
-                                  type="button"
-                                  className={styles.docTitleBtn}
-                                  title="Click to rename meeting"
-                                  onClick={openInlineRename}
-                                >
-                                  <span>{title}</span>
-                                  <span className={styles.docTitleEditHint} aria-hidden="true">
-                                    <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />
-                                  </span>
-                                </button>
-                              ) : (
-                                title
-                              )}
-                            </h1>
+                            <h1 className={styles.docTitle}>{title}</h1>
                           )}
                         </div>
                         <div className={styles.docTitleActions}>
@@ -4910,8 +4903,17 @@ export function MeetingDetailView({
                 </ScrollArea>
             </section>
             )}
+            </ResizablePanel>
 
             {/* Zone 3: Right Ask Tina & Transcript Panel — keep mounted when fullscreenDoc hides it so Ask Tina streams survive */}
+            <ResizablePanel
+              id="meeting-side"
+              label="Ask Tina and transcript"
+              defaultSize={100 - initialMeetingSplit}
+              minSize={320}
+              maxSize={680}
+              className={styles.splitSidePane}
+            >
             <MeetingSidePanel
               meetingId={resolvedId}
               meeting={m}
@@ -4984,6 +4986,8 @@ export function MeetingDetailView({
                 setFullscreenSide((v) => !v);
               }}
             />
+            </ResizablePanel>
+            </ResizablePanels>
           </div>
 
           {/* Zone 4: Bottom Docked Studio Audio Player */}

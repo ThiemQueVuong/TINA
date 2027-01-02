@@ -6,6 +6,7 @@
 import { useId, useMemo, useState } from "react";
 import { sanitizeChatSources, type ChatSource } from "../surfaces/chatMeta";
 import { SourceFavicon } from "../ui-kit/SourceFavicon";
+import { HoverCard } from "../ui-kit/arc/hover-card";
 import { WebIcon } from "./Icons";
 import styles from "./SourcesBar.module.css";
 
@@ -108,14 +109,9 @@ export function SourcesBarDrawer({
         <ol id={listId} className={styles.list} aria-label="Cited sources">
           {items.map((item, idx) => {
             const host = item.host || "";
-            return (
-              <li key={item.url} className={styles.item}>
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className={styles.link}
-                >
+            const previewCard = (
+              <div className={styles.hoverPreview}>
+                <div className={styles.hoverHead}>
                   <SourceFavicon
                     host={host}
                     fallbackChar={String(idx + 1)}
@@ -123,17 +119,49 @@ export function SourcesBarDrawer({
                     shape="rounded"
                     className={styles.domainAvatar}
                   />
-                  <span className={styles.body}>
-                    <span className={styles.title}>
-                      <span className={styles.titleText}>{item.title || host || item.url}</span>
+                  <span className={styles.hoverHost}>{host || "External source"}</span>
+                </div>
+                <div className={styles.hoverTitle}>{item.title || host || item.url}</div>
+                {item.snippet && <p className={styles.hoverSnippet}>{item.snippet}</p>}
+                <div className={styles.hoverUrl}>{item.url}</div>
+              </div>
+            );
+            return (
+              <li key={item.url} className={styles.item}>
+                <HoverCard
+                  side="top"
+                  align="start"
+                  openDelay={280}
+                  openOnClick={false}
+                  disabled={!open}
+                  content={previewCard}
+                  contentProps={{ "data-testid": "source-hover-card" } as Record<string, string>}
+                >
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className={styles.link}
+                  >
+                    <SourceFavicon
+                      host={host}
+                      fallbackChar={String(idx + 1)}
+                      size={16}
+                      shape="rounded"
+                      className={styles.domainAvatar}
+                    />
+                    <span className={styles.body}>
+                      <span className={styles.title}>
+                        <span className={styles.titleText}>{item.title || host || item.url}</span>
+                      </span>
+                      {item.snippet && <span className={styles.snippet}>{item.snippet}</span>}
                     </span>
-                    {item.snippet && <span className={styles.snippet}>{item.snippet}</span>}
-                  </span>
-                  {host && <span className={styles.host}>{host}</span>}
-                  <span className={styles.ext} aria-hidden="true">
-                    <WebIcon name="externalLink" size={12} />
-                  </span>
-                </a>
+                    {host && <span className={styles.host}>{host}</span>}
+                    <span className={styles.ext} aria-hidden="true">
+                      <WebIcon name="externalLink" size={12} />
+                    </span>
+                  </a>
+                </HoverCard>
               </li>
             );
           })}

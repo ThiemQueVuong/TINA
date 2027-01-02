@@ -286,16 +286,17 @@ describe("Center Pane UX Polish — Items 1, 2, 3", () => {
         />,
       );
 
-      // Item 2: Explicit "Template:" label next to Meeting type preset
+      // Item 2: Explicit "Template:" label next to Meeting type preset + resizable split divider
       expect(screen.getByText("Template:")).toBeTruthy();
+      expect(screen.getByTestId("meeting-split-handle").getAttribute("role")).toBe("separator");
 
-      // Item 3a: Inline H1 rename keeps accessible heading name and saves via /annotate
+      // Item 3a: Inline H1 rename via @uiarc/inline-edit keeps accessible heading name and saves via /annotate
       const heading = screen.getByRole("heading", { level: 1, name: "Weekly TINA Review" });
       fireEvent.click(heading.querySelector("button")!);
       const titleInput = screen.getByLabelText("Edit meeting title") as HTMLInputElement;
       expect(titleInput.value).toBe("Weekly TINA Review");
       fireEvent.change(titleInput, { target: { value: "Weekly TINA Architecture Sync" } });
-      fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^Save edit meeting title$/i }));
       await waitFor(() => expect(annotateBodies).toContainEqual({ title: "Weekly TINA Architecture Sync" }));
       expect(screen.getByRole("heading", { level: 1, name: "Weekly TINA Architecture Sync" })).toBeTruthy();
 

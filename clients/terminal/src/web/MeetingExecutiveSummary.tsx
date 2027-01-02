@@ -18,6 +18,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { Markdown } from "../ui-kit/Markdown";
+import { Button as ArcButton } from "../ui-kit/arc/button";
 import { saveReplyToKnowledge } from "./chatComposerUtils";
 import { emitWebToast } from "./lucian/webToast";
 import { readApiFailure } from "../surfaces/apiClient";
@@ -604,14 +605,16 @@ export function MeetingExecutiveSummary({
               >
                 Cancel
               </button>
-              <button
+              <ArcButton
                 type="button"
-                className={styles.primaryBtn}
+                variant="primary"
+                size="sm"
+                loading={saveEditBusy}
                 disabled={saveEditBusy}
                 onClick={() => void submitEdit()}
               >
                 {saveEditBusy ? "Saving…" : "Save summary"}
-              </button>
+              </ArcButton>
             </div>
           </div>
           <p id={errorId} role="alert" className={styles.fieldErrorSlot}>

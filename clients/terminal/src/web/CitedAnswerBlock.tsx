@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { WebIcon } from "./Icons";
 import { ScrollArea } from "../ui-kit/ScrollArea";
+import { HoverCard } from "../ui-kit/arc/hover-card";
 import { emitWebToast } from "./lucian/webToast";
 import {
   applyCitedAnswerToWiki,
@@ -187,16 +188,55 @@ export function CitedAnswerBlock({
                               : ""
                           }${citation.speaker_name || "Transcript"} (${clock(citation.start_ms)})`
                         : citation.path || "Document";
+                    const hoverContent = (
+                      <div className={styles.citePreview}>
+                        <div className={styles.citePreviewHead}>
+                          <WebIcon name={citation.kind === "transcript" ? "play" : "fileText"} size={12} />
+                          <span className={styles.citePreviewKind}>
+                            {citation.kind === "transcript"
+                              ? citation.speaker_name || "Transcript"
+                              : citation.path || "Document"}
+                          </span>
+                          {citation.kind === "transcript" && citation.start_ms != null && (
+                            <span className={styles.citePreviewTime}>{clock(citation.start_ms)}</span>
+                          )}
+                        </div>
+                        {citation.meeting_title && (
+                          <div className={styles.citePreviewMeta}>{citation.meeting_title}</div>
+                        )}
+                        {citation.quote && (
+                          <blockquote className={styles.citePreviewQuote}>
+                            “{citation.quote.length > 260 ? `${citation.quote.slice(0, 260).trimEnd()}…` : citation.quote}”
+                          </blockquote>
+                        )}
+                        <div className={styles.citePreviewFoot}>
+                          {citation.kind === "transcript"
+                            ? citation.audio_available
+                              ? "Click to inspect & play audio"
+                              : "Click to inspect transcript source"
+                            : "Click to inspect document source"}
+                        </div>
+                      </div>
+                    );
                     return (
-                      <button
+                      <HoverCard
                         key={sourceId}
-                        type="button"
-                        className={styles.citeChip}
-                        onClick={() => onInspectCitation(answer, citation)}
+                        side="top"
+                        align="start"
+                        openDelay={260}
+                        openOnClick={false}
+                        content={hoverContent}
+                        contentProps={{ "data-testid": "cited-source-hover-card" } as Record<string, string>}
                       >
-                        <WebIcon name={citation.kind === "transcript" ? "play" : "fileText"} size={10} />
-                        <span>{label}</span>
-                      </button>
+                        <button
+                          type="button"
+                          className={styles.citeChip}
+                          onClick={() => onInspectCitation(answer, citation)}
+                        >
+                          <WebIcon name={citation.kind === "transcript" ? "play" : "fileText"} size={10} />
+                          <span>{label}</span>
+                        </button>
+                      </HoverCard>
                     );
                   })}
                 </div>

@@ -26,6 +26,8 @@ import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { Select, type SelectOption, type SelectOptionGroup } from "../ui-kit/Select";
 import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
+import { Button as ArcButton } from "../ui-kit/arc/button";
+import { ConfirmMorph } from "../ui-kit/arc/confirm-morph";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import {
   briefNotePath,
@@ -1680,7 +1682,6 @@ export function MeetingPrepWorkspace({
 
   const deletePlan = async () => {
     if (readOnly || busyAction) return;
-    if (typeof window !== "undefined" && !window.confirm("Delete this planned meeting?")) return;
     setBusyAction(true);
     setErr(null);
     try {
@@ -1695,6 +1696,7 @@ export function MeetingPrepWorkspace({
         setErr(presentError(e).headline);
         setBusyAction(false);
       }
+      throw e;
     }
   };
 
@@ -2081,16 +2083,18 @@ export function MeetingPrepWorkspace({
               <div className={styles.headerActions}>
                 {!readOnly && (
                   <>
-                    <button
+                    <ArcButton
                       type="button"
-                      className={styles.btnPrimary}
+                      variant="primary"
+                      size="md"
+                      loading={busyAction}
                       disabled={busyAction || !hasDetectedLink}
                       title={hasDetectedLink ? "Send TINA bot now" : "Add a valid meeting link first"}
                       onClick={() => void sendBotNow()}
                     >
                       <WebIcon name="play" size={13} />
-                      <span>Send bot now</span>
-                    </button>
+                      <span>{busyAction ? "Sending…" : "Send bot now"}</span>
+                    </ArcButton>
                     <button
                       type="button"
                       className={styles.btnIcon}
@@ -2121,15 +2125,20 @@ export function MeetingPrepWorkspace({
                       Unbind shared workspace
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={`${styles.btnGhost} ${styles.btnDanger}`}
+                  <ConfirmMorph
+                    label="Delete meeting plan"
+                    icon={<WebIcon name="trash" size={13} />}
+                    prompt="Delete this planned meeting?"
+                    confirmLabel="Delete"
+                    cancelLabel="Cancel"
+                    pendingLabel="Deleting…"
+                    doneLabel="Deleted"
+                    tone="danger"
                     disabled={busyAction}
-                    onClick={() => void deletePlan()}
-                  >
-                    <WebIcon name="trash" size={13} />
-                    <span>Delete meeting plan</span>
-                  </button>
+                    onConfirm={deletePlan}
+                    triggerTestId="prep-delete-plan-trigger"
+                    confirmTestId="prep-delete-plan-confirm"
+                  />
                 </div>
               )}
             </header>

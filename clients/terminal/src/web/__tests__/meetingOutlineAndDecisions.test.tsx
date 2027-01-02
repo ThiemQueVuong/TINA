@@ -748,12 +748,15 @@ describe("MeetingDetailView Notes tab — hides raw-transcript Chapters & surfac
     await waitFor(() => expect(vi.mocked(liveMod.fetchDurableTranscript)).toHaveBeenCalledTimes(durableBefore + 2));
     expect(screen.getByText("Keep this confirmed line intact.")).toBeTruthy();
 
-    // Cancelling delete confirmation must NOT send DELETE /api/meetings/69.
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    // Cancelling inline ConfirmMorph delete confirmation must NOT send DELETE /api/meetings/69 (and never uses window.confirm).
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     try {
       fireEvent.click(screen.getByRole("button", { name: "Meeting options" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: /Delete meeting/i }));
-      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const confirmBar = await screen.findByTestId("meeting-delete-confirm-bar");
+      fireEvent.click(within(confirmBar).getByTestId("meeting-delete-cancel"));
+      await waitFor(() => expect(screen.queryByTestId("meeting-delete-confirm-bar")).toBeNull());
       expect(fetchMock).not.toHaveBeenCalledWith(
         "/api/meetings/69",
         expect.objectContaining({ method: "DELETE" }),

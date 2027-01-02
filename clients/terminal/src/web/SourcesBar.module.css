@@ -158,6 +158,57 @@
   gap: 2px;
 }
 
+.hoverPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 300px;
+}
+
+.hoverHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hoverHost {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tw-text-3, #9e9a8f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hoverTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--tw-text, #f0eee6);
+  overflow-wrap: break-word;
+}
+
+.hoverSnippet {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--tw-text-2, #d4d0c5);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hoverUrl {
+  font-size: 11px;
+  color: var(--tw-text-4, #7a776e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+  text-align: start;
+}
+
 .compact .list,
 .drawerCompact .list {
   width: 100%;

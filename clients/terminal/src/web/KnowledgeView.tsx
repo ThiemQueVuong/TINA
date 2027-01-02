@@ -52,6 +52,7 @@ import {
   type OkfEnrichRowFn,
 } from "./okf-workspace/okfEnrichColumn";
 import { streamChatTurn } from "../surfaces/chatStream";
+import { ConfirmMorph } from "../ui-kit/arc/confirm-morph";
 import { InlineEdit } from "../ui-kit/arc/inline-edit";
 import { ResizablePanel, ResizablePanels } from "../ui-kit/arc/resizable-panels";
 import {
@@ -1062,6 +1063,8 @@ export function KnowledgeView({
   const importingBundleWsRef = useRef<Set<string>>(new Set());
   const [okfExportAll, setOkfExportAll] = useState(false);
   const [okfImportOverwrite, setOkfImportOverwrite] = useState(false);
+  const [pendingOverwriteImport, setPendingOverwriteImport] = useState<{ file: File; ws: WorkspaceEntry } | null>(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const okfImportInputRef = useRef<HTMLInputElement>(null);
   const [okfStatus, setOkfStatus] = useState<WorkspaceOkfStatus | null>(null);
   const [okfFilter, setOkfFilter] = useState<"all" | "needs_review" | "stale" | "deprecated">("all");
@@ -1391,11 +1394,24 @@ export function KnowledgeView({
   }, [selectedPath, doc?.writable, editing, activeWs.readOnly, activeWs.kind]);
 
   const isUnsaved = editing && doc !== null && draft !== doc.content;
-  const confirmDiscardDraft = useCallback((): boolean => {
-    if (!isUnsaved) return true;
-    if (typeof window === "undefined") return true;
-    return window.confirm("You have unsaved changes. Discard them?");
+  useEffect(() => {
+    if (!isUnsaved) setPendingDiscardAction(null);
   }, [isUnsaved]);
+  const confirmDiscardDraft = useCallback(
+    (onProceed?: () => void): boolean => {
+      if (!isUnsaved) return true;
+      setPendingDiscardAction(() => onProceed ?? (() => {}));
+      return false;
+    },
+    [isUnsaved],
+  );
+  const handleConfirmDiscardDraft = useCallback(() => {
+    const proceed = pendingDiscardAction;
+    setPendingDiscardAction(null);
+    setEditing(false);
+    if (doc) setDraft(doc.content);
+    proceed?.();
+  }, [doc, pendingDiscardAction]);
 
   // ── Apply external deep-link (e.g. from Cmd+K Global Search or Sidebar) ─
   useEffect(() => {
@@ -1505,13 +1521,17 @@ export function KnowledgeView({
     (delta: -1 | 1) => {
       const targetIdx = navIndex + delta;
       const entry = navHistory[targetIdx];
-      if (!entry || !confirmDiscardDraft()) return;
-      navigatingHistoryRef.current = true;
-      setNavIndex(targetIdx);
-      setEditing(false);
-      setSelectedWsId(entry.wsId);
-      setSelectedPath(entry.path);
-      setActiveTab("documents");
+      if (!entry) return;
+      const proceed = () => {
+        navigatingHistoryRef.current = true;
+        setNavIndex(targetIdx);
+        setEditing(false);
+        setSelectedWsId(entry.wsId);
+        setSelectedPath(entry.path);
+        setActiveTab("documents");
+      };
+      if (!confirmDiscardDraft(proceed)) return;
+      proceed();
     },
     [navIndex, navHistory, confirmDiscardDraft],
   );
@@ -1946,18 +1966,21 @@ export function KnowledgeView({
 
   const openPage = useCallback(
     (path: string, targetWsId?: string) => {
-      if (!confirmDiscardDraft()) return;
-      if (targetWsId && targetWsId !== activeWs?.id) {
-        pendingDeepLinkRef.current = { doc: path };
-        setSelectedWsId(targetWsId);
-      }
-      if (isUploadedOrNonMarkdown(path)) {
-        setFullPageReader(true);
-      }
-      setEditing(false);
-      setSelectedPath(path);
-      setActiveTab("documents");
-      setMobileRailOpen(false);
+      const proceed = () => {
+        if (targetWsId && targetWsId !== activeWs?.id) {
+          pendingDeepLinkRef.current = { doc: path };
+          setSelectedWsId(targetWsId);
+        }
+        if (isUploadedOrNonMarkdown(path)) {
+          setFullPageReader(true);
+        }
+        setEditing(false);
+        setSelectedPath(path);
+        setActiveTab("documents");
+        setMobileRailOpen(false);
+      };
+      if (!confirmDiscardDraft(proceed)) return;
+      proceed();
     },
     [activeWs?.id, confirmDiscardDraft],
   );
@@ -2624,30 +2647,9 @@ export function KnowledgeView({
     }
   }, [activeWs, okfExportAll, notifyInline, notifySuccess]);
 
-  const handleImportOkfZipChange = useCallback(
-    async (e: ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file || !activeWs || !canImportOkfBundle || importingBundleWsRef.current.has(activeWs.id)) {
-        return;
-      }
-      if (file.size > 15 * 1024 * 1024) {
-        setNotice(null);
-        setError("OKF bundle archive exceeds 15 MB limit.");
-        return;
-      }
-      const targetWs = activeWs;
-      const mode = okfImportOverwrite ? "overwrite" : "merge";
-      if (
-        mode === "overwrite" &&
-        typeof window !== "undefined" &&
-        typeof window.confirm === "function" &&
-        !window.confirm(
-          `Overwrite existing pages in "${targetWs.name}" from "${file.name}"? Existing files with matching paths will be replaced.`,
-        )
-      ) {
-        return;
-      }
+  const runImportOkfZip = useCallback(
+    async (file: File, targetWs: WorkspaceEntry, mode: "merge" | "overwrite") => {
+      if (importingBundleWsRef.current.has(targetWs.id)) return;
       importingBundleWsRef.current.add(targetWs.id);
       setImportingBundleWsIds(new Set(importingBundleWsRef.current));
       setError(null);
@@ -2722,7 +2724,7 @@ export function KnowledgeView({
           if (parts.length > 0) {
             msg = `Imported ${parts.join(", ")} page(s)${skippedParts.length ? ` (${skippedParts.join(", ")})` : ""}.`;
           } else if (res.skipped_existing.length > 0) {
-            msg = `No new pages imported (${skippedParts.join(", ")} — enable Overwrite to replace).`;
+            msg = `No new pages imported (${skippedParts.length ? `${skippedParts.join(", ")} — enable Overwrite to replace` : "enable Overwrite to replace"}).`;
           } else {
             msg = `No pages imported${skippedParts.length ? ` (${skippedParts.join(", ")})` : ""}.`;
           }
@@ -2743,14 +2745,12 @@ export function KnowledgeView({
         }
       } finally {
         if (mode === "overwrite") setOkfImportOverwrite(false);
+        setPendingOverwriteImport(null);
         importingBundleWsRef.current.delete(targetWs.id);
         setImportingBundleWsIds(new Set(importingBundleWsRef.current));
       }
     },
     [
-      activeWs,
-      canImportOkfBundle,
-      okfImportOverwrite,
       loadTreeAndMeta,
       loadOkfValidation,
       loadGitAndSync,
@@ -2758,6 +2758,29 @@ export function KnowledgeView({
       notifyInline,
       notifySuccess,
     ],
+  );
+
+  const handleImportOkfZipChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file || !activeWs || !canImportOkfBundle || importingBundleWsRef.current.has(activeWs.id)) {
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        setNotice(null);
+        setError("OKF bundle archive exceeds 15 MB limit.");
+        return;
+      }
+      const targetWs = activeWs;
+      const mode = okfImportOverwrite ? "overwrite" : "merge";
+      if (mode === "overwrite") {
+        setPendingOverwriteImport({ file, ws: targetWs });
+        return;
+      }
+      await runImportOkfZip(file, targetWs, mode);
+    },
+    [activeWs, canImportOkfBundle, okfImportOverwrite, runImportOkfZip],
   );
 
   const handleCreateDoc = async (e: FormEvent) => {
@@ -4076,20 +4099,26 @@ export function KnowledgeView({
   }, [backlinks, libraryPageTitle, selectedPath]);
 
   const exitFullPageReader = useCallback((): boolean => {
-    if (!confirmDiscardDraft()) return false;
-    setEditing(false);
-    setFullPageReader(false);
-    setActiveTab("documents");
-    setSelectedPath(null);
+    const proceed = () => {
+      setEditing(false);
+      setFullPageReader(false);
+      setActiveTab("documents");
+      setSelectedPath(null);
+    };
+    if (!confirmDiscardDraft(proceed)) return false;
+    proceed();
     return true;
   }, [confirmDiscardDraft]);
 
   const breadcrumbSteps = useMemo<BreadcrumbStep[]>(() => {
     const goHome = () => {
-      if (!confirmDiscardDraft()) return;
-      setActiveTab("documents");
-      setSelectedPath(null);
-      setEditing(false);
+      const proceed = () => {
+        setActiveTab("documents");
+        setSelectedPath(null);
+        setEditing(false);
+      };
+      if (!confirmDiscardDraft(proceed)) return;
+      proceed();
     };
     const steps: BreadcrumbStep[] = [
       {
@@ -5070,6 +5099,35 @@ export function KnowledgeView({
                               <span>{importingCurrentBundle ? "Importing…" : "Import OKF (.zip)"}</span>
                             </button>
                           </div>
+                          {pendingOverwriteImport && pendingOverwriteImport.ws.id === activeWs.id && (
+                            <div className={styles.okfPortabilityConfirm} role="region" aria-label="Confirm overwrite import">
+                              <ConfirmMorph
+                                label="Overwrite & import"
+                                prompt={`Overwrite matching pages from "${pendingOverwriteImport.file.name}"?`}
+                                confirmLabel="Overwrite & import"
+                                cancelLabel="Cancel"
+                                pendingLabel="Importing…"
+                                doneLabel="Imported"
+                                tone="danger"
+                                state={importingCurrentBundle ? "pending" : "confirming"}
+                                confirmTimeout={0}
+                                cancelOnOutsidePress={false}
+                                disabled={importingCurrentBundle}
+                                onConfirm={() =>
+                                  runImportOkfZip(
+                                    pendingOverwriteImport.file,
+                                    pendingOverwriteImport.ws,
+                                    "overwrite",
+                                  )
+                                }
+                                onCancel={() => setPendingOverwriteImport(null)}
+                                onStateChange={(next) => {
+                                  if (next === "idle") setPendingOverwriteImport(null);
+                                }}
+                                confirmTestId="okf-overwrite-import-confirm"
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -5717,9 +5775,12 @@ export function KnowledgeView({
               onCommitMsgChange={setCommitMsg}
               onSave={() => void handleSaveDoc()}
               onCancel={() => {
-                if (!confirmDiscardDraft()) return;
-                setEditing(false);
-                setDraft(doc.content);
+                const proceed = () => {
+                  setEditing(false);
+                  setDraft(doc.content);
+                };
+                if (!confirmDiscardDraft(proceed)) return;
+                proceed();
               }}
               onNavigateDoc={handleDocNavigate}
               resolveTitle={libraryPageTitle}
@@ -6480,15 +6541,18 @@ export function KnowledgeView({
           isLoading={libraryLoading}
           onObjectChange={setActiveObjectId}
           onReturnToObjects={() => {
-            if (!confirmDiscardDraft()) return false;
-            setEditing(false);
-            if (fullPageReader) {
-              setFullPageReader(false);
-              setSelectedPath(null);
-            } else {
-              setSelectedPath((prev) => (prev && isUploadedOrNonMarkdown(prev) ? null : prev));
-            }
-            setActiveTab("documents");
+            const proceed = () => {
+              setEditing(false);
+              if (fullPageReader) {
+                setFullPageReader(false);
+                setSelectedPath(null);
+              } else {
+                setSelectedPath((prev) => (prev && isUploadedOrNonMarkdown(prev) ? null : prev));
+              }
+              setActiveTab("documents");
+            };
+            if (!confirmDiscardDraft(proceed)) return false;
+            proceed();
             return true;
           }}
           sidebarHeaderSlot={
@@ -6515,8 +6579,28 @@ export function KnowledgeView({
             />
           }
           alertBannerSlot={
-            error || notice ? (
+            error || notice || pendingDiscardAction ? (
               <div className={styles.bannerRow} data-testid="okf-workspace-banners">
+                {pendingDiscardAction && (
+                  <div role="alertdialog" aria-label="Confirm discarding unsaved draft" className={styles.discardConfirmBar}>
+                    <ConfirmMorph
+                      label="Discard changes"
+                      prompt="You have unsaved changes. Discard them?"
+                      confirmLabel="Discard"
+                      cancelLabel="Keep editing"
+                      tone="danger"
+                      state="confirming"
+                      confirmTimeout={0}
+                      cancelOnOutsidePress={false}
+                      onConfirm={handleConfirmDiscardDraft}
+                      onCancel={() => setPendingDiscardAction(null)}
+                      onStateChange={(next) => {
+                        if (next === "idle") setPendingDiscardAction(null);
+                      }}
+                      confirmTestId="knowledge-discard-confirm"
+                    />
+                  </div>
+                )}
                 {error && (
                   <div role="alert" data-tone="danger" className={`${styles.alert} ${styles.alertDanger}`}>
                     <span className={styles.alertLeadIcon} aria-hidden="true">
@@ -6600,9 +6684,12 @@ export function KnowledgeView({
             openPage(path);
           }}
           onCloseRecord={() => {
-            if (!confirmDiscardDraft()) return;
-            setEditing(false);
-            setSelectedPath(null);
+            const proceed = () => {
+              setEditing(false);
+              setSelectedPath(null);
+            };
+            if (!confirmDiscardDraft(proceed)) return;
+            proceed();
           }}
           onCreateNew={(obj: OkfObjectDef) => {
             const kindMap: Record<string, NewPageKind> = {
@@ -6874,18 +6961,24 @@ export function KnowledgeView({
           onQuickPatchCell={handleQuickPatchTableCell}
           onEnrichRow={handleEnrichTableRow}
           onOpenGraph={() => {
-            if (!confirmDiscardDraft()) return;
-            setEditing(false);
-            setFullPageReader(false);
-            setSelectedPath(null);
-            setActiveTab("graph");
+            const proceed = () => {
+              setEditing(false);
+              setFullPageReader(false);
+              setSelectedPath(null);
+              setActiveTab("graph");
+            };
+            if (!confirmDiscardDraft(proceed)) return;
+            proceed();
           }}
           onOpenSync={() => {
-            if (!confirmDiscardDraft()) return;
-            setEditing(false);
-            setFullPageReader(false);
-            setSelectedPath(null);
-            setActiveTab("sync");
+            const proceed = () => {
+              setEditing(false);
+              setFullPageReader(false);
+              setSelectedPath(null);
+              setActiveTab("sync");
+            };
+            if (!confirmDiscardDraft(proceed)) return;
+            proceed();
           }}
           onToggleDevView={() => switchLayoutMode("classic")}
           renderDocument={({ onOpenMobileSidebar, onSelectObject, activeObject }) => {
@@ -7174,9 +7267,12 @@ export function KnowledgeView({
                 onOpenSupersede={openSupersedeDialog}
                 onExpandFullPage={() => setFullPageReader(true)}
                 onClose={() => {
-                  if (!confirmDiscardDraft()) return;
-                  setEditing(false);
-                  setSelectedPath(null);
+                  const proceed = () => {
+                    setEditing(false);
+                    setSelectedPath(null);
+                  };
+                  if (!confirmDiscardDraft(proceed)) return;
+                  proceed();
                 }}
                 onNavigateDoc={handleDocNavigate}
                 onStepRecord={(next) => openPage(next)}
@@ -7595,8 +7691,28 @@ export function KnowledgeView({
           </LucianGlidingTooltipGroup>
         </header>
 
-        {(error || notice) && (
+        {(error || notice || pendingDiscardAction) && (
           <div className={styles.bannerRow} data-testid="classic-workspace-banners">
+            {pendingDiscardAction && (
+              <div role="alertdialog" aria-label="Confirm discarding unsaved draft" className={styles.discardConfirmBar}>
+                <ConfirmMorph
+                  label="Discard changes"
+                  prompt="You have unsaved changes. Discard them?"
+                  confirmLabel="Discard"
+                  cancelLabel="Keep editing"
+                  tone="danger"
+                  state="confirming"
+                  confirmTimeout={0}
+                  cancelOnOutsidePress={false}
+                  onConfirm={handleConfirmDiscardDraft}
+                  onCancel={() => setPendingDiscardAction(null)}
+                  onStateChange={(next) => {
+                    if (next === "idle") setPendingDiscardAction(null);
+                  }}
+                  confirmTestId="knowledge-discard-confirm"
+                />
+              </div>
+            )}
             {error && (
               <div role="alert" data-tone="danger" className={`${styles.alert} ${styles.alertDanger}`}>
                 <span className={styles.alertLeadIcon} aria-hidden="true">

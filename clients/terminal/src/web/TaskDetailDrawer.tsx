@@ -29,6 +29,9 @@ import { Markdown } from "../ui-kit/Markdown";
 import { ScrollArea } from "../ui-kit/ScrollArea";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { Select, type SelectOption } from "../ui-kit/Select";
+import { Button as ArcButton } from "../ui-kit/arc/button";
+import { ConfirmMorph } from "../ui-kit/arc/confirm-morph";
+import { InlineEdit } from "../ui-kit/arc/inline-edit";
 import { WebAvatar } from "./Avatar";
 import {
   extractMarkdownSourceLine,
@@ -100,6 +103,7 @@ export function TaskDetailDrawer({
   onCancelDelete,
   onConfirmDelete,
   onConfirmDraft,
+  onChangeTitle,
   onChangeStatus,
   onChangePriority,
   workspaces,
@@ -140,8 +144,9 @@ export function TaskDetailDrawer({
   onSaveEdit: (e: FormEvent, task: WorkspaceTaskItem) => void;
   onRequestDelete: (taskKey: string) => void;
   onCancelDelete: () => void;
-  onConfirmDelete: (task: WorkspaceTaskItem) => void;
+  onConfirmDelete: (task: WorkspaceTaskItem) => void | Promise<unknown>;
   onConfirmDraft: (task: WorkspaceTaskItem) => void;
+  onChangeTitle?: (task: WorkspaceTaskItem, nextTitle: string) => Promise<void>;
   onChangeStatus: (task: WorkspaceTaskItem, nextStatus: string) => void;
   onChangePriority: (task: WorkspaceTaskItem, nextPriority: string) => void;
   workspaces?: ReadonlyArray<WorkspaceCatalogEntry>;
@@ -169,7 +174,6 @@ export function TaskDetailDrawer({
   const [assigneeDraft, setAssigneeDraft] = useState("");
   const [editingCommentIdx, setEditingCommentIdx] = useState<number | null>(null);
   const [editingCommentDraft, setEditingCommentDraft] = useState("");
-  const [confirmDeleteCommentIdx, setConfirmDeleteCommentIdx] = useState<number | null>(null);
   const fade = useScrollFade(scrollRef, `${task?.key ?? ""}:${isEditing}`);
 
   useEffect(() => {
@@ -179,7 +183,6 @@ export function TaskDetailDrawer({
     setEditingAssignee(false);
     setEditingCommentIdx(null);
     setEditingCommentDraft("");
-    setConfirmDeleteCommentIdx(null);
   }, [task?.key]);
 
   useEffect(() => {
@@ -354,25 +357,24 @@ export function TaskDetailDrawer({
 
             {confirmDelete && task.workspaceWritable && (
               <div className={styles.confirmBar} role="alertdialog" aria-label="Confirm task deletion">
-                <span>Delete this task from {task.workspaceLabel}?</span>
-                <div className={styles.confirmActions}>
-                  <button
-                    type="button"
-                    className={styles.dangerBtn}
-                    disabled={deletingBusy}
-                    onClick={() => onConfirmDelete(task)}
-                  >
-                    {deletingBusy ? "Deleting…" : "Confirm delete"}
-                  </button>
-                  <button
-                    type="button"
-                    className="tina-web-btn-ghost"
-                    disabled={deletingBusy}
-                    onClick={onCancelDelete}
-                  >
-                    Cancel
-                  </button>
-                </div>
+                <ConfirmMorph
+                  label="Delete task"
+                  prompt={`Delete from ${task.workspaceLabel}?`}
+                  confirmLabel="Confirm delete"
+                  cancelLabel="Cancel"
+                  pendingLabel="Deleting…"
+                  doneLabel="Deleted"
+                  tone="danger"
+                  state={deletingBusy ? "pending" : "confirming"}
+                  confirmTimeout={0}
+                  cancelOnOutsidePress={false}
+                  disabled={deletingBusy}
+                  onConfirm={() => onConfirmDelete(task)}
+                  onCancel={onCancelDelete}
+                  onStateChange={(next) => {
+                    if (next === "idle") onCancelDelete();
+                  }}
+                />
               </div>
             )}
 
@@ -405,15 +407,17 @@ export function TaskDetailDrawer({
                     <div className={styles.draftStrip}>
                       <span>Draft task awaiting confirmation</span>
                       <div className={styles.draftActions}>
-                        <button
+                        <ArcButton
                           type="button"
-                          className="tina-web-btn-primary"
+                          variant="primary"
+                          size="sm"
+                          loading={togglingBusy}
                           disabled={togglingBusy}
                           onClick={() => onConfirmDraft(task)}
                         >
                           <Check size={14} strokeWidth={2} aria-hidden="true" />
                           <span>Confirm task</span>
-                        </button>
+                        </ArcButton>
                         <button
                           type="button"
                           className="tina-web-btn-ghost"
@@ -504,9 +508,9 @@ export function TaskDetailDrawer({
                         />
                       </label>
                       <div className={styles.editActions}>
-                        <button type="submit" className="tina-web-btn-primary" disabled={!editTitle.trim() || savingEdit}>
+                        <ArcButton type="submit" variant="primary" size="sm" loading={savingEdit} disabled={!editTitle.trim() || savingEdit}>
                           {savingEdit ? "Saving…" : "Save changes"}
-                        </button>
+                        </ArcButton>
                         <button
                           type="button"
                           className="tina-web-btn-ghost"
@@ -526,7 +530,21 @@ export function TaskDetailDrawer({
                             <span>Read only</span>
                           </span>
                         )}
-                        <h2 className={styles.title}>{task.title}</h2>
+                        {task.workspaceWritable && onChangeTitle ? (
+                          <InlineEdit
+                            as="h2"
+                            variant="title"
+                            label="Task title"
+                            value={task.title}
+                            placeholder="Untitled task"
+                            validate={(next) => (!next ? "Title cannot be empty" : null)}
+                            onSave={(next) => onChangeTitle(task, next)}
+                            className={styles.titleInlineEdit}
+                            testId="task-drawer-title-edit"
+                          />
+                        ) : (
+                          <h2 className={styles.title}>{task.title}</h2>
+                        )}
                         {noteMarkdown ? (
                           <div className={styles.markdown}>
                             <Markdown>{noteMarkdown}</Markdown>
@@ -835,7 +853,6 @@ export function TaskDetailDrawer({
                           <div className={styles.commentTimeline} aria-live="polite">
                             {comments.map((comment, idx) => {
                               const isEditingThis = editingCommentIdx === idx;
-                              const isConfirmingDel = confirmDeleteCommentIdx === idx;
                               return (
                                 <article key={comment.id} className={styles.commentItem}>
                                   <div className={styles.commentHead}>
@@ -850,56 +867,35 @@ export function TaskDetailDrawer({
                                     </time>
                                     {task.workspaceWritable && !isEditingThis && (
                                       <div className={styles.commentActions}>
-                                        {isConfirmingDel ? (
-                                          <>
-                                            <button
-                                              type="button"
-                                              className={styles.commentDangerBtn}
-                                              disabled={commentBusy}
-                                              onClick={() => {
-                                                void onDeleteComment(task, idx).then((ok) => {
-                                                  if (ok) setConfirmDeleteCommentIdx(null);
-                                                });
-                                              }}
-                                            >
-                                              Confirm
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className={styles.commentActionText}
-                                              onClick={() => setConfirmDeleteCommentIdx(null)}
-                                            >
-                                              Cancel
-                                            </button>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <button
-                                              type="button"
-                                              className={styles.commentActionBtn}
-                                              aria-label="Edit comment"
-                                              title="Edit comment"
-                                              disabled={commentBusy}
-                                              onClick={() => {
-                                                setConfirmDeleteCommentIdx(null);
-                                                setEditingCommentIdx(idx);
-                                                setEditingCommentDraft(comment.text);
-                                              }}
-                                            >
-                                              <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className={styles.commentActionBtn}
-                                              aria-label="Delete comment"
-                                              title="Delete comment"
-                                              disabled={commentBusy}
-                                              onClick={() => setConfirmDeleteCommentIdx(idx)}
-                                            >
-                                              <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
-                                            </button>
-                                          </>
-                                        )}
+                                        <button
+                                          type="button"
+                                          className={styles.commentActionBtn}
+                                          aria-label="Edit comment"
+                                          title="Edit comment"
+                                          disabled={commentBusy}
+                                          onClick={() => {
+                                            setEditingCommentIdx(idx);
+                                            setEditingCommentDraft(comment.text);
+                                          }}
+                                        >
+                                          <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
+                                        </button>
+                                        <ConfirmMorph
+                                          label={<span className={styles.srOnly}>Delete comment</span>}
+                                          icon={<Trash2 size={12} strokeWidth={1.75} />}
+                                          prompt="Delete?"
+                                          confirmLabel="Delete"
+                                          cancelLabel="Cancel"
+                                          pendingLabel="Deleting…"
+                                          doneLabel="Deleted"
+                                          tone="danger"
+                                          disabled={commentBusy}
+                                          className={styles.commentConfirmMorph}
+                                          onConfirm={async () => {
+                                            const ok = await onDeleteComment(task, idx);
+                                            if (!ok) throw new Error("Could not delete comment");
+                                          }}
+                                        />
                                       </div>
                                     )}
                                   </div>
