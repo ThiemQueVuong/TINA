@@ -141,6 +141,7 @@ function initialCellEditValue(rec: OkfRecord, colId: OkfColumnId): string {
 }
 
 export interface OkfObjectTableProps {
+  workspaceKey?: string;
   activeObject: OkfObjectDef;
   rows: readonly OkfRecord[];
   totalInObject?: number;
@@ -368,6 +369,7 @@ const PAGE_SIZE_OPTIONS: ReadonlyArray<{ value: OkfTablePageSize; label: string 
 ];
 
 export function OkfObjectTable({
+  workspaceKey = "",
   activeObject,
   rows,
   totalInObject,
@@ -450,6 +452,7 @@ export function OkfObjectTable({
   const enrichDetailPopoverRef = useRef<HTMLDivElement | null>(null);
   const rowContextMenu = useRecordContextMenu();
   const enrich = useOkfEnrichColumn({
+    workspaceKey,
     objectId: activeObject.id,
     rows,
     enrichRow: onEnrichRow,
@@ -976,6 +979,7 @@ export function OkfObjectTable({
       }
       e.preventDefault();
       if (confirmBulkDeprecate) {
+        e.stopImmediatePropagation();
         setConfirmBulkDeprecate(false);
       } else {
         onClearSelection();
@@ -1495,6 +1499,7 @@ export function OkfObjectTable({
                             <OkfEnrichColumnEditor
                               column={enrich.column}
                               presets={enrich.presets}
+                              triggerRef={enrichEditTriggerRef}
                               onSave={(nextCol) => {
                                 setEnrichEditorOpen(false);
                                 const rowsToRun =
@@ -1504,9 +1509,9 @@ export function OkfObjectTable({
                                 enrich.setColumn(nextCol, writable && onEnrichRow ? rowsToRun : undefined);
                                 enrichEditTriggerRef.current?.focus();
                               }}
-                              onCancel={() => {
+                              onCancel={(returnFocus = true) => {
                                 setEnrichEditorOpen(false);
-                                enrichEditTriggerRef.current?.focus();
+                                if (returnFocus) enrichEditTriggerRef.current?.focus();
                               }}
                             />
                           )}
@@ -1716,6 +1721,8 @@ export function OkfObjectTable({
                     <span className={styles.bulkSelectionDot} aria-hidden="true" />
                     <span>{selectedInView.length} selected</span>
                   </>
+                ) : bulkStatusMessage?.startsWith("Could not") ? (
+                  <KnowledgeIcon name="alertTriangle" size={13} weight="duotone" className={styles.bulkStatusIcon} />
                 ) : (
                   <KnowledgeIcon name="check" size={13} weight="bold" className={styles.bulkStatusIcon} />
                 )}
@@ -2232,6 +2239,7 @@ export function OkfObjectTable({
                           if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
                           feedbackTimerRef.current = window.setTimeout(() => setCellFeedback(null), 2600);
                         }
+                        return ok;
                       } finally {
                         setSavingEnrichDetail(false);
                       }

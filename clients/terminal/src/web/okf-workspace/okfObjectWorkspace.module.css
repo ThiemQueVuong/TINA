@@ -712,7 +712,7 @@
 }
 
 .saveViewPopover {
-  width: 272px;
+  width: min(272px, calc(100vw - 24px));
   padding: 10px 11px;
   gap: 8px;
 }
@@ -1305,6 +1305,14 @@
 .popoverRight {
   left: auto;
   right: 0;
+  max-width: calc(100vw - 24px);
+}
+
+@media (max-width: 980px) {
+  .popoverRight {
+    left: 0;
+    right: auto;
+  }
 }
 
 .popoverItem {
@@ -6883,7 +6891,9 @@
 }
 
 .thEnrich {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 7;
   vertical-align: middle;
   background: color-mix(in oklch, var(--tw-mint, #8cd8bd) 2.2%, var(--okf-pane-bg, var(--tw-bg)));
   border-left: 1px solid var(--tw-line-soft, #282825);

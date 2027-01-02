@@ -89,6 +89,11 @@ export function OkfMemoryInbox({
 
   const activeBulletsKey = activeTopic ? activeTopic.bullets.join("\0") : "";
 
+  // Clear last promoted banner when switching Spaces so "Open draft" never targets the wrong workspace
+  useEffect(() => {
+    setLastResult(null);
+  }, [targetWorkspaceSlug]);
+
   // Reset per-topic defaults whenever the selected topic or its bullet content changes
   useEffect(() => {
     setConfirmDeleteTopic(false);

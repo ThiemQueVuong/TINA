@@ -308,9 +308,36 @@ export function OkfObjectWorkspace({
     [records, activeObject.id, savedViews],
   );
 
-  // Sync custom views whenever workspaceKey or activeObject changes
+  // Sync custom views whenever workspaceKey or activeObject changes; reset stale Space A custom
+  // saved view filters/query/columns when switching Spaces while preserving the user's Table/Board layout.
+  const prevWorkspaceKeyRef = useRef(workspaceKey);
+  const activeViewIdRef = useRef(activeViewId);
+  activeViewIdRef.current = activeViewId;
+  const builtinViewsRef = useRef(builtinViews);
+  builtinViewsRef.current = builtinViews;
   useEffect(() => {
-    setCustomViews(readOkfCustomViews(workspaceKey, activeObject.id));
+    const loadedCustom = readOkfCustomViews(workspaceKey, activeObject.id);
+    setCustomViews(loadedCustom);
+    if (prevWorkspaceKeyRef.current !== workspaceKey) {
+      prevWorkspaceKeyRef.current = workspaceKey;
+      setSelectedPaths(new Set());
+      const curViewId = activeViewIdRef.current;
+      if (curViewId.startsWith("custom:")) {
+        const matched = loadedCustom.find((v) => v.id === curViewId);
+        const target = matched ?? builtinViewsRef.current[0];
+        if (target) {
+          setActiveViewId(target.id);
+          setQuery(target.query ?? "");
+          setFilters(target.filters);
+          setSort(target.sort);
+          setCustomColumns(
+            target.isCustom && target.visibleColumns && target.visibleColumns.length > 0
+              ? [...target.visibleColumns]
+              : null,
+          );
+        }
+      }
+    }
   }, [workspaceKey, activeObject.id]);
 
   // Hydrate Saved View filters when mount-time persisted viewId matches a known Saved View
@@ -904,6 +931,7 @@ export function OkfObjectWorkspace({
               />
             ) : (
               <OkfObjectTable
+                workspaceKey={workspaceKey}
                 activeObject={activeObject}
                 rows={filtered.rows}
                 totalInObject={filtered.totalInObject}

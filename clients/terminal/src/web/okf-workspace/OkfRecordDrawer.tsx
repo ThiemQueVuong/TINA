@@ -287,13 +287,20 @@ export function OkfRecordDrawer({
         const targetEl = e.target as HTMLElement | null;
         if (targetEl?.closest?.("[data-editing]")) return;
         if (editingFieldKey !== null) {
+          e.preventDefault();
           setEditingFieldKey(null);
           return;
         }
         if (editing) return;
-        if (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        if (
+          typeof document !== "undefined" &&
+          document.querySelector(
+            '[role="dialog"][aria-modal="true"], [data-testid="okf-enrich-editor"], [data-testid="okf-enrich-detail-popover"], [data-face="confirming"]',
+          )
+        ) {
           return;
         }
+        e.preventDefault();
         onClose();
         return;
       }
@@ -811,6 +818,7 @@ export function OkfRecordDrawer({
                 <div className={styles.drawerHeroText}>
                   {writable && !editing && onRenameTitle ? (
                     <InlineEdit
+                      key={`${slug ?? ""}:${path}`}
                       as="h2"
                       variant="title"
                       label="Page title"

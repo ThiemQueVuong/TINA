@@ -115,9 +115,24 @@ export function OkfUndoToast({
   const onUndoRef = useRef(onUndo);
   onUndoRef.current = onUndo;
   const dismissTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const [portalReady, setPortalReady] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
+    setPortalReady(true);
     setApple(isApplePlatform());
+    return () => {
+      mountedRef.current = false;
+      if (clockRef.current) {
+        clockRef.current.stop();
+        clockRef.current = null;
+      }
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+    };
   }, []);
 
   useMotionValueEvent(progress, "change", (v) => {
@@ -162,7 +177,14 @@ export function OkfUndoToast({
   }, [duration, progress, stopClock, syncClock]);
 
   // Restart countdown & nudge scale whenever a new batch arrives or repeat actions merge
+  const prevBatchIdRef = useRef<number | null>(batch?.id ?? null);
   useEffect(() => {
+    const nextBatchId = batch && batch.entries.length > 0 ? batch.id : null;
+    if (!nextBatchId || prevBatchIdRef.current !== nextBatchId) {
+      holdsRef.current.hover = false;
+      holdsRef.current.focus = false;
+    }
+    prevBatchIdRef.current = nextBatchId;
     if (!batch || batch.entries.length === 0) {
       stopClock();
       setPhase("active");
@@ -194,18 +216,30 @@ export function OkfUndoToast({
     if (!currentBatch || currentBatch.entries.length === 0) return;
     if (phaseRef.current === "restoring" || phaseRef.current === "restored") return;
 
+    const capturedId = currentBatch.id;
+    const capturedRev = currentBatch.revision;
     stopClock();
+    phaseRef.current = "restoring";
     setPhase("restoring");
     const entries = [...currentBatch.entries];
     try {
       await onUndoRef.current(entries);
+      if (!mountedRef.current) return;
+      const latest = batchRef.current;
+      if (!latest || latest.id !== capturedId || latest.revision !== capturedRev) return;
       setRestoredSummary(formatRestoredLabel(entries));
       setPhase("restored");
       dismissTimerRef.current = window.setTimeout(() => {
         dismissTimerRef.current = null;
+        if (!mountedRef.current) return;
+        const active = batchRef.current;
+        if (!active || active.id !== capturedId || active.revision !== capturedRev) return;
         onDismissRef.current();
       }, 2000);
     } catch {
+      if (!mountedRef.current) return;
+      const latest = batchRef.current;
+      if (!latest || latest.id !== capturedId || latest.revision !== capturedRev) return;
       setPhase("error");
       startCountdown();
     }
@@ -228,7 +262,9 @@ export function OkfUndoToast({
   }, [batch, handleUndo]);
 
   const portalHost =
-    typeof document !== "undefined" ? (document.querySelector(".tina-web") ?? document.body) : null;
+    portalReady && typeof document !== "undefined"
+      ? (document.querySelector(".tina-web") ?? document.body)
+      : null;
 
   if (!portalHost) return null;
 

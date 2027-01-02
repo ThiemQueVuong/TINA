@@ -1033,9 +1033,14 @@ function sanitizeSavedView(raw: unknown): OkfSavedView | null {
     obj.layout === "table" || obj.layout === "board" ? obj.layout : undefined;
   const query = typeof obj.query === "string" ? obj.query.trim() : "";
   const visibleColumns = Array.isArray(obj.visibleColumns)
-    ? (obj.visibleColumns.filter(
-        (c): c is OkfColumnId => typeof c === "string" && c in OKF_COLUMNS,
-      ) as OkfColumnId[])
+    ? Array.from(
+        new Set(
+          obj.visibleColumns.filter(
+            (c): c is OkfColumnId =>
+              typeof c === "string" && Object.prototype.hasOwnProperty.call(OKF_COLUMNS, c),
+          ),
+        ),
+      )
     : undefined;
 
   return {
@@ -1050,6 +1055,8 @@ function sanitizeSavedView(raw: unknown): OkfSavedView | null {
   };
 }
 
+const MAX_CUSTOM_VIEWS_PER_BUCKET = 20;
+
 export function readOkfCustomViews(workspaceKey: string, objectId: OkfObjectId): OkfSavedView[] {
   if (typeof window === "undefined") return [];
   try {
@@ -1058,7 +1065,16 @@ export function readOkfCustomViews(workspaceKey: string, objectId: OkfObjectId):
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const bucket = parsed && typeof parsed === "object" ? parsed[customViewsBucketKey(workspaceKey, objectId)] : null;
     if (!Array.isArray(bucket)) return [];
-    return bucket.map(sanitizeSavedView).filter((v): v is OkfSavedView => Boolean(v));
+    const seen = new Set<string>();
+    const out: OkfSavedView[] = [];
+    for (const item of bucket) {
+      const sanitized = sanitizeSavedView(item);
+      if (!sanitized || seen.has(sanitized.id)) continue;
+      seen.add(sanitized.id);
+      out.push(sanitized);
+      if (out.length >= MAX_CUSTOM_VIEWS_PER_BUCKET) break;
+    }
+    return out;
   } catch {
     return [];
   }
@@ -1070,15 +1086,24 @@ export function writeOkfCustomViews(
   views: readonly OkfSavedView[],
 ): void {
   if (typeof window === "undefined") return;
+  let parsed: Record<string, unknown> = {};
   try {
     const raw = window.localStorage.getItem(CUSTOM_VIEWS_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    const next: Record<string, unknown> = parsed && typeof parsed === "object" ? { ...parsed } : {};
+    const candidate = raw ? (JSON.parse(raw) as unknown) : {};
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      parsed = candidate as Record<string, unknown>;
+    }
+  } catch {
+    parsed = {};
+  }
+  try {
+    const next: Record<string, unknown> = { ...parsed };
     const key = customViewsBucketKey(workspaceKey, objectId);
-    if (views.length === 0) {
+    const bounded = views.slice(0, MAX_CUSTOM_VIEWS_PER_BUCKET);
+    if (bounded.length === 0) {
       delete next[key];
     } else {
-      next[key] = views;
+      next[key] = bounded;
     }
     window.localStorage.setItem(CUSTOM_VIEWS_STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -1225,10 +1250,18 @@ export function readOkfWorkspacePrefs(objectId: OkfObjectId): OkfStoredObjectPre
 
 export function writeOkfWorkspacePrefs(objectId: OkfObjectId, prefs: OkfStoredObjectPrefs): void {
   if (typeof window === "undefined") return;
+  let parsed: Record<string, OkfStoredObjectPrefs> = {};
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, OkfStoredObjectPrefs>) : {};
-    const next = parsed && typeof parsed === "object" ? { ...parsed, [objectId]: prefs } : { [objectId]: prefs };
+    const candidate = raw ? (JSON.parse(raw) as unknown) : {};
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      parsed = candidate as Record<string, OkfStoredObjectPrefs>;
+    }
+  } catch {
+    parsed = {};
+  }
+  try {
+    const next = { ...parsed, [objectId]: prefs };
     window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage quota or private-mode failures cleanly
