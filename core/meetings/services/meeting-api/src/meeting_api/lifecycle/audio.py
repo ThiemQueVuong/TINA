@@ -3,8 +3,12 @@ import base64
 import hmac
 import json
 import os
+import re
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Header, HTTPException
+
+_ASR_SCOPE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
 def audio_key():
@@ -16,9 +20,25 @@ def audio_key():
 
 
 def issue_audio_capability(mid, session, url, token, model, *, asr_scope=''):
-    body = {'meeting': mid, 'session': session, 'url': url, 'token': token or '', 'model': model or ''}
+    raw_url = str(url or '').strip()
+    if not raw_url:
+        raise ValueError('ASR URL is required for audio capability')
+    parsed = urlsplit(raw_url)
+    _ = parsed.port  # Validates port range and syntax up front
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('ASR URL is invalid for audio capability')
+    tok = str(token or '')
+    mod = str(model or '')
+    if len(tok) > 4096:
+        raise ValueError('ASR token exceeds audio capability bound')
+    if len(mod) > 256:
+        raise ValueError('ASR model exceeds audio capability bound')
+    body = {'meeting': mid, 'session': session, 'url': raw_url, 'token': tok, 'model': mod}
     if isinstance(asr_scope, str) and asr_scope.strip():
-        body['asr_scope'] = asr_scope.strip()[:64]
+        cleaned_scope = asr_scope.strip()
+        if not _ASR_SCOPE_RE.fullmatch(cleaned_scope):
+            raise ValueError('ASR scope contains invalid characters')
+        body['asr_scope'] = cleaned_scope
     payload = base64.urlsafe_b64encode(json.dumps(body, separators=(',', ':')).encode()).decode().rstrip('=')
     if len(payload)>7000: raise ValueError('ASR configuration exceeds audio capability bound')
     return payload+'.'+hmac.new(audio_key(),b'tina-audio.v1:'+payload.encode(),'sha256').hexdigest()
@@ -39,14 +59,17 @@ def build_audio_router(repo):
             raise HTTPException(403,'Audio capability rejected') from None
         row=await repo.get_meeting(mid)
         sessions=await repo.list_sessions(meeting_id=mid) if row else []
+        data=row.get('data') or {} if row else {}
+        dismissed_sessions = data.get('dismissed_bot_sessions') or ()
         if (not row or not sessions or sessions[-1]!=session
-                or (row.get('data') or {}).get('stop_requested')
-                or (row.get('data') or {}).get('transcribe_enabled') is not True):
+                or session in dismissed_sessions
+                or data.get('stop_requested')
+                or data.get('transcribe_enabled') is not True):
             raise HTTPException(409,'Audio session is no longer active')
         if row.get('status') in ('requested','joining','awaiting_admission'):
             raise HTTPException(503,'Audio session is not ready')
         if row.get('status')!='active':raise HTTPException(409,'Audio session is no longer active')
-        data=row.get('data') or {};policy=data.get('voice_assistant') or {}
+        policy=data.get('voice_assistant') or {}
         return {'current':True,'noise_suppression':policy.get('noise_suppression',True),
                 'voice_enabled':data.get('voice_assistant_capable') is True and policy.get('enabled') is True}
     return router

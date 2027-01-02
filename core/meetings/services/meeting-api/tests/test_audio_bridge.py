@@ -97,3 +97,40 @@ async def test_r2_p0_2_audio_capability_binds_asr_scope_for_tinyasr_and_omits_fo
     body2 = json.loads(base64.urlsafe_b64decode(payload2 + '=' * (-len(payload2) % 4)))
     assert 'asr_scope' not in body2
 
+
+async def test_audit_dismissed_voice_session_revoked_and_capability_bounds_enforced(monkeypatch):
+    from meeting_api.bot_spawn.service import _should_bind_asr_scope
+
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'synthetic-internal-key')
+    monkeypatch.setenv('TINA_LIVEKIT_AUDIO', '1')
+    monkeypatch.setenv('LIVEKIT_AGENT_URL', 'http://agents:8090')
+    monkeypatch.setenv('TRANSCRIPTION_SERVICE_URL', 'http://tinyasr:8000/v1/audio/transcriptions')
+    monkeypatch.setenv('TRANSCRIPTION_MODEL', 'whisper-1')
+
+    # External-domain TinyASR binds asr_scope when backend='tinyasr'
+    assert _should_bind_asr_scope('https://asr.example.com/v1/audio/transcriptions', 'whisper-1', backend='tinyasr') is True
+    assert _should_bind_asr_scope('https://api.openai.com/v1/audio/transcriptions', 'whisper-1', backend='custom') is False
+
+    # issue_audio_capability enforces charset/URL/length bounds matching LiveKit verifier
+    with pytest.raises(ValueError):
+        issue_audio_capability(1, 's1', 'https://asr.example.com/v1?foo=bar', 'tok', 'whisper-1')
+    with pytest.raises(ValueError):
+        issue_audio_capability(1, 's1', 'https://asr.example.com/v1', 'tok', 'whisper-1', asr_scope='bad!!scope')
+
+    # Dismissed voice bot session is revoked (409) by /permit even while meeting remains active
+    repo, runtime = InMemoryMeetingRepo(), FakeRuntimeClient()
+    await request_bot(
+        repo, runtime, user_id=7, platform='google_meet', native_meeting_id='dismiss-rev',
+        transcribe_enabled=True, voice_agent_enabled=False, token_secret='synthetic-meeting-key',
+    )
+    env = runtime.specs[0]['env']
+    inv = json.loads(env['BOT_CONFIG'])
+    repo._meetings[1]['status'] = 'active'
+    app = FastAPI()
+    app.include_router(build_audio_router(repo))
+    url = f"/bots/audio/1/{inv['connectionId']}/permit"
+    headers = {'Authorization': 'Bearer ' + env['TINA_AUDIO_BRIDGE_TOKEN']}
+    with TestClient(app) as client:
+        assert client.get(url, headers=headers).status_code == 200
+        repo._meetings[1]['data']['dismissed_bot_sessions'] = [inv['connectionId']]
+        assert client.get(url, headers=headers).status_code == 409

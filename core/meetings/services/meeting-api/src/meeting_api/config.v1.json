@@ -883,8 +883,10 @@
       "class": "defaulted",
       "default": "",
       "secret": true,
-      "targets": [],
-      "description": "Optional shared LiveKit HMAC secret injected by AWS staging for audio bridge capability signing when LiveKit uses an independent secret from INTERNAL_API_SECRET."
+      "targets": [
+        "compose"
+      ],
+      "description": "Optional shared LiveKit HMAC secret injected by Compose or AWS staging for audio bridge capability signing when LiveKit uses an independent secret from INTERNAL_API_SECRET."
     },
     {
       "key": "TINA_MEETING_VOICE_PILOT_USER_IDS",
