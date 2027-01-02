@@ -1352,9 +1352,20 @@ _VALID_SUBJECT_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
 def _check_outbound_ip(raw_ip: str, *, block_private: bool) -> None:
     import ipaddress
 
+    if "%" in raw_ip:
+        raise ValueError("Outbound URL may not contain an IPv6 zone identifier")
     ip = ipaddress.ip_address(raw_ip)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if getattr(ip, "scope_id", None):
+        raise ValueError("Outbound URL may not contain an IPv6 zone identifier")
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour is not None:
+            ip = ip.sixtofour
+        elif ip.teredo is not None:
+            ip = ip.teredo[1]
+        elif ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"):
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
         raise ValueError("Outbound URL targets a blocked metadata or reserved address")
     if isinstance(ip, ipaddress.IPv6Address) and ip in ipaddress.ip_network("fd00:ec2::254/128"):
@@ -1500,6 +1511,7 @@ def _pooled_translate_http_client(*, block_private: bool = False):
                 timeout=30.0,
                 limits=limits,
                 follow_redirects=False,
+                trust_env=False,
                 transport=transport,
             )
             _DIRECT_TRANSLATE_HTTP_CLIENTS[key] = client
@@ -6038,8 +6050,17 @@ def create_app(
         url, token, source, model, configured_backend, disabled = _resolve_user_transcription(subject)
         if disabled:
             return {"ok": False, "source": "settings", "summary": "Transcription is stopped for this account; start it in Settings"}
-        return _ct.run_transcription_test(url, token, source, model=model,
-                                          require_token=configured_backend not in ("funasr", "sherpa"))
+        return _ct.run_transcription_test(
+            url,
+            token,
+            source,
+            model=model,
+            require_token=configured_backend not in ("funasr", "sherpa"),
+            block_private=bool(
+                (configured_backend == "custom" or (source == "user" and configured_backend not in ("tinyasr", "funasr", "sherpa", "deployment")))
+                and _ct._ssrf_block_private_enabled()
+            ),
+        )
 
     from control_plane.worker_meeting_bridge import build_worker_meeting_router, build_worker_routine_router
 

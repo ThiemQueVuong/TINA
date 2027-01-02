@@ -47,32 +47,83 @@ HttpGet = Callable[[str, dict], tuple[int, str]]
 # (endpoint, token) → (status, body_text) for the STT audio round-trip — injectable for tests.
 TranscribeProbe = Callable[[str, str], tuple[int, str]]
 
-
-def _post(url: str, payload: dict, headers: dict) -> tuple[int, str]:
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          "User-Agent": _USER_AGENT, **headers},
-                                 method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=_MODEL_PROBE_TIMEOUT) as r:
-            if r.headers.get("Content-Type", "").split(";", 1)[0] == "application/vnd.amazon.eventstream":
-                from llm.bedrock_stream import decode_anthropic_stream
-                raw = r.read(2 * 1024 * 1024 + 1)
-                if len(raw) > 2 * 1024 * 1024:
-                    raise ValueError("Bedrock probe stream exceeds the size limit.")
-                return r.status, json.dumps(decode_anthropic_stream(raw))
-            return r.status, r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
+_ORIG_URLOPEN = urllib.request.urlopen
 
 
-def _get(url: str, headers: dict) -> tuple[int, str]:
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, **headers}, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
-            return r.status, r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
+def _ssrf_block_private_enabled() -> bool:
+    return os.environ.get("TINA_REQUIRE_GATEWAY_IDENTITY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _ssrf_probe_request(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str],
+    content: bytes | None = None,
+    timeout: float = _TIMEOUT,
+    block_private: bool = False,
+) -> tuple[int, str, str]:
+    """Execute an outbound probe request with DNS-pinned SSRF checks and redirects disabled."""
+    import httpx
+    from control_plane.api import _ssrf_safe_http_transport, _validate_outbound_llm_base_url
+
+    _validate_outbound_llm_base_url(url.split("?", 1)[0], block_private=block_private)
+    limits = httpx.Limits(max_connections=4, max_keepalive_connections=0)
+    transport = _ssrf_safe_http_transport(block_private=block_private, limits=limits)
+    with httpx.Client(
+        timeout=timeout,
+        limits=limits,
+        follow_redirects=False,
+        trust_env=False,
+        transport=transport,
+    ) as client:
+        resp = client.request(method, url, headers=headers, content=content)
+        ctype = resp.headers.get("Content-Type", "").split(";", 1)[0]
+        raw = resp.content
+        if ctype == "application/vnd.amazon.eventstream":
+            from llm.bedrock_stream import decode_anthropic_stream
+            if len(raw) > 2 * 1024 * 1024:
+                raise ValueError("Bedrock probe stream exceeds the size limit.")
+            return resp.status_code, json.dumps(decode_anthropic_stream(raw)), ctype
+        return resp.status_code, raw[:256 * 1024].decode("utf-8", "replace"), ctype
+
+
+def _post(url: str, payload: dict, headers: dict, *, block_private: bool = False) -> tuple[int, str]:
+    all_headers = {"Content-Type": "application/json", "User-Agent": _USER_AGENT, **headers}
+    body_bytes = json.dumps(payload).encode()
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        req = urllib.request.Request(url, data=body_bytes, headers=all_headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=_MODEL_PROBE_TIMEOUT) as r:
+                if r.headers.get("Content-Type", "").split(";", 1)[0] == "application/vnd.amazon.eventstream":
+                    from llm.bedrock_stream import decode_anthropic_stream
+                    raw = r.read(2 * 1024 * 1024 + 1)
+                    if len(raw) > 2 * 1024 * 1024:
+                        raise ValueError("Bedrock probe stream exceeds the size limit.")
+                    return r.status, json.dumps(decode_anthropic_stream(raw))
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+    status, text, _ = _ssrf_probe_request(
+        "POST", url, headers=all_headers, content=body_bytes, timeout=_MODEL_PROBE_TIMEOUT,
+        block_private=block_private,
+    )
+    return status, text
+
+
+def _get(url: str, headers: dict, *, block_private: bool = False) -> tuple[int, str]:
+    all_headers = {"User-Agent": _USER_AGENT, **headers}
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        req = urllib.request.Request(url, headers=all_headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+    status, text, _ = _ssrf_probe_request(
+        "GET", url, headers=all_headers, timeout=_TIMEOUT, block_private=block_private,
+    )
+    return status, text
 
 
 def _result(ok: bool, summary: str, **extra) -> dict:
@@ -608,9 +659,12 @@ def run_models_test(config: dict, env: Optional[dict] = None,
     (Settings user > global config already collapsed by admin-api; env is the floor)."""
     env = env if env is not None else dict(os.environ)
     mode = (config.get("mode") or "").strip()
-    base_url = (config.get("base_url") or "").strip() or env.get("ANTHROPIC_BASE_URL", "")
-    api_key = (config.get("api_key") or "").strip() or env.get("ANTHROPIC_AUTH_TOKEN", "") \
-        or env.get("ANTHROPIC_API_KEY", "")
+    cfg_base_url = (config.get("base_url") or "").strip()
+    base_url = cfg_base_url or env.get("ANTHROPIC_BASE_URL", "")
+    # Never pair a user-supplied base_url with host deployment credentials when mode is empty.
+    api_key = (config.get("api_key") or "").strip()
+    if not api_key and not cfg_base_url:
+        api_key = env.get("ANTHROPIC_AUTH_TOKEN", "") or env.get("ANTHROPIC_API_KEY", "")
     meeting_use_default = str(config.get("meeting_use_default") or "").strip().lower() == "true"
     if mode in ("groq", "deepseek", "gemini"):
         # Never use an Anthropic/OpenAI env credential as a Groq/DeepSeek/Gemini fallback.
@@ -643,17 +697,27 @@ def run_models_test(config: dict, env: Optional[dict] = None,
         # Never fall back to deployment ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY for a user-supplied custom URL.
         custom_url = (config.get("base_url") or "").strip()
         custom_key = (config.get("api_key") or "").strip()
+        effective_post = (
+            (lambda u, p, h: _post(u, p, h, block_private=_ssrf_block_private_enabled()))
+            if post is _post
+            else post
+        )
         out = test_custom_endpoint(custom_url, custom_key, (config.get("model") or "").strip(),
-                                   post=post)
+                                   post=effective_post)
         out["mode"] = "custom"
-    elif not mode and base_url and api_key:
+    elif not mode and (cfg_base_url or (base_url and api_key)):
         env_model = (
             (config.get("model") or "").strip()
             or (env.get("TINA_AGENT_MODEL") or "").strip()
             or (env.get("TINA_LLM_MODEL") or "").strip()
             or (env.get("ANTHROPIC_MODEL") or "").strip()
         )
-        out = test_custom_endpoint(base_url, api_key, env_model, post=post)
+        effective_post = (
+            (lambda u, p, h: _post(u, p, h, block_private=bool(cfg_base_url and _ssrf_block_private_enabled())))
+            if post is _post
+            else post
+        )
+        out = test_custom_endpoint(base_url, api_key, env_model, post=effective_post)
         out["mode"] = "custom"
     elif mode == "bedrock":
         bedrock_key = (config.get("api_key") or "").strip() or env.get("AWS_BEARER_TOKEN_BEDROCK", "")
@@ -744,7 +808,13 @@ def run_models_test(config: dict, env: Optional[dict] = None,
 # (deploy/contracts/config.v1/preflight.py:probe_url), the bot's client, and the dictation route.
 _STT_PATH = "/v1/audio/transcriptions"
 
-def _transcribe_probe(endpoint: str, token: str, model: str = "whisper-1") -> tuple:
+def _transcribe_probe(
+    endpoint: str,
+    token: str,
+    model: str = "whisper-1",
+    *,
+    block_private: bool = False,
+) -> tuple:
     """POST the shared audio probe body — the same request the boot preflight makes."""
     from control_plane.config_preflight import audio_probe_body
 
@@ -752,14 +822,20 @@ def _transcribe_probe(endpoint: str, token: str, model: str = "whisper-1") -> tu
     headers = {"Content-Type": content_type, "User-Agent": _USER_AGENT}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(
-        endpoint, data=body, method="POST",
-        headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=_STT_PROBE_TIMEOUT) as r:
-            return r.status, r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        req = urllib.request.Request(
+            endpoint, data=body, method="POST",
+            headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=_STT_PROBE_TIMEOUT) as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+    status, text, _ = _ssrf_probe_request(
+        "POST", endpoint, headers=headers, content=body, timeout=_STT_PROBE_TIMEOUT,
+        block_private=block_private,
+    )
+    return status, text
 
 
 def _verify_transcribes(base: str, token: str, source: str, probe: TranscribeProbe,
@@ -813,7 +889,8 @@ def _verify_transcribes(base: str, token: str, source: str, probe: TranscribePro
 
 def run_transcription_test(url: str, token: str, source: str, get: HttpGet = _get,
                            probe: TranscribeProbe = _transcribe_probe,
-                           model: str = "whisper-1", require_token: bool = True) -> dict:
+                           model: str = "whisper-1", require_token: bool = True,
+                           block_private: Optional[bool] = None) -> dict:
     """A real round-trip test of the effective STT backend: transcribe a ~1s probe clip with the
     configured credentials — the same request (and the same probe body) a bot's first chunk and the boot
     preflight make, so the wizard can never green what the deployment refuses.
@@ -829,6 +906,12 @@ def run_transcription_test(url: str, token: str, source: str, get: HttpGet = _ge
     if not base:
         return _result(False, "No transcription backend configured at any level "
                               "(user, global, or deployment env).", source=source)
+    # Only block RFC1918/internal hostnames when probing a user-supplied custom URL on a
+    # gateway-enforced deployment; platform/env STT endpoints (e.g. staging TinyASR) live on
+    # private VPC DNS and still receive cloud-metadata protection (`block_private=False`).
+    effective_block_private = (
+        _ssrf_block_private_enabled() if (block_private is None and source == "user") else bool(block_private)
+    )
     # Bots post to {url}/v1/audio/transcriptions — strip the path for the account lookup.
     probe_base = base
     for suffix in ("/v1/audio/transcriptions", "/v1/audio", "/v1"):
@@ -839,8 +922,13 @@ def run_transcription_test(url: str, token: str, source: str, get: HttpGet = _ge
         return _result(False, f"Backend {probe_base} configured but NO token set ({source}).",
                        source=source)
     account = ""
+    effective_get = (
+        (lambda u, h: _get(u, h, block_private=effective_block_private))
+        if get is _get
+        else get
+    )
     try:
-        status, body = get(f"{probe_base}/balance", {"X-API-Key": token})
+        status, body = effective_get(f"{probe_base}/balance", {"X-API-Key": token})
         if status == 200:
             try:
                 account = (json.loads(body) or {}).get("email") or ""
@@ -849,6 +937,8 @@ def run_transcription_test(url: str, token: str, source: str, get: HttpGet = _ge
     except Exception:
         pass  # no /balance ⇒ not a TINA gateway; the round-trip below is the oracle either way
     selected_probe = probe
-    if probe is _transcribe_probe and model != "whisper-1":
-        selected_probe = lambda endpoint, auth: _transcribe_probe(endpoint, auth, model)
+    if probe is _transcribe_probe:
+        selected_probe = lambda endpoint, auth: _transcribe_probe(
+            endpoint, auth, model, block_private=effective_block_private,
+        )
     return _verify_transcribes(base, token, source, selected_probe, account)

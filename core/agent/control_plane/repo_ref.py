@@ -90,11 +90,16 @@ def _bare_host(host: str) -> str:
     return h
 
 
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
+
+
 def _unwrapped(ip: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
     """The IPv4 address an IPv6 address is carrying, if it is carrying one.
 
     ``::ffff:127.0.0.1`` is loopback written as IPv6, and ``IPv6Address.is_loopback`` is False for it —
-    the flag describes ``::1``, not what the address maps to. Same for 6to4 and Teredo. Unwrap first,
+    the flag describes ``::1``, not what the address maps to. Same for 6to4, Teredo, and NAT64. Unwrap first,
     then ask the question, so the answer does not depend on which notation the caller chose."""
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
@@ -105,7 +110,25 @@ def _unwrapped(ip: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
     teredo = getattr(ip, "teredo", None)
     if teredo:
         return teredo[1]
+    if isinstance(ip, ipaddress.IPv6Address) and (ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return ip
+
+
+def _is_obfuscated_numeric_host(host: str) -> bool:
+    parts = host.split(".")
+    if not parts:
+        return False
+    for part in parts:
+        if not part:
+            return False
+        p = part.lower()
+        if p.isdigit():
+            continue
+        if p.startswith("0x") and len(p) > 2 and all(c in "0123456789abcdef" for c in p[2:]):
+            continue
+        return False
+    return True
 
 
 def _host_is_internal(host: str) -> bool:
@@ -114,8 +137,9 @@ def _host_is_internal(host: str) -> bool:
 
     Two rules, and the second is the one that catches a service name:
 
-    * a literal IP (in any notation) that is loopback, private, link-local, reserved, multicast or
-      unspecified — ``127.0.0.1``, ``10.0.0.5``, ``169.254.169.254``, ``::1``, ``::ffff:127.0.0.1``;
+    * a literal IP (in any notation, including octal/hex/short-form IPv4 and NAT64/6to4/Teredo/IPv4-mapped IPv6)
+      that is loopback, private, CGNAT, link-local, reserved, multicast or unspecified — ``127.0.0.1``,
+      ``10.0.0.5``, ``169.254.169.254``, ``::1``, ``::ffff:127.0.0.1``;
     * a BARE LABEL — a name with no dot. Every public and company git host is fully qualified; an
       unqualified name resolves only inside the deployment's own network, which is the whole class
       ``admin-api``, ``redis`` and ``meeting-api`` belong to. ``localhost`` included.
@@ -124,13 +148,26 @@ def _host_is_internal(host: str) -> bool:
     accepted self-hosted mirror): a name with a dot is one somebody configured, and refusing it would
     break the self-host case to close nothing the two rules above leave open — the deployment's own
     neighbours all answer to bare labels."""
+    import socket
+
     h = _bare_host(host)
-    if not h:
+    if not h or "%" in h:
         return True
+    ip: Optional[ipaddress._BaseAddress] = None
     try:
-        ip = _unwrapped(ipaddress.ip_address(h))
+        raw_ip = ipaddress.ip_address(h)
+        if getattr(raw_ip, "scope_id", None):
+            return True
+        ip = _unwrapped(raw_ip)
     except ValueError:
-        return "." not in h               # a bare label: only resolvable inside the deployment
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(h))
+        except OSError:
+            if _is_obfuscated_numeric_host(h):
+                return True
+            return "." not in h               # a bare label: only resolvable inside the deployment
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_V4:
+        return True
     return bool(ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
                 or ip.is_multicast or ip.is_unspecified)
 
