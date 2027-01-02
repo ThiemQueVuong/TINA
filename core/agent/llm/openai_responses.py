@@ -256,7 +256,9 @@ class ChatGPTPlanCompletion(OpenAIResponsesCompletion):
         max_output_tokens: Optional[int] = None,
         disable_thinking: bool = False,
     ):
-        token = (api_key or os.environ.get("ACCESS_TOKEN") or "").strip()
+        token = (
+            (os.environ.get("ACCESS_TOKEN") or "") if api_key is None else api_key
+        ).strip()
         if not token:
             raise LLMConfigError("Connect ChatGPT plan before requesting a completion")
         super().__init__(
