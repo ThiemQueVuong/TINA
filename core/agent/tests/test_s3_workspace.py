@@ -1794,3 +1794,75 @@ def test_snapshot_retention_edge_cases(tmp_path):
     assert "users/2/system/head.json" in fs3.objects
 
 
+def test_audit_snapshot_retention_rev_priority_active_key_and_bounded_keyless(tmp_path):
+    """Audit regression:
+    1. Monotonic snapshot rev takes priority over LastModified (protects rev N-1 against CopyObject/clock skew).
+    2. push_if_changed passes active_key directly to prune_snapshots (no redundant head.json GET).
+    3. Keyless fallback after DeleteObjectVersion AccessDenied never deletes keys outside del_keys.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    t0 = datetime(2026, 12, 31, 0, 0, tzinfo=timezone.utc)
+
+    class SkewedS3(FakeS3):
+        def __init__(self):
+            super().__init__()
+            self.head_gets = 0
+            self.keyless_deleted: list[str] = []
+            self.versions: list[dict] = []
+
+        def get_object(self, *, Bucket, Key, **kwargs):
+            if Key.endswith("/head.json"):
+                self.head_gets += 1
+            return super().get_object(Bucket=Bucket, Key=Key, **kwargs)
+
+        def list_objects_v2(self, *, Bucket, Prefix="", Delimiter="", **kwargs):
+            res = super().list_objects_v2(Bucket=Bucket, Prefix=Prefix, Delimiter=Delimiter, **kwargs)
+            for item in res["Contents"]:
+                # Deliberately give rev 1 the NEWEST LastModified (e.g. KMS CopyObject re-encryption).
+                rev = int(Path(item["Key"]).name.split("-")[0])
+                item["LastModified"] = t0 + timedelta(hours=100 if rev == 1 else rev)
+            return res
+
+        def list_object_versions(self, *, Bucket, Prefix="", **kwargs):
+            return {"Versions": list(self.versions), "DeleteMarkers": [], "IsTruncated": False}
+
+        def delete_objects(self, *, Bucket, Delete):
+            objs = list(Delete["Objects"])
+            if any("VersionId" in o for o in objs):
+                raise _FakeS3Error("AccessDenied")
+            self.keyless_deleted.extend(o["Key"] for o in objs)
+            for o in objs:
+                self.objects.pop(o["Key"], None)
+            return {"Deleted": objs, "Errors": []}
+
+    s3 = SkewedS3()
+    for i in range(1, 5):
+        key = f"users/9/system/snapshots/{i:06d}-a.tar.gz"
+        s3.put_object(Bucket="ws-bucket", Key=key, Body=b"x")
+        s3.versions.append({"Key": key, "VersionId": f"v{i}", "IsLatest": True})
+    # Historical noncurrent version for a key already deleted from live objects
+    s3.versions.append({"Key": "users/9/system/snapshots/000000-already-gone.tar.gz", "VersionId": "v0", "IsLatest": False})
+    s3.put_object(
+        Bucket="ws-bucket",
+        Key="users/9/system/head.json",
+        Body=json.dumps({"rev": 4, "bundle_key": "users/9/system/snapshots/000004-a.tar.gz"}).encode(),
+    )
+    store = S3WorkspaceStore(s3=s3, bucket="ws-bucket", root=tmp_path / "skew", snapshot_retention=2)
+    deleted = store.prune_snapshots(
+        "users/9/system",
+        active_key="users/9/system/snapshots/000004-a.tar.gz",
+        active_rev=4,
+    )
+    assert deleted == 2
+    assert s3.head_gets == 0
+    # Must keep rev 3 and rev 4 (NOT rev 1 despite rev 1 having a newer LastModified)
+    remaining = sorted(k for k in s3.objects if k.startswith("users/9/system/snapshots/"))
+    assert remaining == [
+        "users/9/system/snapshots/000003-a.tar.gz",
+        "users/9/system/snapshots/000004-a.tar.gz",
+    ]
+    # Keyless fallback must NOT stack a new DeleteMarker on the already-deleted historical key
+    assert "users/9/system/snapshots/000000-already-gone.tar.gz" not in s3.keyless_deleted
+
+
