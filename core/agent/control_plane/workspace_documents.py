@@ -89,15 +89,29 @@ def _sanitize_source_resource_preview(raw_resource: str) -> str | None:
     if lower.startswith(('http://', 'https://')):
         try:
             parts = urlsplit(val)
+            port = parts.port
         except ValueError:
             return None
         host = parts.hostname or ''
         if not host:
             return None
-        netloc = f'{host}:{parts.port}' if parts.port else host
+        host_fmt = f'[{host}]' if ':' in host else host
+        netloc = f'{host_fmt}:{port}' if port else host_fmt
         rebuilt = urlunsplit((parts.scheme.lower(), netloc, parts.path, '', ''))
         return rebuilt[:200]
-    # Strip query/fragment on non-HTTP schemes too (e.g. tina-meeting://116?foo=bar -> tina-meeting://116)
+    if '://' in val:
+        try:
+            parts = urlsplit(val)
+            port = parts.port
+        except ValueError:
+            return None
+        host = parts.hostname or ''
+        if host:
+            host_fmt = f'[{host}]' if ':' in host else host
+            netloc = f'{host_fmt}:{port}' if port else host_fmt
+            rebuilt = urlunsplit((parts.scheme.lower(), netloc, parts.path, '', ''))
+            return rebuilt[:200] if rebuilt else None
+    # Strip query/fragment on non-authority schemes too (e.g. mailto:a@b?subject=x -> mailto:a@b)
     base = val.split('#', 1)[0].split('?', 1)[0].strip()
     return base[:200] if base else None
 
