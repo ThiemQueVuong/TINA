@@ -32,6 +32,7 @@ import {
   type OkfMeetingPlatformRef,
   type OkfObjectDef,
   type OkfObjectId,
+  type OkfRecord,
   type OkfSavedView,
   type OkfSortField,
   type OkfSortSpec,
@@ -83,6 +84,7 @@ export interface OkfObjectWorkspaceProps {
     index: number;
     total: number;
     availableTags: readonly string[];
+    records: readonly OkfRecord[];
   }) => ReactNode;
   onOpenRecord: (path: string) => void;
   onOpenFullPage?: (path: string) => void;
@@ -127,7 +129,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function hasVisibleOverlay(root: HTMLElement | null): boolean {
   if (typeof document === "undefined") return false;
   const globalOverlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"], [role="alertdialog"], [data-testid="okf-cell-popover"], [data-testid="okf-record-context-menu"], [data-testid="okf-enrich-detail-popover"]',
+    '[role="dialog"][aria-modal="true"], [role="alertdialog"], [data-testid="okf-cell-popover"], [data-testid="okf-record-context-menu"], [data-testid="okf-enrich-detail-popover"], [data-testid="okf-editor-mention-menu"], [data-testid="okf-editor-slash-menu"]',
   );
   for (const el of globalOverlays) {
     if (el.closest('[inert], [aria-hidden="true"], [hidden]')) {
@@ -702,11 +704,11 @@ export function OkfObjectWorkspace({
   const drawerNav = useMemo(() => {
     const total = filtered.rows.length;
     if (!activeRecordPath || total === 0) {
-      return { prevPath: null, nextPath: null, index: -1, total, availableTags };
+      return { prevPath: null, nextPath: null, index: -1, total, availableTags, records };
     }
     const index = filtered.rows.findIndex((r) => r.path === activeRecordPath);
     if (index < 0) {
-      return { prevPath: null, nextPath: null, index: -1, total, availableTags };
+      return { prevPath: null, nextPath: null, index: -1, total, availableTags, records };
     }
     return {
       prevPath: index > 0 ? filtered.rows[index - 1].path : null,
@@ -714,8 +716,9 @@ export function OkfObjectWorkspace({
       index,
       total,
       availableTags,
+      records,
     };
-  }, [filtered.rows, activeRecordPath, availableTags]);
+  }, [filtered.rows, activeRecordPath, availableTags, records]);
 
   const handleBulkVerify = onBulkVerify
     ? (paths: readonly string[]) => {

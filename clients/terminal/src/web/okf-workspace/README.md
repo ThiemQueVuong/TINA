@@ -14,6 +14,7 @@ Twenty-style OKF v0.3 Object Workspace components for TINA's Knowledge & Memory 
 - `OkfMemoryInbox.tsx`: Strands Memory Inbox with per-fact checkboxes, 1-click Promote to OKF v0.3 draft, private-only protection, and deletion.
 - `OkfResizeHandle.tsx` & `OkfHoverCard.tsx`: Resizable pane bridges and entity preview hover cards backed by official Free `@uiarc/*` primitives.
 - `OkfRecordContextMenu.tsx`: Shared right-click and keyboard (`ContextMenu` / `Shift+F10`) record actions menu for Table rows and Kanban Board cards backed by official Free `@uiarc/context-menu`.
+- `OkfEditorMenus.tsx` & `okfEditorMenus.module.css`: Caret-anchored `[[` / `@` Object Mention Menu (with CompanyLogo, 3D pearl Person orbs, and Phosphor object icons) and 2-pane `/` Slash Command Menu with live visual block previews and Tina AI inline drafting.
 - `OkfUndoToast.tsx`: Countdown-ring undo toast (`Cmd/Ctrl+Z`) for real OKF restore on deprecate, delete, and AI inline edits.
 - `okfAiDiff.ts`, `OkfAiEditCard.tsx`, & `OkfAiInlineEdit.tsx`: Word-level LCS diff engine, AI Side Panel proposal review cards (Apply/Discard/Undo), and scoped `Cmd/Ctrl+K` streaming inline AI rewrite with hunk-by-hunk accept/reject.
 - `okfEnrichColumn.ts` & `OkfEnrichCell.tsx`: Concurrency-capped AI Enrich Column runner, object-tailored presets, prompt editor, shimmer/done/retry cell states, and OKF frontmatter write-back.

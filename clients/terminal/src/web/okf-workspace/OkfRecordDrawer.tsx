@@ -37,6 +37,7 @@ import {
   inferEntityTypeFromPath,
   type OkfDrawerFieldDef,
   type OkfMeetingPlatformRef,
+  type OkfRecord,
 } from "./okfWorkspaceModel";
 import styles from "./okfObjectWorkspace.module.css";
 
@@ -71,6 +72,7 @@ export interface OkfRecordDrawerProps {
   commitMsg: string;
   files: string[];
   availableTags?: readonly string[];
+  mentionRecords?: readonly OkfRecord[];
   backlinks?: readonly OkfDrawerBacklink[];
   backlinksLoading?: boolean;
   meetingLookup?: ReadonlyMap<string, OkfMeetingPlatformRef> | null;
@@ -213,6 +215,7 @@ export function OkfRecordDrawer({
   commitMsg,
   files,
   availableTags = [],
+  mentionRecords,
   backlinks = [],
   backlinksLoading = false,
   meetingLookup = null,
@@ -1114,6 +1117,7 @@ export function OkfRecordDrawer({
                   onCancel={onCancelEdit}
                   onNavigateDoc={onNavigateDoc}
                   resolveTitle={resolveTitle}
+                  mentionRecords={mentionRecords}
                 />
               ) : (
                 <>

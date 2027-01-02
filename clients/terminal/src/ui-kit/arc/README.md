@@ -11,4 +11,5 @@ This directory contains official Free components imported from the [Arc UI](http
 - `context-menu.tsx` + `context-menu.module.css` — `@uiarc/context-menu` (`https://uiarc.dev/r/context-menu.json`, `@phosphor-icons/react/ssr` + shared `ContextMenuPortal` for table rows)
 - `filter-toolbar.tsx` + `filter-toolbar.module.css` — `@uiarc/filter-toolbar` (`https://uiarc.dev/r/filter-toolbar.json`, `@phosphor-icons/react/ssr` + optional compact/bareTrigger modes)
 - `tag-input.tsx` + `tag-input.module.css` — `@uiarc/tag-input` (`https://uiarc.dev/r/tag-input.json`, `@phosphor-icons/react/ssr` + compact inline & tag-suggestion support)
+- `mention-input.tsx` + `mention-input.module.css` — `@uiarc/mention-input` (`https://uiarc.dev/r/mention-input.json`, `@phosphor-icons/react/ssr` + offline-safe initials & custom avatar/glyph renderers)
 - `arcTokens.css` — Lightweight CSS custom property bridge from Arc tokens (`--surface-raised`, `--border`, `--foreground`, `--danger`, `--success`, etc.) to TINA's semantic `--tw-*` theme ladder.

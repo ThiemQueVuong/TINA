@@ -5720,10 +5720,10 @@ export function KnowledgeView({
 
   const classicPreviewRecords = useMemo(
     () =>
-      layoutMode === "classic"
+      layoutMode === "classic" || editing
         ? buildOkfWorkspaceRecords(okfStatus, files, workspaceTitleOverrides, meetingMetaById)
         : [],
-    [layoutMode, okfStatus, files, workspaceTitleOverrides, meetingMetaById],
+    [layoutMode, editing, okfStatus, files, workspaceTitleOverrides, meetingMetaById],
   );
 
   const docScrollContent = selectedPath ? (
@@ -5802,6 +5802,7 @@ export function KnowledgeView({
               }}
               onNavigateDoc={handleDocNavigate}
               resolveTitle={libraryPageTitle}
+              mentionRecords={classicPreviewRecords}
             />
           ) : doc && parsedDoc ? (
             <>
@@ -7253,7 +7254,7 @@ export function KnowledgeView({
               }}
             />
           )}
-          renderDrawer={({ prevPath, nextPath, index, total, availableTags }) =>
+          renderDrawer={({ prevPath, nextPath, index, total, availableTags, records }) =>
             selectedPath && !isUploadedOrNonMarkdown(selectedPath) ? (
               <OkfRecordDrawer
                 path={selectedPath}
@@ -7271,6 +7272,7 @@ export function KnowledgeView({
                 commitMsg={commitMsg}
                 files={files}
                 availableTags={availableTags}
+                mentionRecords={records}
                 backlinks={backlinks}
                 backlinksLoading={backlinksLoading}
                 meetingLookup={meetingMetaById}

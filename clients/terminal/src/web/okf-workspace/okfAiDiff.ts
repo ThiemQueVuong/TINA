@@ -36,7 +36,7 @@ export interface OkfProposedEdit {
 }
 
 export interface AiInlineQuickAction {
-  id: "shorten" | "clarify" | "formal" | "friendly" | "grammar";
+  id: "shorten" | "clarify" | "formal" | "friendly" | "grammar" | "continue" | "summarize" | "actions" | "takeaways";
   label: string;
   hint: string;
   instruction: string;
@@ -72,6 +72,33 @@ export const AI_INLINE_QUICK_ACTIONS: readonly AiInlineQuickAction[] = [
     label: "Fix grammar",
     hint: "Minimal edits",
     instruction: "Fix grammar, spelling, and punctuation only. Keep wording and structure as close to the original as possible.",
+  },
+];
+
+export const AI_INLINE_INSERT_ACTIONS: readonly AiInlineQuickAction[] = [
+  {
+    id: "continue",
+    label: "Continue writing",
+    hint: "Next paragraph",
+    instruction: "Continue writing naturally from the preceding context in 2-3 concise sentences matching the page's style.",
+  },
+  {
+    id: "summarize",
+    label: "Summarize page",
+    hint: "3-bullet TL;DR",
+    instruction: "Write a concise 3-bullet TL;DR summary of this page based on the surrounding context.",
+  },
+  {
+    id: "actions",
+    label: "Draft action items",
+    hint: "Checklist",
+    instruction: "Draft 3 concrete Markdown checklist items (`- [ ] ...`) for the next steps implied by this page.",
+  },
+  {
+    id: "takeaways",
+    label: "Key takeaways",
+    hint: "Highlights",
+    instruction: "Write 3 concise bullet takeaways capturing the most important facts and decisions on this page.",
   },
 ];
 
@@ -304,7 +331,7 @@ export function stripRewriteWrapper(raw: string): string {
   return out;
 }
 
-/** Build a tight prompt for `⌘K` inline rewriting that returns ONLY replacement prose. */
+/** Build a tight prompt for `⌘K` inline rewriting or `/ai` insertion that returns ONLY Markdown prose. */
 export function buildInlineRewritePrompt(opts: {
   selectedText: string;
   instruction: string;
@@ -314,9 +341,23 @@ export function buildInlineRewritePrompt(opts: {
 }): string {
   const ctxLines = [
     opts.docTitle ? `Document: "${opts.docTitle}"` : null,
-    opts.surroundingBefore?.trim() ? `Preceding context: ${opts.surroundingBefore.trim().slice(-220)}` : null,
-    opts.surroundingAfter?.trim() ? `Following context: ${opts.surroundingAfter.trim().slice(0, 220)}` : null,
+    opts.surroundingBefore?.trim() ? `Preceding context: ${opts.surroundingBefore.trim().slice(-420)}` : null,
+    opts.surroundingAfter?.trim() ? `Following context: ${opts.surroundingAfter.trim().slice(0, 320)}` : null,
   ].filter(Boolean);
+
+  if (!opts.selectedText.trim()) {
+    return [
+      "You are an inline writing assistant inside a Knowledge workspace editor. Draft new Markdown to insert directly at the cursor.",
+      "Rules:",
+      "- Output ONLY the Markdown content to insert. Do not include preamble, explanation, or outer code fences.",
+      "- Preserve factual accuracy and link known concepts using [[wikilink]] syntax when appropriate.",
+      "- Match the language of the document unless the instruction asks to translate.",
+      ctxLines.length > 0 ? ctxLines.join("\n") : null,
+      `Instruction: ${opts.instruction.trim()}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
 
   return [
     "You are an inline writing editor. Rewrite ONLY the selected passage according to the instruction.",

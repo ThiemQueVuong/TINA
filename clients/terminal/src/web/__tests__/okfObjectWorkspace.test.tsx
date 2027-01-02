@@ -38,6 +38,8 @@ import {
   selectSentenceAroundCaret,
 } from "../okf-workspace/okfAiDiff";
 import { KnowledgeDocEditor } from "../KnowledgeDocEditor";
+import { detectEditorTrigger } from "../okf-workspace/OkfEditorMenus";
+import { MentionInput, serializeMentions, type MentionValue } from "../../ui-kit/arc/mention-input";
 import {
   getEnrichPresetsForObject,
   parseEnrichResponse,
@@ -3934,5 +3936,230 @@ describe("OkfRecordDrawer & OkfMemoryInbox (Phase 3)", () => {
         list: ["enterprise"],
       });
     });
+  });
+
+  it("supports Gói #7 official @uiarc/mention-input and KnowledgeDocEditor [[/@ Object Mention + 2-pane / Slash Command Menu", async () => {
+    window.localStorage.removeItem("tina.okfEditor.slashRecent.v1");
+
+    // 1. Pure trigger detection & URL/email/path safety guards
+    expect(detectEditorTrigger("See [[Ac", 8)).toEqual({
+      kind: "mention",
+      trigger: "[[",
+      start: 4,
+      query: "Ac",
+    });
+    expect(detectEditorTrigger("Met @Ja", 7)).toEqual({
+      kind: "mention",
+      trigger: "@",
+      start: 4,
+      query: "Ja",
+    });
+    expect(detectEditorTrigger("Email jane@acme.io", 15)).toBeNull();
+    expect(detectEditorTrigger("/tab", 4)).toEqual({
+      kind: "slash",
+      trigger: "/",
+      start: 0,
+      query: "tab",
+    });
+    expect(detectEditorTrigger("Intro\n/check", 12)).toEqual({
+      kind: "slash",
+      trigger: "/",
+      start: 6,
+      query: "check",
+    });
+    expect(detectEditorTrigger("Visit https://acme.io/docs", 26)).toBeNull();
+    expect(detectEditorTrigger("Path kg/entities/acme", 21)).toBeNull();
+
+    // 2. Official Free @uiarc/mention-input works cleanly with Phosphor icons & serializeMentions
+    let latestMention: MentionValue = { text: "", mentions: [] };
+    const { container: mentionContainer } = render(
+      <MentionInput
+        aria-label="Quick mention note"
+        people={[
+          { id: "jane", name: "Jane Liu", role: "VP Eng" },
+          { id: "alice", name: "Alice Chen", role: "Lead" },
+        ]}
+        channels={[{ id: "eng", name: "engineering", description: "Core platform" }]}
+        onChange={(v) => {
+          latestMention = v;
+        }}
+      />,
+    );
+    const mentionArea = screen.getByRole("combobox", { name: "Quick mention note" }) as HTMLTextAreaElement;
+    fireEvent.focus(mentionArea);
+    fireEvent.change(mentionArea, { target: { value: "Ping @Ja", selectionStart: 8, selectionEnd: 8 } });
+    fireEvent.select(mentionArea, { target: { selectionStart: 8, selectionEnd: 8 } });
+    const peopleList = await screen.findByRole("listbox", { name: "People" });
+    expect(within(peopleList).getByRole("option", { name: /Jane Liu/i })).toBeTruthy();
+    fireEvent.keyDown(mentionArea, { key: "Enter" });
+    expect(latestMention.text).toBe("Ping @Jane Liu ");
+    expect(serializeMentions(latestMention)).toBe("Ping <@jane> ");
+    expect(mentionContainer.querySelectorAll("svg.lucide").length).toBe(0);
+
+    cleanup();
+
+    // 3. KnowledgeDocEditor integration: @ / [[ Object Mention Menu (with Person 3D orb + CompanyLogo) + / Slash Menu
+    const richStatus: WorkspaceOkfStatus = {
+      ...SAMPLE_OKF_STATUS,
+      items: [
+        SAMPLE_OKF_STATUS.items[0], // Acme Corp (company with domain: acme.io)
+        {
+          path: "kg/entities/person/jane-liu.md",
+          title: "Jane Liu",
+          entity_type: "person",
+          trust_tier: "human-reviewed",
+          lifecycle_status: "stable",
+          stale: false,
+          stale_malformed: false,
+          contested: false,
+          verified_before_last_change: false,
+          needs_review: false,
+          superseded_by: null,
+          stale_after: null,
+          updated_at: "2026-12-31T10:00:00Z",
+          sources_count: 1,
+          verified_by: "human/alice",
+          generated_by: "tina-agent",
+          tags: ["champion"],
+          properties: { role: "VP Eng", company: "Acme Corp" },
+        },
+        SAMPLE_OKF_STATUS.items[2], // Pricing V2 Rollout (decision)
+      ],
+    };
+    const richFiles = [
+      "kg/entities/note/weekly.md",
+      "kg/entities/company/acme.md",
+      "kg/entities/person/jane-liu.md",
+      "kg/entities/decision/pricing-v2.md",
+    ];
+    const richRecords = buildOkfWorkspaceRecords(richStatus, richFiles);
+
+    const initialDoc = "---\ntype: note\ntitle: Weekly Sync\n---\n\n# Weekly Sync\n\n";
+    let currentDraft = initialDoc;
+    const onDraftChange = vi.fn((next: string) => {
+      currentDraft = next;
+    });
+
+    const { rerender, container } = render(
+      <KnowledgeDocEditor
+        path="kg/entities/note/weekly.md"
+        initialContent={initialDoc}
+        draft={currentDraft}
+        onDraftChange={onDraftChange}
+        files={richFiles}
+        mentionRecords={richRecords}
+        busy={false}
+        devView={false}
+        commitOnSave={false}
+        onCommitOnSaveChange={vi.fn()}
+        commitMsg=""
+        onCommitMsgChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+
+    const syncEditorValue = (nextBody: string, caretPos = nextBody.length) => {
+      const ta = screen.getByRole("textbox", { name: "Page content editor" }) as HTMLTextAreaElement;
+      fireEvent.change(ta, { target: { value: nextBody, selectionStart: caretPos, selectionEnd: caretPos } });
+      rerender(
+        <KnowledgeDocEditor
+          path="kg/entities/note/weekly.md"
+          initialContent={initialDoc}
+          draft={currentDraft}
+          onDraftChange={onDraftChange}
+          files={richFiles}
+          mentionRecords={richRecords}
+          busy={false}
+          devView={false}
+          commitOnSave={false}
+          onCommitOnSaveChange={vi.fn()}
+          commitMsg=""
+          onCommitMsgChange={vi.fn()}
+          onSave={vi.fn()}
+          onCancel={vi.fn()}
+          onNavigateDoc={vi.fn()}
+        />,
+      );
+      const taAfter = screen.getByRole("textbox", { name: "Page content editor" }) as HTMLTextAreaElement;
+      taAfter.setSelectionRange(caretPos, caretPos);
+      fireEvent.select(taAfter, { target: { selectionStart: caretPos, selectionEnd: caretPos } });
+      return taAfter;
+    };
+
+    // 3a. Typing `@Ja` opens Object Mention Menu with Jane Liu's 3D pearl orb, Enter inserts `[[Jane Liu]] `
+    const ta1 = syncEditorValue("Met @Ja");
+    const mentionMenu = await screen.findByTestId("okf-editor-mention-menu");
+    const janeOpt = within(mentionMenu).getByTestId("okf-mention-opt-kg/entities/person/jane-liu.md");
+    expect(janeOpt.querySelector('[data-avatar-style="orb"]')).toBeTruthy();
+    expect(container.querySelectorAll("svg.lucide").length).toBe(0);
+    fireEvent.keyDown(ta1, { key: "Enter" });
+    expect(currentDraft).toContain("Met [[Jane Liu]] ");
+
+    // 3b. Typing `[[Ac` opens Mention Menu with Acme Corp, Tab inserts `[[Acme Corp]]`
+    const ta2 = syncEditorValue("Account: [[Ac");
+    const mentionMenu2 = await screen.findByTestId("okf-editor-mention-menu");
+    expect(within(mentionMenu2).getByTestId("okf-mention-opt-kg/entities/company/acme.md")).toBeTruthy();
+    fireEvent.keyDown(ta2, { key: "Tab" });
+    expect(currentDraft).toContain("Account: [[Acme Corp]]");
+
+    // 3c. Typing `/` opens 2-pane Slash Menu with live visual preview pane, selecting Checklist inserts `- [ ] ` & records Recent
+    syncEditorValue("/");
+    const slashMenu = await screen.findByTestId("okf-editor-slash-menu");
+    expect(within(slashMenu).getByTestId("okf-slash-preview")).toBeTruthy();
+    expect(container.querySelectorAll("svg.lucide").length).toBe(0);
+    fireEvent.click(within(slashMenu).getByTestId("okf-slash-opt-checklist"));
+    expect(currentDraft).toContain("- [ ] ");
+    expect(window.localStorage.getItem("tina.okfEditor.slashRecent.v1")).toContain("checklist");
+
+    // 3d. Typing `/table` filters and inserts a 3-column Markdown table
+    const taTable = syncEditorValue("/table");
+    expect(await screen.findByTestId("okf-slash-opt-table")).toBeTruthy();
+    fireEvent.keyDown(taTable, { key: "Enter" });
+    expect(currentDraft).toContain("| Column 1 | Column 2 | Column 3 |");
+
+    // 3e. Typing `/link` hands off directly into `[[` Mention Menu
+    const taLink = syncEditorValue("/link");
+    expect(await screen.findByTestId("okf-slash-opt-wikilink")).toBeTruthy();
+    fireEvent.keyDown(taLink, { key: "Enter" });
+    rerender(
+      <KnowledgeDocEditor
+        path="kg/entities/note/weekly.md"
+        initialContent={initialDoc}
+        draft={currentDraft}
+        onDraftChange={onDraftChange}
+        files={richFiles}
+        mentionRecords={richRecords}
+        busy={false}
+        devView={false}
+        commitOnSave={false}
+        onCommitOnSaveChange={vi.fn()}
+        commitMsg=""
+        onCommitMsgChange={vi.fn()}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+        onNavigateDoc={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("okf-editor-mention-menu")).toBeTruthy();
+
+    // 3f. Typing `/ai` deletes `/ai` and opens OkfAiInlineEdit in Write/Insert mode
+    const taAi = syncEditorValue("/ai");
+    expect(await screen.findByTestId("okf-slash-opt-ai-write")).toBeTruthy();
+    fireEvent.keyDown(taAi, { key: "Enter" });
+    const aiPanel = await screen.findByTestId("editor-ai-inline-edit");
+    expect(aiPanel.textContent).toContain("Write with Tina");
+
+    // Close AI inline panel cleanly, then verify Escape dismisses Slash Menu
+    fireEvent.click(within(aiPanel).getByRole("button", { name: "Close AI inline edit" }));
+    const taEsc = syncEditorValue("/quo");
+    expect(await screen.findByTestId("okf-editor-slash-menu")).toBeTruthy();
+    fireEvent.keyDown(taEsc, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("okf-editor-slash-menu")).toBeNull();
+    });
+
+    window.localStorage.removeItem("tina.okfEditor.slashRecent.v1");
   });
 });

@@ -4,7 +4,7 @@
  *    selector (for Projects/Tasks), distraction-free 1-column writer (with Preview & Split toggles), visual
  *    "Link page" picker + `[[` wikilink autocomplete, and a single clean Save (`⌘S`) action.
  *  - Developer view: Unlocks Raw Markdown + YAML editing and custom Git commit message controls. */
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
 import { KnowledgeIcon } from "./okf-workspace/KnowledgeIcon";
 import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
 import { LucianSelectionFormatting } from "./lucian/LucianSelectionFormatting";
@@ -12,6 +12,22 @@ import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSliding
 import { LucianFindReplaceBar } from "./lucian/LucianFindReplaceBar";
 import { OkfAiInlineEdit } from "./okf-workspace/OkfAiInlineEdit";
 import { selectSentenceAroundCaret } from "./okf-workspace/okfAiDiff";
+import {
+  OkfEditorMentionMenu,
+  OkfEditorSlashMenu,
+  buildEditorMentionCandidates,
+  detectEditorTrigger,
+  filterSlashCommands,
+  measureTextareaCaretAnchor,
+  rankMentionCandidates,
+  readRecentSlashIds,
+  recordRecentSlashId,
+  type CaretAnchorRect,
+  type EditorSlashCommand,
+  type EditorSlashCommandId,
+  type OkfEditorMentionCandidate,
+} from "./okf-workspace/OkfEditorMenus";
+import type { OkfRecord } from "./okf-workspace/okfWorkspaceModel";
 import { MdxDoc } from "../ui-kit/MdxDoc";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../ui-kit/docLinks";
 import { ScrollArea } from "../ui-kit/ScrollArea";
@@ -73,6 +89,7 @@ export function KnowledgeDocEditor({
   onCancel,
   onNavigateDoc,
   resolveTitle,
+  mentionRecords,
 }: {
   path: string;
   slug?: string;
@@ -90,11 +107,21 @@ export function KnowledgeDocEditor({
   onCancel: () => void;
   onNavigateDoc: DocNavigate;
   resolveTitle?: (path: string) => string;
+  mentionRecords?: readonly OkfRecord[];
 }) {
   const linkListboxId = `kpicker-${useId().replace(/:/g, "")}`;
   const [mode, setMode] = useState<EditorMode>("write");
   const [cursorPos, setCursorPos] = useState<number>(0);
   const [acIndex, setAcIndex] = useState<number>(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [recentSlashIds, setRecentSlashIds] = useState<EditorSlashCommandId[]>(() => readRecentSlashIds());
+  const [caretAnchor, setCaretAnchor] = useState<CaretAnchorRect>({
+    x: 8,
+    y: 44,
+    lineHeight: 22,
+    above: false,
+    containerWidth: 640,
+  });
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkPickerQuery, setLinkPickerQuery] = useState("");
   const [linkPickerIndex, setLinkPickerIndex] = useState(0);
@@ -107,8 +134,12 @@ export function KnowledgeDocEditor({
     end: number;
     text: string;
     previousEditorValue: string;
+    mode?: "rewrite" | "insert";
+    initialInstruction?: string;
+    autoRun?: boolean;
   } | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const editorPaneColRef = useRef<HTMLDivElement>(null);
   const previewPaneRef = useRef<HTMLDivElement>(null);
   const linkPickerAnchorRef = useRef<HTMLSpanElement>(null);
   const linkPickerBtnRef = useRef<HTMLButtonElement>(null);
@@ -215,30 +246,80 @@ export function KnowledgeDocEditor({
     }
   };
 
-  const linkCandidates = useMemo(() => {
-    return files
-      .filter((f) => f.endsWith(".md") && f !== path && categorizePath(f) !== "system")
-      .map((f) => ({
-        path: f,
-        label: resolveTitle ? resolveTitle(f) : friendlyPageTitle(f),
-        category: CATEGORY_BY_ID[categorizePath(f)].singular,
-      }));
-  }, [files, path, resolveTitle]);
+  const mentionCandidates = useMemo(
+    () =>
+      buildEditorMentionCandidates({
+        files,
+        currentPath: path,
+        records: mentionRecords,
+        resolveTitle,
+      }),
+    [files, path, mentionRecords, resolveTitle],
+  );
 
-  const wikiQuery = useMemo(() => {
-    const before = editorValue.slice(0, cursorPos);
-    const m = before.match(/\[\[([^\[\]\n]*)$/);
-    if (!m) return null;
-    return { query: m[1], start: cursorPos - m[1].length - 2 };
-  }, [editorValue, cursorPos]);
+  const linkCandidates = useMemo(
+    () =>
+      mentionCandidates.map((c) => ({
+        path: c.path,
+        label: c.label,
+        category: c.categoryLabel,
+      })),
+    [mentionCandidates],
+  );
 
-  const suggestions = useMemo(() => {
-    if (!wikiQuery) return [];
-    const q = wikiQuery.query.trim().toLowerCase();
-    return linkCandidates
-      .filter((c) => !q || c.label.toLowerCase().includes(q) || c.path.toLowerCase().includes(q))
-      .slice(0, 7);
-  }, [wikiQuery, linkCandidates]);
+  const activeTrigger = useMemo(() => {
+    if (isPreviewMode || selectionRange.end > selectionRange.start) return null;
+    return detectEditorTrigger(editorValue, cursorPos);
+  }, [editorValue, cursorPos, isPreviewMode, selectionRange.end, selectionRange.start]);
+
+  const activeTriggerKey = activeTrigger ? `${activeTrigger.kind}:${activeTrigger.start}` : null;
+  const isTriggerDismissed = Boolean(activeTriggerKey && activeTriggerKey === dismissedTriggerKey);
+
+  useEffect(() => {
+    if (dismissedTriggerKey && dismissedTriggerKey !== activeTriggerKey) {
+      setDismissedTriggerKey(null);
+    }
+  }, [activeTriggerKey, dismissedTriggerKey]);
+
+  const mentionMatches = useMemo<OkfEditorMentionCandidate[]>(() => {
+    if (!activeTrigger || activeTrigger.kind !== "mention" || isTriggerDismissed) return [];
+    return rankMentionCandidates(mentionCandidates, activeTrigger.query, 7);
+  }, [activeTrigger, isTriggerDismissed, mentionCandidates]);
+
+  const slashFiltered = useMemo(() => {
+    if (!activeTrigger || activeTrigger.kind !== "slash" || isTriggerDismissed) {
+      return { flat: [] as EditorSlashCommand[], sections: [] };
+    }
+    return filterSlashCommands(activeTrigger.query, recentSlashIds, !isRawMode);
+  }, [activeTrigger, isTriggerDismissed, recentSlashIds, isRawMode]);
+
+  // Keep `@` quiet when user continues typing multi-word prose with zero matches; `[[` always shows feedback
+  const mentionMenuOpen = Boolean(
+    activeTrigger &&
+      activeTrigger.kind === "mention" &&
+      !isTriggerDismissed &&
+      (mentionMatches.length > 0 || activeTrigger.trigger === "[[" || !activeTrigger.query.includes(" ")),
+  );
+
+  const slashMenuOpen = Boolean(
+    activeTrigger &&
+      activeTrigger.kind === "slash" &&
+      !isTriggerDismissed &&
+      (slashFiltered.flat.length > 0 || !activeTrigger.query.includes(" ")),
+  );
+
+  const updateCaretAnchor = () => {
+    if (!activeTrigger) return;
+    const width = activeTrigger.kind === "slash" ? 508 : 312;
+    setCaretAnchor(measureTextareaCaretAnchor(taRef.current, editorPaneColRef.current, activeTrigger.start, width));
+  };
+
+  useLayoutEffect(() => {
+    if (mentionMenuOpen || slashMenuOpen) {
+      updateCaretAnchor();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentionMenuOpen, slashMenuOpen, activeTrigger?.start, activeTrigger?.kind, editorValue]);
 
   const pickerMatches = useMemo(() => {
     const q = linkPickerQuery.trim().toLowerCase();
@@ -255,16 +336,74 @@ export function KnowledgeDocEditor({
 
   const activePickerIndex = pickerMatches.length > 0 ? Math.min(linkPickerIndex, pickerMatches.length - 1) : -1;
 
-  const applyWikilink = (label: string) => {
-    if (!wikiQuery) return;
-    const before = editorValue.slice(0, wikiQuery.start);
+  const applyMentionChoice = (candidate: OkfEditorMentionCandidate) => {
+    if (!activeTrigger || activeTrigger.kind !== "mention") return;
+    const before = editorValue.slice(0, activeTrigger.start);
     const after = editorValue.slice(cursorPos);
-    const inserted = `[[${label}]]`;
+    const needsSpace = activeTrigger.trigger === "@" && (!after || !/^[\s.,;:!?)]/.test(after));
+    const inserted = `[[${candidate.label}]]${needsSpace ? " " : ""}`;
     const next = `${before}${inserted}${after}`;
     const nextPos = before.length + inserted.length;
     setEditorText(next);
     setCursorPos(nextPos);
+    setSelectionRange({ start: nextPos, end: nextPos });
     setAcIndex(0);
+    window.requestAnimationFrame(() => {
+      taRef.current?.focus();
+      taRef.current?.setSelectionRange(nextPos, nextPos);
+    });
+  };
+
+  const applySlashCommand = (cmd: EditorSlashCommand) => {
+    if (!activeTrigger || activeTrigger.kind !== "slash") return;
+    const before = editorValue.slice(0, activeTrigger.start);
+    const after = editorValue.slice(cursorPos);
+    setRecentSlashIds(recordRecentSlashId(cmd.id));
+    setAcIndex(0);
+
+    if (cmd.action === "open-wikilink") {
+      const next = `${before}[[${after}`;
+      const nextPos = before.length + 2;
+      setEditorText(next);
+      setCursorPos(nextPos);
+      setSelectionRange({ start: nextPos, end: nextPos });
+      window.requestAnimationFrame(() => {
+        taRef.current?.focus();
+        taRef.current?.setSelectionRange(nextPos, nextPos);
+      });
+      return;
+    }
+
+    if (cmd.action === "ai-write" || cmd.action === "ai-summarize") {
+      const cleaned = `${before}${after}`;
+      const insertAt = before.length;
+      setEditorText(cleaned);
+      setCursorPos(insertAt);
+      setSelectionRange({ start: insertAt, end: insertAt });
+      setLinkPickerOpen(false);
+      setFindOpen(false);
+      setAiInlineState({
+        start: insertAt,
+        end: insertAt,
+        text: "",
+        previousEditorValue: cleaned,
+        mode: "insert",
+        initialInstruction:
+          cmd.action === "ai-summarize"
+            ? "Write a concise 3-bullet TL;DR summary of this page."
+            : "",
+        autoRun: cmd.action === "ai-summarize",
+      });
+      return;
+    }
+
+    const insertText = cmd.insertText ?? "";
+    const offset = cmd.cursorOffset ?? insertText.length;
+    const next = `${before}${insertText}${after}`;
+    const nextPos = before.length + offset;
+    setEditorText(next);
+    setCursorPos(nextPos);
+    setSelectionRange({ start: nextPos, end: nextPos });
     window.requestAnimationFrame(() => {
       taRef.current?.focus();
       taRef.current?.setSelectionRange(nextPos, nextPos);
@@ -307,6 +446,9 @@ export function KnowledgeDocEditor({
   };
 
   const handleEditorScroll = (e: UIEvent<HTMLTextAreaElement>) => {
+    if (mentionMenuOpen || slashMenuOpen) {
+      updateCaretAnchor();
+    }
     if (mode !== "split" || isSyncingScrollRef.current) return;
     const preview = previewPaneRef.current;
     if (!preview) return;
@@ -381,26 +523,52 @@ export function KnowledgeDocEditor({
       setFindFocusSeq((n) => n + 1);
       return;
     }
-    if (suggestions.length > 0 && wikiQuery) {
-      if (e.key === "ArrowDown") {
+    if (mentionMenuOpen && activeTrigger?.kind === "mention") {
+      if (e.key === "ArrowDown" && mentionMatches.length > 0) {
         e.preventDefault();
-        setAcIndex((i) => (i + 1) % suggestions.length);
+        setAcIndex((i) => (i + 1) % mentionMatches.length);
         return;
       }
-      if (e.key === "ArrowUp") {
+      if (e.key === "ArrowUp" && mentionMatches.length > 0) {
         e.preventDefault();
-        setAcIndex((i) => (i - 1 + suggestions.length) % suggestions.length);
+        setAcIndex((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
         return;
       }
-      if (e.key === "Enter" || e.key === "Tab") {
+      if ((e.key === "Enter" || e.key === "Tab") && mentionMatches.length > 0) {
         e.preventDefault();
-        const chosen = suggestions[Math.min(acIndex, suggestions.length - 1)];
-        if (chosen) applyWikilink(chosen.label);
+        const chosen = mentionMatches[Math.min(acIndex, mentionMatches.length - 1)];
+        if (chosen) applyMentionChoice(chosen);
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setCursorPos(0);
+        e.stopPropagation();
+        setDismissedTriggerKey(activeTriggerKey);
+        return;
+      }
+    }
+    if (slashMenuOpen && activeTrigger?.kind === "slash") {
+      const count = slashFiltered.flat.length;
+      if (e.key === "ArrowDown" && count > 0) {
+        e.preventDefault();
+        setAcIndex((i) => (i + 1) % count);
+        return;
+      }
+      if (e.key === "ArrowUp" && count > 0) {
+        e.preventDefault();
+        setAcIndex((i) => (i - 1 + count) % count);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && count > 0) {
+        e.preventDefault();
+        const chosen = slashFiltered.flat[Math.min(acIndex, count - 1)];
+        if (chosen) applySlashCommand(chosen);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setDismissedTriggerKey(activeTriggerKey);
         return;
       }
     }
@@ -810,6 +978,9 @@ export function KnowledgeDocEditor({
         <OkfAiInlineEdit
           open={true}
           selectedText={aiInlineState.text}
+          mode={aiInlineState.mode ?? "rewrite"}
+          initialInstruction={aiInlineState.initialInstruction}
+          autoRun={aiInlineState.autoRun}
           docPath={path}
           docTitle={parsed.displayTitle}
           slug={slug}
@@ -848,7 +1019,7 @@ export function KnowledgeDocEditor({
       {/* ── Writing / Preview Canvas ── */}
       <div className={`${styles.editorGrid} ${mode === "split" ? styles.editorGridSplit : ""}`}>
         {mode !== "preview" && (
-          <div className={styles.editorPaneCol}>
+          <div ref={editorPaneColRef} className={styles.editorPaneCol}>
             {mode === "split" && (
               <div className={styles.editorPaneLabel}>{isRawMode ? "Raw Markdown" : "Markdown"}</div>
             )}
@@ -866,7 +1037,7 @@ export function KnowledgeDocEditor({
               placeholder={
                 isRawMode
                   ? "Write Markdown and YAML frontmatter…"
-                  : "Start writing your notes here… Type [[ to link another page."
+                  : "Start writing… Type / for blocks, or [[ / @ to link a page."
               }
               value={editorValue}
               onChange={(e) => {
@@ -886,27 +1057,27 @@ export function KnowledgeDocEditor({
               }}
               onKeyDown={handleKeyDown}
             />
-            {suggestions.length > 0 && (
-              <div className={styles.acPopover} role="listbox" aria-label="Page link suggestions">
-                <div className={styles.acHead}>Link a page · Tab or Enter to insert</div>
-                {suggestions.map((item, idx) => (
-                  <button
-                    key={item.path}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === acIndex}
-                    className={`${styles.acItem} ${idx === acIndex ? styles.acItemActive : ""}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyWikilink(item.label);
-                    }}
-                  >
-                    <span>{item.label}</span>
-                    <span className={styles.acPath}>{devView ? item.path : item.category}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+            <OkfEditorMentionMenu
+              open={mentionMenuOpen}
+              trigger={activeTrigger?.kind === "mention" ? activeTrigger.trigger : "[["}
+              query={activeTrigger?.kind === "mention" ? activeTrigger.query : ""}
+              candidates={mentionMatches}
+              activeIndex={acIndex}
+              anchor={caretAnchor}
+              devView={devView}
+              onHoverIndex={setAcIndex}
+              onSelect={applyMentionChoice}
+            />
+            <OkfEditorSlashMenu
+              open={slashMenuOpen}
+              query={activeTrigger?.kind === "slash" ? activeTrigger.query : ""}
+              commands={slashFiltered.flat}
+              sections={slashFiltered.sections}
+              activeIndex={acIndex}
+              anchor={caretAnchor}
+              onHoverIndex={setAcIndex}
+              onSelect={applySlashCommand}
+            />
           </div>
         )}
 

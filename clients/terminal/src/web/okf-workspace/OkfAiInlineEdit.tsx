@@ -12,6 +12,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { KnowledgeIcon } from "./KnowledgeIcon";
 import { streamChatTurn } from "../../surfaces/chatStream";
 import {
+  AI_INLINE_INSERT_ACTIONS,
   AI_INLINE_QUICK_ACTIONS,
   buildInlineRewritePrompt,
   buildWordDiffHunks,
@@ -39,6 +40,12 @@ export type OkfAiInlineEditPhase = "prompt" | "streaming" | "review" | "applied"
 export interface OkfAiInlineEditProps {
   open: boolean;
   selectedText: string;
+  /** `"rewrite"` replaces selectedText; `"insert"` drafts fresh Markdown at an empty cursor. */
+  mode?: "rewrite" | "insert";
+  /** Optional pre-seeded instruction (e.g., from `/summarize`). */
+  initialInstruction?: string;
+  /** When true alongside `initialInstruction`, immediately begins streaming on open. */
+  autoRun?: boolean;
   docPath?: string | null;
   docTitle?: string | null;
   slug?: string;
@@ -127,6 +134,9 @@ async function defaultStreamRewrite(
 export function OkfAiInlineEdit({
   open,
   selectedText,
+  mode = "rewrite",
+  initialInstruction = "",
+  autoRun = false,
   docPath,
   docTitle,
   slug,
@@ -139,6 +149,8 @@ export function OkfAiInlineEdit({
   onClose,
   testId = "okf-ai-inline-edit",
 }: OkfAiInlineEditProps) {
+  const isInsertMode = mode === "insert" || !selectedText.trim();
+  const quickActions = isInsertMode ? AI_INLINE_INSERT_ACTIONS : AI_INLINE_QUICK_ACTIONS;
   const reduced = useReducedMotion() ?? false;
   const listboxId = `ai-inline-list-${useId().replace(/:/g, "")}`;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -147,7 +159,7 @@ export function OkfAiInlineEdit({
   const lastRequestRef = useRef<{ instruction: string; actionId?: AiInlineQuickAction["id"] } | null>(null);
 
   const [phase, setPhase] = useState<OkfAiInlineEditPhase>("prompt");
-  const [instruction, setInstruction] = useState("");
+  const [instruction, setInstruction] = useState(initialInstruction);
   const [activeIdx, setActiveIdx] = useState(0);
   const [streamedText, setStreamedText] = useState("");
   const [finalSuggestion, setFinalSuggestion] = useState("");
@@ -164,14 +176,14 @@ export function OkfAiInlineEdit({
       return;
     }
     setPhase("prompt");
-    setInstruction("");
+    setInstruction(initialInstruction);
     setActiveIdx(0);
     setStreamedText("");
     setFinalSuggestion("");
     setDecisions({});
     setApplying(false);
     setErrorMsg(null);
-    setAnnouncement("Edit with AI prompt open");
+    setAnnouncement(isInsertMode ? "Write with AI prompt open" : "Edit with AI prompt open");
     const raf = window.requestAnimationFrame(() => {
       inputRef.current?.focus({ preventScroll: true });
     });
@@ -180,15 +192,15 @@ export function OkfAiInlineEdit({
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [open, selectedText]);
+  }, [open, selectedText, initialInstruction, isInsertMode]);
 
   const filteredActions = useMemo(() => {
     const q = instruction.trim().toLowerCase();
-    if (!q) return AI_INLINE_QUICK_ACTIONS;
-    return AI_INLINE_QUICK_ACTIONS.filter(
+    if (!q) return quickActions;
+    return quickActions.filter(
       (a) => a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q),
     );
-  }, [instruction]);
+  }, [instruction, quickActions]);
 
   // Option 0 is free-form instruction when user typed text, followed by matching quick actions
   const optionCount = (instruction.trim() ? 1 : 0) + filteredActions.length;
@@ -222,7 +234,7 @@ export function OkfAiInlineEdit({
   const runRewrite = useCallback(
     async (nextInstruction: string, actionId?: AiInlineQuickAction["id"]) => {
       const trimmed = nextInstruction.trim();
-      if (!trimmed || !selectedText.trim()) return;
+      if (!trimmed || (!isInsertMode && !selectedText.trim())) return;
 
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -234,7 +246,7 @@ export function OkfAiInlineEdit({
       setFinalSuggestion("");
       setDecisions({});
       setErrorMsg(null);
-      setAnnouncement("Rewriting selection…");
+      setAnnouncement(isInsertMode ? "Drafting content…" : "Rewriting selection…");
 
       let latestPartial = "";
       try {
@@ -294,8 +306,21 @@ export function OkfAiInlineEdit({
         if (abortRef.current === controller) abortRef.current = null;
       }
     },
-    [selectedText, docPath, docTitle, slug, onRequestRewrite, surroundingBefore, surroundingAfter],
+    [selectedText, isInsertMode, docPath, docTitle, slug, onRequestRewrite, surroundingBefore, surroundingAfter],
   );
+
+  // Auto-run seeded slash commands (e.g., `/summarize`) immediately upon open
+  const autoRanKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open || !autoRun || !initialInstruction.trim()) {
+      if (!open) autoRanKeyRef.current = null;
+      return;
+    }
+    const key = `${docPath ?? ""}:${initialInstruction}`;
+    if (autoRanKeyRef.current === key) return;
+    autoRanKeyRef.current = key;
+    void runRewrite(initialInstruction);
+  }, [open, autoRun, initialInstruction, docPath, runRewrite]);
 
   const commitReview = useCallback(
     async (nextDecisions: Record<string, HunkDecision>, acceptRemaining: boolean) => {
@@ -428,10 +453,10 @@ export function OkfAiInlineEdit({
       <div className={styles.aiInlineHeader}>
         <span className={styles.aiInlineBadge}>
           <KnowledgeIcon name="sparkleSmall" size={12} weight="duotone" />
-          <span>Edit with Tina</span>
+          <span>{isInsertMode ? "Write with Tina" : "Edit with Tina"}</span>
         </span>
-        <span className={styles.aiInlineExcerpt} title={selectedText}>
-          “{excerptPreview}”
+        <span className={styles.aiInlineExcerpt} title={selectedText || docTitle || "Insert at cursor"}>
+          {isInsertMode ? "Insert at cursor" : `“${excerptPreview}”`}
         </span>
         <button
           type="button"
@@ -457,9 +482,9 @@ export function OkfAiInlineEdit({
               aria-expanded={optionCount > 0}
               aria-controls={listboxId}
               aria-activedescendant={optionCount > 0 ? `${listboxId}-opt-${clampedActiveIdx}` : undefined}
-              aria-label="Describe how Tina should rewrite this selection"
+              aria-label={isInsertMode ? "Describe what Tina should write" : "Describe how Tina should rewrite this selection"}
               className={styles.aiInlineInput}
-              placeholder="Ask Tina how to rewrite this…"
+              placeholder={isInsertMode ? "Ask Tina to draft a section, summary, or checklist…" : "Ask Tina how to rewrite this…"}
               value={instruction}
               onChange={(e) => {
                 setInstruction(e.target.value);
@@ -475,7 +500,7 @@ export function OkfAiInlineEdit({
               onClick={() => void runRewrite(instruction.trim())}
               data-testid={`${testId}-submit`}
             >
-              <span>Rewrite</span>
+              <span>{isInsertMode ? "Draft" : "Rewrite"}</span>
             </button>
           </div>
 
