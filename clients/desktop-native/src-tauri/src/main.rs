@@ -663,7 +663,7 @@ pub(crate) async fn start_session(
             if let Err(e) = capture::run(microphone, system_audio, worker_state.clone()) {
                 *worker_state.error.lock().unwrap() = Some(format!("{e:#}"));
             }
-            if let Some(captions) = worker_state.captions.lock().unwrap().take() {
+            if let Some(captions) = worker_state.captions.lock().unwrap().as_ref() {
                 captions.stop();
             }
             worker_state.running.store(false, Ordering::Relaxed);

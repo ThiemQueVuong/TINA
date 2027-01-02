@@ -164,8 +164,14 @@ fn tick(app: &AppHandle, control: &Arc<Control>) {
         "caption_translation": last["translation"],
         "pending": captions["pending"],
     });
-    apply(app, &mut state);
+    let prev_applied = state.applied;
     drop(state);
+
+    if apply(app, mode, prev_applied) {
+        if let Ok(mut state) = control.overlay.lock() {
+            state.applied = mode;
+        }
+    }
 
     let subtitles = control.subtitles.load(Ordering::Relaxed) && recording;
     if !recording {
@@ -239,18 +245,17 @@ fn decide(state: &mut OverlayState, apps: &[DetectedApp], recording: bool) -> Mo
     }
 }
 
-fn apply(app: &AppHandle, state: &mut OverlayState) {
+fn apply(app: &AppHandle, mode: Mode, prev_applied: Mode) -> bool {
     let Some(window) = app.get_webview_window("overlay") else {
-        return;
+        return false;
     };
-    if state.mode == Mode::Hidden {
-        if state.applied != Mode::Hidden {
+    if mode == Mode::Hidden {
+        if prev_applied != Mode::Hidden {
             let _ = window.hide();
         }
-        state.applied = Mode::Hidden;
-        return;
+        return true;
     }
-    let (width, height) = match state.mode {
+    let (width, height) = match mode {
         Mode::Detect => (460.0, 138.0),
         Mode::Record => (420.0, 152.0),
         Mode::Ended => (460.0, 168.0),
@@ -258,11 +263,11 @@ fn apply(app: &AppHandle, state: &mut OverlayState) {
         Mode::Dictation => (240.0, 56.0),
         Mode::Hidden => unreachable!(),
     };
-    if state.mode != state.applied {
+    if mode != prev_applied {
         let _ = window.set_size(LogicalSize::new(width, height));
-        if state.mode == Mode::Dictation {
+        if mode == Mode::Dictation {
             place_bottom_center(&window);
-        } else if state.applied == Mode::Hidden {
+        } else if prev_applied == Mode::Hidden {
             if let Ok(Some(monitor)) = window.primary_monitor() {
                 let logical = monitor.size().to_logical::<f64>(monitor.scale_factor());
                 let x = (logical.width - width - 18.0).max(18.0);
@@ -270,10 +275,10 @@ fn apply(app: &AppHandle, state: &mut OverlayState) {
             }
         }
         let _ = window.show();
-        state.applied = state.mode;
     } else if !window.is_visible().unwrap_or(true) {
         let _ = window.show();
     }
+    true
 }
 
 pub(crate) fn set_subtitles(app: &AppHandle, on: bool) {
@@ -321,9 +326,15 @@ pub async fn action(action: String, app: AppHandle, control: Arc<Control>) -> Re
             Ok(())
         }
         "dictation-stop" | "stop" => {
-            let result = stop_session(&control);
-            set_subtitles(&app, false);
-            result
+            let stop_control = control.clone();
+            let stop_app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let result = stop_session(&stop_control);
+                set_subtitles(&stop_app, false);
+                result
+            })
+            .await
+            .map_err(|e| e.to_string())?
         }
         "pause" => {
             control.shared.lock().unwrap().pause();

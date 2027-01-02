@@ -467,12 +467,16 @@ impl Captions {
                 min_kept_id = segments.first().map(|s| s.id).unwrap_or(0);
             }
         }
-        if min_kept_id > 0 {
+        if min_kept_id > 0 || wake_translator {
+            // Acquire `translation` mutex before notifying `translate_cv` so a wakeup can never
+            // be lost between `wait_next_untranslated()` dropping `segments` and entering `wait()`.
             let mut tr = self.translation.lock().unwrap();
-            tr.failed.retain(|(id, _, _)| *id >= min_kept_id);
-        }
-        if wake_translator {
-            self.translate_cv.notify_all();
+            if min_kept_id > 0 {
+                tr.failed.retain(|(id, _, _)| *id >= min_kept_id);
+            }
+            if wake_translator {
+                self.translate_cv.notify_all();
+            }
         }
         if let Some(items) = frame["pending"].as_array() {
             let mut pending = self.pending.lock().unwrap();
