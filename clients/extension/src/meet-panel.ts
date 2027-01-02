@@ -1315,10 +1315,13 @@ async function connect(): Promise<void> {
         $('emptyMessage').textContent = 'Gửi TINA Bot vào phòng này từ TINA Terminal. Bảng sẽ tự kiểm tra lại.';
         $('refreshBot').hidden = false;
       }
+      const idleDelayMs = sendBotState === 'joining'
+        ? 1500
+        : (typeof document !== 'undefined' && document.hidden ? 30000 : 15000);
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         if (!disposed && !stopping && sendBotState !== 'sending') void connect();
-      }, sendBotState === 'joining' ? 1500 : 5000);
+      }, idleDelayMs);
       return;
     }
     watch(meeting, token);

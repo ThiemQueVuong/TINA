@@ -208,17 +208,51 @@ export function watchTranslation(config: BotConnection, meetingId: number,
       let mergedGroups = upgradedIncoming;
       if (isOlderPost) {
         const incomingIds = new Set(mergedGroups.map(g => g.group_id));
-        const unseenNewer = prev.groups.filter(g => !incomingIds.has(g.group_id));
+        const coveredSegments = new Set<string>();
+        for (const g of mergedGroups) {
+          for (const m of g.members ?? []) {
+            if (m.segment_id) coveredSegments.add(m.segment_id);
+          }
+        }
+        const unseenNewer = prev.groups.filter(g => {
+          if (incomingIds.has(g.group_id) || g.group_id.startsWith('live:')) return false;
+          if ((g.members ?? []).some(m => m.segment_id && coveredSegments.has(m.segment_id))) return false;
+          return true;
+        });
         if (unseenNewer.length) mergedGroups = [...mergedGroups, ...unseenNewer];
       }
-      const completedCount = mergedGroups.filter(g => g.status === 'complete').length;
-      const totalCount = Math.max(incoming.total, mergedGroups.length);
-      const hasIncomplete = mergedGroups.some(g => g.status !== 'complete');
-      const allComplete = mergedGroups.length > 0 && !hasIncomplete && completedCount >= totalCount;
+      const canonicalGroups = mergedGroups.filter(g => !g.group_id.startsWith('live:'));
+      const isGroupComplete = (g: TranslationGroup) =>
+        g.status === 'complete' || (g.status === undefined && g.ready && Boolean(g.translated_text));
+      const completedCount = canonicalGroups.filter(isGroupComplete).length;
+      const totalCount = Math.max(incoming.total, canonicalGroups.length);
+      const hasIncomplete = canonicalGroups.some(g => !isGroupComplete(g));
+      const allComplete = canonicalGroups.length > 0 && !hasIncomplete && completedCount >= totalCount;
       let nextStatus = incoming.status;
       let nextCanAdvance = incoming.can_advance;
       let nextRetryAfter = incoming.retry_after;
       let nextServiceError = incoming.service_error;
+      if (
+        !authoritativePost &&
+        prev.status === 'paused' &&
+        incoming.status === 'running' &&
+        completedCount <= prev.completed &&
+        !incoming.service_error
+      ) {
+        nextStatus = prev.status;
+        nextCanAdvance = prev.can_advance;
+        nextRetryAfter = prev.retry_after;
+        nextServiceError = prev.service_error;
+        const prevFailedById = new Map(
+          prev.groups.filter(g => g.status === 'failed').map(g => [g.group_id, g]),
+        );
+        if (prevFailedById.size > 0) {
+          mergedGroups = mergedGroups.map(g => {
+            const pf = prevFailedById.get(g.group_id);
+            return pf && pf.source_text === g.source_text && g.status !== 'complete' ? pf : g;
+          });
+        }
+      }
       if (allComplete) {
         nextStatus = 'complete';
         nextCanAdvance = false;
@@ -246,12 +280,13 @@ export function watchTranslation(config: BotConnection, meetingId: number,
     // never regress finalized translations back to pending/draft while preserving newer completions or drafts.
     const { groups: mergedGroups, upgraded } = mergeGroupsMonotonic(prev.groups, incoming.groups);
     if (!upgraded) return prev;
-    const completedCount = mergedGroups.filter(g => g.status === 'complete').length;
-    const totalCount = Math.max(prev.total, mergedGroups.length);
+    const realGroups = mergedGroups.filter(g => !g.group_id.startsWith('live:'));
+    const completedCount = realGroups.filter(g => g.status === 'complete').length;
+    const totalCount = Math.max(prev.total, realGroups.length);
     const allComplete =
-      mergedGroups.length > 0 &&
+      realGroups.length > 0 &&
       completedCount >= totalCount &&
-      mergedGroups.every(g => g.status === 'complete') &&
+      realGroups.every(g => g.status === 'complete') &&
       incoming.status === 'complete';
     const merged: TranslationSnapshot = {
       ...prev,

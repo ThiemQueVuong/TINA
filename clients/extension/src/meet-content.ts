@@ -62,7 +62,7 @@ function launcherParent(): HTMLElement {
 }
 
 function positionLauncher(): void {
-  if (!buttonHost) return;
+  if (disposed || !buttonHost) return;
   const parent = launcherParent();
   const docked = parent !== document.documentElement;
   buttonHost.toggleAttribute('data-docked', docked);
@@ -763,6 +763,7 @@ function teardown(): void {
   meetAvatarCache.clear();
   destroyPanelFrame();
   buttonHost?.remove();
+  buttonHost = null;
   subtitleHost?.remove();
   subtitleHost = null;
   window.removeEventListener('message', onPanelMessage);
